@@ -144,6 +144,11 @@ pub(crate) fn strvisx_into(out: &mut Vec<u8>, src: &[u8], flag: c_int) {
     }
 }
 
+/// Encodes the single byte `c`, `vis(3)`, with `next` as the byte after it.
+pub(crate) fn vis_into(out: &mut Vec<u8>, c: u8, flag: c_int, next: u8) {
+    out.extend_from_slice(encode(c, flag, next).as_slice());
+}
+
 /// `strnvis(3)` into a buffer of `size` bytes including the terminator.
 ///
 /// Returns the bytes that fit (without the terminator) and the C return
@@ -184,22 +189,6 @@ pub(crate) fn strnvis_bytes(src: &[u8], size: usize, flag: c_int) -> (Vec<u8>, u
         }
     }
     (out, total)
-}
-
-/// C adapter for `vis(3)`. Callers still hand a `char` widened to `int`.
-///
-/// # Safety
-/// `dst` must have room for five bytes.
-pub(crate) unsafe fn vis(dst: *mut c_char, c: c_int, flag: c_int, nextc: c_int) -> *mut c_char {
-    let encoded = encode(c as u8, flag, nextc as u8);
-    let bytes = encoded.as_slice();
-    // SAFETY: the caller guarantees room for the encoding plus a NUL.
-    unsafe {
-        core::ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), dst, bytes.len());
-        let end = dst.add(bytes.len());
-        *end = 0;
-        end
-    }
 }
 
 /// C adapter for `strnvis(3)`.
@@ -278,12 +267,11 @@ mod tests {
     }
 
     #[test]
-    fn vis_adapter_writes_a_terminated_encoding() {
-        let mut buf = [0x55 as c_char; 5];
-        // SAFETY: `buf` has the five bytes the adapter requires.
-        let end = unsafe { vis(buf.as_mut_ptr(), -1, LOG, 0) };
-        // SAFETY: `end` points into `buf`.
-        assert_eq!(unsafe { end.offset_from(buf.as_ptr()) }, 4);
-        assert_eq!(buf.map(|b| b as u8), *b"\\377\0");
+    fn vis_into_appends_one_encoding_with_its_lookahead() {
+        let mut out = b"x".to_vec();
+        vis_into(&mut out, 0xff, LOG, 0);
+        assert_eq!(out, b"x\\377");
+        vis_into(&mut out, 0, LOG, b'1');
+        assert_eq!(out, b"x\\377\\000");
     }
 }

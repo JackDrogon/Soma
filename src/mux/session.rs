@@ -33,24 +33,13 @@ use crate::events::payload::{
 };
 use crate::events::{events_fire, events_fire_session, events_fire_winlink};
 
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_options: *mut options;
-    unsafe fn server_clear_marked();
-    unsafe fn recalculate_sizes();
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
+use crate::app::log::{fatal, fatalx, log_debug};
+use crate::app::server::server_clear_marked;
+use crate::app::tmux::global_options;
+use crate::mux::resize::recalculate_sizes;
 use crate::platform::libc_bindings::{free, gettimeofday, memcpy, strcmp};
 pub use crate::platform::libc_bindings::{size_t, termios, timeval, u_int};
+use crate::platform::xmalloc::{xasprintf, xcalloc, xmalloc, xstrdup};
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::time::Duration;

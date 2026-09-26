@@ -1,5 +1,6 @@
-use crate::app::server::{clients, marked_pane};
-pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::log::{fatalx, log_debug};
+use crate::app::server::{clients, marked_pane, server_check_marked};
+pub use crate::app::server_client::{client, key_event};
 use crate::command::cmd::{cmd_mouse_pane, cmd_mouse_window};
 use crate::environment::{self as environment, EnvironmentValue};
 pub use crate::mux::session::session;
@@ -16,23 +17,13 @@ use crate::mux::window::{
     winlinks_last, winlinks_next,
 };
 use crate::platform::libc_bindings::strtonum;
+use crate::platform::xmalloc::{xreallocarray, xstrdup};
+use crate::terminal::tty_keys::MouseEvent;
 
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{
     cmdq_error_fmt, cmdq_get_client, cmdq_get_current, cmdq_get_event,
 };
-
-unsafe extern "C" {
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn server_check_marked() -> ::core::ffi::c_int;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
 pub use crate::platform::libc_bindings::{_PATH_DEV, INT_MAX, size_t, u_int};
 use crate::platform::libc_bindings::{
     fnmatch, free, memset, strchr, strcmp, strlcat, strlen, strncmp,
@@ -1062,11 +1053,11 @@ pub unsafe extern "C" fn cmd_find_from_nothing(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cmd_find_from_mouse(
     mut fs: *mut cmd_find_state,
-    mut m: *mut mouse_event,
+    mut m: *mut MouseEvent,
     mut flags: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
     cmd_find_clear_state(fs, flags);
-    if (*m).valid == 0 {
+    if !(*m).valid {
         return -1 as ::core::ffi::c_int;
     }
     (*fs).wp = cmd_mouse_pane(m, &raw mut (*fs).s, &raw mut (*fs).wl);
@@ -1132,7 +1123,7 @@ pub unsafe extern "C" fn cmd_find_target(
     mut r#type: cmd_find_type,
     mut flags: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
-    let mut m: *mut mouse_event = ::core::ptr::null_mut::<mouse_event>();
+    let mut m: *mut MouseEvent = ::core::ptr::null_mut::<MouseEvent>();
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     let mut current: cmd_find_state = cmd_find_state {
         flags: 0,

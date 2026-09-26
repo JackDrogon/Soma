@@ -1,6 +1,6 @@
 pub use crate::platform::libc_bindings::{INT_MAX, SHRT_MAX, UINT_MAX, USHRT_MAX, u_int};
 // This module is the option schema data; `config::options` owns the schema types.
-use crate::config::key_string::key_code_special;
+use crate::config::key_string::{Key, KeyModifiers};
 use crate::config::options::{options_name_map, options_table_entry, options_table_type};
 use crate::mux::window::pane_lines;
 pub use crate::platform::libc_bindings::{_PATH_BSHELL, _PATH_VI};
@@ -8,7 +8,6 @@ use crate::ui::menu::box_lines;
 pub const ALERT_ANY: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const ALERT_OTHER: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
 pub const VISUAL_OFF: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000 as ::core::ffi::c_ulonglong;
 pub const MODEKEY_EMACS: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const PANE_BORDER_COLOUR: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const WINDOW_SIZE_LATEST: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
@@ -1683,7 +1682,7 @@ unsafe extern "C" fn c2rust_run_static_initializers() {
             maximum: 0,
             choices: ::core::ptr::null_mut::<*const ::core::ffi::c_char>(),
             default_str: ::core::ptr::null::<::core::ffi::c_char>(),
-            default_num: ('b' as ::core::ffi::c_ulonglong | KEYC_CTRL)
+            default_num: Key::from_char('b').with_modifiers(KeyModifiers::CTRL).bits()
                 as ::core::ffi::c_longlong,
             default_arr: ::core::ptr::null_mut::<*const ::core::ffi::c_char>(),
             separator: ::core::ptr::null::<::core::ffi::c_char>(),
@@ -1701,7 +1700,7 @@ unsafe extern "C" fn c2rust_run_static_initializers() {
             maximum: 0,
             choices: ::core::ptr::null_mut::<*const ::core::ffi::c_char>(),
             default_str: ::core::ptr::null::<::core::ffi::c_char>(),
-            default_num: key_code_special::KEYC_NONE.0 as ::core::ffi::c_longlong,
+            default_num: Key::NONE.bits() as ::core::ffi::c_longlong,
             default_arr: ::core::ptr::null_mut::<*const ::core::ffi::c_char>(),
             separator: ::core::ptr::null::<::core::ffi::c_char>(),
             pattern: ::core::ptr::null::<::core::ffi::c_char>(),

@@ -1,6 +1,11 @@
 pub use crate::app::paste::paste_buffer;
-pub use crate::app::server_client::{client, mouse_event};
+use crate::app::paste::{
+    paste_buffer_data, paste_buffer_name, paste_buffer_order, paste_free, paste_get_name,
+    paste_is_empty, paste_replace,
+};
+pub use crate::app::server_client::client;
 pub use crate::command::arguments::args;
+use crate::command::arguments::{args_count, args_get, args_has, args_string};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_copy_state, cmd_find_valid_state};
 pub use crate::command::cmd_queue::cmdq_item;
@@ -15,13 +20,16 @@ pub use crate::mux::spawn::spawn_editor_state;
 use crate::mux::spawn::{spawn_cancel_editor, spawn_editor, spawn_get_editor_pid};
 pub use crate::mux::window::{window_mode, window_mode_entry, window_pane, winlink};
 use crate::mux::window::{window_pane_find_by_id, window_pane_reset_mode};
-use crate::terminal::grid::{grid_cell, utf8_data};
+use crate::terminal::colour::{AnsiColour, Colour};
+use crate::terminal::grid::{Cell, grid_default_cell};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen_write::screen_write_ctx;
 use crate::terminal::screen_write::{
     screen_write_box, screen_write_clearcharacter, screen_write_cursormove, screen_write_nputs,
     screen_write_start, screen_write_stop,
 };
+use crate::terminal::tty_keys::MouseEvent;
+use crate::terminal::utf8::utf8_strvis;
 use crate::ui::menu::box_lines;
 pub use crate::ui::menu::menu_item;
 use crate::ui::mode_tree::{
@@ -36,45 +44,11 @@ pub use crate::terminal::screen_write::screen_write_citem;
 
 pub use crate::ui::mode_tree::mode_tree_data;
 
+use crate::platform::xmalloc::{xcalloc, xreallocarray, xsnprintf, xstrdup};
 pub use crate::ui::mode_tree::mode_tree_item;
 
-unsafe extern "C" {
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xsnprintf(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn paste_buffer_name(_: *mut paste_buffer) -> *const ::core::ffi::c_char;
-    unsafe fn paste_buffer_order(_: *mut paste_buffer) -> u_int;
-    unsafe fn paste_buffer_data(_: *mut paste_buffer, _: *mut size_t)
-    -> *const ::core::ffi::c_char;
-    unsafe fn paste_is_empty() -> ::core::ffi::c_int;
-    unsafe fn paste_get_name(_: *const ::core::ffi::c_char) -> *mut paste_buffer;
-    unsafe fn paste_free(_: *mut paste_buffer);
-    unsafe fn paste_replace(_: *mut paste_buffer, _: *mut ::core::ffi::c_char, _: size_t);
-    unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
-    unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
-    unsafe fn args_count(_: *mut args) -> u_int;
-    unsafe fn args_string(_: *mut args, _: u_int) -> *const ::core::ffi::c_char;
-    unsafe fn key_string_lookup_string(_: *const ::core::ffi::c_char) -> key_code;
-    static grid_default_cell: grid_cell;
-    unsafe fn utf8_strvis(
-        _: *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: size_t,
-        _: ::core::ffi::c_int,
-    ) -> size_t;
-}
-pub use crate::config::key_string::key_code;
-use crate::config::key_string::key_code_special;
+pub use crate::config::key_string::Key;
+use crate::config::key_string::parse_key;
 use crate::platform::libc_bindings::{free, memcpy, strcasestr, strlen, strstr, tolower};
 pub use crate::platform::libc_bindings::{pid_t, size_t, ssize_t, u_char, u_int, uint64_t};
 #[derive(Copy, Clone)]
@@ -127,62 +101,62 @@ pub const WINDOW_BUFFER_DEFAULT_KEY_FORMAT: [::core::ffi::c_char; 83] = unsafe {
 static mut window_buffer_menu_items: [menu_item; 12] = [
     menu_item {
         name: b"Paste\0".as_ptr() as *const ::core::ffi::c_char,
-        key: 'p' as key_code,
+        key: Key::from_char('p'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"Paste Tagged\0".as_ptr() as *const ::core::ffi::c_char,
-        key: 'P' as key_code,
+        key: Key::from_char('P'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_NONE.0 as key_code,
+        key: Key::NONE,
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"Tag\0".as_ptr() as *const ::core::ffi::c_char,
-        key: 't' as key_code,
+        key: Key::from_char('t'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"Tag All\0".as_ptr() as *const ::core::ffi::c_char,
-        key: '\u{14}' as key_code,
+        key: Key::from_char('\u{14}'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"Tag None\0".as_ptr() as *const ::core::ffi::c_char,
-        key: 'T' as key_code,
+        key: Key::from_char('T'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_NONE.0 as key_code,
+        key: Key::NONE,
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"Delete\0".as_ptr() as *const ::core::ffi::c_char,
-        key: 'd' as key_code,
+        key: Key::from_char('d'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"Delete Tagged\0".as_ptr() as *const ::core::ffi::c_char,
-        key: 'D' as key_code,
+        key: Key::from_char('D'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_NONE.0 as key_code,
+        key: Key::NONE,
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"Cancel\0".as_ptr() as *const ::core::ffi::c_char,
-        key: 'q' as key_code,
+        key: Key::from_char('q'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: ::core::ptr::null::<::core::ffi::c_char>(),
-        key: key_code_special::KEYC_NONE.0 as key_code,
+        key: Key::NONE,
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
 ];
@@ -213,8 +187,8 @@ pub static mut window_buffer_mode: window_mode = window_mode {
                 *mut client,
                 *mut session,
                 *mut winlink,
-                key_code,
-                *mut mouse_event,
+                Key,
+                *mut MouseEvent,
             ) -> (),
     ),
     key_table: None,
@@ -478,7 +452,7 @@ unsafe extern "C" fn window_buffer_search(
 unsafe extern "C" fn window_buffer_menu(
     mut modedata: *mut ::core::ffi::c_void,
     mut c: *mut client,
-    mut key: key_code,
+    mut key: Key,
 ) {
     let mut data: *mut window_buffer_modedata = modedata as *mut window_buffer_modedata;
     let mut wp: *mut window_pane = (*data).wp;
@@ -493,14 +467,14 @@ unsafe extern "C" fn window_buffer_menu(
         ::core::ptr::null_mut::<session>(),
         ::core::ptr::null_mut::<winlink>(),
         key,
-        ::core::ptr::null_mut::<mouse_event>(),
+        ::core::ptr::null_mut::<MouseEvent>(),
     );
 }
 unsafe extern "C" fn window_buffer_get_key(
     mut modedata: *mut ::core::ffi::c_void,
     mut itemdata: *mut ::core::ffi::c_void,
     mut line: u_int,
-) -> key_code {
+) -> Key {
     let mut data: *mut window_buffer_modedata = modedata as *mut window_buffer_modedata;
     let mut item: *mut window_buffer_itemdata = itemdata as *mut window_buffer_itemdata;
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
@@ -509,7 +483,7 @@ unsafe extern "C" fn window_buffer_get_key(
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut pb: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut key: key_code = 0;
+    let mut key = Key::default();
     if cmd_find_valid_state(&raw mut (*data).fs) != 0 {
         s = (*data).fs.s;
         wl = (*data).fs.wl;
@@ -517,7 +491,7 @@ unsafe extern "C" fn window_buffer_get_key(
     }
     pb = paste_get_name((*item).name);
     if pb.is_null() {
-        return key_code_special::KEYC_NONE.0 as key_code;
+        return Key::NONE;
     }
     ft = format_create(
         (*(*data).wp)
@@ -543,7 +517,7 @@ unsafe extern "C" fn window_buffer_get_key(
         |message| write!(message, "{line}"),
     );
     expanded = format_expand(ft, (*data).key_format);
-    key = key_string_lookup_string(expanded);
+    key = parse_key(::core::ffi::CStr::from_ptr(expanded).to_bytes()).unwrap_or(Key::UNKNOWN);
     free(expanded as *mut ::core::ffi::c_void);
     format_free(ft);
     return key;
@@ -643,7 +617,7 @@ unsafe extern "C" fn window_buffer_init(
         ),
         Some(
             window_buffer_menu
-                as unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut client, key_code) -> (),
+                as unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut client, Key) -> (),
         ),
         None,
         Some(
@@ -652,7 +626,7 @@ unsafe extern "C" fn window_buffer_init(
                     *mut ::core::ffi::c_void,
                     *mut ::core::ffi::c_void,
                     u_int,
-                ) -> key_code,
+                ) -> Key,
         ),
         None,
         Some(window_buffer_sort as unsafe extern "C" fn(*mut sort_criteria) -> ()),
@@ -713,7 +687,7 @@ unsafe extern "C" fn window_buffer_do_delete(
     mut modedata: *mut ::core::ffi::c_void,
     mut itemdata: *mut ::core::ffi::c_void,
     _c: *mut client,
-    _key: key_code,
+    _key: Key,
 ) {
     let mut data: *mut window_buffer_modedata = modedata as *mut window_buffer_modedata;
     let mut item: *mut window_buffer_itemdata = itemdata as *mut window_buffer_itemdata;
@@ -732,7 +706,7 @@ unsafe extern "C" fn window_buffer_do_paste(
     mut modedata: *mut ::core::ffi::c_void,
     mut itemdata: *mut ::core::ffi::c_void,
     mut c: *mut client,
-    _key: key_code,
+    _key: Key,
 ) {
     let mut data: *mut window_buffer_modedata = modedata as *mut window_buffer_modedata;
     let mut item: *mut window_buffer_itemdata = itemdata as *mut window_buffer_itemdata;
@@ -758,23 +732,10 @@ unsafe extern "C" fn window_buffer_draw_waiting(mut data: *mut window_buffer_mod
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut s: *mut screen = (*(*data).wp).screen;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut text: [::core::ffi::c_char; 128] = [0; 128];
     let mut sx: u_int = 0;
     let mut sy: u_int = 0;
@@ -824,7 +785,7 @@ unsafe extern "C" fn window_buffer_draw_waiting(mut data: *mut window_buffer_mod
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     screen_write_start(&raw mut ctx, s);
     screen_write_cursormove(
@@ -847,7 +808,7 @@ unsafe extern "C" fn window_buffer_draw_waiting(mut data: *mut window_buffer_mod
         y.wrapping_add(1 as u_int) as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
-    screen_write_clearcharacter(&raw mut ctx, box_w.wrapping_sub(2 as u_int), gc.bg as u_int);
+    screen_write_clearcharacter(&raw mut ctx, box_w.wrapping_sub(2 as u_int), gc.background);
     screen_write_cursormove(
         &raw mut ctx,
         text_x as ::core::ffi::c_int,
@@ -975,8 +936,8 @@ unsafe extern "C" fn window_buffer_key(
     mut c: *mut client,
     _s: *mut session,
     _wl: *mut winlink,
-    mut key: key_code,
-    mut m: *mut mouse_event,
+    mut key: Key,
+    mut m: *mut MouseEvent,
 ) {
     let mut wp: *mut window_pane = (*wme).wp;
     let mut data: *mut window_buffer_modedata = (*wme).data as *mut window_buffer_modedata;
@@ -986,7 +947,10 @@ unsafe extern "C" fn window_buffer_key(
     if paste_is_empty() != 0 {
         finished = 1 as ::core::ffi::c_int;
     } else if !(*data).editor.is_null() {
-        if key == 'q' as key_code || key == '\u{1b}' as key_code || key == '\u{3}' as key_code {
+        if key == Key::from_char('q')
+            || key == Key::from_char('\u{1b}')
+            || key == Key::from_char('\u{3}')
+        {
             finished = 1 as ::core::ffi::c_int;
         } else {
             finished = 0 as ::core::ffi::c_int;
@@ -1000,7 +964,7 @@ unsafe extern "C" fn window_buffer_key(
             ::core::ptr::null_mut::<u_int>(),
             ::core::ptr::null_mut::<u_int>(),
         );
-        match key {
+        match u64::from(key) {
             101 => {
                 item = mode_tree_get_current(mtd) as *mut window_buffer_itemdata;
                 window_buffer_start_edit(data, item, c);
@@ -1024,7 +988,7 @@ unsafe extern "C" fn window_buffer_key(
                                 *mut ::core::ffi::c_void,
                                 *mut ::core::ffi::c_void,
                                 *mut client,
-                                key_code,
+                                Key,
                             ) -> (),
                     ),
                     c,
@@ -1042,7 +1006,7 @@ unsafe extern "C" fn window_buffer_key(
                                 *mut ::core::ffi::c_void,
                                 *mut ::core::ffi::c_void,
                                 *mut client,
-                                key_code,
+                                Key,
                             ) -> (),
                     ),
                     c,

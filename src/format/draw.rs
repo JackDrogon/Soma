@@ -1,59 +1,36 @@
-use crate::platform::libc_bindings::{free, memcpy, memset, strcmp, strlcpy, strlen};
+use crate::app::log::{LogBytes, log_debug};
+use crate::format::format_skip;
+use crate::platform::libc_bindings::{free, memcpy, memset, strlen};
+use crate::platform::xmalloc::{xcalloc, xstrdup, xstrndup};
 pub use crate::terminal::screen::screen;
+use crate::terminal::screen::{screen_free, screen_init};
 pub use crate::terminal::screen_write::screen_write_ctx;
 use crate::terminal::screen_write::{
     screen_write_cell, screen_write_clearendofline, screen_write_cursormove,
     screen_write_fast_copy, screen_write_putc, screen_write_start, screen_write_stop,
 };
+use core::ffi::CStr;
 
 pub use crate::mux::window::window_pane;
-pub use crate::terminal::grid::{grid_cell, utf8_data};
-pub use crate::terminal::hyperlinks::hyperlinks;
+use crate::terminal::colour::{AnsiColour, Colour};
+pub use crate::terminal::grid::Cell;
+use crate::terminal::grid::grid_default_cell;
+pub use crate::terminal::hyperlinks::Hyperlinks;
+use crate::terminal::hyperlinks::hyperlinks_put;
 pub use crate::terminal::screen::screen_sel;
 pub use crate::terminal::screen::screen_titles;
 pub use crate::terminal::screen_write::screen_write_cline;
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
-pub use crate::terminal::style::{style, style_align, style_default_type, style_list};
-use crate::terminal::style::{style_copy, style_link, style_parse, style_set, style_tostring};
+use crate::terminal::style::{Align, DefaultType, List, RangeString, RangeType, Style};
+use crate::terminal::style::{style_link, style_parse, style_tostring};
 
 pub use crate::terminal::utf8::utf8_state;
-use crate::terminal::utf8::{utf8_append, utf8_open, utf8_set};
+use crate::terminal::utf8::{Utf8Char, utf8_append, utf8_open, utf8_set};
 
-unsafe extern "C" {
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xstrndup(_: *const ::core::ffi::c_char, _: size_t) -> *mut ::core::ffi::c_char;
-    unsafe fn format_skip(
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-    ) -> *const ::core::ffi::c_char;
-    static grid_default_cell: grid_cell;
-    unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
-    unsafe fn screen_free(_: *mut screen);
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn hyperlinks_put(
-        _: *mut hyperlinks,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-    ) -> u_int;
-}
 pub use crate::platform::libc_bindings::bitstr_t;
 pub use crate::platform::libc_bindings::{size_t, u_char, u_int};
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_range_type(pub ::core::ffi::c_uint);
-impl style_range_type {
-    pub const STYLE_RANGE_NONE: Self = Self(0);
-    pub const STYLE_RANGE_LEFT: Self = Self(1);
-    pub const STYLE_RANGE_RIGHT: Self = Self(2);
-    pub const STYLE_RANGE_PANE: Self = Self(3);
-    pub const STYLE_RANGE_WINDOW: Self = Self(4);
-    pub const STYLE_RANGE_SESSION: Self = Self(5);
-    pub const STYLE_RANGE_USER: Self = Self(6);
-    pub const STYLE_RANGE_CONTROL: Self = Self(7);
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct style_line_entry {
@@ -69,9 +46,9 @@ pub struct style_ranges {
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct style_range {
-    pub r#type: style_range_type,
+    pub r#type: RangeType,
     pub argument: u_int,
-    pub string: [::core::ffi::c_char; 16],
+    pub string: RangeString,
     pub start: u_int,
     pub end: u_int,
     pub entry: C2Rust_Unnamed_29,
@@ -89,9 +66,9 @@ pub struct format_range {
     pub s: *mut screen,
     pub start: u_int,
     pub end: u_int,
-    pub r#type: style_range_type,
+    pub r#type: RangeType,
     pub argument: u_int,
-    pub string: [::core::ffi::c_char; 16],
+    pub string: RangeString,
     pub entry: C2Rust_Unnamed_38,
 }
 #[derive(Copy, Clone)]
@@ -122,30 +99,22 @@ impl C2Rust_Unnamed_39 {
 }
 unsafe extern "C" fn format_is_type(
     mut fr: *mut format_range,
-    mut sy: *mut style,
+    mut sy: *mut Style,
 ) -> ::core::ffi::c_int {
-    if (*fr).r#type.0 != (*sy).range_type.0 {
+    if (*fr).r#type != (*sy).range_type {
         return 0 as ::core::ffi::c_int;
     }
     match (*fr).r#type {
-        style_range_type::STYLE_RANGE_NONE
-        | style_range_type::STYLE_RANGE_LEFT
-        | style_range_type::STYLE_RANGE_RIGHT
-        | style_range_type::STYLE_RANGE_CONTROL => return 1 as ::core::ffi::c_int,
-        style_range_type::STYLE_RANGE_PANE
-        | style_range_type::STYLE_RANGE_WINDOW
-        | style_range_type::STYLE_RANGE_SESSION => {
+        RangeType::None | RangeType::Left | RangeType::Right | RangeType::Control => {
+            return 1 as ::core::ffi::c_int;
+        }
+        RangeType::Pane | RangeType::Window | RangeType::Session => {
             return ((*fr).argument == (*sy).range_argument) as ::core::ffi::c_int;
         }
-        style_range_type::STYLE_RANGE_USER => {
-            return (strcmp(
-                &raw mut (*fr).string as *mut ::core::ffi::c_char,
-                &raw mut (*sy).range_string as *mut ::core::ffi::c_char,
-            ) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
+        RangeType::User => {
+            return ((*fr).string == (*sy).range_string) as ::core::ffi::c_int;
         }
-        _ => {}
     }
-    return 1 as ::core::ffi::c_int;
 }
 unsafe extern "C" fn format_free_range(mut frs: *mut format_ranges, mut fr: *mut format_range) {
     if !(*fr).entry.tqe_next.is_null() {
@@ -395,7 +364,7 @@ unsafe extern "C" fn format_draw_left(
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     width_left = (*left).cx;
     width_centre = (*centre).cx;
@@ -552,7 +521,7 @@ unsafe extern "C" fn format_draw_centre(
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     width_left = (*left).cx;
     width_centre = (*centre).cx;
@@ -702,7 +671,7 @@ unsafe extern "C" fn format_draw_right(
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     width_left = (*left).cx;
     width_centre = (*centre).cx;
@@ -987,22 +956,22 @@ unsafe extern "C" fn format_leading_hashes(
 }
 unsafe extern "C" fn format_draw_many(
     mut ctx: *mut screen_write_ctx,
-    mut sy: *mut style,
+    mut sy: *mut Style,
     mut ch: ::core::ffi::c_char,
     mut n: u_int,
 ) {
     let mut i: u_int = 0;
-    utf8_set(&raw mut (*sy).gc.data, ch as u_char);
+    utf8_set(&raw mut (*sy).cell.character, ch as u_char);
     i = 0 as u_int;
     while i < n {
-        screen_write_cell(ctx, &raw mut (*sy).gc);
+        screen_write_cell(ctx, &raw mut (*sy).cell);
         i = i.wrapping_add(1);
     }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn format_draw(
     mut octx: *mut screen_write_ctx,
-    mut base: *const grid_cell,
+    mut base: *const Cell,
     mut available: u_int,
     mut expanded: *const ::core::ffi::c_char,
     mut srs: *mut style_ranges,
@@ -1041,31 +1010,18 @@ pub unsafe extern "C" fn format_draw(
         saved_cx: 0,
         saved_cy: 0,
         saved_grid: ::core::ptr::null_mut::<crate::terminal::grid::grid>(),
-        saved_cell: crate::terminal::grid::grid_cell {
-            data: crate::terminal::grid::utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        saved_cell: crate::terminal::grid::Cell::ZEROED,
         saved_flags: 0,
         tabs: ::core::ptr::null_mut::<bitstr_t>(),
         sel: ::core::ptr::null_mut::<screen_sel>(),
         write_list: ::core::ptr::null_mut::<screen_write_cline>(),
-        hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+        hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         progress_bar: crate::terminal::screen::progress_bar {
             state: crate::terminal::screen::progress_bar_state::PROGRESS_BAR_HIDDEN,
             progress: 0,
         },
     }; 8];
-    let mut hl: *mut hyperlinks = (*os).hyperlinks;
+    let mut hl: *mut Hyperlinks = (*os).hyperlinks;
     let mut ctx: [screen_write_ctx; 8] = [screen_write_ctx {
         wp: ::core::ptr::null_mut::<window_pane>(),
         s: ::core::ptr::null_mut::<screen>(),
@@ -1074,7 +1030,7 @@ pub unsafe extern "C" fn format_draw(
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     }; 8];
     let mut ocx: u_int = (*os).cx;
     let mut ocy: u_int = (*os).cy;
@@ -1091,113 +1047,17 @@ pub unsafe extern "C" fn format_draw(
     let mut focus_start: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
     let mut focus_end: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
     let mut list_state: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-    let mut fill: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
+    let mut fill: Option<Colour> = None;
     let mut even: ::core::ffi::c_int = 0;
-    let mut list_align: style_align = style_align::STYLE_ALIGN_DEFAULT;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut current_default: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut base_default: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut sy: style = style {
-        gc: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
-        ignore: 0,
-        dim: 0,
-        fill: 0,
-        align: style_align::STYLE_ALIGN_DEFAULT,
-        list: style_list::STYLE_LIST_OFF,
-        range_type: style_range_type::STYLE_RANGE_NONE,
-        range_argument: 0,
-        range_string: [0; 16],
-        width: 0,
-        width_percentage: 0,
-        pad: 0,
-        default_type: style_default_type::STYLE_DEFAULT_BASE,
-        link: 0,
-    };
-    let mut saved_sy: style = style {
-        gc: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
-        ignore: 0,
-        dim: 0,
-        fill: 0,
-        align: style_align::STYLE_ALIGN_DEFAULT,
-        list: style_list::STYLE_LIST_OFF,
-        range_type: style_range_type::STYLE_RANGE_NONE,
-        range_argument: 0,
-        range_string: [0; 16],
-        width: 0,
-        width_percentage: 0,
-        pad: 0,
-        default_type: style_default_type::STYLE_DEFAULT_BASE,
-        link: 0,
-    };
-    let mut ud: *mut utf8_data = &raw mut sy.gc.data;
+    let mut list_align: Align = Align::Default;
+    let mut gc: Cell = Cell::default();
+    let mut current_default: Cell = Cell::default();
+    let mut base_default: Cell = Cell::default();
+    let mut sy: Style = Style::default();
+    let mut saved_sy: Style = Style::default();
+    let mut ud: *mut Utf8Char = &raw mut sy.cell.character;
     let mut cp: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut end: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut link_uri: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut more: utf8_state = utf8_state::UTF8_MORE;
     let mut tmp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut fr: *mut format_range = ::core::ptr::null_mut::<format_range>();
@@ -1210,15 +1070,15 @@ pub unsafe extern "C" fn format_draw(
     memcpy(
         &raw mut base_default as *mut ::core::ffi::c_void,
         base as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     memcpy(
         &raw mut current_default as *mut ::core::ffi::c_void,
         base as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     base = &raw mut base_default;
-    style_set(&raw mut sy, &raw mut current_default);
+    sy = Style::from(current_default);
     frs.tqh_first = ::core::ptr::null_mut::<format_range>();
     frs.tqh_last = &raw mut frs.tqh_first;
     log_debug(
@@ -1240,7 +1100,7 @@ pub unsafe extern "C" fn format_draw(
         );
         screen_write_clearendofline(
             (&raw mut ctx as *mut screen_write_ctx).offset(i as isize),
-            current_default.bg as u_int,
+            current_default.background,
         );
         width[i as usize] = 0 as u_int;
         i = i.wrapping_add(1);
@@ -1277,7 +1137,7 @@ pub unsafe extern "C" fn format_draw(
                     } else {
                         cp = cp.offset(n.wrapping_sub(1 as u_int) as isize);
                     }
-                    if sy.ignore != 0 {
+                    if sy.ignore {
                         continue;
                     }
                     format_draw_many(
@@ -1292,14 +1152,14 @@ pub unsafe extern "C" fn format_draw(
                         utf8_set(ud, '[' as u_char);
                         screen_write_cell(
                             (&raw mut ctx as *mut screen_write_ctx).offset(current.0 as isize),
-                            &raw mut sy.gc,
+                            &raw mut sy.cell,
                         );
                         width[current.0 as usize] = width[current.0 as usize].wrapping_add(1);
                     }
                 }
             } else if *cp.offset(0isize) as ::core::ffi::c_int != '#' as ::core::ffi::c_int
                 || *cp.offset(1isize) as ::core::ffi::c_int != '[' as ::core::ffi::c_int
-                || sy.ignore != 0
+                || sy.ignore
             {
                 more = utf8_open(ud, *cp as u_char);
                 if more.0 == utf8_state::UTF8_MORE.0 {
@@ -1313,7 +1173,7 @@ pub unsafe extern "C" fn format_draw(
                         more = utf8_append(ud, *cp as u_char);
                     }
                     if more.0 != utf8_state::UTF8_DONE.0 {
-                        cp = cp.offset(-((*ud).have as ::core::ffi::c_int as isize));
+                        cp = cp.offset(-((*ud).decoded_len() as ::core::ffi::c_int as isize));
                     }
                 }
                 if more.0 != utf8_state::UTF8_DONE.0 {
@@ -1329,10 +1189,10 @@ pub unsafe extern "C" fn format_draw(
                 }
                 screen_write_cell(
                     (&raw mut ctx as *mut screen_write_ctx).offset(current.0 as isize),
-                    &raw mut sy.gc,
+                    &raw mut sy.cell,
                 );
                 width[current.0 as usize] =
-                    width[current.0 as usize].wrapping_add((*ud).width as u_int);
+                    width[current.0 as usize].wrapping_add((*ud).width() as u_int);
             } else {
                 end = format_skip(
                     cp.offset(2 as ::core::ffi::c_int as isize),
@@ -1358,9 +1218,9 @@ pub unsafe extern "C" fn format_draw(
                         cp.offset(2 as ::core::ffi::c_int as isize),
                         end.offset_from(cp.offset(2 as ::core::ffi::c_int as isize)) as size_t,
                     );
-                    style_copy(&raw mut saved_sy, &raw mut sy);
-                    if style_parse(&raw mut sy, &raw mut current_default, tmp)
-                        != 0 as ::core::ffi::c_int
+                    saved_sy = sy;
+                    if style_parse(&mut sy, current_default, CStr::from_ptr(tmp).to_bytes())
+                        .is_err()
                     {
                         log_debug(
                             b"%s: invalid style '%s'\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1370,55 +1230,54 @@ pub unsafe extern "C" fn format_draw(
                         free(tmp as *mut ::core::ffi::c_void);
                         cp = end.offset(1 as ::core::ffi::c_int as isize);
                     } else {
-                        log_debug(
-                            b"%s: style '%s' -> '%s'\0".as_ptr() as *const ::core::ffi::c_char,
-                            b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
-                            tmp,
-                            style_tostring(&raw mut sy),
+                        crate::log_debug!(
+                            "format_draw: style '{}' -> '{}'",
+                            LogBytes::c_str(tmp),
+                            LogBytes(&style_tostring(&sy)),
                         );
                         free(tmp as *mut ::core::ffi::c_void);
                         if default_colours != 0 {
-                            sy.gc.bg = (*base).bg;
-                            sy.gc.fg = (*base).fg;
+                            sy.cell.background = (*base).background;
+                            sy.cell.foreground = (*base).foreground;
                         }
-                        link_uri = style_link(&raw mut sy);
-                        if !link_uri.is_null() && !hl.is_null() {
-                            sy.gc.link = hyperlinks_put(hl, link_uri, link_uri);
-                        } else {
-                            sy.gc.link = 0 as u_int;
+                        sy.cell.link = match style_link(&sy) {
+                            Some(uri) if !hl.is_null() => {
+                                hyperlinks_put(hl, uri.as_ptr(), uri.as_ptr())
+                            }
+                            _ => None,
+                        };
+                        if sy.fill != Colour::Default {
+                            fill = Some(sy.fill);
                         }
-                        if sy.fill != 8 as ::core::ffi::c_int {
-                            fill = sy.fill;
-                        }
-                        if sy.default_type.0 == style_default_type::STYLE_DEFAULT_PUSH.0 {
+                        if sy.default_type == DefaultType::Push {
                             memcpy(
                                 &raw mut current_default as *mut ::core::ffi::c_void,
-                                &raw mut saved_sy.gc as *const ::core::ffi::c_void,
-                                ::core::mem::size_of::<grid_cell>(),
+                                &raw mut saved_sy.cell as *const ::core::ffi::c_void,
+                                ::core::mem::size_of::<Cell>(),
                             );
-                            sy.default_type = style_default_type::STYLE_DEFAULT_BASE;
-                        } else if sy.default_type.0 == style_default_type::STYLE_DEFAULT_POP.0 {
+                            sy.default_type = DefaultType::Base;
+                        } else if sy.default_type == DefaultType::Pop {
                             memcpy(
                                 &raw mut current_default as *mut ::core::ffi::c_void,
                                 base as *const ::core::ffi::c_void,
-                                ::core::mem::size_of::<grid_cell>(),
+                                ::core::mem::size_of::<Cell>(),
                             );
-                            sy.default_type = style_default_type::STYLE_DEFAULT_BASE;
-                        } else if sy.default_type.0 == style_default_type::STYLE_DEFAULT_SET.0 {
+                            sy.default_type = DefaultType::Base;
+                        } else if sy.default_type == DefaultType::Set {
                             memcpy(
                                 &raw mut base_default as *mut ::core::ffi::c_void,
-                                &raw mut saved_sy.gc as *const ::core::ffi::c_void,
-                                ::core::mem::size_of::<grid_cell>(),
+                                &raw mut saved_sy.cell as *const ::core::ffi::c_void,
+                                ::core::mem::size_of::<Cell>(),
                             );
                             memcpy(
                                 &raw mut current_default as *mut ::core::ffi::c_void,
-                                &raw mut saved_sy.gc as *const ::core::ffi::c_void,
-                                ::core::mem::size_of::<grid_cell>(),
+                                &raw mut saved_sy.cell as *const ::core::ffi::c_void,
+                                ::core::mem::size_of::<Cell>(),
                             );
-                            sy.default_type = style_default_type::STYLE_DEFAULT_BASE;
+                            sy.default_type = DefaultType::Base;
                         }
                         match sy.list {
-                            style_list::STYLE_LIST_ON => {
+                            List::On => {
                                 if list_state != 0 as ::core::ffi::c_int {
                                     if !fr.is_null() {
                                         free(fr as *mut ::core::ffi::c_void);
@@ -1437,7 +1296,7 @@ pub unsafe extern "C" fn format_draw(
                                 }
                                 current = C2Rust_Unnamed_39::LIST;
                             }
-                            style_list::STYLE_LIST_FOCUS => {
+                            List::Focus => {
                                 if list_state == 0 as ::core::ffi::c_int {
                                     if focus_start == -1 as ::core::ffi::c_int {
                                         focus_start = s[C2Rust_Unnamed_39::LIST.0
@@ -1448,7 +1307,7 @@ pub unsafe extern "C" fn format_draw(
                                     }
                                 }
                             }
-                            style_list::STYLE_LIST_OFF => {
+                            List::Off => {
                                 if list_state == 0 as ::core::ffi::c_int {
                                     if !fr.is_null() {
                                         free(fr as *mut ::core::ffi::c_void);
@@ -1463,19 +1322,18 @@ pub unsafe extern "C" fn format_draw(
                                             .cx
                                             as ::core::ffi::c_int;
                                     }
-                                    map[list_align.0 as usize] =
+                                    map[list_align as usize] =
                                         C2Rust_Unnamed_39::AFTER.0 as ::core::ffi::c_int as u_int;
-                                    if list_align.0 == style_align::STYLE_ALIGN_LEFT.0 {
-                                        map[style_align::STYLE_ALIGN_DEFAULT.0 as ::core::ffi::c_int
-                                            as usize] = C2Rust_Unnamed_39::AFTER.0
+                                    if list_align == Align::Left {
+                                        map[Align::Default as usize] = C2Rust_Unnamed_39::AFTER.0
                                             as ::core::ffi::c_int
                                             as u_int;
                                     }
                                     list_state = 1 as ::core::ffi::c_int;
                                 }
-                                current = C2Rust_Unnamed_39(map[sy.align.0 as usize]);
+                                current = C2Rust_Unnamed_39(map[sy.align as usize]);
                             }
-                            style_list::STYLE_LIST_LEFT_MARKER => {
+                            List::LeftMarker => {
                                 if list_state == 0 as ::core::ffi::c_int {
                                     if s[C2Rust_Unnamed_39::LIST_LEFT.0 as ::core::ffi::c_int
                                         as usize]
@@ -1496,7 +1354,7 @@ pub unsafe extern "C" fn format_draw(
                                     }
                                 }
                             }
-                            style_list::STYLE_LIST_RIGHT_MARKER => {
+                            List::RightMarker => {
                                 if list_state == 0 as ::core::ffi::c_int {
                                     if s[C2Rust_Unnamed_39::LIST_RIGHT.0 as ::core::ffi::c_int
                                         as usize]
@@ -1517,7 +1375,6 @@ pub unsafe extern "C" fn format_draw(
                                     }
                                 }
                             }
-                            _ => {}
                         }
                         if current.0 != last.0 {
                             log_debug(
@@ -1541,9 +1398,7 @@ pub unsafe extern "C" fn format_draw(
                                 }
                                 fr = ::core::ptr::null_mut::<format_range>();
                             }
-                            if fr.is_null()
-                                && sy.range_type.0 != style_range_type::STYLE_RANGE_NONE.0
-                            {
+                            if fr.is_null() && sy.range_type != RangeType::None {
                                 fr = xcalloc(1 as size_t, ::core::mem::size_of::<format_range>())
                                     as *mut format_range;
                                 (*fr).index = current.0;
@@ -1551,11 +1406,7 @@ pub unsafe extern "C" fn format_draw(
                                 (*fr).start = s[current.0 as usize].cx;
                                 (*fr).r#type = sy.range_type;
                                 (*fr).argument = sy.range_argument;
-                                strlcpy(
-                                    &raw mut (*fr).string as *mut ::core::ffi::c_char,
-                                    &raw mut sy.range_string as *mut ::core::ffi::c_char,
-                                    ::core::mem::size_of::<[::core::ffi::c_char; 16]>(),
-                                );
+                                (*fr).string = sy.range_string;
                             }
                         }
                         cp = end.offset(1 as ::core::ffi::c_int as isize);
@@ -1588,7 +1439,7 @@ pub unsafe extern "C" fn format_draw(
             log_debug(
                 b"%s: range %d|%u is %s %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
                 b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
-                (*fr).r#type.0,
+                (*fr).r#type as ::core::ffi::c_int,
                 (*fr).argument,
                 names[(*fr).index as usize],
                 (*fr).start,
@@ -1596,13 +1447,13 @@ pub unsafe extern "C" fn format_draw(
             );
             fr = (*fr).entry.tqe_next;
         }
-        if fill != -1 as ::core::ffi::c_int {
+        if let Some(fill) = fill {
             memcpy(
                 &raw mut gc as *mut ::core::ffi::c_void,
                 &raw const grid_default_cell as *const ::core::ffi::c_void,
-                ::core::mem::size_of::<grid_cell>(),
+                ::core::mem::size_of::<Cell>(),
             );
-            gc.bg = fill;
+            gc.background = fill;
             i = 0 as u_int;
             while i < available {
                 screen_write_putc(octx, &raw mut gc, ' ' as u_char);
@@ -1610,7 +1461,7 @@ pub unsafe extern "C" fn format_draw(
             }
         }
         match list_align {
-            style_align::STYLE_ALIGN_DEFAULT => {
+            Align::Default => {
                 format_draw_none(
                     octx,
                     available,
@@ -1628,7 +1479,7 @@ pub unsafe extern "C" fn format_draw(
                     &raw mut frs,
                 );
             }
-            style_align::STYLE_ALIGN_LEFT => {
+            Align::Left => {
                 format_draw_left(
                     octx,
                     available,
@@ -1656,7 +1507,7 @@ pub unsafe extern "C" fn format_draw(
                     &raw mut frs,
                 );
             }
-            style_align::STYLE_ALIGN_CENTRE => {
+            Align::Centre => {
                 format_draw_centre(
                     octx,
                     available,
@@ -1684,7 +1535,7 @@ pub unsafe extern "C" fn format_draw(
                     &raw mut frs,
                 );
             }
-            style_align::STYLE_ALIGN_RIGHT => {
+            Align::Right => {
                 format_draw_right(
                     octx,
                     available,
@@ -1712,7 +1563,7 @@ pub unsafe extern "C" fn format_draw(
                     &raw mut frs,
                 );
             }
-            style_align::STYLE_ALIGN_ABSOLUTE_CENTRE => {
+            Align::AbsoluteCentre => {
                 format_draw_absolute_centre(
                     octx,
                     available,
@@ -1740,7 +1591,6 @@ pub unsafe extern "C" fn format_draw(
                     &raw mut frs,
                 );
             }
-            _ => {}
         }
         fr = frs.tqh_first;
         while !fr.is_null() && {
@@ -1750,11 +1600,7 @@ pub unsafe extern "C" fn format_draw(
             sr = xcalloc(1 as size_t, ::core::mem::size_of::<style_range>()) as *mut style_range;
             (*sr).r#type = (*fr).r#type;
             (*sr).argument = (*fr).argument;
-            strlcpy(
-                &raw mut (*sr).string as *mut ::core::ffi::c_char,
-                &raw mut (*fr).string as *mut ::core::ffi::c_char,
-                ::core::mem::size_of::<[::core::ffi::c_char; 16]>(),
-            );
+            (*sr).string = (*fr).string;
             (*sr).start = (*fr).start;
             (*sr).end = (*fr).end;
             (*sr).entry.tqe_next = ::core::ptr::null_mut::<style_range>();
@@ -1762,7 +1608,7 @@ pub unsafe extern "C" fn format_draw(
             *(*srs).tqh_last = sr;
             (*srs).tqh_last = &raw mut (*sr).entry.tqe_next;
             match (*sr).r#type {
-                style_range_type::STYLE_RANGE_LEFT => {
+                RangeType::Left => {
                     log_debug(
                         b"%s: range left at %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
                         b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1770,7 +1616,7 @@ pub unsafe extern "C" fn format_draw(
                         (*sr).end,
                     );
                 }
-                style_range_type::STYLE_RANGE_RIGHT => {
+                RangeType::Right => {
                     log_debug(
                         b"%s: range right at %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
                         b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1778,7 +1624,7 @@ pub unsafe extern "C" fn format_draw(
                         (*sr).end,
                     );
                 }
-                style_range_type::STYLE_RANGE_PANE => {
+                RangeType::Pane => {
                     log_debug(
                         b"%s: range pane|%%%u at %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
                         b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1787,7 +1633,7 @@ pub unsafe extern "C" fn format_draw(
                         (*sr).end,
                     );
                 }
-                style_range_type::STYLE_RANGE_WINDOW => {
+                RangeType::Window => {
                     log_debug(
                         b"%s: range window|%u at %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
                         b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1796,7 +1642,7 @@ pub unsafe extern "C" fn format_draw(
                         (*sr).end,
                     );
                 }
-                style_range_type::STYLE_RANGE_SESSION => {
+                RangeType::Session => {
                     log_debug(
                         b"%s: range session|$%u at %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
                         b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1805,7 +1651,7 @@ pub unsafe extern "C" fn format_draw(
                         (*sr).end,
                     );
                 }
-                style_range_type::STYLE_RANGE_USER => {
+                RangeType::User => {
                     log_debug(
                         b"%s: range user|%u at %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
                         b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1814,7 +1660,7 @@ pub unsafe extern "C" fn format_draw(
                         (*sr).end,
                     );
                 }
-                style_range_type::STYLE_RANGE_CONTROL => {
+                RangeType::Control => {
                     log_debug(
                         b"%s: range control|%u at %u-%u\0".as_ptr() as *const ::core::ffi::c_char,
                         b"format_draw\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1823,7 +1669,7 @@ pub unsafe extern "C" fn format_draw(
                         (*sr).end,
                     );
                 }
-                style_range_type::STYLE_RANGE_NONE | _ => {}
+                RangeType::None => {}
             }
             format_free_range(&raw mut frs, fr);
             fr = fr1;
@@ -1848,12 +1694,7 @@ pub unsafe extern "C" fn format_width(mut expanded: *const ::core::ffi::c_char) 
     let mut n: u_int = 0;
     let mut leading_width: u_int = 0;
     let mut width: u_int = 0 as u_int;
-    let mut ud: utf8_data = utf8_data {
-        data: [0; 32],
-        have: 0,
-        size: 0,
-        width: 0,
-    };
+    let mut ud: Utf8Char = Utf8Char::EMPTY;
     let mut more: utf8_state = utf8_state::UTF8_MORE;
     cp = expanded;
     while *cp as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
@@ -1884,7 +1725,7 @@ pub unsafe extern "C" fn format_width(mut expanded: *const ::core::ffi::c_char) 
                     more = utf8_append(&raw mut ud, *cp as u_char);
                 }
                 if more.0 == utf8_state::UTF8_DONE.0 {
-                    width = width.wrapping_add(ud.width as u_int);
+                    width = width.wrapping_add(ud.width() as u_int);
                 }
             } else if *cp as ::core::ffi::c_int > 0x1f as ::core::ffi::c_int
                 && (*cp as ::core::ffi::c_int) < 0x7f as ::core::ffi::c_int
@@ -1910,12 +1751,7 @@ pub unsafe extern "C" fn format_trim_left(
     let mut n: u_int = 0;
     let mut width: u_int = 0 as u_int;
     let mut leading_width: u_int = 0;
-    let mut ud: utf8_data = utf8_data {
-        data: [0; 32],
-        have: 0,
-        size: 0,
-        width: 0,
-    };
+    let mut ud: Utf8Char = Utf8Char::EMPTY;
     let mut more: utf8_state = utf8_state::UTF8_MORE;
     copy = xcalloc(2 as size_t, strlen(expanded).wrapping_add(1 as size_t))
         as *mut ::core::ffi::c_char;
@@ -1975,17 +1811,17 @@ pub unsafe extern "C" fn format_trim_left(
                     more = utf8_append(&raw mut ud, *cp as u_char);
                 }
                 if more.0 == utf8_state::UTF8_DONE.0 {
-                    if width.wrapping_add(ud.width as u_int) <= limit {
+                    if width.wrapping_add(ud.width() as u_int) <= limit {
                         memcpy(
                             out as *mut ::core::ffi::c_void,
-                            &raw mut ud.data as *mut u_char as *const ::core::ffi::c_void,
-                            ud.size as size_t,
+                            ud.as_ptr() as *const ::core::ffi::c_void,
+                            ud.len() as size_t,
                         );
-                        out = out.offset(ud.size as ::core::ffi::c_int as isize);
+                        out = out.offset(ud.len() as ::core::ffi::c_int as isize);
                     }
-                    width = width.wrapping_add(ud.width as u_int);
+                    width = width.wrapping_add(ud.width() as u_int);
                 } else {
-                    cp = cp.offset(-(ud.have as ::core::ffi::c_int as isize));
+                    cp = cp.offset(-(ud.decoded_len() as ::core::ffi::c_int as isize));
                     cp = cp.offset(1);
                 }
             } else if *cp as ::core::ffi::c_int > 0x1f as ::core::ffi::c_int
@@ -2021,12 +1857,7 @@ pub unsafe extern "C" fn format_trim_right(
     let mut n: u_int = 0;
     let mut leading_width: u_int = 0;
     let mut copy_width: u_int = 0;
-    let mut ud: utf8_data = utf8_data {
-        data: [0; 32],
-        have: 0,
-        size: 0,
-        width: 0,
-    };
+    let mut ud: Utf8Char = Utf8Char::EMPTY;
     let mut more: utf8_state = utf8_state::UTF8_MORE;
     total_width = format_width(expanded);
     if total_width <= limit {
@@ -2096,14 +1927,14 @@ pub unsafe extern "C" fn format_trim_right(
                     if width >= skip {
                         memcpy(
                             out as *mut ::core::ffi::c_void,
-                            &raw mut ud.data as *mut u_char as *const ::core::ffi::c_void,
-                            ud.size as size_t,
+                            ud.as_ptr() as *const ::core::ffi::c_void,
+                            ud.len() as size_t,
                         );
-                        out = out.offset(ud.size as ::core::ffi::c_int as isize);
+                        out = out.offset(ud.len() as ::core::ffi::c_int as isize);
                     }
-                    width = width.wrapping_add(ud.width as u_int);
+                    width = width.wrapping_add(ud.width() as u_int);
                 } else {
-                    cp = cp.offset(-(ud.have as ::core::ffi::c_int as isize));
+                    cp = cp.offset(-(ud.decoded_len() as ::core::ffi::c_int as isize));
                     cp = cp.offset(1);
                 }
             } else if *cp as ::core::ffi::c_int > 0x1f as ::core::ffi::c_int

@@ -1,5 +1,8 @@
+use crate::app::log::log_debug;
+use crate::app::tmux::{getversion, global_environ, global_options, socket_path};
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
 use crate::platform::libc_bindings::{environ, fnmatch, getpid, setenv};
+use crate::platform::xmalloc::xcalloc;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 
@@ -17,12 +20,6 @@ use crate::config::options::{
 unsafe extern "C" {
     /// Opaque environment handle. Storage lives in `EnvironInner`.
     pub type environ;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    static mut global_options: *mut options;
-    static mut global_environ: *mut environ;
-    static mut socket_path: *const ::core::ffi::c_char;
-    unsafe fn getversion() -> *const ::core::ffi::c_char;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
 }
 pub use crate::platform::libc_bindings::size_t;
 

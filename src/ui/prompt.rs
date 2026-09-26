@@ -6,25 +6,26 @@ pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_clear_state, cmd_find_copy_state, cmd_find_valid_state};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::config::options::options;
-use crate::format::draw::format_draw;
 use crate::format::draw::style_ranges;
+use crate::format::draw::{format_draw, format_width};
 pub use crate::format::format_tree;
 use crate::format::{
     format_add, format_create_defaults, format_create_from_state, format_expand_time, format_free,
 };
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window_pane, winlink};
-use crate::terminal::grid::{grid_cell, utf8_char, utf8_data};
+use crate::terminal::colour::Colour;
+use crate::terminal::grid::{Cell, CellAttributes, grid_default_cell, utf8_char};
+use crate::terminal::screen::screen_set_cursor_style;
 pub use crate::terminal::screen::{screen, screen_cursor_style};
 pub use crate::terminal::screen_write::screen_write_ctx;
 use crate::terminal::screen_write::{
     screen_write_cell, screen_write_clearcharacter, screen_write_cursormove,
 };
-pub use crate::terminal::style::{
-    style, style_align, style_default_type, style_list, style_range_type,
-};
-use crate::terminal::style::{style_apply, style_parse, style_set};
+use crate::terminal::style::{Align, Style};
+use crate::terminal::style::{style_apply, style_cursor_colour, style_parse};
 use crate::ui::prompt_history::{prompt_add_history, prompt_down_history, prompt_up_history};
+use core::ffi::CStr;
 
 pub use crate::config::options::options_entry;
 
@@ -35,60 +36,30 @@ use crate::config::options::{
 };
 
 pub use crate::terminal::utf8::utf8_state;
-use crate::terminal::utf8::{utf8_append, utf8_open};
+use crate::terminal::utf8::{
+    Utf8Char, utf8_append, utf8_copy, utf8_cstrwidth, utf8_fromcstr, utf8_open, utf8_set,
+    utf8_strlen, utf8_strwidth, utf8_to_data, utf8_tocstr,
+};
 
+use crate::app::log::log_debug;
+use crate::app::tmux::{global_options, global_s_options};
 pub use crate::command::cmd::cmd_entry;
+use crate::command::cmd::cmd_table;
+use crate::platform::xmalloc::{xasprintf, xcalloc, xreallocarray, xstrdup};
 
-unsafe extern "C" {
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_options: *mut options;
-    static mut global_s_options: *mut options;
-    unsafe fn format_width(_: *const ::core::ffi::c_char) -> u_int;
-    static mut cmd_table: [*const cmd_entry; 0];
-    unsafe fn key_string_lookup_key(
-        _: key_code,
-        _: ::core::ffi::c_int,
-    ) -> *const ::core::ffi::c_char;
-    static grid_default_cell: grid_cell;
-    unsafe fn screen_set_cursor_style(
-        _: u_int,
-        _: *mut screen_cursor_style,
-        _: *mut ::core::ffi::c_int,
-    );
-    unsafe fn utf8_to_data(_: utf8_char, _: *mut utf8_data);
-    unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
-    unsafe fn utf8_copy(_: *mut utf8_data, _: *const utf8_data);
-    unsafe fn utf8_strlen(_: *const utf8_data) -> size_t;
-    unsafe fn utf8_strwidth(_: *const utf8_data, _: ssize_t) -> u_int;
-    unsafe fn utf8_fromcstr(_: *const ::core::ffi::c_char) -> *mut utf8_data;
-    unsafe fn utf8_tocstr(_: *mut utf8_data) -> *mut ::core::ffi::c_char;
-    unsafe fn utf8_cstrwidth(_: *const ::core::ffi::c_char) -> u_int;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-}
-use crate::config::key_string::key_code_special;
-pub use crate::config::key_string::{key_code, key_code_type};
+pub use crate::config::key_string::Key;
+use crate::config::key_string::{KeyModifiers, key_to_cstring};
 use crate::platform::libc_bindings::{
     free, memcpy, memmove, memset, qsort, strchr, strcmp, strlcat, strlen, strncmp,
 };
-pub use crate::platform::libc_bindings::{size_t, ssize_t, u_char, u_int, u_short};
+pub use crate::platform::libc_bindings::{size_t, ssize_t, u_char, u_int};
 
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct prompt {
     pub(crate) core: CoreHandle,
     pub string: *mut ::core::ffi::c_char,
-    pub buffer: *mut utf8_data,
+    pub buffer: *mut Utf8Char,
     pub state: cmd_find_state,
     pub last: *mut ::core::ffi::c_char,
     pub index: size_t,
@@ -98,8 +69,8 @@ pub struct prompt {
     pub message_format: *mut ::core::ffi::c_char,
     pub keys: ::core::ffi::c_int,
     pub word_separators: *mut ::core::ffi::c_char,
-    pub style: grid_cell,
-    pub command_style: grid_cell,
+    pub style: Cell,
+    pub command_style: Cell,
     pub style_str: *mut ::core::ffi::c_char,
     pub command_style_str: *mut ::core::ffi::c_char,
     pub cstyle: screen_cursor_style,
@@ -112,7 +83,7 @@ pub struct prompt {
     pub flags: ::core::ffi::c_int,
     pub closed: ::core::ffi::c_int,
     pub hindex: [u_int; 2],
-    pub copied: *mut utf8_data,
+    pub copied: *mut Utf8Char,
     pub complete_list: *mut *mut ::core::ffi::c_char,
     pub complete_size: u_int,
     pub complete_display: *mut ::core::ffi::c_char,
@@ -159,8 +130,8 @@ pub struct prompt_create_data {
     pub input: *const ::core::ffi::c_char,
     pub r#type: prompt_type,
     pub flags: ::core::ffi::c_int,
-    pub style: grid_cell,
-    pub command_style: grid_cell,
+    pub style: Cell,
+    pub command_style: Cell,
     pub style_str: *const ::core::ffi::c_char,
     pub command_style_str: *const ::core::ffi::c_char,
     pub cstyle: screen_cursor_style,
@@ -199,16 +170,7 @@ pub struct prompt_layout {
     pub input_width: u_int,
 }
 pub use crate::platform::libc_bindings::NULL;
-pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_VI: ::core::ffi::c_ulonglong = 0x20000000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong =
-    0xff0000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_FLAGS: ::core::ffi::c_ulonglong = 0xff000000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const MODEKEY_VI: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const PROMPT_NTYPES: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
 pub const PROMPT_SINGLE: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const PROMPT_NUMERIC: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
@@ -330,20 +292,6 @@ unsafe extern "C" fn prompt_flags_to_string(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn prompt_set_options(mut pd: *mut prompt_create_data, mut s: *mut session) {
     let mut oo: *mut options = ::core::ptr::null_mut::<options>();
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
     let mut n: u_int = 0;
     if !s.is_null() {
         oo = (*s).options;
@@ -384,20 +332,8 @@ pub unsafe extern "C" fn prompt_set_options(mut pd: *mut prompt_create_data, mut
         &raw mut (*pd).command_cstyle,
         &raw mut (*pd).command_cmode,
     );
-    style_apply(
-        &raw mut gc,
-        oo,
-        b"prompt-cursor-colour\0".as_ptr() as *const ::core::ffi::c_char,
-        ::core::ptr::null_mut::<format_tree>(),
-    );
-    (*pd).ccolour = gc.fg;
-    style_apply(
-        &raw mut gc,
-        oo,
-        b"prompt-command-cursor-colour\0".as_ptr() as *const ::core::ffi::c_char,
-        ::core::ptr::null_mut::<format_tree>(),
-    );
-    (*pd).command_ccolour = gc.fg;
+    (*pd).ccolour = style_cursor_colour(oo, c"prompt-cursor-colour".as_ptr());
+    (*pd).command_ccolour = style_cursor_colour(oo, c"prompt-command-cursor-colour".as_ptr());
     (*pd).message_format = options_get_string(
         oo,
         b"message-format\0".as_ptr() as *const ::core::ffi::c_char,
@@ -462,12 +398,12 @@ pub unsafe extern "C" fn prompt_create(mut pd: *const prompt_create_data) -> *mu
     memcpy(
         &raw mut (*pr).style as *mut ::core::ffi::c_void,
         &raw const (*pd).style as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     memcpy(
         &raw mut (*pr).command_style as *mut ::core::ffi::c_void,
         &raw const (*pd).command_style as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     (*pr).style_str = xstrdup((*pd).style_str);
     (*pr).command_style_str = xstrdup((*pd).command_style_str);
@@ -596,37 +532,35 @@ unsafe extern "C" fn prompt_redraw_character(
     mut offset: u_int,
     mut pwidth: u_int,
     mut width: *mut u_int,
-    mut gc: *mut grid_cell,
-    mut ud: *const utf8_data,
+    mut gc: *mut Cell,
+    mut ud: *const Utf8Char,
 ) -> ::core::ffi::c_int {
     let mut ch: u_char = 0;
     if *width < offset {
-        *width = (*width).wrapping_add((*ud).width as u_int);
+        *width = (*width).wrapping_add((*ud).width() as u_int);
         return 1 as ::core::ffi::c_int;
     }
     if *width >= offset.wrapping_add(pwidth) {
         return 0 as ::core::ffi::c_int;
     }
-    *width = (*width).wrapping_add((*ud).width as u_int);
+    *width = (*width).wrapping_add((*ud).width() as u_int);
     if *width > offset.wrapping_add(pwidth) {
         return 0 as ::core::ffi::c_int;
     }
-    ch = *(&raw const (*ud).data as *const u_char);
-    if (*ud).size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
+    ch = (*ud).first_byte();
+    if (*ud).len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
         && (ch as ::core::ffi::c_int <= 0x1f as ::core::ffi::c_int
             || ch as ::core::ffi::c_int == 0x7f as ::core::ffi::c_int)
     {
-        (*gc).data.data[0usize] = '^' as u_char;
-        (*gc).data.data[1usize] = (if ch as ::core::ffi::c_int == 0x7f as ::core::ffi::c_int {
+        let caret = (if ch as ::core::ffi::c_int == 0x7f as ::core::ffi::c_int {
             '?' as ::core::ffi::c_int
         } else {
             ch as ::core::ffi::c_int | 0x40 as ::core::ffi::c_int
         }) as u_char;
-        (*gc).data.have = 2 as u_char;
-        (*gc).data.size = (*gc).data.have;
-        (*gc).data.width = 2 as u_char;
+        (*gc).character.set_bytes(&[b'^', caret]);
+        (*gc).character.set_width(2);
     } else {
-        utf8_copy(&raw mut (*gc).data, ud);
+        utf8_copy(&raw mut (*gc).character, ud);
     }
     screen_write_cell(ctx, gc);
     return 1 as ::core::ffi::c_int;
@@ -639,14 +573,9 @@ unsafe extern "C" fn prompt_redraw_quote(
     mut offset: u_int,
     mut pw: u_int,
     mut w: *mut u_int,
-    mut gc: *mut grid_cell,
+    mut gc: *mut Cell,
 ) -> ::core::ffi::c_int {
-    let mut ud: utf8_data = utf8_data {
-        data: [0; 32],
-        have: 0,
-        size: 0,
-        width: 0,
-    };
+    let mut ud: Utf8Char = Utf8Char::EMPTY;
     if (*pr).flags & PROMPT_QUOTENEXT != 0
         && pcursor >= offset
         && (*(*ctx).s).cx == input_x.wrapping_add(pcursor).wrapping_sub(offset)
@@ -663,23 +592,10 @@ unsafe extern "C" fn prompt_draw_complete(
     mut aw: u_int,
     mut cx: u_int,
     mut py: u_int,
-    mut base: *const grid_cell,
+    mut base: *const Cell,
 ) {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut ud: *mut utf8_data = ::core::ptr::null_mut::<utf8_data>();
+    let mut gc: Cell = Cell::default();
+    let mut ud: *mut Utf8Char = ::core::ptr::null_mut::<Utf8Char>();
     let mut avail: u_int = 0;
     let mut width: u_int = 0;
     let mut i: u_int = 0;
@@ -696,9 +612,9 @@ unsafe extern "C" fn prompt_draw_complete(
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         base as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
-    gc.attr = (gc.attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE) as u_short;
+    gc.attributes.insert(CellAttributes::UNDERSCORE);
     screen_write_cursormove(
         ctx,
         cx as ::core::ffi::c_int,
@@ -708,13 +624,13 @@ unsafe extern "C" fn prompt_draw_complete(
     width = 0 as u_int;
     ud = utf8_fromcstr((*pr).complete_display);
     i = 0 as u_int;
-    while (*ud.offset(i as isize)).size as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
-        if width.wrapping_add((*ud.offset(i as isize)).width as u_int) > avail {
+    while (*ud.offset(i as isize)).len() as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
+        if width.wrapping_add((*ud.offset(i as isize)).width() as u_int) > avail {
             break;
         }
-        utf8_copy(&raw mut gc.data, ud.offset(i as isize));
+        utf8_copy(&raw mut gc.character, ud.offset(i as isize));
         screen_write_cell(ctx, &raw mut gc);
-        width = width.wrapping_add((*ud.offset(i as isize)).width as u_int);
+        width = width.wrapping_add((*ud.offset(i as isize)).width() as u_int);
         i = i.wrapping_add(1);
     }
     free(ud as *mut ::core::ffi::c_void);
@@ -789,11 +705,11 @@ unsafe extern "C" fn prompt_expand1(
 }
 unsafe extern "C" fn prompt_effective_style(
     mut pr: *mut prompt,
-    mut sy: *mut style,
+    mut sy: *mut Style,
     mut ft: *mut format_tree,
 ) {
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut gc: *mut grid_cell = ::core::ptr::null_mut::<grid_cell>();
+    let mut gc: *mut Cell = ::core::ptr::null_mut::<Cell>();
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if (*pr).flags & PROMPT_COMMANDMODE != 0 {
         s = (*pr).command_style_str;
@@ -802,11 +718,17 @@ unsafe extern "C" fn prompt_effective_style(
         s = (*pr).style_str;
         gc = &raw mut (*pr).style;
     }
-    style_set(sy, gc);
+    *sy = Style::from(*gc);
     if !s.is_null() {
         expanded = format_expand_time(ft, s);
-        if style_parse(sy, &raw const grid_default_cell, expanded) != 0 as ::core::ffi::c_int {
-            style_set(sy, gc);
+        if style_parse(
+            &mut *sy,
+            grid_default_cell,
+            CStr::from_ptr(expanded).to_bytes(),
+        )
+        .is_err()
+        {
+            *sy = Style::from(*gc);
         }
         free(expanded as *mut ::core::ffi::c_void);
     }
@@ -817,7 +739,7 @@ unsafe extern "C" fn prompt_layout(
     mut aw: u_int,
     mut pl: *mut prompt_layout,
     mut expanded: *mut *mut ::core::ffi::c_char,
-    mut sy: *mut style,
+    mut sy: *mut Style,
 ) {
     let mut local: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
@@ -898,13 +820,13 @@ unsafe extern "C" fn prompt_layout(
     }
     if !sy.is_null() {
         match (*sy).align {
-            style_align::STYLE_ALIGN_CENTRE | style_align::STYLE_ALIGN_ABSOLUTE_CENTRE => {
+            Align::Centre | Align::AbsoluteCentre => {
                 (*pl).content_x = ax.wrapping_add(
                     aw.wrapping_sub((*pl).content_width)
                         .wrapping_div(2 as u_int),
                 );
             }
-            style_align::STYLE_ALIGN_RIGHT => {
+            Align::Right => {
                 (*pl).content_x = ax.wrapping_add(aw).wrapping_sub((*pl).content_width);
             }
             _ => {
@@ -984,20 +906,7 @@ pub unsafe extern "C" fn prompt_draw(mut pr: *mut prompt, mut pd: *mut prompt_dr
     let mut py: u_int = (*pd).prompt_line;
     let mut cx: *mut u_int = ::core::ptr::null_mut::<u_int>();
     let mut aw: u_int = (*pd).area_width;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut pl: prompt_layout = prompt_layout {
         area_x: 0,
         area_width: 0,
@@ -1009,35 +918,7 @@ pub unsafe extern "C" fn prompt_draw(mut pr: *mut prompt, mut pd: *mut prompt_dr
         input_offset: 0,
         input_width: 0,
     };
-    let mut sy: style = style {
-        gc: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
-        ignore: 0,
-        dim: 0,
-        fill: 0,
-        align: style_align::STYLE_ALIGN_DEFAULT,
-        list: style_list::STYLE_LIST_OFF,
-        range_type: style_range_type::STYLE_RANGE_NONE,
-        range_argument: 0,
-        range_string: [0; 16],
-        width: 0,
-        width_percentage: 0,
-        pad: 0,
-        default_type: style_default_type::STYLE_DEFAULT_BASE,
-        link: 0,
-    };
+    let mut sy: Style = Style::default();
     let mut i: u_int = 0;
     let mut width: u_int = 0;
     let mut pcursor: u_int = 0;
@@ -1054,8 +935,8 @@ pub unsafe extern "C" fn prompt_draw(mut pr: *mut prompt, mut pd: *mut prompt_dr
     prompt_layout(pr, ax, aw, &raw mut pl, &raw mut expanded, &raw mut sy);
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
-        &raw mut sy.gc as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        &raw mut sy.cell as *const ::core::ffi::c_void,
+        ::core::mem::size_of::<Cell>(),
     );
     cx = (*pd).cursor_x;
     *cx = pl.cursor_x;
@@ -1065,8 +946,8 @@ pub unsafe extern "C" fn prompt_draw(mut pr: *mut prompt, mut pd: *mut prompt_dr
         py as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
-    if sy.fill != 8 as ::core::ffi::c_int {
-        screen_write_clearcharacter(ctx, aw, sy.fill as u_int);
+    if sy.fill != Colour::Default {
+        screen_write_clearcharacter(ctx, aw, sy.fill);
     }
     pcursor = utf8_strwidth((*pr).buffer, (*pr).index as ssize_t);
     if pl.content_width != 0 as u_int {
@@ -1094,7 +975,7 @@ pub unsafe extern "C" fn prompt_draw(mut pr: *mut prompt, mut pd: *mut prompt_dr
         );
         width = 0 as u_int;
         i = 0 as u_int;
-        while (*(*pr).buffer.offset(i as isize)).size as ::core::ffi::c_int
+        while (*(*pr).buffer.offset(i as isize)).len() as ::core::ffi::c_int
             != 0 as ::core::ffi::c_int
         {
             if prompt_redraw_quote(
@@ -1153,7 +1034,7 @@ pub unsafe extern "C" fn prompt_mouse(
     mut aw: u_int,
     mut redraw: *mut ::core::ffi::c_int,
 ) -> prompt_key_result {
-    let mut ud: *mut utf8_data = ::core::ptr::null_mut::<utf8_data>();
+    let mut ud: *mut Utf8Char = ::core::ptr::null_mut::<Utf8Char>();
     let mut result: prompt_key_result = prompt_key_result::PROMPT_KEY_NOT_HANDLED;
     let mut pl: prompt_layout = prompt_layout {
         area_x: 0,
@@ -1166,35 +1047,7 @@ pub unsafe extern "C" fn prompt_mouse(
         input_offset: 0,
         input_width: 0,
     };
-    let mut sy: style = style {
-        gc: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
-        ignore: 0,
-        dim: 0,
-        fill: 0,
-        align: style_align::STYLE_ALIGN_DEFAULT,
-        list: style_list::STYLE_LIST_OFF,
-        range_type: style_range_type::STYLE_RANGE_NONE,
-        range_argument: 0,
-        range_string: [0; 16],
-        width: 0,
-        width_percentage: 0,
-        pad: 0,
-        default_type: style_default_type::STYLE_DEFAULT_BASE,
-        link: 0,
-    };
+    let mut sy: Style = Style::default();
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut pwidth: u_int = 0;
     let mut width: u_int = 0;
@@ -1226,13 +1079,14 @@ pub unsafe extern "C" fn prompt_mouse(
     }
     width = 0 as u_int;
     idx = 0 as size_t;
-    while (*(*pr).buffer.offset(idx as isize)).size as ::core::ffi::c_int != 0 as ::core::ffi::c_int
+    while (*(*pr).buffer.offset(idx as isize)).len() as ::core::ffi::c_int
+        != 0 as ::core::ffi::c_int
     {
         ud = (*pr).buffer.offset(idx as isize);
         if width >= target {
             break;
         }
-        width = width.wrapping_add((*ud).width as u_int);
+        width = width.wrapping_add((*ud).width() as u_int);
         idx = idx.wrapping_add(1);
     }
     if idx == (*pr).index {
@@ -1247,61 +1101,58 @@ pub unsafe extern "C" fn prompt_mouse(
 }
 unsafe extern "C" fn prompt_in_list(
     mut ws: *const ::core::ffi::c_char,
-    mut ud: *const utf8_data,
+    mut ud: *const Utf8Char,
 ) -> ::core::ffi::c_int {
-    if (*ud).size as ::core::ffi::c_int != 1 as ::core::ffi::c_int
-        || (*ud).width as ::core::ffi::c_int != 1 as ::core::ffi::c_int
+    if (*ud).len() as ::core::ffi::c_int != 1 as ::core::ffi::c_int
+        || (*ud).width() as ::core::ffi::c_int != 1 as ::core::ffi::c_int
     {
         return 0 as ::core::ffi::c_int;
     }
-    return !(strchr(
-        ws,
-        *(&raw const (*ud).data as *const u_char) as ::core::ffi::c_int,
-    ) as *const ::core::ffi::c_char)
+    return !(strchr(ws, (*ud).first_byte() as ::core::ffi::c_int) as *const ::core::ffi::c_char)
         .is_null() as ::core::ffi::c_int;
 }
-unsafe extern "C" fn prompt_space(mut ud: *const utf8_data) -> ::core::ffi::c_int {
-    if (*ud).size as ::core::ffi::c_int != 1 as ::core::ffi::c_int
-        || (*ud).width as ::core::ffi::c_int != 1 as ::core::ffi::c_int
+unsafe extern "C" fn prompt_space(mut ud: *const Utf8Char) -> ::core::ffi::c_int {
+    if (*ud).len() as ::core::ffi::c_int != 1 as ::core::ffi::c_int
+        || (*ud).width() as ::core::ffi::c_int != 1 as ::core::ffi::c_int
     {
         return 0 as ::core::ffi::c_int;
     }
-    return (*(&raw const (*ud).data as *const u_char) as ::core::ffi::c_int
-        == ' ' as ::core::ffi::c_int) as ::core::ffi::c_int;
+    return ((*ud).first_byte() as ::core::ffi::c_int == ' ' as ::core::ffi::c_int)
+        as ::core::ffi::c_int;
 }
-unsafe extern "C" fn prompt_keypad_key(mut key: key_code) -> key_code {
-    if key & KEYC_MASK_MODIFIERS != 0 {
+unsafe extern "C" fn prompt_keypad_key(mut key: Key) -> Key {
+    if !key.modifiers().is_empty() {
         return key;
     }
-    match key {
-        8589934623 => return '/' as key_code,
-        8589934624 => return '*' as key_code,
-        8589934625 => return '-' as key_code,
-        8589934626 => return '7' as key_code,
-        8589934627 => return '8' as key_code,
-        8589934628 => return '9' as key_code,
-        8589934629 => return '+' as key_code,
-        8589934630 => return '4' as key_code,
-        8589934631 => return '5' as key_code,
-        8589934632 => return '6' as key_code,
-        8589934633 => return '1' as key_code,
-        8589934634 => return '2' as key_code,
-        8589934635 => return '3' as key_code,
-        8589934636 => return '\r' as key_code,
-        8589934637 => return '0' as key_code,
-        8589934638 => return '.' as key_code,
+    match u64::from(key) {
+        8589934623 => return Key::from_char('/'),
+        8589934624 => return Key::from_char('*'),
+        8589934625 => return Key::from_char('-'),
+        8589934626 => return Key::from_char('7'),
+        8589934627 => return Key::from_char('8'),
+        8589934628 => return Key::from_char('9'),
+        8589934629 => return Key::from_char('+'),
+        8589934630 => return Key::from_char('4'),
+        8589934631 => return Key::from_char('5'),
+        8589934632 => return Key::from_char('6'),
+        8589934633 => return Key::from_char('1'),
+        8589934634 => return Key::from_char('2'),
+        8589934635 => return Key::from_char('3'),
+        8589934636 => return Key::from_char('\r'),
+        8589934637 => return Key::from_char('0'),
+        8589934638 => return Key::from_char('.'),
         _ => {}
     }
     return key;
 }
 unsafe extern "C" fn prompt_translate_key(
     mut pr: *mut prompt,
-    mut key: key_code,
-    mut new_key: *mut key_code,
+    mut key: Key,
+    mut new_key: *mut Key,
     mut redraw: *mut ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
     if !(*pr).flags & PROMPT_COMMANDMODE != 0 {
-        match key {
+        match u64::from(key) {
             35184372088929 | 35184372088931 | 35184372088933 | 35184372088935 | 35184372088936
             | 9 | 35184372088939 | 35184372088942 | 35184372088944 | 35184372088948
             | 35184372088949 | 35184372088950 | 35184372088951 | 35184372088953 | 10 | 13
@@ -1323,9 +1174,9 @@ unsafe extern "C" fn prompt_translate_key(
         *new_key = key;
         return 2 as ::core::ffi::c_int;
     }
-    match key {
+    match u64::from(key) {
         8589934599 => {
-            *new_key = key_code_special::KEYC_LEFT.0 as key_code;
+            *new_key = Key::LEFT;
             return 1 as ::core::ffi::c_int;
         }
         65 | 73 | 67 | 115 | 97 => {
@@ -1335,7 +1186,7 @@ unsafe extern "C" fn prompt_translate_key(
         83 => {
             (*pr).flags &= !PROMPT_COMMANDMODE;
             *redraw = 1 as ::core::ffi::c_int;
-            *new_key = ('u' as ::core::ffi::c_ulonglong | KEYC_CTRL) as key_code;
+            *new_key = Key::from_char('u') | KeyModifiers::CTRL;
             return 1 as ::core::ffi::c_int;
         }
         105 => {
@@ -1346,77 +1197,77 @@ unsafe extern "C" fn prompt_translate_key(
         27 | 35184372088923 => return 0 as ::core::ffi::c_int,
         _ => {}
     }
-    match key {
+    match u64::from(key) {
         65 | 36 => {
-            *new_key = key_code_special::KEYC_END.0 as key_code;
+            *new_key = Key::END;
             return 1 as ::core::ffi::c_int;
         }
         73 | 48 | 94 => {
-            *new_key = key_code_special::KEYC_HOME.0 as key_code;
+            *new_key = Key::HOME;
             return 1 as ::core::ffi::c_int;
         }
         67 | 68 => {
-            *new_key = ('k' as ::core::ffi::c_ulonglong | KEYC_CTRL) as key_code;
+            *new_key = Key::from_char('k') | KeyModifiers::CTRL;
             return 1 as ::core::ffi::c_int;
         }
         8589934599 | 88 => {
-            *new_key = key_code_special::KEYC_BSPACE.0 as key_code;
+            *new_key = Key::BSPACE;
             return 1 as ::core::ffi::c_int;
         }
         98 => {
-            *new_key = ('b' as ::core::ffi::c_ulonglong | KEYC_META) as key_code;
+            *new_key = Key::from_char('b') | KeyModifiers::META;
             return 1 as ::core::ffi::c_int;
         }
         66 => {
-            *new_key = ('B' as ::core::ffi::c_ulonglong | KEYC_VI) as key_code;
+            *new_key = Key::from_char('B') | KeyModifiers::VI;
             return 1 as ::core::ffi::c_int;
         }
         100 => {
-            *new_key = ('u' as ::core::ffi::c_ulonglong | KEYC_CTRL) as key_code;
+            *new_key = Key::from_char('u') | KeyModifiers::CTRL;
             return 1 as ::core::ffi::c_int;
         }
         101 => {
-            *new_key = ('e' as ::core::ffi::c_ulonglong | KEYC_VI) as key_code;
+            *new_key = Key::from_char('e') | KeyModifiers::VI;
             return 1 as ::core::ffi::c_int;
         }
         69 => {
-            *new_key = ('E' as ::core::ffi::c_ulonglong | KEYC_VI) as key_code;
+            *new_key = Key::from_char('E') | KeyModifiers::VI;
             return 1 as ::core::ffi::c_int;
         }
         119 => {
-            *new_key = ('w' as ::core::ffi::c_ulonglong | KEYC_VI) as key_code;
+            *new_key = Key::from_char('w') | KeyModifiers::VI;
             return 1 as ::core::ffi::c_int;
         }
         87 => {
-            *new_key = ('W' as ::core::ffi::c_ulonglong | KEYC_VI) as key_code;
+            *new_key = Key::from_char('W') | KeyModifiers::VI;
             return 1 as ::core::ffi::c_int;
         }
         112 => {
-            *new_key = ('y' as ::core::ffi::c_ulonglong | KEYC_CTRL) as key_code;
+            *new_key = Key::from_char('y') | KeyModifiers::CTRL;
             return 1 as ::core::ffi::c_int;
         }
         113 => {
-            *new_key = ('c' as ::core::ffi::c_ulonglong | KEYC_CTRL) as key_code;
+            *new_key = Key::from_char('c') | KeyModifiers::CTRL;
             return 1 as ::core::ffi::c_int;
         }
         115 | 8589934613 | 120 => {
-            *new_key = key_code_special::KEYC_DC.0 as key_code;
+            *new_key = Key::DC;
             return 1 as ::core::ffi::c_int;
         }
         8589934620 | 106 => {
-            *new_key = key_code_special::KEYC_DOWN.0 as key_code;
+            *new_key = Key::DOWN;
             return 1 as ::core::ffi::c_int;
         }
         8589934621 | 104 => {
-            *new_key = key_code_special::KEYC_LEFT.0 as key_code;
+            *new_key = Key::LEFT;
             return 1 as ::core::ffi::c_int;
         }
         97 | 8589934622 | 108 => {
-            *new_key = key_code_special::KEYC_RIGHT.0 as key_code;
+            *new_key = Key::RIGHT;
             return 1 as ::core::ffi::c_int;
         }
         8589934619 | 107 => {
-            *new_key = key_code_special::KEYC_UP.0 as key_code;
+            *new_key = Key::UP;
             return 1 as ::core::ffi::c_int;
         }
         35184372088936 | 35184372088931 | 10 | 13 => return 1 as ::core::ffi::c_int,
@@ -1431,8 +1282,8 @@ unsafe extern "C" fn prompt_paste(mut pr: *mut prompt) -> ::core::ffi::c_int {
     let mut n: size_t = 0;
     let mut bufsize: size_t = 0;
     let mut i: u_int = 0;
-    let mut ud: *mut utf8_data = ::core::ptr::null_mut::<utf8_data>();
-    let mut udp: *mut utf8_data = ::core::ptr::null_mut::<utf8_data>();
+    let mut ud: *mut Utf8Char = ::core::ptr::null_mut::<Utf8Char>();
+    let mut udp: *mut Utf8Char = ::core::ptr::null_mut::<Utf8Char>();
     let mut more: utf8_state = utf8_state::UTF8_MORE;
     size = utf8_strlen((*pr).buffer);
     if !(*pr).copied.is_null() {
@@ -1447,8 +1298,8 @@ unsafe extern "C" fn prompt_paste(mut pr: *mut prompt) -> ::core::ffi::c_int {
         udp = xreallocarray(
             NULL,
             bufsize.wrapping_add(1 as size_t),
-            ::core::mem::size_of::<utf8_data>(),
-        ) as *mut utf8_data;
+            ::core::mem::size_of::<Utf8Char>(),
+        ) as *mut Utf8Char;
         ud = udp;
         i = 0 as u_int;
         while i as size_t != bufsize {
@@ -1465,7 +1316,7 @@ unsafe extern "C" fn prompt_paste(mut pr: *mut prompt) -> ::core::ffi::c_int {
                     udp = udp.offset(1);
                     continue;
                 } else {
-                    i = i.wrapping_sub((*udp).have as u_int);
+                    i = i.wrapping_sub((*udp).decoded_len() as u_int);
                 }
             }
             if *bufdata.offset(i as isize) as ::core::ffi::c_int <= 31 as ::core::ffi::c_int
@@ -1477,23 +1328,23 @@ unsafe extern "C" fn prompt_paste(mut pr: *mut prompt) -> ::core::ffi::c_int {
             udp = udp.offset(1);
             i = i.wrapping_add(1);
         }
-        (*udp).size = 0 as u_char;
+        *udp = Utf8Char::EMPTY;
         n = udp.offset_from(ud) as size_t;
     }
     if n != 0 as size_t {
         (*pr).buffer = xreallocarray(
             (*pr).buffer as *mut ::core::ffi::c_void,
             size.wrapping_add(n).wrapping_add(1 as size_t),
-            ::core::mem::size_of::<utf8_data>(),
-        ) as *mut utf8_data;
+            ::core::mem::size_of::<Utf8Char>(),
+        ) as *mut Utf8Char;
         if (*pr).index == size {
             memcpy(
                 (*pr).buffer.offset((*pr).index as isize) as *mut ::core::ffi::c_void,
                 ud as *const ::core::ffi::c_void,
-                n.wrapping_mul(::core::mem::size_of::<utf8_data>()),
+                n.wrapping_mul(::core::mem::size_of::<Utf8Char>()),
             );
             (*pr).index = (*pr).index.wrapping_add(n);
-            (*(*pr).buffer.offset((*pr).index as isize)).size = 0 as u_char;
+            *(*pr).buffer.offset((*pr).index as isize) = Utf8Char::EMPTY;
         } else {
             memmove(
                 (*pr).buffer.offset((*pr).index as isize).offset(n as isize)
@@ -1501,12 +1352,12 @@ unsafe extern "C" fn prompt_paste(mut pr: *mut prompt) -> ::core::ffi::c_int {
                 (*pr).buffer.offset((*pr).index as isize) as *const ::core::ffi::c_void,
                 size.wrapping_add(1 as size_t)
                     .wrapping_sub((*pr).index)
-                    .wrapping_mul(::core::mem::size_of::<utf8_data>()),
+                    .wrapping_mul(::core::mem::size_of::<Utf8Char>()),
             );
             memcpy(
                 (*pr).buffer.offset((*pr).index as isize) as *mut ::core::ffi::c_void,
                 ud as *const ::core::ffi::c_void,
-                n.wrapping_mul(::core::mem::size_of::<utf8_data>()),
+                n.wrapping_mul(::core::mem::size_of::<Utf8Char>()),
             );
             (*pr).index = (*pr).index.wrapping_add(n);
         }
@@ -1527,9 +1378,9 @@ unsafe extern "C" fn prompt_replace_complete(
     let mut off: size_t = 0;
     let mut idx: size_t = 0;
     let mut used: size_t = 0;
-    let mut first: *mut utf8_data = ::core::ptr::null_mut::<utf8_data>();
-    let mut last: *mut utf8_data = ::core::ptr::null_mut::<utf8_data>();
-    let mut ud: *mut utf8_data = ::core::ptr::null_mut::<utf8_data>();
+    let mut first: *mut Utf8Char = ::core::ptr::null_mut::<Utf8Char>();
+    let mut last: *mut Utf8Char = ::core::ptr::null_mut::<Utf8Char>();
+    let mut ud: *mut Utf8Char = ::core::ptr::null_mut::<Utf8Char>();
     idx = (*pr).index;
     if idx != 0 as size_t {
         idx = idx.wrapping_sub(1);
@@ -1539,18 +1390,20 @@ unsafe extern "C" fn prompt_replace_complete(
     while first > (*pr).buffer && prompt_space(first) == 0 {
         first = first.offset(-1);
     }
-    while (*first).size as ::core::ffi::c_int != 0 as ::core::ffi::c_int && prompt_space(first) != 0
+    while (*first).len() as ::core::ffi::c_int != 0 as ::core::ffi::c_int
+        && prompt_space(first) != 0
     {
         first = first.offset(1);
     }
     last = (*pr).buffer.offset(idx as isize);
-    while (*last).size as ::core::ffi::c_int != 0 as ::core::ffi::c_int && prompt_space(last) == 0 {
+    while (*last).len() as ::core::ffi::c_int != 0 as ::core::ffi::c_int && prompt_space(last) == 0
+    {
         last = last.offset(1);
     }
     while last > (*pr).buffer && prompt_space(last) != 0 {
         last = last.offset(-1);
     }
-    if (*last).size as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
+    if (*last).len() as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
         last = last.offset(1);
     }
     if last < first {
@@ -1560,7 +1413,7 @@ unsafe extern "C" fn prompt_replace_complete(
         used = 0 as size_t;
         ud = first;
         while ud < last {
-            if used.wrapping_add((*ud).size as size_t)
+            if used.wrapping_add((*ud).len() as size_t)
                 >= ::core::mem::size_of::<[::core::ffi::c_char; 64]>()
             {
                 break;
@@ -1568,10 +1421,10 @@ unsafe extern "C" fn prompt_replace_complete(
             memcpy(
                 (&raw mut word as *mut ::core::ffi::c_char).offset(used as isize)
                     as *mut ::core::ffi::c_void,
-                &raw mut (*ud).data as *mut u_char as *const ::core::ffi::c_void,
-                (*ud).size as size_t,
+                (*ud).as_ptr() as *const ::core::ffi::c_void,
+                (*ud).len() as size_t,
             );
-            used = used.wrapping_add((*ud).size as size_t);
+            used = used.wrapping_add((*ud).len() as size_t);
             ud = ud.offset(1);
         }
         if ud != last {
@@ -1596,7 +1449,7 @@ unsafe extern "C" fn prompt_replace_complete(
     memmove(
         first as *mut ::core::ffi::c_void,
         last as *const ::core::ffi::c_void,
-        n.wrapping_mul(::core::mem::size_of::<utf8_data>()),
+        n.wrapping_mul(::core::mem::size_of::<Utf8Char>()),
     );
     size = size.wrapping_sub(last.offset_from(first) as size_t);
     size = size.wrapping_add(strlen(s));
@@ -1604,13 +1457,13 @@ unsafe extern "C" fn prompt_replace_complete(
     (*pr).buffer = xreallocarray(
         (*pr).buffer as *mut ::core::ffi::c_void,
         size.wrapping_add(1 as size_t),
-        ::core::mem::size_of::<utf8_data>(),
-    ) as *mut utf8_data;
+        ::core::mem::size_of::<Utf8Char>(),
+    ) as *mut Utf8Char;
     first = (*pr).buffer.offset(off as isize);
     memmove(
         first.offset(strlen(s) as isize) as *mut ::core::ffi::c_void,
         first as *const ::core::ffi::c_void,
-        n.wrapping_mul(::core::mem::size_of::<utf8_data>()),
+        n.wrapping_mul(::core::mem::size_of::<Utf8Char>()),
     );
     idx = 0 as size_t;
     while idx < strlen(s) {
@@ -1730,15 +1583,12 @@ unsafe extern "C" fn prompt_done(
     }
     return prompt_key_result::PROMPT_KEY_HANDLED;
 }
-unsafe extern "C" fn prompt_check_move(
-    mut pr: *mut prompt,
-    mut key: key_code,
-) -> prompt_key_result {
+unsafe extern "C" fn prompt_check_move(mut pr: *mut prompt, mut key: Key) -> prompt_key_result {
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if !(*pr).flags & PROMPT_INCREMENTAL != 0 {
         return prompt_key_result::PROMPT_KEY_NOT_HANDLED;
     }
-    match key {
+    match u64::from(key) {
         8589934619 | 8589934620 | 8589934617 | 8589934616 => {}
         8589934621 | 8589934622 => {
             if (*pr).flags & PROMPT_EDITARROWS != 0 {
@@ -1764,31 +1614,25 @@ unsafe extern "C" fn prompt_check_move(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn prompt_key(
     mut pr: *mut prompt,
-    mut key: key_code,
+    mut key: Key,
     mut redraw: *mut ::core::ffi::c_int,
 ) -> prompt_key_result {
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut prefix: ::core::ffi::c_char = '=' as ::core::ffi::c_char;
     let mut histstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut ks: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut size: size_t = 0;
     let mut idx: size_t = 0;
-    let mut tmp: utf8_data = utf8_data {
-        data: [0; 32],
-        have: 0,
-        size: 0,
-        width: 0,
-    };
+    let mut tmp: Utf8Char = Utf8Char::EMPTY;
     let mut result: prompt_key_result = prompt_key_result::PROMPT_KEY_HANDLED;
     let mut word_is_separators: ::core::ffi::c_int = 0;
     (*pr).closed = 0 as ::core::ffi::c_int;
     prompt_clear_complete(pr);
     if (*pr).flags & PROMPT_KEY != 0 {
-        ks = key_string_lookup_key(key, 0 as ::core::ffi::c_int);
+        let ks = key_to_cstring(key, false);
         if prompt_fire_callback(
             pr,
-            ks,
+            ks.as_ptr(),
             prompt_key_result::PROMPT_KEY_CLOSE,
             ::core::ptr::null_mut::<::core::ffi::c_int>(),
         ) == 0
@@ -1798,12 +1642,12 @@ pub unsafe extern "C" fn prompt_key(
         return prompt_key_result::PROMPT_KEY_CLOSE;
     }
     size = utf8_strlen((*pr).buffer);
-    key &= !KEYC_MASK_FLAGS;
+    key = key.without_flags();
     key = prompt_keypad_key(key);
     '_changed: {
         '_append_key: {
             if (*pr).flags & PROMPT_NUMERIC != 0 {
-                if !(key >= '0' as key_code && key <= '9' as key_code) {
+                if !(key >= Key::from_char('0') && key <= Key::from_char('9')) {
                     s = utf8_tocstr((*pr).buffer);
                     if prompt_fire_callback(
                         pr,
@@ -1818,25 +1662,18 @@ pub unsafe extern "C" fn prompt_key(
                     return prompt_key_result::PROMPT_KEY_NOT_HANDLED;
                 }
             } else if (*pr).flags & (PROMPT_SINGLE | PROMPT_QUOTENEXT) != 0 {
-                if key & KEYC_MASK_KEY
-                    == key_code_special::KEYC_BSPACE.0 as ::core::ffi::c_ulonglong
-                {
-                    key = 0x7f as key_code;
-                } else if key & KEYC_MASK_KEY > 0x7f as ::core::ffi::c_ulonglong {
-                    if !(key & KEYC_MASK_TYPE
-                        == (key_code_type::KEYC_TYPE_UNICODE.0 as ::core::ffi::c_int
-                            as ::core::ffi::c_ulonglong)
-                            << 32 as ::core::ffi::c_int
-                        && key & KEYC_MASK_KEY > 0x7f as ::core::ffi::c_ulonglong)
-                    {
+                if key.base() == Key::BSPACE {
+                    key = Key::from(0x7f);
+                } else if u64::from(key.base()) > 0x7f {
+                    if !key.is_unicode() {
                         return prompt_key_result::PROMPT_KEY_HANDLED;
                     }
-                    key &= KEYC_MASK_KEY;
+                    key = key.base();
                 } else {
-                    key &= if key & KEYC_CTRL != 0 {
-                        0x1f as ::core::ffi::c_ulonglong
+                    key = if key.has(KeyModifiers::CTRL) {
+                        Key::from(u64::from(key) & 0x1f)
                     } else {
-                        KEYC_MASK_KEY
+                        key.base()
                     };
                 }
                 (*pr).flags &= !PROMPT_QUOTENEXT;
@@ -1855,7 +1692,7 @@ pub unsafe extern "C" fn prompt_key(
                     return result;
                 }
                 result = prompt_key_result::PROMPT_KEY_HANDLED;
-                match key {
+                match u64::from(key) {
                     8589934621 | 35184372088930 => {
                         if (*pr).index > 0 as size_t {
                             (*pr).index = (*pr).index.wrapping_sub(1);
@@ -1894,7 +1731,7 @@ pub unsafe extern "C" fn prompt_key(
                         if (*pr).index != 0 as size_t {
                             if (*pr).index == size {
                                 (*pr).index = (*pr).index.wrapping_sub(1);
-                                (*(*pr).buffer.offset((*pr).index as isize)).size = 0 as u_char;
+                                *(*pr).buffer.offset((*pr).index as isize) = Utf8Char::EMPTY;
                             } else {
                                 memmove(
                                     (*pr)
@@ -1906,7 +1743,7 @@ pub unsafe extern "C" fn prompt_key(
                                         as *const ::core::ffi::c_void,
                                     size.wrapping_add(1 as size_t)
                                         .wrapping_sub((*pr).index)
-                                        .wrapping_mul(::core::mem::size_of::<utf8_data>()),
+                                        .wrapping_mul(::core::mem::size_of::<Utf8Char>()),
                                 );
                                 (*pr).index = (*pr).index.wrapping_sub(1);
                             }
@@ -1924,19 +1761,19 @@ pub unsafe extern "C" fn prompt_key(
                                     .offset(1 as ::core::ffi::c_int as isize)
                                     as *const ::core::ffi::c_void,
                                 size.wrapping_sub((*pr).index)
-                                    .wrapping_mul(::core::mem::size_of::<utf8_data>()),
+                                    .wrapping_mul(::core::mem::size_of::<Utf8Char>()),
                             );
                             break '_changed;
                         }
                     }
                     35184372088949 => {
-                        (*(*pr).buffer.offset(0isize)).size = 0 as u_char;
+                        *(*pr).buffer.offset(0isize) = Utf8Char::EMPTY;
                         (*pr).index = 0 as size_t;
                         break '_changed;
                     }
                     35184372088939 => {
                         if (*pr).index < size {
-                            (*(*pr).buffer.offset((*pr).index as isize)).size = 0 as u_char;
+                            *(*pr).buffer.offset((*pr).index as isize) = Utf8Char::EMPTY;
                             break '_changed;
                         }
                     }
@@ -1968,23 +1805,23 @@ pub unsafe extern "C" fn prompt_key(
                         }
                         free((*pr).copied as *mut ::core::ffi::c_void);
                         (*pr).copied = xcalloc(
-                            ::core::mem::size_of::<utf8_data>(),
+                            ::core::mem::size_of::<Utf8Char>(),
                             (*pr).index.wrapping_sub(idx).wrapping_add(1 as size_t),
-                        ) as *mut utf8_data;
+                        ) as *mut Utf8Char;
                         memcpy(
                             (*pr).copied as *mut ::core::ffi::c_void,
                             (*pr).buffer.offset(idx as isize) as *const ::core::ffi::c_void,
                             (*pr)
                                 .index
                                 .wrapping_sub(idx)
-                                .wrapping_mul(::core::mem::size_of::<utf8_data>()),
+                                .wrapping_mul(::core::mem::size_of::<Utf8Char>()),
                         );
                         memmove(
                             (*pr).buffer.offset(idx as isize) as *mut ::core::ffi::c_void,
                             (*pr).buffer.offset((*pr).index as isize) as *const ::core::ffi::c_void,
                             size.wrapping_add(1 as size_t)
                                 .wrapping_sub((*pr).index)
-                                .wrapping_mul(::core::mem::size_of::<utf8_data>()),
+                                .wrapping_mul(::core::mem::size_of::<Utf8Char>()),
                         );
                         memset(
                             (*pr)
@@ -1996,7 +1833,7 @@ pub unsafe extern "C" fn prompt_key(
                             (*pr)
                                 .index
                                 .wrapping_sub(idx)
-                                .wrapping_mul(::core::mem::size_of::<utf8_data>()),
+                                .wrapping_mul(::core::mem::size_of::<Utf8Char>()),
                         );
                         (*pr).index = idx;
                         break '_changed;
@@ -2107,7 +1944,7 @@ pub unsafe extern "C" fn prompt_key(
                     }
                     35184372088946 => {
                         if !(*pr).flags & PROMPT_INCREMENTAL == 0 {
-                            if (*(*pr).buffer.offset(0isize)).size as ::core::ffi::c_int
+                            if (*(*pr).buffer.offset(0isize)).len() as ::core::ffi::c_int
                                 == 0 as ::core::ffi::c_int
                             {
                                 prefix = '=' as ::core::ffi::c_char;
@@ -2122,7 +1959,7 @@ pub unsafe extern "C" fn prompt_key(
                     }
                     35184372088947 => {
                         if !(*pr).flags & PROMPT_INCREMENTAL == 0 {
-                            if (*(*pr).buffer.offset(0isize)).size as ::core::ffi::c_int
+                            if (*(*pr).buffer.offset(0isize)).len() as ::core::ffi::c_int
                                 == 0 as ::core::ffi::c_int
                             {
                                 prefix = '=' as ::core::ffi::c_char;
@@ -2146,19 +1983,15 @@ pub unsafe extern "C" fn prompt_key(
                 return prompt_key_result::PROMPT_KEY_HANDLED;
             }
         }
-        if key <= 0x7f as key_code {
-            utf8_set(&raw mut tmp, key as u_char);
-            if key <= 0x1f as key_code || key == 0x7f as key_code {
-                tmp.width = 2 as u_char;
+        let key_bits = u64::from(key);
+        if key_bits <= 0x7f {
+            utf8_set(&raw mut tmp, key_bits as u_char);
+            if key_bits <= 0x1f || key_bits == 0x7f {
+                tmp.set_width(2 as u_char);
             }
-        } else if key & KEYC_MASK_TYPE
-            == (key_code_type::KEYC_TYPE_UNICODE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong)
-                << 32 as ::core::ffi::c_int
-            && key & KEYC_MASK_KEY > 0x7f as ::core::ffi::c_ulonglong
-        {
-            utf8_to_data(key as utf8_char, &raw mut tmp);
-            if tmp.size as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
+        } else if key.is_unicode() {
+            utf8_to_data(key_bits as utf8_char, &raw mut tmp);
+            if tmp.len() as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
                 return prompt_key_result::PROMPT_KEY_HANDLED;
             }
         } else {
@@ -2167,12 +2000,12 @@ pub unsafe extern "C" fn prompt_key(
         (*pr).buffer = xreallocarray(
             (*pr).buffer as *mut ::core::ffi::c_void,
             size.wrapping_add(2 as size_t),
-            ::core::mem::size_of::<utf8_data>(),
-        ) as *mut utf8_data;
+            ::core::mem::size_of::<Utf8Char>(),
+        ) as *mut Utf8Char;
         if (*pr).index == size {
             utf8_copy((*pr).buffer.offset((*pr).index as isize), &raw mut tmp);
             (*pr).index = (*pr).index.wrapping_add(1);
-            (*(*pr).buffer.offset((*pr).index as isize)).size = 0 as u_char;
+            *(*pr).buffer.offset((*pr).index as isize) = Utf8Char::EMPTY;
         } else {
             memmove(
                 (*pr)
@@ -2183,7 +2016,7 @@ pub unsafe extern "C" fn prompt_key(
                 (*pr).buffer.offset((*pr).index as isize) as *const ::core::ffi::c_void,
                 size.wrapping_add(1 as size_t)
                     .wrapping_sub((*pr).index)
-                    .wrapping_mul(::core::mem::size_of::<utf8_data>()),
+                    .wrapping_mul(::core::mem::size_of::<Utf8Char>()),
             );
             utf8_copy((*pr).buffer.offset((*pr).index as isize), &raw mut tmp);
             (*pr).index = (*pr).index.wrapping_add(1);

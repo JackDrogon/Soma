@@ -11,15 +11,8 @@ use crate::runtime::identity::ResourceId;
 use crate::runtime::io::{ModelLink, QuiesceIntent, ResourceLifecycle, UnregisteredResource};
 use crate::runtime::witness::Descriptor;
 
-unsafe extern "C" {
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    static mut socket_path: *const ::core::ffi::c_char;
-    unsafe fn getversion() -> *const ::core::ffi::c_char;
-    unsafe fn log_open(_: *const ::core::ffi::c_char);
-    unsafe fn log_toggle(_: *const ::core::ffi::c_char);
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-}
+use crate::app::log::{fatal, log_debug, log_open, log_toggle};
+use crate::app::tmux::{getversion, socket_path};
 pub use crate::platform::libc_bindings::{
     __sighandler_t, __sigset_t, __socket_type, AF_UNIX, PF_UNSPEC, SA_RESTART, SIG_DFL,
     SIG_SETMASK, SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGPIPE, SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN,
@@ -30,6 +23,7 @@ use crate::platform::libc_bindings::{
     close, daemon, fork, free, getpid, intptr_t, libc_sigaction as sigaction, memset, setproctitle,
     sigemptyset, sigprocmask, socketpair, uname,
 };
+use crate::platform::xmalloc::xstrdup;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct msgtype(pub ::core::ffi::c_uint);

@@ -1,43 +1,28 @@
 use crate::config::options::options_get_number;
 pub use crate::mux::session::options;
+use crate::terminal::colour::Colour;
 pub use crate::terminal::grid::{
-    grid, grid_adjust_lines, grid_cell, grid_cell_entry, grid_check_is_clear, grid_clear_lines,
+    Cell, grid, grid_adjust_lines, grid_cell_entry, grid_check_is_clear, grid_clear_lines,
     grid_create, grid_destroy, grid_duplicate_lines, grid_empty_line, grid_line, grid_reflow,
-    grid_unwrap_position, grid_wrap_position, utf8_char, utf8_data,
+    grid_unwrap_position, grid_wrap_position,
 };
-pub use crate::terminal::style::format_tree;
-use crate::terminal::style::style_apply;
+use crate::terminal::grid::{CellAttributes, CellFlags};
+use crate::terminal::style::style_cursor_colour;
 pub use crate::terminal::tty::tty;
 use crate::terminal::tty_acs::tty_acs_get;
+use crate::terminal::utf8::{Utf8Char, utf8_copy, utf8_to_data};
 
-pub use crate::terminal::hyperlinks::hyperlinks;
-pub use crate::terminal::screen_write::screen_write_cline;
-
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    static mut global_options: *mut options;
-    unsafe fn clean_name(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn grid_view_clear(_: *mut grid, _: u_int, _: u_int, _: u_int, _: u_int, _: u_int);
-    unsafe fn grid_view_delete_lines(_: *mut grid, _: u_int, _: u_int, _: u_int);
-    unsafe fn screen_write_make_list(_: *mut screen);
-    unsafe fn screen_write_free_list(_: *mut screen);
-    unsafe fn utf8_to_data(_: utf8_char, _: *mut utf8_data);
-    unsafe fn utf8_copy(_: *mut utf8_data, _: *const utf8_data);
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn hyperlinks_init() -> *mut hyperlinks;
-    unsafe fn hyperlinks_reset(_: *mut hyperlinks);
-    unsafe fn hyperlinks_free(_: *mut hyperlinks);
-}
+use crate::app::log::{fatal, fatalx, log_debug};
+use crate::app::tmux::{clean_name, global_options};
 pub use crate::platform::libc_bindings::bitstr_t;
 use crate::platform::libc_bindings::{calloc, free, memcpy, snprintf, strlcat, strlen};
-pub use crate::platform::libc_bindings::{size_t, u_char, u_int, u_short};
+pub use crate::platform::libc_bindings::{size_t, u_int};
+use crate::platform::xmalloc::{xcalloc, xmalloc, xstrdup};
+use crate::terminal::grid_view::{grid_view_clear, grid_view_delete_lines};
+pub use crate::terminal::hyperlinks::Hyperlinks;
+use crate::terminal::hyperlinks::{hyperlinks_free, hyperlinks_init, hyperlinks_reset};
+pub use crate::terminal::screen_write::screen_write_cline;
+use crate::terminal::screen_write::{screen_write_free_list, screen_write_make_list};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct screen {
@@ -59,12 +44,12 @@ pub struct screen {
     pub saved_cx: u_int,
     pub saved_cy: u_int,
     pub saved_grid: *mut grid,
-    pub saved_cell: grid_cell,
+    pub saved_cell: Cell,
     pub saved_flags: ::core::ffi::c_int,
     pub tabs: *mut bitstr_t,
     pub sel: *mut screen_sel,
     pub write_list: *mut screen_write_cline,
-    pub hyperlinks: *mut hyperlinks,
+    pub hyperlinks: *mut Hyperlinks,
     pub progress_bar: progress_bar,
 }
 #[derive(Copy, Clone)]
@@ -94,7 +79,7 @@ pub struct screen_sel {
     pub ex: u_int,
     pub ey: u_int,
     pub clipx: u_int,
-    pub cell: grid_cell,
+    pub cell: Cell,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -148,11 +133,6 @@ pub const MODE_THEME_UPDATES: ::core::ffi::c_int = 0x80000 as ::core::ffi::c_int
 pub const MODE_SYNC: ::core::ffi::c_int = 0x100000 as ::core::ffi::c_int;
 pub const ALL_MODES: ::core::ffi::c_int = 0xffffff as ::core::ffi::c_int;
 pub const EXTENDED_KEY_MODES: ::core::ffi::c_int = MODE_KEYS_EXTENDED | MODE_KEYS_EXTENDED_2;
-pub const GRID_ATTR_CHARSET: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
-pub const GRID_ATTR_NOATTR: ::core::ffi::c_int = 0x4000 as ::core::ffi::c_int;
-pub const GRID_FLAG_PADDING: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const GRID_FLAG_EXTENDED: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const GRID_FLAG_TAB: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const GRID_HISTORY: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 unsafe extern "C" fn screen_free_titles(mut s: *mut screen) {
     let mut title_entry: *mut screen_title_entry = ::core::ptr::null_mut::<screen_title_entry>();
@@ -199,7 +179,7 @@ pub unsafe extern "C" fn screen_init(
     (*s).tabs = ::core::ptr::null_mut::<bitstr_t>();
     (*s).sel = ::core::ptr::null_mut::<screen_sel>();
     (*s).write_list = ::core::ptr::null_mut::<screen_write_cline>();
-    (*s).hyperlinks = ::core::ptr::null_mut::<hyperlinks>();
+    (*s).hyperlinks = ::core::ptr::null_mut::<Hyperlinks>();
     screen_reinit(s, 1 as ::core::ffi::c_int);
 }
 #[unsafe(no_mangle)]
@@ -217,11 +197,7 @@ pub unsafe extern "C" fn screen_reinit(mut s: *mut screen, mut check: ::core::ff
         (*s).mode = (*s).mode & !EXTENDED_KEY_MODES | MODE_KEYS_EXTENDED;
     }
     if !(*s).saved_grid.is_null() {
-        screen_alternate_off(
-            s,
-            ::core::ptr::null_mut::<grid_cell>(),
-            0 as ::core::ffi::c_int,
-        );
+        screen_alternate_off(s, ::core::ptr::null_mut::<Cell>(), 0 as ::core::ffi::c_int);
     }
     (*s).saved_cx = UINT_MAX as u_int;
     (*s).saved_cy = UINT_MAX as u_int;
@@ -229,7 +205,12 @@ pub unsafe extern "C" fn screen_reinit(mut s: *mut screen, mut check: ::core::ff
     if check != 0 {
         grid_check_is_clear((*s).grid);
     }
-    grid_clear_lines((*s).grid, (*(*s).grid).hsize, (*(*s).grid).sy, 8 as u_int);
+    grid_clear_lines(
+        (*s).grid,
+        (*(*s).grid).hsize,
+        (*(*s).grid).sy,
+        Colour::Default,
+    );
     screen_clear_selection(s);
     screen_free_titles(s);
     screen_set_progress_bar(
@@ -286,28 +267,8 @@ pub unsafe extern "C" fn screen_reset_tabs(mut s: *mut screen) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn screen_set_default_cursor(mut s: *mut screen, mut oo: *mut options) {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
     let mut c: ::core::ffi::c_int = 0;
-    style_apply(
-        &raw mut gc,
-        oo,
-        b"cursor-colour\0".as_ptr() as *const ::core::ffi::c_char,
-        ::core::ptr::null_mut::<format_tree>(),
-    );
-    (*s).default_ccolour = gc.fg;
+    (*s).default_ccolour = style_cursor_colour(oo, c"cursor-colour".as_ptr());
     c = options_get_number(oo, b"cursor-style\0".as_ptr() as *const ::core::ffi::c_char)
         as ::core::ffi::c_int;
     (*s).default_mode = 0 as ::core::ffi::c_int;
@@ -567,7 +528,12 @@ unsafe extern "C" fn screen_resize_y(
                 if available > needed {
                     available = needed;
                 }
-                grid_view_delete_lines(gd, oldy.wrapping_sub(available), available, 8 as u_int);
+                grid_view_delete_lines(
+                    gd,
+                    oldy.wrapping_sub(available),
+                    available,
+                    Colour::Default,
+                );
             }
             needed = needed.wrapping_sub(available);
         }
@@ -579,7 +545,7 @@ unsafe extern "C" fn screen_resize_y(
             if available > needed {
                 available = needed;
             }
-            grid_view_delete_lines(gd, 0 as u_int, available, 8 as u_int);
+            grid_view_delete_lines(gd, 0 as u_int, available, Colour::Default);
             *cy = (*cy).wrapping_sub(available);
         }
     }
@@ -599,7 +565,7 @@ unsafe extern "C" fn screen_resize_y(
         needed = needed.wrapping_sub(available);
         i = (*gd).hsize.wrapping_add(sy).wrapping_sub(needed);
         while i < (*gd).hsize.wrapping_add(sy) {
-            grid_empty_line(gd, i, 8 as u_int);
+            grid_empty_line(gd, i, Colour::Default);
             i = i.wrapping_add(1);
         }
     }
@@ -617,7 +583,7 @@ pub unsafe extern "C" fn screen_set_selection(
     mut rectangle: u_int,
     mut clipx: u_int,
     mut modekeys: ::core::ffi::c_int,
-    mut gc: *mut grid_cell,
+    mut gc: *mut Cell,
 ) {
     if (*s).sel.is_null() {
         (*s).sel = xcalloc(1 as size_t, ::core::mem::size_of::<screen_sel>()) as *mut screen_sel;
@@ -625,7 +591,7 @@ pub unsafe extern "C" fn screen_set_selection(
     memcpy(
         &raw mut (*(*s).sel).cell as *mut ::core::ffi::c_void,
         gc as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     (*(*s).sel).hidden = 0 as ::core::ffi::c_int;
     (*(*s).sel).rectangle = rectangle as ::core::ffi::c_int;
@@ -755,8 +721,8 @@ pub unsafe extern "C" fn screen_check_selection(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn screen_select_cell(
     mut s: *mut screen,
-    mut dst: *mut grid_cell,
-    mut src: *const grid_cell,
+    mut dst: *mut Cell,
+    mut src: *const Cell,
 ) -> ::core::ffi::c_int {
     if (*s).sel.is_null() || (*(*s).sel).hidden != 0 {
         return 0 as ::core::ffi::c_int;
@@ -764,23 +730,22 @@ pub unsafe extern "C" fn screen_select_cell(
     memcpy(
         dst as *mut ::core::ffi::c_void,
         &raw mut (*(*s).sel).cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
-    if (*dst).fg == 8 as ::core::ffi::c_int || (*dst).fg == 9 as ::core::ffi::c_int {
-        (*dst).fg = (*src).fg;
+    if (*dst).foreground.is_default_or_terminal() {
+        (*dst).foreground = (*src).foreground;
     }
-    if (*dst).bg == 8 as ::core::ffi::c_int || (*dst).bg == 9 as ::core::ffi::c_int {
-        (*dst).bg = (*src).bg;
+    if (*dst).background.is_default_or_terminal() {
+        (*dst).background = (*src).background;
     }
-    utf8_copy(&raw mut (*dst).data, &raw const (*src).data);
+    utf8_copy(&raw mut (*dst).character, &raw const (*src).character);
     (*dst).flags = (*src).flags;
-    if (*dst).attr as ::core::ffi::c_int & GRID_ATTR_NOATTR != 0 {
-        (*dst).attr = ((*dst).attr as ::core::ffi::c_int
-            | (*src).attr as ::core::ffi::c_int & GRID_ATTR_CHARSET)
-            as u_short;
+    if (*dst).attributes.contains(CellAttributes::NO_ATTRIBUTES) {
+        (*dst)
+            .attributes
+            .insert((*src).attributes & CellAttributes::CHARSET);
     } else {
-        (*dst).attr =
-            ((*dst).attr as ::core::ffi::c_int | (*src).attr as ::core::ffi::c_int) as u_short;
+        (*dst).attributes.insert((*src).attributes);
     }
     return 1 as ::core::ffi::c_int;
 }
@@ -821,7 +786,7 @@ unsafe extern "C" fn screen_reflow(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn screen_alternate_on(
     mut s: *mut screen,
-    mut gc: *mut grid_cell,
+    mut gc: *mut Cell,
     mut cursor: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
     let mut sx: u_int = 0;
@@ -846,9 +811,9 @@ pub unsafe extern "C" fn screen_alternate_on(
     memcpy(
         &raw mut (*s).saved_cell as *mut ::core::ffi::c_void,
         gc as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
-    grid_view_clear((*s).grid, 0 as u_int, 0 as u_int, sx, sy, 8 as u_int);
+    grid_view_clear((*s).grid, 0 as u_int, 0 as u_int, sx, sy, Colour::Default);
     (*s).saved_flags = (*(*s).grid).flags;
     (*(*s).grid).flags &= !GRID_HISTORY;
     return 1 as ::core::ffi::c_int;
@@ -856,7 +821,7 @@ pub unsafe extern "C" fn screen_alternate_on(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn screen_alternate_off(
     mut s: *mut screen,
-    mut gc: *mut grid_cell,
+    mut gc: *mut Cell,
     mut cursor: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
     let mut sx: u_int = (*(*s).grid).sx;
@@ -876,7 +841,7 @@ pub unsafe extern "C" fn screen_alternate_off(
             memcpy(
                 gc as *mut ::core::ffi::c_void,
                 &raw mut (*s).saved_cell as *const ::core::ffi::c_void,
-                ::core::mem::size_of::<grid_cell>(),
+                ::core::mem::size_of::<Cell>(),
             );
         }
     }
@@ -1089,12 +1054,7 @@ pub unsafe extern "C" fn screen_print(
     let mut y: u_int = 0;
     let mut n: ::core::ffi::c_int = 0;
     let mut last: size_t = 0 as size_t;
-    let mut ud: utf8_data = utf8_data {
-        data: [0; 32],
-        have: 0,
-        size: 0,
-        width: 0,
-    };
+    let mut ud: Utf8Char = Utf8Char::EMPTY;
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut gce: *mut grid_cell_entry = ::core::ptr::null_mut::<grid_cell_entry>();
     if buf.is_null() {
@@ -1117,8 +1077,8 @@ pub unsafe extern "C" fn screen_print(
             x = 0 as u_int;
             while x < (*gl).cellused as u_int {
                 gce = (*gl).celldata.offset(x as isize);
-                if (*gce).flags as ::core::ffi::c_int & GRID_FLAG_PADDING == 0 {
-                    if !((*gce).flags as ::core::ffi::c_int) & GRID_FLAG_EXTENDED != 0 {
+                if (*gce).flags & CellFlags::PADDING.bits() == 0 {
+                    if (*gce).flags & CellFlags::EXTENDED.bits() == 0 {
                         if last.wrapping_add(2 as size_t) >= len {
                             break '_out;
                         }
@@ -1126,14 +1086,16 @@ pub unsafe extern "C" fn screen_print(
                         last = last.wrapping_add(1);
                         *buf.offset(c2rust_fresh0 as isize) =
                             (*gce).c2rust_unnamed.data.data as ::core::ffi::c_char;
-                    } else if (*gce).flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
+                    } else if (*gce).flags & CellFlags::TAB.bits() != 0 {
                         if last.wrapping_add(2 as size_t) >= len {
                             break '_out;
                         }
                         let c2rust_fresh1 = last;
                         last = last.wrapping_add(1);
                         *buf.offset(c2rust_fresh1 as isize) = '\t' as ::core::ffi::c_char;
-                    } else if (*gce).flags as ::core::ffi::c_int & GRID_ATTR_CHARSET != 0 {
+                    } else if (*gce).flags as u16 & CellAttributes::CHARSET.bits() != 0 {
+                        // tmux tests the attribute bit against the flags byte
+                        // here; it is the TAB bit, already handled above.
                         acs = tty_acs_get(
                             ::core::ptr::null_mut::<tty>(),
                             (*gce).c2rust_unnamed.data.data,
@@ -1159,9 +1121,9 @@ pub unsafe extern "C" fn screen_print(
                             (*(*gl).extddata.offset((*gce).c2rust_unnamed.offset as isize)).data,
                             &raw mut ud,
                         );
-                        if ud.size as ::core::ffi::c_int > 0 as ::core::ffi::c_int {
+                        if ud.len() as ::core::ffi::c_int > 0 as ::core::ffi::c_int {
                             if last
-                                .wrapping_add(ud.size as size_t)
+                                .wrapping_add(ud.len() as size_t)
                                 .wrapping_add(1 as size_t)
                                 >= len
                             {
@@ -1169,10 +1131,10 @@ pub unsafe extern "C" fn screen_print(
                             }
                             memcpy(
                                 buf.offset(last as isize) as *mut ::core::ffi::c_void,
-                                &raw mut ud.data as *mut u_char as *const ::core::ffi::c_void,
-                                ud.size as size_t,
+                                ud.as_ptr() as *const ::core::ffi::c_void,
+                                ud.len() as size_t,
                             );
-                            last = last.wrapping_add(ud.size as size_t);
+                            last = last.wrapping_add(ud.len() as size_t);
                         }
                     }
                 }

@@ -1,13 +1,6 @@
-unsafe extern "C" {
-    unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-}
 pub use crate::platform::libc_bindings::{EOF, FILE, MAXPATHLEN, TIOCGSID, pid_t, size_t, ssize_t};
 use crate::platform::libc_bindings::{fclose, fgetc, fopen, free, ioctl, readlink, tcgetpgrp};
+use crate::platform::xmalloc::{xasprintf, xrealloc};
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn osdep_get_name(
     mut fd: ::core::ffi::c_int,

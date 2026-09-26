@@ -1,9 +1,6 @@
-unsafe extern "C" {
-    unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-}
 use crate::platform::libc_bindings::{memcpy, regcomp, regexec, regfree, strlen};
 pub use crate::platform::libc_bindings::{re_dfa_t, regex_t, regmatch_t, size_t, ssize_t, u_int};
+use crate::platform::xmalloc::{xrealloc, xstrdup};
 unsafe extern "C" fn regsub_copy(
     mut buf: *mut *mut ::core::ffi::c_char,
     mut len: *mut ssize_t,

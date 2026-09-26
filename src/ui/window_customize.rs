@@ -1,4 +1,5 @@
-pub use crate::app::server_client::{client, mouse_event};
+pub use crate::app::server_client::client;
+use crate::app::tmux::{global_environ, global_options, global_s_options, global_w_options};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_copy_state, cmd_find_from_pane, cmd_find_valid_state};
 use crate::environment::{self as environment, EnvironmentValue, environ};
@@ -12,8 +13,10 @@ use crate::terminal::screen_write::{
     screen_write_box, screen_write_clearcharacter, screen_write_cursormove, screen_write_nputs,
     screen_write_start, screen_write_stop, screen_write_text,
 };
+use crate::terminal::tty_keys::MouseEvent;
 
 pub use crate::command::arguments::args;
+use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::{cmd_list_free, cmd_list_print};
 use crate::command::cmd_parse::cmd_parse_from_string;
 pub use crate::command::cmd_parse::{cmd_parse_input, cmd_parse_result, cmd_parse_status};
@@ -30,16 +33,16 @@ pub use crate::mux::spawn::spawn_editor_state;
 use crate::mux::spawn::{spawn_cancel_editor, spawn_editor, spawn_get_editor_pid};
 pub use crate::mux::window::{window, window_mode, window_mode_entry, window_pane, winlink};
 use crate::mux::window::{window_pane_find_by_id, window_pane_index, window_pane_reset_mode};
-pub use crate::terminal::colour::colour_theme;
-use crate::terminal::grid::{grid_cell, utf8_data};
+use crate::terminal::colour::{AnsiColour, Colour, ThemeColour};
+use crate::terminal::grid::{Cell, grid_default_cell};
 pub use crate::terminal::screen::screen;
 use crate::terminal::style::style_apply;
 pub use crate::ui::menu::{box_lines, menu_item};
 use crate::ui::mode_tree::{
-    mode_tree_add, mode_tree_build, mode_tree_count_tagged, mode_tree_draw, mode_tree_each_tagged,
-    mode_tree_free, mode_tree_get_current, mode_tree_get_current_name, mode_tree_key,
-    mode_tree_remove, mode_tree_resize, mode_tree_set_prompt, mode_tree_start, mode_tree_up,
-    mode_tree_zoom,
+    mode_tree_add, mode_tree_build, mode_tree_count_tagged, mode_tree_draw,
+    mode_tree_draw_as_parent, mode_tree_each_tagged, mode_tree_free, mode_tree_get_current,
+    mode_tree_get_current_name, mode_tree_key, mode_tree_no_tag, mode_tree_remove,
+    mode_tree_resize, mode_tree_set_prompt, mode_tree_start, mode_tree_up, mode_tree_zoom,
 };
 pub use crate::ui::prompt::{prompt_key_result, prompt_result, prompt_type};
 pub use crate::ui::sort::sort_criteria;
@@ -70,46 +73,13 @@ pub use crate::terminal::screen_write::screen_write_citem;
 
 pub use crate::ui::mode_tree::mode_tree_data;
 
+use crate::platform::xmalloc::{
+    xasprintf, xcalloc, xmalloc, xreallocarray, xsnprintf, xstrdup, xstrndup,
+};
 pub use crate::ui::mode_tree::mode_tree_item;
 
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xstrndup(_: *const ::core::ffi::c_char, _: size_t) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn xsnprintf(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_options: *mut options;
-    static mut global_s_options: *mut options;
-    static mut global_w_options: *mut options;
-    static mut global_environ: *mut environ;
-    unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
-    unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
-    unsafe fn key_string_lookup_string(_: *const ::core::ffi::c_char) -> key_code;
-    unsafe fn key_string_lookup_key(
-        _: key_code,
-        _: ::core::ffi::c_int,
-    ) -> *const ::core::ffi::c_char;
-    static grid_default_cell: grid_cell;
-    unsafe fn mode_tree_draw_as_parent(_: *mut mode_tree_item);
-    unsafe fn mode_tree_no_tag(_: *mut mode_tree_item);
-}
-pub use crate::config::key_string::key_code;
-use crate::config::key_string::key_code_special;
+pub use crate::config::key_string::Key;
+use crate::config::key_string::{key_to_cstring, parse_key};
 use crate::platform::libc_bindings::{
     free, memcpy, strchr, strcmp, strcspn, strlcat, strlen, strncmp, tolower, toupper,
 };
@@ -150,7 +120,7 @@ pub struct window_customize_itemdata {
     pub option_type: window_customize_option_type,
     pub scope: window_customize_scope,
     pub table: *mut ::core::ffi::c_char,
-    pub key: key_code,
+    pub key: Key,
     pub oo: *mut options,
     pub environ: *mut environ,
     pub environ_flags: ::core::ffi::c_int,
@@ -208,7 +178,6 @@ pub type spawn_finish_edit_cb =
     Option<unsafe extern "C" fn(*mut ::core::ffi::c_char, size_t, *mut ::core::ffi::c_void) -> ()>;
 pub use crate::platform::libc_bindings::INT_MAX;
 pub use crate::platform::libc_bindings::NULL;
-pub const COLOUR_FLAG_THEME: ::core::ffi::c_int = 0x4000000 as ::core::ffi::c_int;
 pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const PROMPT_SINGLE: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const PROMPT_NOFORMAT: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
@@ -233,62 +202,62 @@ pub const WINDOW_CUSTOMIZE_DEFAULT_FORMAT: [::core::ffi::c_char; 227] = unsafe {
 static mut window_customize_menu_items: [menu_item; 12] = [
     menu_item {
         name: b"Select\0".as_ptr() as *const ::core::ffi::c_char,
-        key: '\r' as key_code,
+        key: Key::from_char('\r'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"Edit\0".as_ptr() as *const ::core::ffi::c_char,
-        key: 'e' as key_code,
+        key: Key::from_char('e'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"Expand\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_RIGHT.0 as key_code,
+        key: Key::RIGHT,
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_NONE.0 as key_code,
+        key: Key::NONE,
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"Tag\0".as_ptr() as *const ::core::ffi::c_char,
-        key: 't' as key_code,
+        key: Key::from_char('t'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"Tag All\0".as_ptr() as *const ::core::ffi::c_char,
-        key: '\u{14}' as key_code,
+        key: Key::from_char('\u{14}'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"Tag None\0".as_ptr() as *const ::core::ffi::c_char,
-        key: 'T' as key_code,
+        key: Key::from_char('T'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_NONE.0 as key_code,
+        key: Key::NONE,
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"Changed Only\0".as_ptr() as *const ::core::ffi::c_char,
-        key: 'C' as key_code,
+        key: Key::from_char('C'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_NONE.0 as key_code,
+        key: Key::NONE,
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"Cancel\0".as_ptr() as *const ::core::ffi::c_char,
-        key: 'q' as key_code,
+        key: Key::from_char('q'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: ::core::ptr::null::<::core::ffi::c_char>(),
-        key: key_code_special::KEYC_NONE.0 as key_code,
+        key: Key::NONE,
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
 ];
@@ -319,8 +288,8 @@ pub static mut window_customize_mode: window_mode = window_mode {
                 *mut client,
                 *mut session,
                 *mut winlink,
-                key_code,
-                *mut mouse_event,
+                Key,
+                *mut MouseEvent,
             ) -> (),
     ),
     key_table: None,
@@ -565,20 +534,7 @@ unsafe fn window_customize_write_value(
     build: impl FnOnce(&mut ByteWriter),
 ) -> ::core::ffi::c_int {
     let mut s: *mut screen = (*ctx).s;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut cy: u_int = (*s).cy;
     if sy == 0 as u_int {
         return 0 as ::core::ffi::c_int;
@@ -602,9 +558,9 @@ unsafe fn window_customize_write_value(
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
-    gc.fg = colour_theme::COLOUR_THEME_LIGHT_GREY.0 as ::core::ffi::c_int | COLOUR_FLAG_THEME;
+    gc.foreground = Colour::Theme(ThemeColour::LightGrey);
     return screen_write_text(ctx, cx, sx, sy, more, &raw mut gc, build);
 }
 
@@ -671,23 +627,10 @@ unsafe extern "C" fn window_customize_draw_waiting(mut data: *mut window_customi
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut s: *mut screen = (*(*data).wp).screen;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut text: [::core::ffi::c_char; 128] = [0; 128];
     let mut sx: u_int = 0;
     let mut sy: u_int = 0;
@@ -737,7 +680,7 @@ unsafe extern "C" fn window_customize_draw_waiting(mut data: *mut window_customi
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     screen_write_start(&raw mut ctx, s);
     screen_write_cursormove(
@@ -760,7 +703,7 @@ unsafe extern "C" fn window_customize_draw_waiting(mut data: *mut window_customi
         y.wrapping_add(1 as u_int) as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
-    screen_write_clearcharacter(&raw mut ctx, box_w.wrapping_sub(2 as u_int), gc.bg as u_int);
+    screen_write_clearcharacter(&raw mut ctx, box_w.wrapping_sub(2 as u_int), gc.background);
     screen_write_cursormove(
         &raw mut ctx,
         text_x as ::core::ffi::c_int,
@@ -1431,7 +1374,7 @@ unsafe extern "C" fn window_customize_build_keys(
             format_add(
                 ft,
                 b"key\0".as_ptr() as *const ::core::ffi::c_char,
-                |message| message.c_str(key_string_lookup_key((*bd).key, 0 as ::core::ffi::c_int)),
+                |message| message.c_str(key_to_cstring((*bd).key, false).as_ptr()),
             );
             if !(*bd).note.is_null() {
                 format_add(
@@ -1455,7 +1398,7 @@ unsafe extern "C" fn window_customize_build_keys(
             (*item).scope = window_customize_scope::WINDOW_CUSTOMIZE_KEY;
             (*item).table = xstrdup((*kt).name);
             (*item).key = (*bd).key;
-            (*item).name = xstrdup(key_string_lookup_key((*item).key, 0 as ::core::ffi::c_int));
+            (*item).name = xstrdup(key_to_cstring((*item).key, false).as_ptr());
             expanded = format_expand(ft, (*data).format);
             child = mode_tree_add(
                 (*data).data,
@@ -2011,20 +1954,7 @@ unsafe extern "C" fn window_customize_draw_option(
     let mut go: *mut options = ::core::ptr::null_mut::<options>();
     let mut wo: *mut options = ::core::ptr::null_mut::<options>();
     let mut oe: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut choice: *mut *const ::core::ffi::c_char =
         ::core::ptr::null_mut::<*const ::core::ffi::c_char>();
     let mut text: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
@@ -2388,9 +2318,12 @@ unsafe extern "C" fn window_customize_draw_option(
                             memcpy(
                                 &raw mut gc as *mut ::core::ffi::c_void,
                                 &raw const grid_default_cell as *const ::core::ffi::c_void,
-                                ::core::mem::size_of::<grid_cell>(),
+                                ::core::mem::size_of::<Cell>(),
                             );
-                            gc.fg = options_get_number((*item).oo, name) as ::core::ffi::c_int;
+                            gc.foreground = Colour::try_from(
+                                options_get_number((*item).oo, name) as ::core::ffi::c_int
+                            )
+                            .expect("colour options hold encoded colours");
                             if screen_write_text(
                                 ctx,
                                 cx,
@@ -2741,7 +2674,7 @@ unsafe extern "C" fn window_customize_draw(
 unsafe extern "C" fn window_customize_menu(
     mut modedata: *mut ::core::ffi::c_void,
     mut c: *mut client,
-    mut key: key_code,
+    mut key: Key,
 ) {
     let mut data: *mut window_customize_modedata = modedata as *mut window_customize_modedata;
     let mut wp: *mut window_pane = (*data).wp;
@@ -2756,7 +2689,7 @@ unsafe extern "C" fn window_customize_menu(
         ::core::ptr::null_mut::<session>(),
         ::core::ptr::null_mut::<winlink>(),
         key,
-        ::core::ptr::null_mut::<mouse_event>(),
+        ::core::ptr::null_mut::<MouseEvent>(),
     );
 }
 unsafe extern "C" fn window_customize_height(
@@ -2855,7 +2788,7 @@ unsafe extern "C" fn window_customize_init(
         None,
         Some(
             window_customize_menu
-                as unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut client, key_code) -> (),
+                as unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut client, Key) -> (),
         ),
         Some(
             window_customize_height
@@ -4045,7 +3978,7 @@ unsafe extern "C" fn window_customize_set_key(
     mut data: *mut window_customize_modedata,
     mut item: *mut window_customize_itemdata,
 ) {
-    let mut key: key_code = (*item).key;
+    let mut key: Key = (*item).key;
     let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut prompt: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -4067,7 +4000,7 @@ unsafe extern "C" fn window_customize_set_key(
         xasprintf(
             &raw mut prompt,
             b"(%s) \0".as_ptr() as *const ::core::ffi::c_char,
-            key_string_lookup_key(key, 0 as ::core::ffi::c_int),
+            key_to_cstring(key, false).as_ptr(),
         );
         value = cmd_list_print((*bd).cmdlist, 0 as ::core::ffi::c_int);
         new_item = xcalloc(
@@ -4109,7 +4042,7 @@ unsafe extern "C" fn window_customize_set_key(
         xasprintf(
             &raw mut prompt,
             b"(%s) \0".as_ptr() as *const ::core::ffi::c_char,
-            key_string_lookup_key(key, 0 as ::core::ffi::c_int),
+            key_to_cstring(key, false).as_ptr(),
         );
         new_item = xcalloc(
             1 as size_t,
@@ -4158,7 +4091,7 @@ unsafe extern "C" fn window_customize_add_key_callback(
 ) -> prompt_result {
     let mut item: *mut window_customize_itemdata = itemdata as *mut window_customize_itemdata;
     let mut data: *mut window_customize_modedata = (*item).data;
-    let mut key: key_code = 0;
+    let mut key = Key::default();
     let mut pr: *mut cmd_parse_result = ::core::ptr::null_mut::<cmd_parse_result>();
     let mut command: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -4199,10 +4132,8 @@ unsafe extern "C" fn window_customize_add_key_callback(
         return prompt_result::PROMPT_CLOSE;
     }
     keystr = xstrndup(s, keylen);
-    key = key_string_lookup_string(keystr);
-    if key == key_code_special::KEYC_NONE.0 as key_code
-        || key == key_code_special::KEYC_UNKNOWN.0 as key_code
-    {
+    key = parse_key(::core::ffi::CStr::from_ptr(keystr).to_bytes()).unwrap_or(Key::UNKNOWN);
+    if key == Key::NONE || key == Key::UNKNOWN {
         status_message_set(
             c,
             -1 as ::core::ffi::c_int,
@@ -4333,7 +4264,7 @@ unsafe extern "C" fn window_customize_change_each(
     mut modedata: *mut ::core::ffi::c_void,
     mut itemdata: *mut ::core::ffi::c_void,
     _c: *mut client,
-    _key: key_code,
+    _key: Key,
 ) {
     let mut data: *mut window_customize_modedata = modedata as *mut window_customize_modedata;
     let mut item: *mut window_customize_itemdata = itemdata as *mut window_customize_itemdata;
@@ -4445,11 +4376,11 @@ unsafe extern "C" fn window_customize_change_tagged_callback(
                     *mut ::core::ffi::c_void,
                     *mut ::core::ffi::c_void,
                     *mut client,
-                    key_code,
+                    Key,
                 ) -> (),
         ),
         c,
-        key_code_special::KEYC_NONE.0 as key_code,
+        Key::NONE,
         0 as ::core::ffi::c_int,
     );
     mode_tree_build((*data).data);
@@ -4591,8 +4522,8 @@ unsafe extern "C" fn window_customize_key(
     mut c: *mut client,
     _s: *mut session,
     _wl: *mut winlink,
-    mut key: key_code,
-    mut m: *mut mouse_event,
+    mut key: Key,
+    mut m: *mut MouseEvent,
 ) {
     let mut wp: *mut window_pane = (*wme).wp;
     let mut data: *mut window_customize_modedata = (*wme).data as *mut window_customize_modedata;
@@ -4605,7 +4536,10 @@ unsafe extern "C" fn window_customize_key(
     let mut tagged: u_int = 0;
     item = mode_tree_get_current((*data).data) as *mut window_customize_itemdata;
     if !(*data).editor.is_null() {
-        if key == 'q' as key_code || key == '\u{1b}' as key_code || key == '\u{3}' as key_code {
+        if key == Key::from_char('q')
+            || key == Key::from_char('\u{1b}')
+            || key == Key::from_char('\u{3}')
+        {
             finished = 1 as ::core::ffi::c_int;
         } else {
             finished = 0 as ::core::ffi::c_int;
@@ -4623,7 +4557,7 @@ unsafe extern "C" fn window_customize_key(
         if item != new_item {
             item = new_item;
         }
-        match key {
+        match u64::from(key) {
             101 => {
                 window_customize_start_edit(data, item, c);
             }
@@ -4897,7 +4831,7 @@ mod tests {
             option_type: window_customize_option_type::WINDOW_CUSTOMIZE_OPTIONS,
             scope: window_customize_scope::WINDOW_CUSTOMIZE_SESSION_ENVIRONMENT,
             table: ::core::ptr::null_mut(),
-            key: 0 as key_code,
+            key: Key::default(),
             oo: ::core::ptr::null_mut(),
             environ: env,
             environ_flags: saved_flags,

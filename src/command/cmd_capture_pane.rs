@@ -9,8 +9,8 @@ pub use crate::command::cmd_queue::cmdq_item;
 use crate::control::control_write_fmt;
 pub use crate::mux::window::window_mode_entry;
 pub use crate::mux::window::window_pane;
-use crate::terminal::grid::{grid, grid_cell, grid_line, osc133_data, utf8_data};
-pub use crate::terminal::hyperlinks::hyperlinks;
+use crate::terminal::grid::{Cell, CellFlags, grid, grid_line, osc133_data};
+pub use crate::terminal::hyperlinks::Hyperlinks;
 use crate::terminal::input::input_pending;
 pub use crate::terminal::screen::screen;
 
@@ -25,7 +25,7 @@ use crate::command::cmd::{cmd_get_args, cmd_get_entry};
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target};
 use crate::mux::window::window_pane_reset_mode_all;
 use crate::platform::xmalloc::{xasprintf, xrealloc, xreallocarray, xstrdup};
-use crate::terminal::colour::colour_tostring;
+use crate::terminal::colour::Colour;
 use crate::terminal::grid::{
     grid_cell_attr_string, grid_cell_flags_string, grid_clear_history, grid_get_cell,
     grid_get_line, grid_line_flags_string, grid_line_time, grid_peek_line, grid_string_cells,
@@ -33,14 +33,12 @@ use crate::terminal::grid::{
 use crate::terminal::hyperlinks::hyperlinks_get;
 use crate::terminal::screen::screen_reset_hyperlinks;
 use crate::terminal::utf8::utf8_stravis;
+use std::ffi::CString;
 
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::{INT_MIN, SHRT_MAX, size_t, u_char, u_int, uint64_t};
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
 use crate::platform::libc_bindings::{free, memcpy, snprintf, strcmp, strlen};
-pub const COLOUR_FLAG_256: ::core::ffi::c_int = 0x1000000 as ::core::ffi::c_int;
-pub const GRID_FLAG_FG256: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const GRID_FLAG_BG256: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const GRID_LINE_WRAPPED: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const GRID_LINE_EXTENDED: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const GRID_LINE_DEAD: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -148,21 +146,8 @@ unsafe extern "C" fn cmd_capture_pane_cell(
     mut yy: u_int,
 ) -> *mut ::core::ffi::c_char {
     let mut gd: *mut grid = (*s).grid;
-    let mut hl: *mut hyperlinks = (*s).hyperlinks;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut hl: *mut Hyperlinks = (*s).hyperlinks;
+    let mut gc: Cell = Cell::default();
     let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut link: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -171,40 +156,30 @@ unsafe extern "C" fn cmd_capture_pane_cell(
     let mut b: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut u: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut c: [::core::ffi::c_char; 33] = [0; 33];
-    let mut uri: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut iid: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut flags: u_int = 0;
+    let mut flags: CellFlags = CellFlags::empty();
     grid_get_cell(gd, xx, yy, &raw mut gc);
     memcpy(
         &raw mut c as *mut ::core::ffi::c_char as *mut ::core::ffi::c_void,
-        &raw mut gc.data.data as *mut u_char as *const ::core::ffi::c_void,
-        gc.data.size as size_t,
+        gc.character.as_ptr() as *const ::core::ffi::c_void,
+        gc.character.len() as size_t,
     );
-    c[gc.data.size as usize] = '\0' as ::core::ffi::c_char;
+    c[gc.character.len()] = '\0' as ::core::ffi::c_char;
     utf8_stravis(
         &raw mut data,
         &raw mut c as *mut ::core::ffi::c_char,
         VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL,
     );
-    if gc.link != 0 as u_int
-        && hyperlinks_get(
-            hl,
-            gc.link,
-            &raw mut uri,
-            &raw mut iid,
-            ::core::ptr::null_mut::<*const ::core::ffi::c_char>(),
-        ) != 0
-    {
+    if let Some(hyperlink) = gc.link.and_then(|link| hyperlinks_get(hl, link)) {
         xasprintf(
             &raw mut link,
             b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-            uri,
+            hyperlink.uri().as_ptr(),
         );
-        if !iid.is_null() && *iid as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
+        if !hyperlink.internal_id().is_empty() {
             xasprintf(
                 &raw mut linkid,
                 b"%s\0".as_ptr() as *const ::core::ffi::c_char,
-                iid,
+                hyperlink.internal_id().as_ptr(),
             );
         } else {
             xasprintf(
@@ -222,30 +197,31 @@ unsafe extern "C" fn cmd_capture_pane_cell(
             b"NONE\0".as_ptr() as *const ::core::ffi::c_char,
         );
     }
-    flags = gc.flags as u_int;
-    if gc.fg & COLOUR_FLAG_256 != 0 {
-        flags |= GRID_FLAG_FG256 as u_int;
+    flags = gc.flags;
+    if matches!(gc.foreground, Colour::Palette(_)) {
+        flags |= CellFlags::FOREGROUND_256;
     }
-    if gc.bg & COLOUR_FLAG_256 != 0 {
-        flags |= GRID_FLAG_BG256 as u_int;
+    if matches!(gc.background, Colour::Palette(_)) {
+        flags |= CellFlags::BACKGROUND_256;
     }
+    // Each colour prints as its name and its C encoding in hex.
     xasprintf(
         &raw mut f,
         b"%s[%x]\0".as_ptr() as *const ::core::ffi::c_char,
-        colour_tostring(gc.fg),
-        gc.fg,
+        CString::from(gc.foreground).as_ptr(),
+        i32::from(gc.foreground),
     );
     xasprintf(
         &raw mut b,
         b"%s[%x]\0".as_ptr() as *const ::core::ffi::c_char,
-        colour_tostring(gc.bg),
-        gc.bg,
+        CString::from(gc.background).as_ptr(),
+        i32::from(gc.background),
     );
     xasprintf(
         &raw mut u,
         b"%s[%x]\0".as_ptr() as *const ::core::ffi::c_char,
-        colour_tostring(gc.us),
-        gc.us,
+        CString::from(gc.underline_colour).as_ptr(),
+        i32::from(gc.underline_colour),
     );
     xasprintf(
         &raw mut line,
@@ -253,13 +229,13 @@ unsafe extern "C" fn cmd_capture_pane_cell(
             .as_ptr() as *const ::core::ffi::c_char,
         yy,
         xx,
-        gc.data.width as ::core::ffi::c_int,
-        gc.data.size as ::core::ffi::c_int,
+        gc.character.width() as ::core::ffi::c_int,
+        gc.character.len() as ::core::ffi::c_int,
         data,
-        grid_cell_flags_string(flags as ::core::ffi::c_int),
-        flags,
-        grid_cell_attr_string(gc.attr as ::core::ffi::c_int),
-        gc.attr as ::core::ffi::c_int,
+        grid_cell_flags_string(flags),
+        flags.bits() as u_int,
+        grid_cell_attr_string(gc.attributes),
+        gc.attributes.bits() as ::core::ffi::c_int,
         f,
         b,
         u,
@@ -406,21 +382,7 @@ unsafe extern "C" fn cmd_capture_pane_hyperlinks(
     mut len: *mut size_t,
 ) -> *mut ::core::ffi::c_char {
     let mut gl: *const grid_line = grid_peek_line(gd, py);
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut uri: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut gc: Cell = Cell::default();
     let mut line: *mut ::core::ffi::c_char = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
     let mut i: u_int = 0;
     let mut j: u_int = 0;
@@ -432,29 +394,24 @@ unsafe extern "C" fn cmd_capture_pane_hyperlinks(
     i = 0 as u_int;
     while i < (*gl).cellused as u_int {
         grid_get_cell(gd, i, py, &raw mut gc);
-        if gc.link != 0 as u_int {
+        if let Some(link) = gc.link {
+            let raw_link = u32::from(link);
             j = 0 as u_int;
             while j < *nlinks {
-                if *links.offset(j as isize) == gc.link {
+                if *links.offset(j as isize) == raw_link {
                     break;
                 }
                 j = j.wrapping_add(1);
             }
             if j == *nlinks {
-                if hyperlinks_get(
-                    (*s).hyperlinks,
-                    gc.link,
-                    &raw mut uri,
-                    ::core::ptr::null_mut::<*const ::core::ffi::c_char>(),
-                    ::core::ptr::null_mut::<*const ::core::ffi::c_char>(),
-                ) != 0
-                {
+                if let Some(hyperlink) = hyperlinks_get((*s).hyperlinks, link) {
+                    let uri = hyperlink.uri().as_ptr();
                     if *nlinks == (*gd).sx {
                         break;
                     }
                     let c2rust_fresh9 = *nlinks;
                     *nlinks = (*nlinks).wrapping_add(1);
-                    *links.offset(c2rust_fresh9 as isize) = gc.link;
+                    *links.offset(c2rust_fresh9 as isize) = raw_link;
                     if *len != 0 as size_t {
                         line = cmd_capture_pane_append(
                             line,
@@ -481,7 +438,7 @@ unsafe extern "C" fn cmd_capture_pane_history(
     let mut gd: *mut grid = ::core::ptr::null_mut::<grid>();
     let mut gl: *const grid_line = ::core::ptr::null::<grid_line>();
     let mut s: *mut screen = ::core::ptr::null_mut::<screen>();
-    let mut gc: *mut grid_cell = ::core::ptr::null_mut::<grid_cell>();
+    let mut gc: *mut Cell = ::core::ptr::null_mut::<Cell>();
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
     let mut n: ::core::ffi::c_int = 0;
     let mut join_lines: ::core::ffi::c_int = 0;

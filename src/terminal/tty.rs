@@ -1,5 +1,6 @@
 use crate::app::server::clients as server_clients;
-pub use crate::app::server_client::{client, client_theme, mouse_event};
+pub use crate::app::server_client::{client, client_theme};
+use crate::terminal::tty_keys::MouseEvent;
 use std::collections::VecDeque;
 use std::ffi::CStr;
 use std::mem::MaybeUninit;
@@ -22,19 +23,17 @@ use crate::app::server_fn::server_redraw_client;
 use crate::config::options::{options_get_number, options_get_string};
 use crate::format::{format_create_no_jobs, format_defaults, format_free};
 pub use crate::mux::session::{options, session};
-pub use crate::mux::window::{
-    colour_palette, visible_range, visible_ranges, window, window_pane, winlink,
-};
+pub use crate::mux::window::{visible_range, visible_ranges, window, window_pane, winlink};
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::runtime::flow::{ResourceEpoch, ResourceFlowProducer, TransportProgress};
 use crate::runtime::identity::ResourceId;
 use crate::runtime::io::{IoTaskKind, QuiesceIntent, TaskMetadata};
-pub use crate::terminal::grid::{grid_cell, utf8_data};
-use crate::terminal::grid::{grid_cells_equal, grid_default_cell};
+pub use crate::terminal::grid::Cell;
+use crate::terminal::grid::{CellAttributes, CellFlags, grid_cells_equal, grid_default_cell};
 use crate::terminal::screen::screen_mode_to_string;
-pub use crate::terminal::screen::{hyperlinks, progress_bar, screen, screen_cursor_style};
+pub use crate::terminal::screen::{Hyperlinks, progress_bar, screen, screen_cursor_style};
+pub use crate::terminal::style::format_tree;
 use crate::terminal::style::style_add;
-pub use crate::terminal::style::{format_tree, style};
 use crate::terminal::tty_acs::{tty_acs_get, tty_acs_needed, tty_acs_reverse_get};
 use crate::terminal::tty_draw::tty_draw_line;
 use crate::terminal::tty_driver::{
@@ -48,6 +47,7 @@ use crate::terminal::tty_term::{
     tty_term_number, tty_term_string, tty_term_string_i, tty_term_string_ii, tty_term_string_iii,
     tty_term_string_s, tty_term_string_ss,
 };
+use crate::terminal::utf8::{Utf8Char, utf8_set};
 use crate::ui::status::status_line_size;
 
 pub use crate::command::cmd_queue::cmdq_item;
@@ -55,50 +55,21 @@ pub use crate::terminal::tty_keys::tty_key;
 pub use crate::terminal::tty_term::tty_code;
 use crate::terminal::tty_term::tty_code_type;
 
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xsnprintf(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_options: *mut options;
-    unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
-    unsafe fn colour_find_rgb(_: u_char, _: u_char, _: u_char) -> ::core::ffi::c_int;
-    unsafe fn colour_split_rgb(
-        _: ::core::ffi::c_int,
-        _: *mut u_char,
-        _: *mut u_char,
-        _: *mut u_char,
-    );
-    unsafe fn colour_force_rgb(_: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn colour_dim(_: ::core::ffi::c_int, _: u_int) -> ::core::ffi::c_int;
-    unsafe fn colour_256to16(_: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn colour_palette_get(
-        _: *mut colour_palette,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
-    unsafe fn log_get_level() -> ::core::ffi::c_int;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn hyperlinks_get(
-        _: *mut hyperlinks,
-        _: u_int,
-        _: *mut *const ::core::ffi::c_char,
-        _: *mut *const ::core::ffi::c_char,
-        _: *mut *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-}
+use crate::app::log::{fatal, fatalx, log_debug, log_get_level};
+use crate::app::tmux::global_options;
 pub use crate::platform::libc_bindings::{
     F_SETFD, FD_CLOEXEC, O_CREAT, O_TRUNC, O_WRONLY, TIOCGWINSZ, UINT_MAX, size_t, time_t, u_char,
-    u_int, u_short, uint64_t, winsize,
+    u_int, uint64_t, winsize,
 };
 use crate::platform::libc_bindings::{
     fcntl, free, getpid, ioctl, isatty, memcpy, memset, open, strcmp, strlen, strncmp, time, write,
 };
+use crate::platform::xmalloc::{xmalloc, xsnprintf};
+use crate::terminal::colour::{
+    AnsiColour, Colour, ColourPalette, ThemeColour, nearest_palette_index, palette_to_sixteen,
+};
+use crate::terminal::hyperlinks::hyperlinks_get;
+use std::ffi::CString;
 #[repr(C)]
 pub struct tty {
     pub client: *mut client,
@@ -117,8 +88,9 @@ pub struct tty {
     pub osx: u_int,
     pub osy: u_int,
     pub mode: ::core::ffi::c_int,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
+    /// The outer terminal's own foreground and background, once it reports them.
+    pub fg: Option<Colour>,
+    pub bg: Option<Colour>,
     pub rlower: u_int,
     pub rupper: u_int,
     pub rleft: u_int,
@@ -128,8 +100,8 @@ pub struct tty {
     // generated extern declarations still reference by pointer.
     pub tio: OpaqueBox<Option<Termios>>,
     pub r: visible_ranges,
-    pub cell: grid_cell,
-    pub last_cell: grid_cell,
+    pub cell: Cell,
+    pub last_cell: Cell,
     pub flags: ::core::ffi::c_int,
     pub term: *mut tty_term,
     pub mouse_last_x: u_int,
@@ -141,8 +113,8 @@ pub struct tty {
     pub mouse_scrolling_flag: ::core::ffi::c_int,
     pub mouse_slider_mpos: ::core::ffi::c_int,
     pub mouse_last_pane: ::core::ffi::c_int,
-    pub mouse_drag_update: Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>,
-    pub mouse_drag_release: Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>,
+    pub mouse_drag_update: Option<unsafe extern "C" fn(*mut client, *mut MouseEvent) -> ()>,
+    pub mouse_drag_release: Option<unsafe extern "C" fn(*mut client, *mut MouseEvent) -> ()>,
     pub key_tree: *mut tty_key,
     pub input: OpaqueBox<Vec<u8>>,
     pub native: OpaqueBox<TtyNative>,
@@ -258,8 +230,8 @@ impl tty {
             (*pointer).sy = 24;
             (*pointer).cstyle = screen_cursor_style::SCREEN_CURSOR_DEFAULT;
             (*pointer).ccolour = -1;
-            (*pointer).bg = -1;
-            (*pointer).fg = -1;
+            (*pointer).bg = None;
+            (*pointer).fg = None;
             (*pointer).mouse_last_pane = -1;
             value.assume_init()
         }
@@ -414,7 +386,7 @@ pub struct tty_ctx {
     pub redraw_cb: tty_ctx_redraw_cb,
     pub set_client_cb: tty_ctx_set_client_cb,
     pub arg: *mut ::core::ffi::c_void,
-    pub cell: *const grid_cell,
+    pub cell: *const Cell,
     pub flags: ::core::ffi::c_int,
     pub c2rust_unnamed: C2Rust_Unnamed_35,
     pub ocx: u_int,
@@ -427,8 +399,8 @@ pub struct tty_ctx {
     pub ryoff: ::core::ffi::c_int,
     pub sx: u_int,
     pub sy: u_int,
-    pub bg: u_int,
-    pub defaults: grid_cell,
+    pub bg: Colour,
+    pub defaults: Cell,
     pub style_ctx: tty_style_ctx,
     pub wox: u_int,
     pub woy: u_int,
@@ -438,10 +410,10 @@ pub struct tty_ctx {
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct tty_style_ctx {
-    pub defaults: *const grid_cell,
-    pub palette: *mut colour_palette,
+    pub defaults: *const Cell,
+    pub palette: *mut ColourPalette,
     pub dim: u_int,
-    pub hyperlinks: *mut hyperlinks,
+    pub hyperlinks: *mut Hyperlinks,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -718,33 +690,6 @@ pub const ALL_MOUSE_MODES: ::core::ffi::c_int =
     MODE_MOUSE_STANDARD | MODE_MOUSE_BUTTON | MODE_MOUSE_ALL;
 pub const CURSOR_MODES: ::core::ffi::c_int =
     MODE_CURSOR | MODE_CURSOR_BLINKING | MODE_CURSOR_VERY_VISIBLE;
-pub const UTF8_SIZE: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
-pub const COLOUR_FLAG_256: ::core::ffi::c_int = 0x1000000 as ::core::ffi::c_int;
-pub const COLOUR_FLAG_RGB: ::core::ffi::c_int = 0x2000000 as ::core::ffi::c_int;
-pub const COLOUR_FLAG_THEME: ::core::ffi::c_int = 0x4000000 as ::core::ffi::c_int;
-pub const COLOUR_THEME_COUNT: ::core::ffi::c_int = 10 as ::core::ffi::c_int;
-pub const GRID_ATTR_BRIGHT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const GRID_ATTR_DIM: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const GRID_ATTR_BLINK: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const GRID_ATTR_REVERSE: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const GRID_ATTR_HIDDEN: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const GRID_ATTR_ITALICS: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const GRID_ATTR_CHARSET: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
-pub const GRID_ATTR_STRIKETHROUGH: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE_2: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE_3: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE_4: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE_5: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
-pub const GRID_ATTR_OVERLINE: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-pub const GRID_ATTR_ALL_UNDERSCORE: ::core::ffi::c_int = GRID_ATTR_UNDERSCORE
-    | GRID_ATTR_UNDERSCORE_2
-    | GRID_ATTR_UNDERSCORE_3
-    | GRID_ATTR_UNDERSCORE_4
-    | GRID_ATTR_UNDERSCORE_5;
-pub const GRID_FLAG_PADDING: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const GRID_FLAG_NOPALETTE: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const GRID_FLAG_TAB: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const PANE_STYLECHANGED: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
 pub const TERM_256COLOURS: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const TERM_NOAM: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
@@ -800,9 +745,9 @@ pub const TTY_QUERY_TIMEOUT: ::core::ffi::c_int = 5 as ::core::ffi::c_int;
 pub const TTY_REQUEST_LIMIT: ::core::ffi::c_int = 30 as ::core::ffi::c_int;
 static mut tty_default_style_ctx: tty_style_ctx = tty_style_ctx {
     defaults: &raw const grid_default_cell,
-    palette: ::core::ptr::null_mut::<colour_palette>(),
+    palette: ::core::ptr::null_mut::<ColourPalette>(),
     dim: 0 as u_int,
-    hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+    hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
 };
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_create_log() {
@@ -832,7 +777,7 @@ pub unsafe extern "C" fn tty_init(mut tty: *mut tty, mut c: *mut client) -> ::co
     (*tty).client = c as *mut client;
     (*tty).cstyle = screen_cursor_style::SCREEN_CURSOR_DEFAULT;
     (*tty).ccolour = -1 as ::core::ffi::c_int;
-    (*tty).bg = -1 as ::core::ffi::c_int;
+    (*tty).bg = None;
     (*tty).fg = (*tty).bg;
     (*tty).mouse_last_pane = -1 as ::core::ffi::c_int;
     let fd = BorrowedFd::borrow_raw((*c).fd);
@@ -1749,7 +1694,7 @@ pub unsafe extern "C" fn tty_putc(mut tty: *mut tty, mut ch: u_char) {
     {
         return;
     }
-    if (*tty).cell.attr as ::core::ffi::c_int & GRID_ATTR_CHARSET != 0 {
+    if (*tty).cell.attributes.contains(CellAttributes::CHARSET) {
         acs = tty_acs_get(tty, ch);
         if !acs.is_null() {
             tty_add(tty, acs, strlen(acs));
@@ -1849,21 +1794,18 @@ pub unsafe extern "C" fn tty_set_path(mut tty: *mut tty, mut title: *const ::cor
     tty_putcode(tty, tty_code_code::TTYC_FSL);
 }
 unsafe extern "C" fn tty_force_cursor_colour(mut tty: *mut tty, mut c: ::core::ffi::c_int) {
-    let mut r: u_char = 0;
-    let mut g: u_char = 0;
-    let mut b: u_char = 0;
     let mut s: [::core::ffi::c_char; 13] = [0; 13];
-    if c != -1 as ::core::ffi::c_int {
-        c = tty_map_theme_colour(tty, c);
-        c = colour_force_rgb(c);
-    }
+    // The cursor colour is still C-encoded. -1 (none) and the default colours
+    // have no RGB value, so they reset the cursor colour.
+    let rgb = Colour::try_from(c)
+        .ok()
+        .map(|colour| tty_map_theme_colour(tty, colour))
+        .and_then(Colour::to_rgb);
+    c = rgb.map_or(-1, |(r, g, b)| Colour::Rgb(r, g, b).into());
     if c == (*tty).ccolour {
         return;
     }
-    if c == -1 as ::core::ffi::c_int {
-        tty_putcode(tty, tty_code_code::TTYC_CR);
-    } else {
-        colour_split_rgb(c, &raw mut r, &raw mut g, &raw mut b);
+    if let Some((r, g, b)) = rgb {
         xsnprintf(
             &raw mut s as *mut ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 13]>(),
@@ -1877,6 +1819,8 @@ unsafe extern "C" fn tty_force_cursor_colour(mut tty: *mut tty, mut c: ::core::f
             tty_code_code::TTYC_CS,
             &raw mut s as *mut ::core::ffi::c_char,
         );
+    } else {
+        tty_putcode(tty, tty_code_code::TTYC_CR);
     }
     (*tty).ccolour = c;
 }
@@ -2224,15 +2168,13 @@ unsafe extern "C" fn tty_large_region(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_fake_bce(
     mut tty: *const tty,
-    mut gc: *const grid_cell,
-    mut bg: u_int,
+    mut gc: *const Cell,
+    mut bg: Colour,
 ) -> ::core::ffi::c_int {
     if tty_term_flag((*tty).term, tty_code_code::TTYC_BCE) != 0 {
         return 0 as ::core::ffi::c_int;
     }
-    if !(bg == 8 as u_int || bg == 9 as u_int)
-        || !((*gc).bg == 8 as ::core::ffi::c_int || (*gc).bg == 9 as ::core::ffi::c_int)
-    {
+    if !bg.is_default_or_terminal() || !(*gc).background.is_default_or_terminal() {
         return 1 as ::core::ffi::c_int;
     }
     return 0 as ::core::ffi::c_int;
@@ -2342,11 +2284,11 @@ unsafe extern "C" fn tty_clamp_line(
 }
 unsafe extern "C" fn tty_clear_line(
     mut tty: *mut tty,
-    mut defaults: *const grid_cell,
+    mut defaults: *const Cell,
     mut py: u_int,
     mut px: u_int,
     mut nx: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut c: *mut client = (*tty).client;
     let mut r: *mut visible_ranges = ::core::ptr::null_mut::<visible_ranges>();
@@ -2399,7 +2341,7 @@ unsafe extern "C" fn tty_clear_pane_line(
     mut py: u_int,
     mut px: u_int,
     mut nx: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut c: *mut client = (*tty).client;
     let mut r: *mut visible_ranges = ::core::ptr::null_mut::<visible_ranges>();
@@ -2530,10 +2472,10 @@ unsafe extern "C" fn tty_clear_area(
     mut ny: u_int,
     mut px: u_int,
     mut nx: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut c: *mut client = (*tty).client;
-    let mut defaults: *const grid_cell = &raw const (*ctx).defaults;
+    let mut defaults: *const Cell = &raw const (*ctx).defaults;
     let mut yy: u_int = 0;
     let mut tmp: [::core::ffi::c_char; 64] = [0; 64];
     log_debug(
@@ -2558,7 +2500,7 @@ unsafe extern "C" fn tty_clear_area(
             tty_putcode(tty, tty_code_code::TTYC_ED);
             return;
         }
-        if (*(*tty).term).flags & TERM_DECFRA != 0 && !(bg == 8 as u_int || bg == 9 as u_int) {
+        if (*(*tty).term).flags & TERM_DECFRA != 0 && !bg.is_default_or_terminal() {
             xsnprintf(
                 &raw mut tmp as *mut ::core::ffi::c_char,
                 ::core::mem::size_of::<[::core::ffi::c_char; 64]>(),
@@ -2607,7 +2549,7 @@ unsafe extern "C" fn tty_clear_pane_area(
     mut ny: u_int,
     mut px: u_int,
     mut nx: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut i: u_int = 0;
     let mut j: u_int = 0;
@@ -2753,32 +2695,15 @@ pub unsafe extern "C" fn tty_cmd_redrawline(mut tty: *mut tty, mut ctx: *const t
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tty_check_codeset(
-    mut tty: *mut tty,
-    mut gc: *const grid_cell,
-) -> *const grid_cell {
-    static mut new: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+pub unsafe extern "C" fn tty_check_codeset(mut tty: *mut tty, mut gc: *const Cell) -> *const Cell {
+    static mut new: Cell = Cell::ZEROED;
     let mut c: ::core::ffi::c_int = 0;
-    if (*gc).data.size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-        && (*(&raw const (*gc).data.data as *const u_char) as ::core::ffi::c_int)
-            < 0x7f as ::core::ffi::c_int
+    if (*gc).character.len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
+        && ((*gc).character.first_byte() as ::core::ffi::c_int) < 0x7f as ::core::ffi::c_int
     {
         return gc;
     }
-    if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
+    if (*gc).flags.contains(CellFlags::TAB) {
         return gc;
     }
     if (*(*tty).client).flags & CLIENT_UTF8 as uint64_t != 0 {
@@ -2787,27 +2712,24 @@ pub unsafe extern "C" fn tty_check_codeset(
     memcpy(
         &raw mut new as *mut ::core::ffi::c_void,
         gc as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     c = tty_acs_reverse_get(
         tty,
-        &raw const (*gc).data.data as *const u_char as *const ::core::ffi::c_char,
-        (*gc).data.size as size_t,
+        (*gc).character.as_ptr() as *const ::core::ffi::c_char,
+        (*gc).character.len() as size_t,
     );
     if c != -1 as ::core::ffi::c_int {
-        utf8_set(&raw mut new.data, c as u_char);
-        new.attr = (new.attr as ::core::ffi::c_int | GRID_ATTR_CHARSET) as u_short;
+        utf8_set(&raw mut new.character, c as u_char);
+        // `new` is a `static mut`; assigning avoids taking a reference to it.
+        new.attributes = new.attributes.union(CellAttributes::CHARSET);
         return &raw mut new;
     }
-    new.data.size = (*gc).data.width;
-    if new.data.size as ::core::ffi::c_int > UTF8_SIZE {
-        new.data.size = UTF8_SIZE as u_char;
-    }
-    memset(
-        &raw mut new.data.data as *mut u_char as *mut ::core::ffi::c_void,
-        '_' as ::core::ffi::c_int,
-        new.data.size as size_t,
-    );
+    // Without UTF-8 the character is drawn as one '_' per column it covers.
+    let underscores = ((*gc).character.width() as usize).min(Utf8Char::CAPACITY);
+    (*(&raw mut new))
+        .character
+        .set_bytes(&[b'_'; Utf8Char::CAPACITY][..underscores]);
     return &raw mut new;
 }
 unsafe extern "C" fn tty_check_overlay(
@@ -3065,7 +2987,7 @@ pub unsafe extern "C" fn tty_cmd_reverseindex(mut tty: *mut tty, mut ctx: *const
     if (*ctx).flags & TTY_CTX_WINDOW_BIGGER != 0
         || !((*ctx).xoff == 0 as ::core::ffi::c_int && (*ctx).sx >= (*tty).sx)
             && (*(*tty).term).flags & TERM_DECSLRM == 0
-        || tty_fake_bce(tty, &raw const (*ctx).defaults, 8 as u_int) != 0
+        || tty_fake_bce(tty, &raw const (*ctx).defaults, Colour::Default) != 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_CSR) == 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_RI) == 0
             && tty_term_has((*tty).term, tty_code_code::TTYC_RIN) == 0
@@ -3095,7 +3017,7 @@ pub unsafe extern "C" fn tty_cmd_linefeed(mut tty: *mut tty, mut ctx: *const tty
     if (*ctx).flags & TTY_CTX_WINDOW_BIGGER != 0
         || !((*ctx).xoff == 0 as ::core::ffi::c_int && (*ctx).sx >= (*tty).sx)
             && (*(*tty).term).flags & TERM_DECSLRM == 0
-        || tty_fake_bce(tty, &raw const (*ctx).defaults, 8 as u_int) != 0
+        || tty_fake_bce(tty, &raw const (*ctx).defaults, Colour::Default) != 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_CSR) == 0
         || (*ctx).sx == 1 as u_int
         || (*ctx).sy == 1 as u_int
@@ -3133,7 +3055,7 @@ pub unsafe extern "C" fn tty_cmd_scrollup(mut tty: *mut tty, mut ctx: *const tty
     if (*ctx).flags & TTY_CTX_WINDOW_BIGGER != 0
         || !((*ctx).xoff == 0 as ::core::ffi::c_int && (*ctx).sx >= (*tty).sx)
             && (*(*tty).term).flags & TERM_DECSLRM == 0
-        || tty_fake_bce(tty, &raw const (*ctx).defaults, 8 as u_int) != 0
+        || tty_fake_bce(tty, &raw const (*ctx).defaults, Colour::Default) != 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_CSR) == 0
         || (*ctx).sx == 1 as u_int
         || (*ctx).sy == 1 as u_int
@@ -3178,7 +3100,7 @@ pub unsafe extern "C" fn tty_cmd_scrolldown(mut tty: *mut tty, mut ctx: *const t
     if (*ctx).flags & TTY_CTX_WINDOW_BIGGER != 0
         || !((*ctx).xoff == 0 as ::core::ffi::c_int && (*ctx).sx >= (*tty).sx)
             && (*(*tty).term).flags & TERM_DECSLRM == 0
-        || tty_fake_bce(tty, &raw const (*ctx).defaults, 8 as u_int) != 0
+        || tty_fake_bce(tty, &raw const (*ctx).defaults, Colour::Default) != 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_CSR) == 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_RI) == 0
             && tty_term_has((*tty).term, tty_code_code::TTYC_RIN) == 0
@@ -3289,7 +3211,7 @@ pub unsafe extern "C" fn tty_cmd_alignmenttest(mut tty: *mut tty, mut ctx: *cons
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_cmd_cell(mut tty: *mut tty, mut ctx: *const tty_ctx) {
-    let mut gcp: *const grid_cell = (*ctx).cell;
+    let mut gcp: *const Cell = (*ctx).cell;
     let mut s: *mut screen = (*ctx).s;
     let mut r: *mut visible_ranges = ::core::ptr::null_mut::<visible_ranges>();
     let mut px: u_int = 0;
@@ -3305,25 +3227,25 @@ pub unsafe extern "C" fn tty_cmd_cell(mut tty: *mut tty, mut ctx: *const tty_ctx
     if tty_is_visible(tty, ctx, (*ctx).ocx, (*ctx).ocy, 1 as u_int, 1 as u_int) == 0 {
         return;
     }
-    if (*gcp).data.width as ::core::ffi::c_int == 1 as ::core::ffi::c_int
+    if (*gcp).character.width() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
         && tty_check_overlay(tty, px, py) == 0
     {
         return;
     }
-    if (*gcp).data.width as ::core::ffi::c_int > 1 as ::core::ffi::c_int {
-        r = tty_check_overlay_range(tty, px, py, (*gcp).data.width as u_int);
+    if (*gcp).character.width() as ::core::ffi::c_int > 1 as ::core::ffi::c_int {
+        r = tty_check_overlay_range(tty, px, py, (*gcp).character.width() as u_int);
         i = 0 as u_int;
         while i < (*r).used {
             vis = vis.wrapping_add((*(*r).ranges.offset(i as isize)).nx);
             i = i.wrapping_add(1);
         }
-        if vis < (*gcp).data.width as u_int {
+        if vis < (*gcp).character.width() as u_int {
             tty_draw_line(
                 tty,
                 s,
                 (*s).cx,
                 (*s).cy,
-                (*gcp).data.width as u_int,
+                (*gcp).character.width() as u_int,
                 px,
                 py,
                 &raw const (*ctx).style_ctx,
@@ -3473,17 +3395,17 @@ pub unsafe extern "C" fn tty_cmd_syncstart(mut tty: *mut tty, mut ctx: *const tt
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_cell(
     mut tty: *mut tty,
-    mut gc: *const grid_cell,
+    mut gc: *const Cell,
     mut style_ctx: *const tty_style_ctx,
 ) {
-    let mut gcp: *const grid_cell = ::core::ptr::null::<grid_cell>();
+    let mut gcp: *const Cell = ::core::ptr::null::<Cell>();
     if (*(*tty).term).flags & TERM_NOAM != 0
         && (*tty).cy == (*tty).sy.wrapping_sub(1 as u_int)
         && (*tty).cx == (*tty).sx.wrapping_sub(1 as u_int)
     {
         return;
     }
-    if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0 {
+    if (*gc).flags.contains(CellFlags::PADDING) {
         return;
     }
     if tty_check_overlay(tty, (*tty).cx, (*tty).cy) == 0 {
@@ -3491,29 +3413,27 @@ pub unsafe extern "C" fn tty_cell(
     }
     gcp = tty_check_codeset(tty, gc);
     tty_attributes(tty, gcp, style_ctx);
-    if (*gcp).data.size as ::core::ffi::c_int == 1 as ::core::ffi::c_int {
-        if (*(&raw const (*gcp).data.data as *const u_char) as ::core::ffi::c_int)
-            < 0x20 as ::core::ffi::c_int
-            || *(&raw const (*gcp).data.data as *const u_char) as ::core::ffi::c_int
-                == 0x7f as ::core::ffi::c_int
+    if (*gcp).character.len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int {
+        if ((*gcp).character.first_byte() as ::core::ffi::c_int) < 0x20 as ::core::ffi::c_int
+            || (*gcp).character.first_byte() as ::core::ffi::c_int == 0x7f as ::core::ffi::c_int
         {
             return;
         }
-        tty_putc(tty, *(&raw const (*gcp).data.data as *const u_char));
+        tty_putc(tty, (*gcp).character.first_byte());
         return;
     }
     tty_putn(
         tty,
-        &raw const (*gcp).data.data as *const u_char as *const ::core::ffi::c_void,
-        (*gcp).data.size as size_t,
-        (*gcp).data.width as u_int,
+        (*gcp).character.as_ptr() as *const ::core::ffi::c_void,
+        (*gcp).character.len() as size_t,
+        (*gcp).character.width() as u_int,
     );
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_reset(mut tty: *mut tty) {
-    let mut gc: *mut grid_cell = &raw mut (*tty).cell;
+    let mut gc: *mut Cell = &raw mut (*tty).cell;
     if grid_cells_equal(gc, &raw const grid_default_cell) == 0 {
-        if (*gc).link != 0 as u_int {
+        if (*gc).link.is_some() {
             tty_putcode_ss(
                 tty,
                 tty_code_code::TTYC_HLS,
@@ -3521,20 +3441,20 @@ pub unsafe extern "C" fn tty_reset(mut tty: *mut tty) {
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
-        if (*gc).attr as ::core::ffi::c_int & GRID_ATTR_CHARSET != 0 && tty_acs_needed(tty) != 0 {
+        if (*gc).attributes.contains(CellAttributes::CHARSET) && tty_acs_needed(tty) != 0 {
             tty_putcode(tty, tty_code_code::TTYC_RMACS);
         }
         tty_putcode(tty, tty_code_code::TTYC_SGR0);
         memcpy(
             gc as *mut ::core::ffi::c_void,
             &raw const grid_default_cell as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
     }
     memcpy(
         &raw mut (*tty).last_cell as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
 }
 #[unsafe(no_mangle)]
@@ -3542,12 +3462,12 @@ pub unsafe extern "C" fn tty_invalidate(mut tty: *mut tty) {
     memcpy(
         &raw mut (*tty).cell as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     memcpy(
         &raw mut (*tty).last_cell as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     (*tty).cy = UINT_MAX as u_int;
     (*tty).cx = (*tty).cy;
@@ -3846,11 +3766,9 @@ pub unsafe extern "C" fn tty_cursor(mut tty: *mut tty, mut cx: u_int, mut cy: u_
 }
 unsafe extern "C" fn tty_hyperlink(
     mut tty: *mut tty,
-    mut gc: *const grid_cell,
-    mut hl: *mut hyperlinks,
+    mut gc: *const Cell,
+    mut hl: *mut Hyperlinks,
 ) {
-    let mut uri: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut id: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     if (*gc).link == (*tty).cell.link {
         return;
     }
@@ -3858,53 +3776,53 @@ unsafe extern "C" fn tty_hyperlink(
     if hl.is_null() {
         return;
     }
-    if (*gc).link == 0 as u_int
-        || hyperlinks_get(
-            hl,
-            (*gc).link,
-            &raw mut uri,
-            ::core::ptr::null_mut::<*const ::core::ffi::c_char>(),
-            &raw mut id,
-        ) == 0
-    {
-        tty_putcode_ss(
+    match (*gc).link.and_then(|link| hyperlinks_get(hl, link)) {
+        None => tty_putcode_ss(
             tty,
             tty_code_code::TTYC_HLS,
             b"\0".as_ptr() as *const ::core::ffi::c_char,
             b"\0".as_ptr() as *const ::core::ffi::c_char,
-        );
-    } else {
-        tty_putcode_ss(tty, tty_code_code::TTYC_HLS, id, uri);
-    };
+        ),
+        Some(hyperlink) => tty_putcode_ss(
+            tty,
+            tty_code_code::TTYC_HLS,
+            hyperlink.external_id().as_ptr(),
+            hyperlink.uri().as_ptr(),
+        ),
+    }
 }
 unsafe extern "C" fn tty_dim_default_colour(
     mut tty: *mut tty,
-    mut c: ::core::ffi::c_int,
+    mut c: Colour,
     mut foreground: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
+) -> Colour {
     let mut theme: client_theme = client_theme::THEME_UNKNOWN;
-    if !(c == 8 as ::core::ffi::c_int || c == 9 as ::core::ffi::c_int) {
+    if !c.is_default_or_terminal() {
         return c;
     }
-    if foreground != 0 && (*tty).fg != -1 as ::core::ffi::c_int {
-        return (*tty).fg;
+    if foreground != 0
+        && let Some(fg) = (*tty).fg
+    {
+        return fg;
     }
-    if foreground == 0 && (*tty).bg != -1 as ::core::ffi::c_int {
-        return (*tty).bg;
+    if foreground == 0
+        && let Some(bg) = (*tty).bg
+    {
+        return bg;
     }
     theme = (*(*tty).client).theme;
     if theme.0 == client_theme::THEME_DARK.0 {
         return if foreground != 0 {
-            7 as ::core::ffi::c_int
+            Colour::Basic(AnsiColour::White)
         } else {
-            0 as ::core::ffi::c_int
+            Colour::Basic(AnsiColour::Black)
         };
     }
     if theme.0 == client_theme::THEME_LIGHT.0 {
         return if foreground != 0 {
-            0 as ::core::ffi::c_int
+            Colour::Basic(AnsiColour::Black)
         } else {
-            7 as ::core::ffi::c_int
+            Colour::Basic(AnsiColour::White)
         };
     }
     return c;
@@ -3912,26 +3830,12 @@ unsafe extern "C" fn tty_dim_default_colour(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_attributes(
     mut tty: *mut tty,
-    mut gc: *const grid_cell,
+    mut gc: *const Cell,
     mut style_ctx: *const tty_style_ctx,
 ) {
-    let mut tc: *mut grid_cell = &raw mut (*tty).cell;
-    let mut gc2: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut palette: *mut colour_palette = ::core::ptr::null_mut::<colour_palette>();
-    let mut changed: ::core::ffi::c_int = 0;
+    let mut tc: *mut Cell = &raw mut (*tty).cell;
+    let mut gc2: Cell = Cell::default();
+    let mut palette: *mut ColourPalette = ::core::ptr::null_mut::<ColourPalette>();
     if style_ctx.is_null() {
         style_ctx = &raw mut tty_default_style_ctx;
     }
@@ -3939,500 +3843,556 @@ pub unsafe extern "C" fn tty_attributes(
     memcpy(
         &raw mut gc2 as *mut ::core::ffi::c_void,
         gc as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
-    if !((*gc).flags as ::core::ffi::c_int) & GRID_FLAG_NOPALETTE != 0 {
-        if gc2.fg == 8 as ::core::ffi::c_int {
-            gc2.fg = (*(*style_ctx).defaults).fg;
+    if !(*gc).flags.contains(CellFlags::NO_PALETTE) {
+        if gc2.foreground == Colour::Default {
+            gc2.foreground = (*(*style_ctx).defaults).foreground;
         }
-        if gc2.bg == 8 as ::core::ffi::c_int {
-            gc2.bg = (*(*style_ctx).defaults).bg;
+        if gc2.background == Colour::Default {
+            gc2.background = (*(*style_ctx).defaults).background;
         }
-        if !palette.is_null() {
-            changed = colour_palette_get(palette, gc2.fg);
-            if changed != -1 as ::core::ffi::c_int {
-                gc2.fg = changed;
+        if let Some(palette) = palette.as_ref() {
+            if let Some(colour) = palette.get(gc2.foreground) {
+                gc2.foreground = colour;
             }
-            changed = colour_palette_get(palette, gc2.bg);
-            if changed != -1 as ::core::ffi::c_int {
-                gc2.bg = changed;
+            if let Some(colour) = palette.get(gc2.background) {
+                gc2.background = colour;
             }
         }
     }
-    gc2.fg = tty_map_theme_colour(tty, gc2.fg);
-    gc2.bg = tty_map_theme_colour(tty, gc2.bg);
-    gc2.us = tty_map_theme_colour(tty, gc2.us);
+    gc2.foreground = tty_map_theme_colour(tty, gc2.foreground);
+    gc2.background = tty_map_theme_colour(tty, gc2.background);
+    gc2.underline_colour = tty_map_theme_colour(tty, gc2.underline_colour);
     if (*style_ctx).dim != 0 as u_int {
-        gc2.fg = tty_dim_default_colour(tty, gc2.fg, 1 as ::core::ffi::c_int);
-        gc2.bg = tty_dim_default_colour(tty, gc2.bg, 0 as ::core::ffi::c_int);
-        changed = colour_dim(gc2.fg, (*style_ctx).dim);
-        if changed != -1 as ::core::ffi::c_int {
-            gc2.fg = changed;
-        }
-        changed = colour_dim(gc2.bg, (*style_ctx).dim);
-        if changed != -1 as ::core::ffi::c_int {
-            gc2.bg = changed;
-        }
+        gc2.foreground = tty_dim_default_colour(tty, gc2.foreground, 1 as ::core::ffi::c_int);
+        gc2.background = tty_dim_default_colour(tty, gc2.background, 0 as ::core::ffi::c_int);
+        gc2.foreground = gc2.foreground.dimmed((*style_ctx).dim);
+        gc2.background = gc2.background.dimmed((*style_ctx).dim);
     }
-    if gc2.attr as ::core::ffi::c_int == (*tty).last_cell.attr as ::core::ffi::c_int
-        && gc2.fg == (*tty).last_cell.fg
-        && gc2.bg == (*tty).last_cell.bg
-        && gc2.us == (*tty).last_cell.us
+    if gc2.attributes == (*tty).last_cell.attributes
+        && gc2.foreground == (*tty).last_cell.foreground
+        && gc2.background == (*tty).last_cell.background
+        && gc2.underline_colour == (*tty).last_cell.underline_colour
         && gc2.link == (*tty).last_cell.link
     {
         return;
     }
+    // Without setab, reverse video stands in for a background colour.
     if tty_term_has((*tty).term, tty_code_code::TTYC_SETAB) == 0 {
-        if gc2.attr as ::core::ffi::c_int & GRID_ATTR_REVERSE != 0 {
-            if gc2.fg != 7 as ::core::ffi::c_int
-                && !(gc2.fg == 8 as ::core::ffi::c_int || gc2.fg == 9 as ::core::ffi::c_int)
+        if gc2.attributes.contains(CellAttributes::REVERSE) {
+            if gc2.foreground != Colour::Basic(AnsiColour::White)
+                && !gc2.foreground.is_default_or_terminal()
             {
-                gc2.attr = (gc2.attr as ::core::ffi::c_int & !GRID_ATTR_REVERSE) as u_short;
+                gc2.attributes.remove(CellAttributes::REVERSE);
             }
-        } else if gc2.bg != 0 as ::core::ffi::c_int
-            && !(gc2.bg == 8 as ::core::ffi::c_int || gc2.bg == 9 as ::core::ffi::c_int)
+        } else if gc2.background != Colour::Basic(AnsiColour::Black)
+            && !gc2.background.is_default_or_terminal()
         {
-            gc2.attr = (gc2.attr as ::core::ffi::c_int | GRID_ATTR_REVERSE) as u_short;
+            gc2.attributes.insert(CellAttributes::REVERSE);
         }
     }
-    tty_check_fg(tty, palette, &raw mut gc2);
-    tty_check_bg(tty, palette, &raw mut gc2);
-    tty_check_us(tty, palette, &raw mut gc2);
-    if (*tc).attr as ::core::ffi::c_int & !(gc2.attr as ::core::ffi::c_int) != 0
-        || (*tc).us != gc2.us && gc2.us == 0 as ::core::ffi::c_int
+    let capabilities = ColourCapabilities::of(tty);
+    let theme_colours = tty_theme_colours(tty);
+    select_foreground(&mut gc2, palette.as_ref(), theme_colours, &capabilities);
+    select_background(&mut gc2, palette.as_ref(), theme_colours, &capabilities);
+    select_underline(&mut gc2, palette.as_ref(), theme_colours, &capabilities);
+    // tmux resets for an underline colour of 0 (black) as well as for removed attributes.
+    if !(*tc).attributes.difference(gc2.attributes).is_empty()
+        || (*tc).underline_colour != gc2.underline_colour
+            && gc2.underline_colour == Colour::Basic(AnsiColour::Black)
     {
         tty_reset(tty);
     }
-    tty_colours(tty, &raw mut gc2);
-    changed = gc2.attr as ::core::ffi::c_int & !((*tc).attr as ::core::ffi::c_int);
-    (*tc).attr = gc2.attr;
-    if changed & GRID_ATTR_BRIGHT != 0 {
+    write_colours(&mut TtyColourWriter(&mut *tty), &gc2, &capabilities);
+    let added = gc2.attributes.difference((*tc).attributes);
+    (*tc).attributes = gc2.attributes;
+    if added.contains(CellAttributes::BRIGHT) {
         tty_putcode(tty, tty_code_code::TTYC_BOLD);
     }
-    if changed & GRID_ATTR_DIM != 0 {
+    if added.contains(CellAttributes::DIM) {
         tty_putcode(tty, tty_code_code::TTYC_DIM);
     }
-    if changed & GRID_ATTR_ITALICS != 0 {
+    if added.contains(CellAttributes::ITALICS) {
         tty_set_italics(tty);
     }
-    if changed & GRID_ATTR_ALL_UNDERSCORE != 0 {
-        if changed & GRID_ATTR_UNDERSCORE != 0 {
+    if added.intersects(CellAttributes::ALL_UNDERSCORES) {
+        if added.contains(CellAttributes::UNDERSCORE) {
             tty_putcode(tty, tty_code_code::TTYC_SMUL);
-        } else if changed & GRID_ATTR_UNDERSCORE_2 != 0 {
+        } else if added.contains(CellAttributes::DOUBLE_UNDERSCORE) {
             tty_putcode_i(tty, tty_code_code::TTYC_SMULX, 2 as ::core::ffi::c_int);
-        } else if changed & GRID_ATTR_UNDERSCORE_3 != 0 {
+        } else if added.contains(CellAttributes::CURLY_UNDERSCORE) {
             tty_putcode_i(tty, tty_code_code::TTYC_SMULX, 3 as ::core::ffi::c_int);
-        } else if changed & GRID_ATTR_UNDERSCORE_4 != 0 {
+        } else if added.contains(CellAttributes::DOTTED_UNDERSCORE) {
             tty_putcode_i(tty, tty_code_code::TTYC_SMULX, 4 as ::core::ffi::c_int);
-        } else if changed & GRID_ATTR_UNDERSCORE_5 != 0 {
+        } else if added.contains(CellAttributes::DASHED_UNDERSCORE) {
             tty_putcode_i(tty, tty_code_code::TTYC_SMULX, 5 as ::core::ffi::c_int);
         }
     }
-    if changed & GRID_ATTR_BLINK != 0 {
+    if added.contains(CellAttributes::BLINK) {
         tty_putcode(tty, tty_code_code::TTYC_BLINK);
     }
-    if changed & GRID_ATTR_REVERSE != 0 {
+    if added.contains(CellAttributes::REVERSE) {
         if tty_term_has((*tty).term, tty_code_code::TTYC_REV) != 0 {
             tty_putcode(tty, tty_code_code::TTYC_REV);
         } else if tty_term_has((*tty).term, tty_code_code::TTYC_SMSO) != 0 {
             tty_putcode(tty, tty_code_code::TTYC_SMSO);
         }
     }
-    if changed & GRID_ATTR_HIDDEN != 0 {
+    if added.contains(CellAttributes::HIDDEN) {
         tty_putcode(tty, tty_code_code::TTYC_INVIS);
     }
-    if changed & GRID_ATTR_STRIKETHROUGH != 0 {
+    if added.contains(CellAttributes::STRIKETHROUGH) {
         tty_putcode(tty, tty_code_code::TTYC_SMXX);
     }
-    if changed & GRID_ATTR_OVERLINE != 0 {
+    if added.contains(CellAttributes::OVERLINE) {
         tty_putcode(tty, tty_code_code::TTYC_SMOL);
     }
-    if changed & GRID_ATTR_CHARSET != 0 && tty_acs_needed(tty) != 0 {
+    if added.contains(CellAttributes::CHARSET) && tty_acs_needed(tty) != 0 {
         tty_putcode(tty, tty_code_code::TTYC_SMACS);
     }
     tty_hyperlink(tty, gc, (*style_ctx).hyperlinks);
     memcpy(
         &raw mut (*tty).last_cell as *mut ::core::ffi::c_void,
         &raw mut gc2 as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
 }
-unsafe extern "C" fn tty_colours(mut tty: *mut tty, mut gc: *const grid_cell) {
-    let mut tc: *mut grid_cell = &raw mut (*tty).cell;
-    if (*gc).fg == (*tc).fg && (*gc).bg == (*tc).bg && (*gc).us == (*tc).us {
-        return;
-    }
-    if (*gc).fg == 8 as ::core::ffi::c_int
-        || (*gc).fg == 9 as ::core::ffi::c_int
-        || ((*gc).bg == 8 as ::core::ffi::c_int || (*gc).bg == 9 as ::core::ffi::c_int)
-    {
-        if tty_term_flag((*tty).term, tty_code_code::TTYC_AX) == 0 {
-            tty_reset(tty);
-        } else {
-            if ((*gc).fg == 8 as ::core::ffi::c_int || (*gc).fg == 9 as ::core::ffi::c_int)
-                && !((*tc).fg == 8 as ::core::ffi::c_int || (*tc).fg == 9 as ::core::ffi::c_int)
-            {
-                tty_puts(tty, b"\x1B[39m\0".as_ptr() as *const ::core::ffi::c_char);
-                (*tc).fg = (*gc).fg;
-            }
-            if ((*gc).bg == 8 as ::core::ffi::c_int || (*gc).bg == 9 as ::core::ffi::c_int)
-                && !((*tc).bg == 8 as ::core::ffi::c_int || (*tc).bg == 9 as ::core::ffi::c_int)
-            {
-                tty_puts(tty, b"\x1B[49m\0".as_ptr() as *const ::core::ffi::c_char);
-                (*tc).bg = (*gc).bg;
-            }
+/// The outer terminal's colour support, read once per cell so that choosing
+/// and writing colours below are plain functions of it.
+#[derive(Clone, Copy, Debug)]
+struct ColourCapabilities {
+    /// Colours the terminal shows: 256 with `TERM_256COLOURS`, else its `colors`.
+    count: u_int,
+    /// `TERM_256COLOURS`: bright colours go out as aixterm SGR 90-97 and 100-107.
+    has_256_colours: bool,
+    /// `TERM_RGBCOLOURS`: RGB colours need no downgrade.
+    has_rgb_colours: bool,
+    /// `nobr`: bold does not brighten the basic colours.
+    bold_is_not_bright: bool,
+    setaf: bool,
+    setab: bool,
+    setrgbf: bool,
+    setrgbb: bool,
+    /// `Setulc1`: underline colours by palette index.
+    setulc1: bool,
+    /// `Setulc`: underline colours by packed RGB value.
+    setulc: bool,
+    /// `setal` together with `RGB`: the other packed RGB underline form.
+    setal_rgb: bool,
+    /// `AX`: SGR 39 and 49 restore one default colour without a full reset.
+    ax: bool,
+}
+
+impl ColourCapabilities {
+    /// # Safety
+    /// `tty` points at a live tty with a terminal description.
+    unsafe fn of(tty: *const tty) -> Self {
+        let term = (*tty).term;
+        let has = |code| tty_term_has(term, code) != 0;
+        let has_256_colours = (*term).flags & TERM_256COLOURS != 0;
+        ColourCapabilities {
+            count: if has_256_colours {
+                256
+            } else {
+                tty_term_number(term, tty_code_code::TTYC_COLORS) as u_int
+            },
+            has_256_colours,
+            has_rgb_colours: (*term).flags & TERM_RGBCOLOURS != 0,
+            bold_is_not_bright: has(tty_code_code::TTYC_NOBR),
+            setaf: has(tty_code_code::TTYC_SETAF),
+            setab: has(tty_code_code::TTYC_SETAB),
+            setrgbf: has(tty_code_code::TTYC_SETRGBF),
+            setrgbb: has(tty_code_code::TTYC_SETRGBB),
+            setulc1: has(tty_code_code::TTYC_SETULC1),
+            setulc: has(tty_code_code::TTYC_SETULC),
+            setal_rgb: has(tty_code_code::TTYC_SETAL) && has(tty_code_code::TTYC_RGB),
+            ax: tty_term_flag(term, tty_code_code::TTYC_AX) != 0,
         }
     }
-    if !((*gc).fg == 8 as ::core::ffi::c_int || (*gc).fg == 9 as ::core::ffi::c_int)
-        && (*gc).fg != (*tc).fg
-    {
-        tty_colours_fg(tty, gc);
-    }
-    if !((*gc).bg == 8 as ::core::ffi::c_int || (*gc).bg == 9 as ::core::ffi::c_int)
-        && (*gc).bg != (*tc).bg
-    {
-        tty_colours_bg(tty, gc);
-    }
-    if (*gc).us != (*tc).us {
-        tty_colours_us(tty, gc);
-    }
 }
-unsafe extern "C" fn tty_map_theme_colour(
-    mut tty: *mut tty,
-    mut colour: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut n: u_int = 0;
-    let mut m: ::core::ffi::c_int = 0;
-    if !colour & COLOUR_FLAG_THEME != 0 {
+
+/// The client's resolved theme colours, if the tty has a client.
+///
+/// # Safety
+/// `tty` is null or points at a live tty whose client is null or live.
+unsafe fn tty_theme_colours(tty: *const tty) -> Option<[Colour; ThemeColour::COUNT]> {
+    if tty.is_null() || (*tty).client.is_null() {
+        return None;
+    }
+    Some((*(*tty).client).theme_colours)
+}
+
+/// A theme colour resolved through the client's theme; the default colour
+/// without a client (`tty_map_theme_colour`). Other colours pass through.
+fn resolve_theme_colour(
+    colour: Colour,
+    theme_colours: Option<[Colour; ThemeColour::COUNT]>,
+) -> Colour {
+    // tmux's -1 carries the theme flag with an index past the theme table, so
+    // it becomes the default colour here, after any palette substitution.
+    if colour == Colour::Unset {
+        return Colour::Default;
+    }
+    let Colour::Theme(theme) = colour else {
         return colour;
+    };
+    match theme_colours.map(|colours| colours[theme.index()]) {
+        Some(Colour::Theme(_)) | None => Colour::Default,
+        Some(resolved) => resolved,
     }
-    n = (colour & 0xff as ::core::ffi::c_int) as u_int;
-    if n >= COLOUR_THEME_COUNT as u_int {
-        return 8 as ::core::ffi::c_int;
-    }
-    if tty.is_null() || {
-        c = (*tty).client as *mut client;
-        c.is_null()
-    } {
-        return 8 as ::core::ffi::c_int;
-    }
-    m = (*c).theme_colours[n as usize];
-    if m == -1 as ::core::ffi::c_int || m & COLOUR_FLAG_THEME != 0 {
-        return 8 as ::core::ffi::c_int;
-    }
-    return m;
 }
-unsafe extern "C" fn tty_check_fg(
-    mut tty: *mut tty,
-    mut palette: *mut colour_palette,
-    mut gc: *mut grid_cell,
+
+/// The closest of the sixteen basic and bright colours to a palette entry, as
+/// its ANSI colour and whether it is the bright variant.
+fn palette_to_basic(index: u8) -> (AnsiColour, bool) {
+    let sixteen = palette_to_sixteen(index);
+    (AnsiColour::ALL[usize::from(sixteen & 7)], sixteen >= 8)
+}
+
+/// Fits a cell's foreground to the pane palette, the client theme and the
+/// terminal's colour depth (`tty_check_fg`); may set `BRIGHT` to stand in for a
+/// bright colour.
+fn select_foreground(
+    cell: &mut Cell,
+    palette: Option<&ColourPalette>,
+    theme_colours: Option<[Colour; ThemeColour::COUNT]>,
+    capabilities: &ColourCapabilities,
 ) {
-    let mut r: u_char = 0;
-    let mut g: u_char = 0;
-    let mut b: u_char = 0;
-    let mut colours: u_int = 0;
-    let mut c: ::core::ffi::c_int = 0;
-    if !((*gc).flags as ::core::ffi::c_int) & GRID_FLAG_NOPALETTE != 0 {
-        c = (*gc).fg;
-        if c < 8 as ::core::ffi::c_int
-            && (*gc).attr as ::core::ffi::c_int & GRID_ATTR_BRIGHT != 0
-            && tty_term_has((*tty).term, tty_code_code::TTYC_NOBR) == 0
-        {
-            c += 90 as ::core::ffi::c_int;
-        }
-        c = colour_palette_get(palette, c);
-        if c != -1 as ::core::ffi::c_int {
-            (*gc).fg = c;
-        }
-    }
-    (*gc).fg = tty_map_theme_colour(tty, (*gc).fg);
-    if (*gc).fg & COLOUR_FLAG_RGB != 0 {
-        if (*(*tty).term).flags & TERM_RGBCOLOURS != 0 {
-            return;
-        }
-        colour_split_rgb((*gc).fg, &raw mut r, &raw mut g, &raw mut b);
-        (*gc).fg = colour_find_rgb(r, g, b);
-    }
-    if (*(*tty).term).flags & TERM_256COLOURS != 0 {
-        colours = 256 as u_int;
-    } else {
-        colours = tty_term_number((*tty).term, tty_code_code::TTYC_COLORS) as u_int;
-    }
-    if (*gc).fg & COLOUR_FLAG_256 != 0 {
-        if colours >= 256 as u_int {
-            return;
-        }
-        (*gc).fg = colour_256to16((*gc).fg);
-        if !(*gc).fg & 8 as ::core::ffi::c_int != 0 {
-            return;
-        }
-        (*gc).fg &= 7 as ::core::ffi::c_int;
-        if colours >= 16 as u_int {
-            (*gc).fg += 90 as ::core::ffi::c_int;
-        } else if (*gc).fg == 0 as ::core::ffi::c_int && (*gc).bg == 0 as ::core::ffi::c_int {
-            (*gc).fg = 7 as ::core::ffi::c_int;
-        } else if (*gc).fg == 7 as ::core::ffi::c_int && (*gc).bg == 7 as ::core::ffi::c_int {
-            (*gc).fg = 0 as ::core::ffi::c_int;
-        }
-        return;
-    }
-    if (*gc).fg >= 90 as ::core::ffi::c_int
-        && (*gc).fg <= 97 as ::core::ffi::c_int
-        && colours < 16 as u_int
-    {
-        (*gc).fg -= 90 as ::core::ffi::c_int;
-        (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_BRIGHT) as u_short;
-    }
-}
-unsafe extern "C" fn tty_check_bg(
-    mut tty: *mut tty,
-    mut palette: *mut colour_palette,
-    mut gc: *mut grid_cell,
-) {
-    let mut r: u_char = 0;
-    let mut g: u_char = 0;
-    let mut b: u_char = 0;
-    let mut colours: u_int = 0;
-    let mut c: ::core::ffi::c_int = 0;
-    if !((*gc).flags as ::core::ffi::c_int) & GRID_FLAG_NOPALETTE != 0 {
-        c = colour_palette_get(palette, (*gc).bg);
-        if c != -1 as ::core::ffi::c_int {
-            (*gc).bg = c;
-        }
-    }
-    (*gc).bg = tty_map_theme_colour(tty, (*gc).bg);
-    if (*gc).bg & COLOUR_FLAG_RGB != 0 {
-        if (*(*tty).term).flags & TERM_RGBCOLOURS != 0 {
-            return;
-        }
-        colour_split_rgb((*gc).bg, &raw mut r, &raw mut g, &raw mut b);
-        (*gc).bg = colour_find_rgb(r, g, b);
-    }
-    if (*(*tty).term).flags & TERM_256COLOURS != 0 {
-        colours = 256 as u_int;
-    } else {
-        colours = tty_term_number((*tty).term, tty_code_code::TTYC_COLORS) as u_int;
-    }
-    if (*gc).bg & COLOUR_FLAG_256 != 0 {
-        if colours >= 256 as u_int {
-            return;
-        }
-        (*gc).bg = colour_256to16((*gc).bg);
-        if !(*gc).bg & 8 as ::core::ffi::c_int != 0 {
-            return;
-        }
-        (*gc).bg &= 7 as ::core::ffi::c_int;
-        if colours >= 16 as u_int {
-            (*gc).bg += 90 as ::core::ffi::c_int;
-        }
-        return;
-    }
-    if (*gc).bg >= 90 as ::core::ffi::c_int
-        && (*gc).bg <= 97 as ::core::ffi::c_int
-        && colours < 16 as u_int
-    {
-        (*gc).bg -= 90 as ::core::ffi::c_int;
-    }
-}
-unsafe extern "C" fn tty_check_us(
-    mut tty: *mut tty,
-    mut palette: *mut colour_palette,
-    mut gc: *mut grid_cell,
-) {
-    let mut c: ::core::ffi::c_int = 0;
-    if !((*gc).flags as ::core::ffi::c_int) & GRID_FLAG_NOPALETTE != 0 {
-        c = colour_palette_get(palette, (*gc).us);
-        if c != -1 as ::core::ffi::c_int {
-            (*gc).us = c;
-        }
-    }
-    (*gc).us = tty_map_theme_colour(tty, (*gc).us);
-    if tty_term_has((*tty).term, tty_code_code::TTYC_SETULC1) == 0 {
-        c = colour_force_rgb((*gc).us);
-        if c == -1 as ::core::ffi::c_int {
-            (*gc).us = 8 as ::core::ffi::c_int;
-        } else {
-            (*gc).us = c;
-        }
-    }
-}
-unsafe extern "C" fn tty_colours_fg(mut tty: *mut tty, mut gc: *const grid_cell) {
-    let mut tc: *mut grid_cell = &raw mut (*tty).cell;
-    let mut s: [::core::ffi::c_char; 32] = [0; 32];
-    if (*tty).cell.fg >= 90 as ::core::ffi::c_int
-        && (*tty).cell.bg <= 97 as ::core::ffi::c_int
-        && ((*gc).fg < 90 as ::core::ffi::c_int || (*gc).fg > 97 as ::core::ffi::c_int)
-    {
-        tty_reset(tty);
-    }
-    if (*gc).fg & COLOUR_FLAG_RGB != 0 || (*gc).fg & COLOUR_FLAG_256 != 0 {
-        if tty_try_colour(
-            tty,
-            (*gc).fg,
-            b"38\0".as_ptr() as *const ::core::ffi::c_char,
-        ) != 0 as ::core::ffi::c_int
-        {
-            return;
-        }
-    } else if (*gc).fg >= 90 as ::core::ffi::c_int && (*gc).fg <= 97 as ::core::ffi::c_int {
-        if (*(*tty).term).flags & TERM_256COLOURS != 0 {
-            xsnprintf(
-                &raw mut s as *mut ::core::ffi::c_char,
-                ::core::mem::size_of::<[::core::ffi::c_char; 32]>(),
-                b"\x1B[%dm\0".as_ptr() as *const ::core::ffi::c_char,
-                (*gc).fg,
-            );
-            tty_puts(tty, &raw mut s as *mut ::core::ffi::c_char);
-        } else {
-            tty_putcode_i(
-                tty,
-                tty_code_code::TTYC_SETAF,
-                (*gc).fg - 90 as ::core::ffi::c_int + 8 as ::core::ffi::c_int,
-            );
-        }
-    } else {
-        tty_putcode_i(tty, tty_code_code::TTYC_SETAF, (*gc).fg);
-    }
-    (*tc).fg = (*gc).fg;
-}
-unsafe extern "C" fn tty_colours_bg(mut tty: *mut tty, mut gc: *const grid_cell) {
-    let mut tc: *mut grid_cell = &raw mut (*tty).cell;
-    let mut s: [::core::ffi::c_char; 32] = [0; 32];
-    if (*gc).bg & COLOUR_FLAG_RGB != 0 || (*gc).bg & COLOUR_FLAG_256 != 0 {
-        if tty_try_colour(
-            tty,
-            (*gc).bg,
-            b"48\0".as_ptr() as *const ::core::ffi::c_char,
-        ) != 0 as ::core::ffi::c_int
-        {
-            return;
-        }
-    } else if (*gc).bg >= 90 as ::core::ffi::c_int && (*gc).bg <= 97 as ::core::ffi::c_int {
-        if (*(*tty).term).flags & TERM_256COLOURS != 0 {
-            xsnprintf(
-                &raw mut s as *mut ::core::ffi::c_char,
-                ::core::mem::size_of::<[::core::ffi::c_char; 32]>(),
-                b"\x1B[%dm\0".as_ptr() as *const ::core::ffi::c_char,
-                (*gc).bg + 10 as ::core::ffi::c_int,
-            );
-            tty_puts(tty, &raw mut s as *mut ::core::ffi::c_char);
-        } else {
-            tty_putcode_i(
-                tty,
-                tty_code_code::TTYC_SETAB,
-                (*gc).bg - 90 as ::core::ffi::c_int + 8 as ::core::ffi::c_int,
-            );
-        }
-    } else {
-        tty_putcode_i(tty, tty_code_code::TTYC_SETAB, (*gc).bg);
-    }
-    (*tc).bg = (*gc).bg;
-}
-unsafe extern "C" fn tty_colours_us(mut tty: *mut tty, mut gc: *const grid_cell) {
-    let mut tc: *mut grid_cell = &raw mut (*tty).cell;
-    let mut c: u_int = 0;
-    let mut r: u_char = 0;
-    let mut g: u_char = 0;
-    let mut b: u_char = 0;
-    if (*gc).us == 8 as ::core::ffi::c_int || (*gc).us == 9 as ::core::ffi::c_int {
-        tty_putcode(tty, tty_code_code::TTYC_OL);
-    } else {
-        if !(*gc).us & COLOUR_FLAG_RGB != 0 {
-            c = (*gc).us as u_int;
-            if !c & COLOUR_FLAG_256 as u_int != 0 && (c >= 90 as u_int && c <= 97 as u_int) {
-                c = c.wrapping_sub(82 as u_int);
+    // Step 1: palette override. Where bold brightens, a bold basic colour is
+    // looked up as its bright twin, but stays basic if that has no entry.
+    if !cell.flags.contains(CellFlags::NO_PALETTE) {
+        let lookup = match cell.foreground {
+            Colour::Basic(ansi)
+                if cell.attributes.contains(CellAttributes::BRIGHT)
+                    && !capabilities.bold_is_not_bright =>
+            {
+                Colour::Bright(ansi)
             }
-            tty_putcode_i(
-                tty,
-                tty_code_code::TTYC_SETULC1,
-                (c & !COLOUR_FLAG_256 as u_int) as ::core::ffi::c_int,
-            );
+            other => other,
+        };
+        if let Some(colour) = palette.and_then(|palette| palette.get(lookup)) {
+            cell.foreground = colour;
+        }
+    }
+    cell.foreground = resolve_theme_colour(cell.foreground, theme_colours);
+
+    // Step 2: downgrade to the terminal's depth, RGB -> 256 -> 16 -> 8.
+    if let Colour::Rgb(red, green, blue) = cell.foreground {
+        if capabilities.has_rgb_colours {
             return;
         }
-        colour_split_rgb((*gc).us, &raw mut r, &raw mut g, &raw mut b);
-        c = (65536 as ::core::ffi::c_int * r as ::core::ffi::c_int
-            + 256 as ::core::ffi::c_int * g as ::core::ffi::c_int
-            + b as ::core::ffi::c_int) as u_int;
-        if tty_term_has((*tty).term, tty_code_code::TTYC_SETULC) != 0 {
-            tty_putcode_i(tty, tty_code_code::TTYC_SETULC, c as ::core::ffi::c_int);
-        } else if tty_term_has((*tty).term, tty_code_code::TTYC_SETAL) != 0
-            && tty_term_has((*tty).term, tty_code_code::TTYC_RGB) != 0
-        {
-            tty_putcode_i(tty, tty_code_code::TTYC_SETAL, c as ::core::ffi::c_int);
-        }
+        cell.foreground = Colour::Palette(nearest_palette_index(red, green, blue));
     }
-    (*tc).us = (*gc).us;
+    match cell.foreground {
+        Colour::Palette(index) if capabilities.count < 256 => {
+            cell.foreground = match palette_to_basic(index) {
+                (ansi, false) => Colour::Basic(ansi),
+                (ansi, true) if capabilities.count >= 16 => Colour::Bright(ansi),
+                // Black on black or white on white is unreadable, so flip the foreground.
+                (AnsiColour::Black, true)
+                    if cell.background == Colour::Basic(AnsiColour::Black) =>
+                {
+                    Colour::Basic(AnsiColour::White)
+                }
+                (AnsiColour::White, true)
+                    if cell.background == Colour::Basic(AnsiColour::White) =>
+                {
+                    Colour::Basic(AnsiColour::Black)
+                }
+                (ansi, true) => Colour::Basic(ansi),
+            };
+        }
+        Colour::Bright(ansi) if capabilities.count < 16 => {
+            cell.foreground = Colour::Basic(ansi);
+            cell.attributes.insert(CellAttributes::BRIGHT);
+        }
+        _ => {}
+    }
 }
-unsafe extern "C" fn tty_try_colour(
-    mut tty: *mut tty,
-    mut colour: ::core::ffi::c_int,
-    mut r#type: *const ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
-    let mut r: u_char = 0;
-    let mut g: u_char = 0;
-    let mut b: u_char = 0;
-    if colour & COLOUR_FLAG_256 != 0 {
-        if *r#type as ::core::ffi::c_int == '3' as ::core::ffi::c_int
-            && tty_term_has((*tty).term, tty_code_code::TTYC_SETAF) != 0
-        {
-            tty_putcode_i(
-                tty,
-                tty_code_code::TTYC_SETAF,
-                colour & 0xff as ::core::ffi::c_int,
-            );
-        } else if tty_term_has((*tty).term, tty_code_code::TTYC_SETAB) != 0 {
-            tty_putcode_i(
-                tty,
-                tty_code_code::TTYC_SETAB,
-                colour & 0xff as ::core::ffi::c_int,
-            );
-        }
-        return 0 as ::core::ffi::c_int;
+
+/// Fits a cell's background as [`select_foreground`] does, without the bold
+/// substitutions (`tty_check_bg`).
+fn select_background(
+    cell: &mut Cell,
+    palette: Option<&ColourPalette>,
+    theme_colours: Option<[Colour; ThemeColour::COUNT]>,
+    capabilities: &ColourCapabilities,
+) {
+    // Step 1: palette override and theme.
+    if !cell.flags.contains(CellFlags::NO_PALETTE)
+        && let Some(colour) = palette.and_then(|palette| palette.get(cell.background))
+    {
+        cell.background = colour;
     }
-    if colour & COLOUR_FLAG_RGB != 0 {
-        colour_split_rgb(
-            colour & 0xffffff as ::core::ffi::c_int,
-            &raw mut r,
-            &raw mut g,
-            &raw mut b,
-        );
-        if *r#type as ::core::ffi::c_int == '3' as ::core::ffi::c_int
-            && tty_term_has((*tty).term, tty_code_code::TTYC_SETRGBF) != 0
-        {
-            tty_putcode_iii(
-                tty,
-                tty_code_code::TTYC_SETRGBF,
-                r as ::core::ffi::c_int,
-                g as ::core::ffi::c_int,
-                b as ::core::ffi::c_int,
-            );
-        } else if tty_term_has((*tty).term, tty_code_code::TTYC_SETRGBB) != 0 {
-            tty_putcode_iii(
-                tty,
-                tty_code_code::TTYC_SETRGBB,
-                r as ::core::ffi::c_int,
-                g as ::core::ffi::c_int,
-                b as ::core::ffi::c_int,
-            );
+    cell.background = resolve_theme_colour(cell.background, theme_colours);
+
+    // Step 2: downgrade to the terminal's depth.
+    if let Colour::Rgb(red, green, blue) = cell.background {
+        if capabilities.has_rgb_colours {
+            return;
         }
-        return 0 as ::core::ffi::c_int;
+        cell.background = Colour::Palette(nearest_palette_index(red, green, blue));
     }
-    return -1 as ::core::ffi::c_int;
+    match cell.background {
+        Colour::Palette(index) if capabilities.count < 256 => {
+            cell.background = match palette_to_basic(index) {
+                (ansi, true) if capabilities.count >= 16 => Colour::Bright(ansi),
+                (ansi, _) => Colour::Basic(ansi),
+            };
+        }
+        Colour::Bright(ansi) if capabilities.count < 16 => cell.background = Colour::Basic(ansi),
+        _ => {}
+    }
 }
-unsafe extern "C" fn tty_window_default_style(mut gc: *mut grid_cell, mut wp: *mut window_pane) {
+
+/// Fits a cell's underline colour (`tty_check_us`): without `Setulc1` only RGB
+/// forms exist, so every other fixed colour becomes its RGB value.
+fn select_underline(
+    cell: &mut Cell,
+    palette: Option<&ColourPalette>,
+    theme_colours: Option<[Colour; ThemeColour::COUNT]>,
+    capabilities: &ColourCapabilities,
+) {
+    if !cell.flags.contains(CellFlags::NO_PALETTE)
+        && let Some(colour) = palette.and_then(|palette| palette.get(cell.underline_colour))
+    {
+        cell.underline_colour = colour;
+    }
+    cell.underline_colour = resolve_theme_colour(cell.underline_colour, theme_colours);
+    if !capabilities.setulc1 {
+        cell.underline_colour = cell
+            .underline_colour
+            .to_rgb()
+            .map_or(Colour::Default, |(red, green, blue)| {
+                Colour::Rgb(red, green, blue)
+            });
+    }
+}
+
+/// Where chosen colours go: the tty, or a recorder in tests.
+trait ColourWriter {
+    /// The colours the terminal is set to now (`tty->cell`).
+    fn current(&mut self) -> &mut Cell;
+    /// `tty_reset`: back to the default cell, with SGR 0 if anything was set.
+    fn reset(&mut self);
+    /// A literal `ESC [ parameter m`.
+    fn sgr(&mut self, parameter: u32);
+    fn code(&mut self, code: tty_code_code);
+    fn code_number(&mut self, code: tty_code_code, number: ::core::ffi::c_int);
+    fn code_rgb(&mut self, code: tty_code_code, red: u8, green: u8, blue: u8);
+}
+
+/// Colour output to a live tty, borrowed for the duration of one cell's output.
+struct TtyColourWriter<'a>(&'a mut tty);
+
+impl ColourWriter for TtyColourWriter<'_> {
+    fn current(&mut self) -> &mut Cell {
+        &mut self.0.cell
+    }
+
+    fn reset(&mut self) {
+        // SAFETY: the writer borrows a live tty, so its terminal and client are live.
+        unsafe { tty_reset(self.0) }
+    }
+
+    fn sgr(&mut self, parameter: u32) {
+        let sequence = CString::new(format!("\x1b[{parameter}m")).expect("SGR has no NUL");
+        // SAFETY: as in `reset`; the string outlives the call.
+        unsafe { tty_puts(self.0, sequence.as_ptr()) }
+    }
+
+    fn code(&mut self, code: tty_code_code) {
+        // SAFETY: as in `reset`.
+        unsafe { tty_putcode(self.0, code) }
+    }
+
+    fn code_number(&mut self, code: tty_code_code, number: ::core::ffi::c_int) {
+        // SAFETY: as in `reset`.
+        unsafe { tty_putcode_i(self.0, code, number) }
+    }
+
+    fn code_rgb(&mut self, code: tty_code_code, red: u8, green: u8, blue: u8) {
+        // SAFETY: as in `reset`.
+        unsafe { tty_putcode_iii(self.0, code, red.into(), green.into(), blue.into()) }
+    }
+}
+
+/// Moves the terminal from its current colours to `cell`'s, which the
+/// `select_*` functions have already fitted to `capabilities` (`tty_colours`).
+fn write_colours(writer: &mut impl ColourWriter, cell: &Cell, capabilities: &ColourCapabilities) {
+    let current = *writer.current();
+    if (cell.foreground, cell.background, cell.underline_colour)
+        == (
+            current.foreground,
+            current.background,
+            current.underline_colour,
+        )
+    {
+        return;
+    }
+
+    // Step 1: default colours. Without `AX` only a full reset restores them.
+    if cell.foreground.is_default_or_terminal() || cell.background.is_default_or_terminal() {
+        if !capabilities.ax {
+            writer.reset();
+        } else {
+            if cell.foreground.is_default_or_terminal()
+                && !writer.current().foreground.is_default_or_terminal()
+            {
+                writer.sgr(39);
+                writer.current().foreground = cell.foreground;
+            }
+            if cell.background.is_default_or_terminal()
+                && !writer.current().background.is_default_or_terminal()
+            {
+                writer.sgr(49);
+                writer.current().background = cell.background;
+            }
+        }
+    }
+
+    // Step 2: every other colour that still differs.
+    if !cell.foreground.is_default_or_terminal() && cell.foreground != writer.current().foreground {
+        write_foreground(writer, cell.foreground, capabilities);
+    }
+    if !cell.background.is_default_or_terminal() && cell.background != writer.current().background {
+        write_background(writer, cell.background, capabilities);
+    }
+    if cell.underline_colour != writer.current().underline_colour {
+        write_underline(writer, cell.underline_colour, capabilities);
+    }
+}
+
+/// Sets a foreground that is neither default nor a theme colour (`tty_colours_fg`).
+fn write_foreground(writer: &mut impl ColourWriter, fg: Colour, capabilities: &ColourCapabilities) {
+    // tmux compares the C encodings here, and against the current background:
+    // a current foreground of 90 or more (bright, palette or RGB) with a current
+    // background of at most 97 (not palette or RGB) resets unless `fg` is bright.
+    let current = *writer.current();
+    let current_fg_high = !matches!(
+        current.foreground,
+        Colour::Basic(_) | Colour::Default | Colour::Terminal
+    );
+    let current_bg_low = matches!(
+        current.background,
+        Colour::Basic(_) | Colour::Default | Colour::Terminal | Colour::Bright(_)
+    );
+    if current_fg_high && current_bg_low && !matches!(fg, Colour::Bright(_)) {
+        writer.reset();
+    }
+
+    match fg {
+        Colour::Palette(_) | Colour::Rgb(..) => {
+            write_extended_colour(writer, fg, false, capabilities)
+        }
+        Colour::Bright(ansi) if capabilities.has_256_colours => {
+            writer.sgr(90 + u32::from(ansi.index()));
+        }
+        Colour::Bright(ansi) => {
+            writer.code_number(tty_code_code::TTYC_SETAF, (8 + ansi.index()).into())
+        }
+        Colour::Basic(ansi) => writer.code_number(tty_code_code::TTYC_SETAF, ansi.index().into()),
+        Colour::Default | Colour::Terminal | Colour::Theme(_) | Colour::Unset => {
+            unreachable!("default, theme and unset colours are handled before output")
+        }
+    }
+    writer.current().foreground = fg;
+}
+
+/// Sets a background that is neither default nor a theme colour (`tty_colours_bg`).
+fn write_background(writer: &mut impl ColourWriter, bg: Colour, capabilities: &ColourCapabilities) {
+    match bg {
+        Colour::Palette(_) | Colour::Rgb(..) => {
+            write_extended_colour(writer, bg, true, capabilities)
+        }
+        Colour::Bright(ansi) if capabilities.has_256_colours => {
+            writer.sgr(100 + u32::from(ansi.index()));
+        }
+        Colour::Bright(ansi) => {
+            writer.code_number(tty_code_code::TTYC_SETAB, (8 + ansi.index()).into())
+        }
+        Colour::Basic(ansi) => writer.code_number(tty_code_code::TTYC_SETAB, ansi.index().into()),
+        Colour::Default | Colour::Terminal | Colour::Theme(_) | Colour::Unset => {
+            unreachable!("default, theme and unset colours are handled before output")
+        }
+    }
+    writer.current().background = bg;
+}
+
+/// Sets the underline colour (`tty_colours_us`).
+fn write_underline(writer: &mut impl ColourWriter, us: Colour, capabilities: &ColourCapabilities) {
+    match us {
+        Colour::Default | Colour::Terminal => writer.code(tty_code_code::TTYC_OL),
+        Colour::Rgb(red, green, blue) => {
+            let packed = ::core::ffi::c_int::from(red) << 16
+                | ::core::ffi::c_int::from(green) << 8
+                | ::core::ffi::c_int::from(blue);
+            if capabilities.setulc {
+                writer.code_number(tty_code_code::TTYC_SETULC, packed);
+            } else if capabilities.setal_rgb {
+                writer.code_number(tty_code_code::TTYC_SETAL, packed);
+            }
+        }
+        _ => {
+            // By palette index, where the bright colours are entries 8-15. As in
+            // tmux, the terminal is not then recorded as having this colour.
+            let index = match us {
+                Colour::Basic(ansi) => ansi.index(),
+                Colour::Bright(ansi) => 8 + ansi.index(),
+                Colour::Palette(index) => index,
+                _ => unreachable!("theme and unset colours are resolved before output"),
+            };
+            writer.code_number(tty_code_code::TTYC_SETULC1, index.into());
+            return;
+        }
+    }
+    writer.current().underline_colour = us;
+}
+
+/// Sets a palette or RGB colour with terminfo (`tty_try_colour`). As in tmux, a
+/// palette foreground falls back to `setab` when there is no `setaf`.
+fn write_extended_colour(
+    writer: &mut impl ColourWriter,
+    colour: Colour,
+    background: bool,
+    capabilities: &ColourCapabilities,
+) {
+    match colour {
+        Colour::Palette(index) if !background && capabilities.setaf => {
+            writer.code_number(tty_code_code::TTYC_SETAF, index.into());
+        }
+        Colour::Palette(index) if capabilities.setab => {
+            writer.code_number(tty_code_code::TTYC_SETAB, index.into());
+        }
+        Colour::Rgb(red, green, blue) if !background && capabilities.setrgbf => {
+            writer.code_rgb(tty_code_code::TTYC_SETRGBF, red, green, blue);
+        }
+        Colour::Rgb(red, green, blue) if capabilities.setrgbb => {
+            writer.code_rgb(tty_code_code::TTYC_SETRGBB, red, green, blue);
+        }
+        _ => {}
+    }
+}
+/// [`resolve_theme_colour`] with the tty's client.
+///
+/// # Safety
+/// As for [`tty_theme_colours`].
+unsafe fn tty_map_theme_colour(tty: *mut tty, colour: Colour) -> Colour {
+    resolve_theme_colour(colour, tty_theme_colours(tty))
+}
+unsafe extern "C" fn tty_window_default_style(mut gc: *mut Cell, mut wp: *mut window_pane) {
     memcpy(
         gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
-    (*gc).fg = (*wp).palette.fg;
-    (*gc).bg = (*wp).palette.bg;
+    (*gc).foreground = (*wp).palette.foreground;
+    (*gc).background = (*wp).palette.background;
 }
 unsafe extern "C" fn tty_style_changed(mut wp: *mut window_pane) {
     let mut oo: *mut options = (*wp).options;
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut sy: *mut style = ::core::ptr::null_mut::<style>();
     log_debug(
         b"%%%u: style changed\0".as_ptr() as *const ::core::ffi::c_char,
         (*wp).id.get(),
@@ -4452,26 +4412,26 @@ unsafe extern "C" fn tty_style_changed(mut wp: *mut window_pane) {
         wp,
     );
     tty_window_default_style(&raw mut (*wp).cached_active_gc, wp);
-    sy = style_add(
+    let active_style = style_add(
         &raw mut (*wp).cached_active_gc,
         oo,
         b"window-active-style\0".as_ptr() as *const ::core::ffi::c_char,
         ft,
     );
-    (*wp).cached_active_dim = (*sy).dim as u_int;
+    (*wp).cached_active_dim = active_style.dim;
     tty_window_default_style(&raw mut (*wp).cached_gc, wp);
-    sy = style_add(
+    let style = style_add(
         &raw mut (*wp).cached_gc,
         oo,
         b"window-style\0".as_ptr() as *const ::core::ffi::c_char,
         ft,
     );
-    (*wp).cached_dim = (*sy).dim as u_int;
+    (*wp).cached_dim = style.dim;
     format_free(ft);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_default_colours(
-    mut gc: *mut grid_cell,
+    mut gc: *mut Cell,
     mut wp: *mut window_pane,
     mut dim: *mut u_int,
 ) {
@@ -4481,17 +4441,17 @@ pub unsafe extern "C" fn tty_default_colours(
     memcpy(
         gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
-    if wp == (*(*wp).window).active && (*wp).cached_active_gc.fg != 8 as ::core::ffi::c_int {
-        (*gc).fg = (*wp).cached_active_gc.fg;
+    if wp == (*(*wp).window).active && (*wp).cached_active_gc.foreground != Colour::Default {
+        (*gc).foreground = (*wp).cached_active_gc.foreground;
     } else {
-        (*gc).fg = (*wp).cached_gc.fg;
+        (*gc).foreground = (*wp).cached_gc.foreground;
     }
-    if wp == (*(*wp).window).active && (*wp).cached_active_gc.bg != 8 as ::core::ffi::c_int {
-        (*gc).bg = (*wp).cached_active_gc.bg;
+    if wp == (*(*wp).window).active && (*wp).cached_active_gc.background != Colour::Default {
+        (*gc).background = (*wp).cached_active_gc.background;
     } else {
-        (*gc).bg = (*wp).cached_gc.bg;
+        (*gc).background = (*wp).cached_gc.background;
     }
     if !dim.is_null() {
         if wp == (*(*wp).window).active {
@@ -4504,29 +4464,16 @@ pub unsafe extern "C" fn tty_default_colours(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_default_attributes(
     mut tty: *mut tty,
-    mut bg: u_int,
+    mut bg: Colour,
     mut style_ctx: *const tty_style_ctx,
 ) {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
-    gc.bg = bg as ::core::ffi::c_int;
+    gc.background = bg;
     tty_attributes(tty, &raw mut gc, style_ctx);
 }
 unsafe extern "C" fn tty_clipboard_query_callback(
@@ -4567,7 +4514,7 @@ pub unsafe extern "C" fn tty_set_progress_bar(mut tty: *mut tty, mut pb: *mut pr
 }
 
 #[cfg(test)]
-mod deadline_tests {
+mod tests {
     use super::*;
     use crate::app::core::CoreState;
     use crate::runtime::identity::IoEpoch;
@@ -4722,6 +4669,458 @@ mod deadline_tests {
                 DeadlineKind::TtyKey,
                 std::time::Duration::from_secs(1),
             );
+        }
+    }
+
+    /// Colour selection and output, checked without a terminal: the recorder
+    /// stands in for the tty, so the capability names and their arguments are
+    /// compared rather than the terminfo-expanded bytes.
+    mod colours {
+        use super::*;
+
+        /// One thing written to the terminal.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Output {
+            Reset,
+            Sgr(u32),
+            Code(u32),
+            Number(u32, i32),
+            Rgb(u32, u8, u8, u8),
+        }
+
+        struct Recorder {
+            cell: Cell,
+            outputs: Vec<Output>,
+        }
+
+        impl ColourWriter for Recorder {
+            fn current(&mut self) -> &mut Cell {
+                &mut self.cell
+            }
+            fn reset(&mut self) {
+                self.outputs.push(Output::Reset);
+                self.cell = default_cell();
+            }
+            fn sgr(&mut self, parameter: u32) {
+                self.outputs.push(Output::Sgr(parameter));
+            }
+            fn code(&mut self, code: tty_code_code) {
+                self.outputs.push(Output::Code(code.0));
+            }
+            fn code_number(&mut self, code: tty_code_code, number: i32) {
+                self.outputs.push(Output::Number(code.0, number));
+            }
+            fn code_rgb(&mut self, code: tty_code_code, red: u8, green: u8, blue: u8) {
+                self.outputs.push(Output::Rgb(code.0, red, green, blue));
+            }
+        }
+
+        const FULL: ColourCapabilities = ColourCapabilities {
+            count: 256,
+            has_256_colours: true,
+            has_rgb_colours: true,
+            bold_is_not_bright: false,
+            setaf: true,
+            setab: true,
+            setrgbf: true,
+            setrgbb: true,
+            setulc1: true,
+            setulc: true,
+            setal_rgb: true,
+            ax: true,
+        };
+
+        /// The terminal kinds tmux distinguishes, plus odd capability mixes.
+        fn capability_sets() -> Vec<ColourCapabilities> {
+            vec![
+                FULL,
+                ColourCapabilities {
+                    has_rgb_colours: false,
+                    setrgbf: false,
+                    ..FULL
+                },
+                // `colors#256` without the 256 feature flag.
+                ColourCapabilities {
+                    has_256_colours: false,
+                    setulc1: false,
+                    ..FULL
+                },
+                ColourCapabilities {
+                    count: 88,
+                    has_256_colours: false,
+                    has_rgb_colours: false,
+                    setulc: false,
+                    ..FULL
+                },
+                ColourCapabilities {
+                    count: 16,
+                    has_256_colours: false,
+                    has_rgb_colours: false,
+                    setulc1: false,
+                    setulc: false,
+                    ax: false,
+                    ..FULL
+                },
+                ColourCapabilities {
+                    count: 16,
+                    has_256_colours: false,
+                    has_rgb_colours: true,
+                    setaf: false,
+                    setrgbf: false,
+                    ..FULL
+                },
+                ColourCapabilities {
+                    count: 8,
+                    has_256_colours: false,
+                    has_rgb_colours: false,
+                    bold_is_not_bright: true,
+                    setulc1: false,
+                    setulc: false,
+                    setal_rgb: false,
+                    ax: false,
+                    ..FULL
+                },
+                ColourCapabilities {
+                    count: 0,
+                    has_256_colours: false,
+                    has_rgb_colours: false,
+                    bold_is_not_bright: false,
+                    setaf: false,
+                    setab: false,
+                    setrgbf: false,
+                    setrgbb: false,
+                    setulc1: false,
+                    setulc: false,
+                    setal_rgb: false,
+                    ax: false,
+                },
+            ]
+        }
+
+        /// Every colour encoding: all palette entries, the named colours, the
+        /// theme colours, unset and sample RGB values (including exact cube entries).
+        fn sample_colours() -> Vec<Colour> {
+            let mut colours = vec![Colour::Default, Colour::Terminal, Colour::Unset];
+            colours.extend(AnsiColour::ALL.map(Colour::Basic));
+            colours.extend(AnsiColour::ALL.map(Colour::Bright));
+            colours.extend((0..=255).map(Colour::Palette));
+            colours.extend(ThemeColour::ALL.map(Colour::Theme));
+            colours.extend(
+                [
+                    (0, 0, 0),
+                    (0xff, 0xff, 0xff),
+                    (0x5f, 0x87, 0xaf),
+                    (0x80, 0x80, 0x80),
+                    (0x12, 0x34, 0x56),
+                    (0xee, 0x10, 0x10),
+                ]
+                .map(|(red, green, blue)| Colour::Rgb(red, green, blue)),
+            );
+            colours
+        }
+
+        fn sample_palette() -> ColourPalette {
+            let mut palette = ColourPalette::default();
+            for (index, colour) in [
+                (1, Colour::Rgb(0xff, 0, 0x80)),
+                (4, Colour::Palette(200)),
+                (9, Colour::Bright(AnsiColour::Cyan)),
+                (15, Colour::Theme(ThemeColour::Red)),
+                (100, Colour::Basic(AnsiColour::Black)),
+                (231, Colour::Default),
+            ] {
+                palette.set(index, Some(colour));
+            }
+            palette
+        }
+
+        fn sample_theme_colours() -> [Colour; ThemeColour::COUNT] {
+            let mut colours = [Colour::Default; ThemeColour::COUNT];
+            colours[ThemeColour::Black.index()] = Colour::Rgb(0x0d, 0x0d, 0x0d);
+            colours[ThemeColour::White.index()] = Colour::Basic(AnsiColour::White);
+            colours[ThemeColour::Green.index()] = Colour::Palette(154);
+            colours[ThemeColour::Red.index()] = Colour::Bright(AnsiColour::Red);
+            // Never stored by the client, but must not resolve to itself.
+            colours[ThemeColour::Blue.index()] = Colour::Theme(ThemeColour::Cyan);
+            colours
+        }
+
+        fn default_cell() -> Cell {
+            unsafe { grid_default_cell }
+        }
+
+        fn cell(fg: Colour, bg: Colour, us: Colour) -> Cell {
+            Cell {
+                foreground: fg,
+                background: bg,
+                underline_colour: us,
+                ..default_cell()
+            }
+        }
+
+        /// The terminal states output starts from.
+        fn current_cells() -> Vec<Cell> {
+            vec![
+                default_cell(),
+                cell(
+                    Colour::Bright(AnsiColour::Red),
+                    Colour::Basic(AnsiColour::Blue),
+                    Colour::Default,
+                ),
+                cell(Colour::Palette(100), Colour::Default, Colour::Rgb(1, 2, 3)),
+                cell(
+                    Colour::Rgb(9, 8, 7),
+                    Colour::Rgb(1, 1, 1),
+                    Colour::Palette(3),
+                ),
+                cell(
+                    Colour::Basic(AnsiColour::Green),
+                    Colour::Bright(AnsiColour::White),
+                    Colour::Basic(AnsiColour::Black),
+                ),
+                cell(Colour::Default, Colour::Palette(20), Colour::Default),
+                cell(
+                    Colour::Palette(100),
+                    Colour::Bright(AnsiColour::Yellow),
+                    Colour::Default,
+                ),
+            ]
+        }
+
+        /// Selection and output for one cell, as `tty_attributes` runs them.
+        fn run(
+            input: Cell,
+            current: Cell,
+            palette: Option<&ColourPalette>,
+            theme_colours: Option<[Colour; ThemeColour::COUNT]>,
+            capabilities: &ColourCapabilities,
+        ) -> (Cell, Recorder) {
+            let mut selected = input;
+            select_foreground(&mut selected, palette, theme_colours, capabilities);
+            select_background(&mut selected, palette, theme_colours, capabilities);
+            select_underline(&mut selected, palette, theme_colours, capabilities);
+            let mut recorder = Recorder {
+                cell: current,
+                outputs: Vec::new(),
+            };
+            write_colours(&mut recorder, &selected, capabilities);
+            (selected, recorder)
+        }
+
+        /// Representative choices, pinned from the integer implementation the
+        /// rewrite replaced, which it matched for every colour, capability set,
+        /// palette/theme/NO_PALETTE/BRIGHT mix and starting state before that
+        /// implementation was deleted (evidence `b1-t3b`).
+        #[test]
+        fn pinned_colour_choices() {
+            use Output::{Number, Reset, Rgb, Sgr};
+            const SETAF: u32 = tty_code_code::TTYC_SETAF.0;
+            const SETAB: u32 = tty_code_code::TTYC_SETAB.0;
+            let caps = capability_sets();
+            let (full, no_rgb, sixteen, eight) = (caps[0], caps[1], caps[4], caps[6]);
+            let no_setaf = ColourCapabilities {
+                setaf: false,
+                ..FULL
+            };
+            let no_setulc1 = ColourCapabilities {
+                setulc1: false,
+                ..FULL
+            };
+            let (black, white, red) = (AnsiColour::Black, AnsiColour::White, AnsiColour::Red);
+            let default = default_cell();
+            let palette = sample_palette();
+            let bold = |mut cell: Cell| {
+                cell.attributes = CellAttributes::BRIGHT;
+                cell
+            };
+            let fg = |colour| cell(colour, Colour::Default, Colour::Default);
+
+            #[rustfmt::skip]
+            let cases: Vec<(&str, ColourCapabilities, Cell, Cell, bool, (Colour, Colour, Colour), Vec<Output>)> = vec![
+                ("basic", full, fg(Colour::Basic(red)), default, false,
+                 (Colour::Basic(red), Colour::Default, Colour::Default), vec![Number(SETAF, 1)]),
+                ("bright as aixterm SGR", full, fg(Colour::Bright(red)), default, false,
+                 (Colour::Bright(red), Colour::Default, Colour::Default), vec![Sgr(91)]),
+                // Without AX, a default background always costs a reset first.
+                ("bright by setaf 8-15", sixteen, fg(Colour::Bright(red)), default, false,
+                 (Colour::Bright(red), Colour::Default, Colour::Default),
+                 vec![Reset, Number(SETAF, 9)]),
+                ("bright as bold on 8 colours", eight, fg(Colour::Bright(red)), default, false,
+                 (Colour::Basic(red), Colour::Default, Colour::Default),
+                 vec![Reset, Number(SETAF, 1)]),
+                ("palette to bright", sixteen, fg(Colour::Palette(196)), default, false,
+                 (Colour::Bright(red), Colour::Default, Colour::Default),
+                 vec![Reset, Number(SETAF, 9)]),
+                ("black on black flips", eight,
+                 cell(Colour::Palette(8), Colour::Basic(black), Colour::Default), default, false,
+                 (Colour::Basic(white), Colour::Basic(black), Colour::Default),
+                 vec![Number(SETAF, 7), Number(SETAB, 0)]),
+                ("rgb", full, fg(Colour::Rgb(0x12, 0x34, 0x56)), default, false,
+                 (Colour::Rgb(0x12, 0x34, 0x56), Colour::Default, Colour::Default),
+                 vec![Rgb(tty_code_code::TTYC_SETRGBF.0, 0x12, 0x34, 0x56)]),
+                ("rgb to palette", no_rgb, fg(Colour::Rgb(0x5f, 0x87, 0xaf)), default, false,
+                 (Colour::Palette(67), Colour::Default, Colour::Default), vec![Number(SETAF, 67)]),
+                ("palette foreground by setab", no_setaf, fg(Colour::Palette(200)), default, false,
+                 (Colour::Palette(200), Colour::Default, Colour::Default), vec![Number(SETAB, 200)]),
+                ("default by SGR 39", full,
+                 cell(Colour::Default, Colour::Basic(AnsiColour::Blue), Colour::Default),
+                 cell(Colour::Bright(red), Colour::Basic(AnsiColour::Blue), Colour::Default), false,
+                 (Colour::Default, Colour::Basic(AnsiColour::Blue), Colour::Default), vec![Sgr(39)]),
+                ("default by reset", eight,
+                 cell(Colour::Default, Colour::Basic(AnsiColour::Blue), Colour::Default),
+                 cell(Colour::Bright(red), Colour::Basic(AnsiColour::Blue), Colour::Default), false,
+                 (Colour::Default, Colour::Basic(AnsiColour::Blue), Colour::Default),
+                 vec![Reset, Number(SETAB, 4)]),
+                ("high foreground over low background resets", full,
+                 cell(Colour::Basic(red), Colour::Bright(AnsiColour::Yellow), Colour::Default),
+                 cell(Colour::Palette(100), Colour::Bright(AnsiColour::Yellow), Colour::Default), false,
+                 (Colour::Basic(red), Colour::Bright(AnsiColour::Yellow), Colour::Default),
+                 vec![Reset, Number(SETAF, 1), Sgr(103)]),
+                ("underline by index", full, cell(Colour::Default, Colour::Default, Colour::Palette(5)),
+                 default, false, (Colour::Default, Colour::Default, Colour::Palette(5)),
+                 vec![Number(tty_code_code::TTYC_SETULC1.0, 5)]),
+                ("underline as RGB", no_setulc1,
+                 cell(Colour::Default, Colour::Default, Colour::Bright(red)), default, false,
+                 (Colour::Default, Colour::Default, Colour::Rgb(0xff, 0, 0)),
+                 vec![Number(tty_code_code::TTYC_SETULC.0, 0xff0000)]),
+                ("underline off", full, default,
+                 cell(Colour::Default, Colour::Default, Colour::Rgb(1, 2, 3)), false,
+                 (Colour::Default, Colour::Default, Colour::Default),
+                 vec![Output::Code(tty_code_code::TTYC_OL.0)]),
+                ("bold looks up the bright entry", full, bold(fg(Colour::Basic(red))), default, true,
+                 (Colour::Bright(AnsiColour::Cyan), Colour::Default, Colour::Default), vec![Sgr(96)]),
+            ];
+
+            for (name, capabilities, input, current, with_palette, selected, outputs) in cases {
+                let palette = with_palette.then_some(&palette);
+                let (cell, recorder) = run(input, current, palette, None, &capabilities);
+                assert_eq!(
+                    (cell.foreground, cell.background, cell.underline_colour),
+                    selected,
+                    "{name}"
+                );
+                assert_eq!(recorder.outputs, outputs, "{name}");
+            }
+
+            // An unused palette entry keeps the basic colour; NO_PALETTE skips it.
+            let nobr = ColourCapabilities {
+                bold_is_not_bright: true,
+                ..FULL
+            };
+            let (cell, _) = run(
+                bold(fg(Colour::Basic(red))),
+                default,
+                Some(&palette),
+                None,
+                &nobr,
+            );
+            assert_eq!(cell.foreground, Colour::Rgb(0xff, 0, 0x80));
+            let mut unpaletted = bold(fg(Colour::Basic(red)));
+            unpaletted.flags = CellFlags::NO_PALETTE;
+            let (cell, _) = run(unpaletted, default, Some(&palette), None, &full);
+            assert_eq!(cell.foreground, Colour::Basic(red));
+
+            // Theme colours resolve through the client, or to default without one.
+            let theme = fg(Colour::Theme(ThemeColour::Green));
+            let (cell, recorder) = run(theme, default, None, Some(sample_theme_colours()), &full);
+            assert_eq!(
+                (cell.foreground, recorder.outputs),
+                (Colour::Palette(154), vec![Number(SETAF, 154)])
+            );
+            let (cell, recorder) = run(theme, default, None, None, &full);
+            assert_eq!(
+                (cell.foreground, recorder.outputs),
+                (Colour::Default, vec![])
+            );
+            let blue = fg(Colour::Theme(ThemeColour::Blue));
+            let (cell, _) = run(blue, default, None, Some(sample_theme_colours()), &full);
+            assert_eq!(
+                cell.foreground,
+                Colour::Default,
+                "a theme colour never resolves to another"
+            );
+        }
+
+        /// Every colour through every capability set: selection leaves nothing
+        /// the terminal cannot show, and output never meets an unresolved colour.
+        #[test]
+        fn every_colour_fits_every_terminal() {
+            let palette = sample_palette();
+            let themes = sample_theme_colours();
+            for capabilities in capability_sets() {
+                for colour in sample_colours() {
+                    for current in current_cells() {
+                        for input in [
+                            cell(colour, Colour::Default, Colour::Default),
+                            cell(Colour::Default, colour, Colour::Default),
+                            cell(Colour::Default, Colour::Default, colour),
+                        ] {
+                            let (selected, _) =
+                                run(input, current, Some(&palette), Some(themes), &capabilities);
+                            let case = || format!("{colour:?} with {capabilities:?}");
+                            for chosen in [
+                                selected.foreground,
+                                selected.background,
+                                selected.underline_colour,
+                            ] {
+                                assert!(
+                                    !matches!(chosen, Colour::Theme(_) | Colour::Unset),
+                                    "{}",
+                                    case()
+                                );
+                            }
+                            for chosen in [selected.foreground, selected.background] {
+                                let fits = match chosen {
+                                    Colour::Rgb(..) => capabilities.has_rgb_colours,
+                                    Colour::Palette(_) => capabilities.count >= 256,
+                                    Colour::Bright(_) => capabilities.count >= 16,
+                                    _ => true,
+                                };
+                                assert!(fits, "{chosen:?}: {}", case());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /// tmux draws its -1 exactly as the default colour (8) and records 8 as
+        /// the terminal's colour, in every position and on every terminal.
+        #[test]
+        fn unset_draws_and_caches_as_default() {
+            let palette = sample_palette();
+            let themes = sample_theme_colours();
+            for capabilities in capability_sets() {
+                for current in current_cells() {
+                    for position in 0..3 {
+                        let with = |colour: Colour| {
+                            let mut colours = [Colour::Default; 3];
+                            colours[position] = colour;
+                            let input = cell(colours[0], colours[1], colours[2]);
+                            run(input, current, Some(&palette), Some(themes), &capabilities)
+                        };
+                        let colours =
+                            |cell: &Cell| (cell.foreground, cell.background, cell.underline_colour);
+                        let (unset_selected, unset_output) = with(Colour::Unset);
+                        let (default_selected, default_output) = with(Colour::Default);
+                        let case = format!(
+                            "position {position} from {:?} with {capabilities:?}",
+                            colours(&current)
+                        );
+                        assert_eq!(
+                            colours(&unset_selected),
+                            colours(&default_selected),
+                            "{case}"
+                        );
+                        assert_eq!(unset_output.outputs, default_output.outputs, "{case}");
+                        assert_eq!(
+                            colours(&unset_output.cell),
+                            colours(&default_output.cell),
+                            "{case}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

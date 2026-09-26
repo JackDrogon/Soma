@@ -1,28 +1,13 @@
-pub use crate::config::options::options;
+use crate::app::log::log_debug;
+use crate::app::tmux::{find_home, global_options};
 use crate::config::options::{options_get_number, options_get_string};
-pub use crate::ui::prompt::prompt_type;
-use crate::ui::prompt::{prompt_type_0 as prompt_type_from_string, prompt_type_string};
-
-unsafe extern "C" {
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_options: *mut options;
-    unsafe fn find_home() -> *const ::core::ffi::c_char;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-}
 use crate::platform::libc_bindings::{
     __errno_location, fclose, fopen, fputc, fputs, free, getline, memmove, strcmp, strerror, strsep,
 };
 pub use crate::platform::libc_bindings::{FILE, size_t, ssize_t, u_int};
+use crate::platform::xmalloc::{xasprintf, xreallocarray, xstrdup};
+pub use crate::ui::prompt::prompt_type;
+use crate::ui::prompt::{prompt_type_0 as prompt_type_from_string, prompt_type_string};
 pub const PROMPT_NTYPES: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
 static mut prompt_hlist: [*mut *mut ::core::ffi::c_char; 2] =
     [::core::ptr::null_mut::<*mut ::core::ffi::c_char>(); 2];

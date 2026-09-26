@@ -1,4 +1,4 @@
-use crate::app::server_acl::server_acl_join;
+use crate::app::server_acl::{server_acl_init, server_acl_join};
 use crate::app::server_client::server_client_create;
 pub use crate::app::server_client::{CLIENT_DEAD, client};
 use crate::app::server_client::{
@@ -9,7 +9,6 @@ use crate::app::server_fn::server_destroy_pane;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_clear_state, cmd_find_valid_state};
 use crate::command::cmd_queue::cmdq_next;
-pub use crate::config::options::options;
 pub use crate::mux::session::session;
 use crate::mux::session::{
     session_destroy, sessions_clear, sessions_empty, sessions_first, sessions_next,
@@ -50,30 +49,11 @@ use crate::runtime::io::{
     IoTaskKind, ModelLink, QuiesceIntent, ResourceLifecycle, TaskMetadata, UnregisteredResource,
 };
 
-unsafe extern "C" {
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_options: *mut options;
-    static mut start_time: timeval;
-    static mut socket_path: *const ::core::ffi::c_char;
-    unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
-    unsafe fn get_timer() -> uint64_t;
-    unsafe fn tty_create_log();
-    unsafe fn cmd_wait_for_flush();
-    unsafe fn key_bindings_init();
-    unsafe fn prompt_save_history();
-    unsafe fn input_key_build();
-    unsafe fn control_build_events();
-    unsafe fn utf8_update_width_cache();
-    unsafe fn log_get_level() -> ::core::ffi::c_int;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn server_acl_init();
-}
+use crate::app::log::{fatal, log_debug, log_get_level};
+use crate::app::tmux::{get_timer, global_options, setblocking, socket_path, start_time};
+use crate::command::cmd_wait_for::cmd_wait_for_flush;
+use crate::config::key_bindings::key_bindings_init;
+use crate::control::notify::control_build_events;
 pub use crate::platform::libc_bindings::{
     __CONST_SOCKADDR_ARG, __mode_t, __socket_type, AF_UNIX, ECHILD, EINVAL, ENAMETOOLONG, ENOMEM,
     S_IRGRP, S_IROTH, S_IRUSR, S_IRWXG, S_IRWXO, S_IXGRP, S_IXOTH, S_IXUSR, SIGCHLD, SIGCONT,
@@ -86,6 +66,11 @@ use crate::platform::libc_bindings::{
     libc_stat as stat, listen, malloc_trim, memset, socket, stderr, strerror, strlcpy, strsignal,
     time, umask, unlink, waitpid,
 };
+use crate::platform::xmalloc::{xasprintf, xstrdup};
+use crate::terminal::input_keys::input_key_build;
+use crate::terminal::tty::tty_create_log;
+use crate::terminal::utf8::utf8_update_width_cache;
+use crate::ui::prompt_history::prompt_save_history;
 
 /// One message the server kept for `show-messages`.
 ///

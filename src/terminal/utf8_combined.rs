@@ -1,7 +1,11 @@
-use crate::platform::libc_bindings::memcmp;
-pub use crate::platform::libc_bindings::{size_t, u_char, u_int, wchar_t};
-use crate::terminal::grid::utf8_data;
-use crate::terminal::utf8::{utf8_state, utf8_towc};
+//! Which characters join the one before them into a single cell: zero width joiners,
+//! variation selectors, emoji modifiers, regional indicator pairs and Hangul Jamo.
+
+use core::ffi::c_int;
+
+use crate::platform::libc_bindings::wchar_t;
+use crate::terminal::utf8::{Utf8Char, character_to_wide};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct hanguljamo_state(pub ::core::ffi::c_uint);
@@ -11,305 +15,281 @@ impl hanguljamo_state {
     pub const HANGULJAMO_STATE_COMPOSABLE: Self = Self(2);
     pub const HANGULJAMO_STATE_NOT_COMPOSABLE: Self = Self(3);
 }
+
+/// U+200D ZERO WIDTH JOINER.
+const ZERO_WIDTH_JOINER: &[u8] = "\u{200d}".as_bytes();
+/// U+FE0F VARIATION SELECTOR-16, emoji presentation.
+const EMOJI_VARIATION_SELECTOR: &[u8] = "\u{fe0f}".as_bytes();
+/// U+3164 HANGUL FILLER.
+const HANGUL_FILLER: &[u8] = "\u{3164}".as_bytes();
+
+/// Whether `*ud` ends with a zero width joiner.
+///
+/// # Safety
+/// `ud` must be valid to read.
+pub unsafe fn utf8_has_zwj(ud: *const Utf8Char) -> c_int {
+    (*ud).as_bytes().ends_with(ZERO_WIDTH_JOINER).into()
+}
+
+/// # Safety
+/// `ud` must be valid to read.
+pub unsafe fn utf8_is_zwj(ud: *const Utf8Char) -> c_int {
+    ((*ud).as_bytes() == ZERO_WIDTH_JOINER).into()
+}
+
+/// # Safety
+/// `ud` must be valid to read.
+pub unsafe fn utf8_is_vs(ud: *const Utf8Char) -> c_int {
+    ((*ud).as_bytes() == EMOJI_VARIATION_SELECTOR).into()
+}
+
+/// # Safety
+/// `ud` must be valid to read.
+pub unsafe fn utf8_is_hangul_filler(ud: *const Utf8Char) -> c_int {
+    ((*ud).as_bytes() == HANGUL_FILLER).into()
+}
+
+/// U+1F1E6 to U+1F1FF, the letters flags are spelled with.
+#[inline]
+fn is_regional_indicator(codepoint: wchar_t) -> bool {
+    (0x1f1e6..=0x1f1ff).contains(&codepoint)
+}
+
+/// Regional indicators encoded anywhere in `bytes` (F0 9F 87 A6 to F0 9F 87 BF).
+fn regional_indicator_count(bytes: &[u8]) -> usize {
+    bytes
+        .windows(4)
+        .filter(|sequence| matches!(sequence, [0xf0, 0x9f, 0x87, 0xa6..=0xbf]))
+        .count()
+}
+
+/// Whether `add` joins `with`: a second regional indicator completing a flag, or an
+/// emoji that takes a skin tone next to a skin tone modifier.
+fn should_combine(with: &Utf8Char, add: &Utf8Char) -> bool {
+    let Some(with_codepoint) = character_to_wide(with) else {
+        return false;
+    };
+    let Some(add_codepoint) = character_to_wide(add) else {
+        return false;
+    };
+    if is_regional_indicator(add_codepoint) && is_regional_indicator(with_codepoint) {
+        return regional_indicator_count(with.as_bytes()) == 1
+            && regional_indicator_count(add.as_bytes()) == 1;
+    }
+    let takes_skin_tone = matches!(
+        add_codepoint,
+        0x1f44b..=0x1f450
+            | 0x1f466..=0x1f469
+            | 0x1f46e
+            | 0x1f470..=0x1f478
+            | 0x1f47c
+            | 0x1f481..=0x1f483
+            | 0x1f485..=0x1f487
+            | 0x1f4aa
+            | 0x1f575
+            | 0x1f57a
+            | 0x1f590
+            | 0x1f595
+            | 0x1f596
+            | 0x1f645..=0x1f647
+            | 0x1f64b..=0x1f64f
+            | 0x1f6b4..=0x1f6b6
+            | 0x1f926
+            | 0x1f937..=0x1f939
+            | 0x1f93d
+            | 0x1f93e
+            | 0x1f9b5
+            | 0x1f9b6
+            | 0x1f9b8
+            | 0x1f9b9
+            | 0x1f9cd..=0x1f9cf
+            | 0x1f9d1..=0x1f9df
+    );
+    takes_skin_tone && (0x1f3fb..=0x1f3ff).contains(&with_codepoint)
+}
+
+/// # Safety
+/// `with` and `add` must be valid to read.
+pub unsafe fn utf8_should_combine(with: *const Utf8Char, add: *const Utf8Char) -> c_int {
+    should_combine(&*with, &*add).into()
+}
+
+/// The Hangul Jamo blocks (U+1100-U+11FF, U+A960-U+A97F, U+D7B0-U+D7FF) split by the
+/// part of a syllable a letter can be and by age.
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct hanguljamo_class(pub ::core::ffi::c_uint);
-impl hanguljamo_class {
-    pub const HANGULJAMO_CLASS_NOT_HANGULJAMO: Self = Self(0);
-    pub const HANGULJAMO_CLASS_CHOSEONG: Self = Self(1);
-    pub const HANGULJAMO_CLASS_JUNGSEONG: Self = Self(2);
-    pub const HANGULJAMO_CLASS_JONGSEONG: Self = Self(3);
+enum JamoSubclass {
+    NotJamo,
+    Choseong,
+    OldChoseong,
+    ChoseongFiller,
+    JungseongFiller,
+    Jungseong,
+    OldJungseong,
+    Jongseong,
+    OldJongseong,
+    ExtendedOldChoseong,
+    ExtendedOldJungseong,
+    ExtendedOldJongseong,
 }
+
+/// The part of a syllable a Jamo letter is: initial consonant, vowel or final consonant.
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct hanguljamo_subclass(pub ::core::ffi::c_uint);
-impl hanguljamo_subclass {
-    pub const HANGULJAMO_SUBCLASS_NOT_HANGULJAMO: Self = Self(0);
-    pub const HANGULJAMO_SUBCLASS_CHOSEONG: Self = Self(1);
-    pub const HANGULJAMO_SUBCLASS_OLD_CHOSEONG: Self = Self(2);
-    pub const HANGULJAMO_SUBCLASS_CHOSEONG_FILLER: Self = Self(3);
-    pub const HANGULJAMO_SUBCLASS_JUNGSEONG_FILLER: Self = Self(4);
-    pub const HANGULJAMO_SUBCLASS_JUNGSEONG: Self = Self(5);
-    pub const HANGULJAMO_SUBCLASS_OLD_JUNGSEONG: Self = Self(6);
-    pub const HANGULJAMO_SUBCLASS_JONGSEONG: Self = Self(7);
-    pub const HANGULJAMO_SUBCLASS_OLD_JONGSEONG: Self = Self(8);
-    pub const HANGULJAMO_SUBCLASS_EXTENDED_OLD_CHOSEONG: Self = Self(9);
-    pub const HANGULJAMO_SUBCLASS_EXTENDED_OLD_JUNGSEONG: Self = Self(10);
-    pub const HANGULJAMO_SUBCLASS_EXTENDED_OLD_JONGSEONG: Self = Self(11);
+enum JamoClass {
+    NotJamo,
+    Choseong,
+    Jungseong,
+    Jongseong,
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn utf8_has_zwj(mut ud: *const utf8_data) -> ::core::ffi::c_int {
-    if ((*ud).size as ::core::ffi::c_int) < 3 as ::core::ffi::c_int {
-        return 0 as ::core::ffi::c_int;
+
+impl From<JamoSubclass> for JamoClass {
+    fn from(subclass: JamoSubclass) -> Self {
+        match subclass {
+            JamoSubclass::Choseong
+            | JamoSubclass::ChoseongFiller
+            | JamoSubclass::OldChoseong
+            | JamoSubclass::ExtendedOldChoseong => Self::Choseong,
+            JamoSubclass::Jungseong
+            | JamoSubclass::JungseongFiller
+            | JamoSubclass::OldJungseong
+            | JamoSubclass::ExtendedOldJungseong => Self::Jungseong,
+            JamoSubclass::Jongseong
+            | JamoSubclass::OldJongseong
+            | JamoSubclass::ExtendedOldJongseong => Self::Jongseong,
+            JamoSubclass::NotJamo => Self::NotJamo,
+        }
     }
-    return (memcmp(
-        (&raw const (*ud).data as *const u_char)
-            .offset((*ud).size as ::core::ffi::c_int as isize)
-            .offset(-(3 as ::core::ffi::c_int as isize)) as *const ::core::ffi::c_void,
-        b"\xE2\x80\x8D\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-        3 as size_t,
-    ) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn utf8_is_zwj(mut ud: *const utf8_data) -> ::core::ffi::c_int {
-    if (*ud).size as ::core::ffi::c_int != 3 as ::core::ffi::c_int {
-        return 0 as ::core::ffi::c_int;
+
+/// The subclass of the three-byte UTF-8 sequence `bytes`.
+fn jamo_subclass(bytes: [u8; 3]) -> JamoSubclass {
+    match bytes {
+        [0xe1, 0x84, 0x80..=0x92] => JamoSubclass::Choseong,
+        [0xe1, 0x84, 0x93..=0xbf] => JamoSubclass::OldChoseong,
+        [0xe1, 0x85, 0x9f] => JamoSubclass::ChoseongFiller,
+        [0xe1, 0x85, 0xa0] => JamoSubclass::JungseongFiller,
+        [0xe1, 0x85, 0x80..=0x9e] => JamoSubclass::OldChoseong,
+        [0xe1, 0x85, 0xa1..=0xb5] => JamoSubclass::Jungseong,
+        [0xe1, 0x85, 0xb6..=0xbf] => JamoSubclass::OldJungseong,
+        [0xe1, 0x86, 0x80..=0xa7] => JamoSubclass::OldJungseong,
+        [0xe1, 0x86, 0xa8..=0xbf] => JamoSubclass::Jongseong,
+        [0xe1, 0x87, 0x80..=0x82] => JamoSubclass::Jongseong,
+        [0xe1, 0x87, 0x83..=0xbf] => JamoSubclass::OldJongseong,
+        [0xea, 0xa5, 0xa0..=0xbc] => JamoSubclass::ExtendedOldChoseong,
+        [0xed, 0x9e, 0xb0..=0xbf] => JamoSubclass::ExtendedOldJungseong,
+        [0xed, 0x9f, 0x80..=0x86] => JamoSubclass::ExtendedOldJungseong,
+        [0xed, 0x9f, 0x8b..=0xbb] => JamoSubclass::ExtendedOldJongseong,
+        _ => JamoSubclass::NotJamo,
     }
-    return (memcmp(
-        &raw const (*ud).data as *const u_char as *const ::core::ffi::c_void,
-        b"\xE2\x80\x8D\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-        3 as size_t,
-    ) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn utf8_is_vs(mut ud: *const utf8_data) -> ::core::ffi::c_int {
-    if (*ud).size as ::core::ffi::c_int != 3 as ::core::ffi::c_int {
-        return 0 as ::core::ffi::c_int;
-    }
-    return (memcmp(
-        &raw const (*ud).data as *const u_char as *const ::core::ffi::c_void,
-        b"\xEF\xB8\x8F\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-        3 as size_t,
-    ) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
+
+#[inline]
+fn jamo_class(bytes: [u8; 3]) -> JamoClass {
+    jamo_subclass(bytes).into()
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn utf8_is_hangul_filler(mut ud: *const utf8_data) -> ::core::ffi::c_int {
-    if (*ud).size as ::core::ffi::c_int != 3 as ::core::ffi::c_int {
-        return 0 as ::core::ffi::c_int;
-    }
-    return (memcmp(
-        &raw const (*ud).data as *const u_char as *const ::core::ffi::c_void,
-        b"\xE3\x85\xA4\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-        3 as size_t,
-    ) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
-}
-unsafe extern "C" fn utf8_regional_count(mut ud: *const utf8_data) -> u_int {
-    let mut count: u_int = 0 as u_int;
-    let mut i: u_int = 0;
-    i = 0 as u_int;
-    while i.wrapping_add(4 as u_int) <= (*ud).size as u_int {
-        if (*ud).data[i as usize] as ::core::ffi::c_int == 0xf0 as ::core::ffi::c_int
-            && (*ud).data[i.wrapping_add(1 as u_int) as usize] as ::core::ffi::c_int
-                == 0x9f as ::core::ffi::c_int
-            && (*ud).data[i.wrapping_add(2 as u_int) as usize] as ::core::ffi::c_int
-                == 0x87 as ::core::ffi::c_int
-            && (*ud).data[i.wrapping_add(3 as u_int) as usize] as ::core::ffi::c_int
-                >= 0xa6 as ::core::ffi::c_int
-            && (*ud).data[i.wrapping_add(3 as u_int) as usize] as ::core::ffi::c_int
-                <= 0xbf as ::core::ffi::c_int
-        {
-            count = count.wrapping_add(1);
-        }
-        i = i.wrapping_add(1);
-    }
-    return count;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn utf8_should_combine(
-    mut with: *const utf8_data,
-    mut add: *const utf8_data,
-) -> ::core::ffi::c_int {
-    let mut w: wchar_t = 0;
-    let mut a: wchar_t = 0;
-    if utf8_towc(with, &raw mut w).0 != utf8_state::UTF8_DONE.0 {
-        return 0 as ::core::ffi::c_int;
-    }
-    if utf8_towc(add, &raw mut a).0 != utf8_state::UTF8_DONE.0 {
-        return 0 as ::core::ffi::c_int;
-    }
-    if a >= 0x1f1e6 as wchar_t
-        && a <= 0x1f1ff as wchar_t
-        && (w >= 0x1f1e6 as wchar_t && w <= 0x1f1ff as wchar_t)
-    {
-        if utf8_regional_count(with) != 1 as u_int {
-            return 0 as ::core::ffi::c_int;
-        }
-        if utf8_regional_count(add) != 1 as u_int {
-            return 0 as ::core::ffi::c_int;
-        }
-        return 1 as ::core::ffi::c_int;
-    }
-    match a {
-        0x1f44b | 0x1f44c | 0x1f44d | 0x1f44e | 0x1f44f | 0x1f450 | 0x1f466 | 0x1f467 | 0x1f468
-        | 0x1f469 | 0x1f46e | 0x1f470 | 0x1f471 | 0x1f472 | 0x1f473 | 0x1f474 | 0x1f475
-        | 0x1f476 | 0x1f477 | 0x1f478 | 0x1f47c | 0x1f481 | 0x1f482 | 0x1f483 | 0x1f485
-        | 0x1f486 | 0x1f487 | 0x1f4aa | 0x1f575 | 0x1f57a | 0x1f590 | 0x1f595 | 0x1f596
-        | 0x1f645 | 0x1f646 | 0x1f647 | 0x1f64b | 0x1f64c | 0x1f64d | 0x1f64e | 0x1f64f
-        | 0x1f6b4 | 0x1f6b5 | 0x1f6b6 | 0x1f926 | 0x1f937 | 0x1f938 | 0x1f939 | 0x1f93d
-        | 0x1f93e | 0x1f9b5 | 0x1f9b6 | 0x1f9b8 | 0x1f9b9 | 0x1f9cd | 0x1f9ce | 0x1f9cf
-        | 0x1f9d1 | 0x1f9d2 | 0x1f9d3 | 0x1f9d4 | 0x1f9d5 | 0x1f9d6 | 0x1f9d7 | 0x1f9d8
-        | 0x1f9d9 | 0x1f9da | 0x1f9db | 0x1f9dc | 0x1f9dd | 0x1f9de | 0x1f9df => {
-            if w >= 0x1f3fb as wchar_t && w <= 0x1f3ff as wchar_t {
-                return 1 as ::core::ffi::c_int;
-            }
-        }
-        _ => {}
-    }
-    return 0 as ::core::ffi::c_int;
-}
-unsafe extern "C" fn hanguljamo_get_subclass(mut s: *const u_char) -> hanguljamo_subclass {
-    match *s.offset(0isize) as ::core::ffi::c_int {
-        0xe1 => match *s.offset(1isize) as ::core::ffi::c_int {
-            0x84 => {
-                if *s.offset(2isize) as ::core::ffi::c_int >= 0x80 as ::core::ffi::c_int
-                    && *s.offset(2isize) as ::core::ffi::c_int <= 0x92 as ::core::ffi::c_int
-                {
-                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_CHOSEONG;
-                }
-                if *s.offset(2isize) as ::core::ffi::c_int >= 0x93 as ::core::ffi::c_int
-                    && *s.offset(2isize) as ::core::ffi::c_int <= 0xbf as ::core::ffi::c_int
-                {
-                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_CHOSEONG;
-                }
-            }
-            0x85 => {
-                if *s.offset(2isize) as ::core::ffi::c_int == 0x9f as ::core::ffi::c_int {
-                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_CHOSEONG_FILLER;
-                }
-                if *s.offset(2isize) as ::core::ffi::c_int == 0xa0 as ::core::ffi::c_int {
-                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_JUNGSEONG_FILLER;
-                }
-                if *s.offset(2isize) as ::core::ffi::c_int >= 0x80 as ::core::ffi::c_int
-                    && *s.offset(2isize) as ::core::ffi::c_int <= 0x9e as ::core::ffi::c_int
-                {
-                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_CHOSEONG;
-                }
-                if *s.offset(2isize) as ::core::ffi::c_int >= 0xa1 as ::core::ffi::c_int
-                    && *s.offset(2isize) as ::core::ffi::c_int <= 0xb5 as ::core::ffi::c_int
-                {
-                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_JUNGSEONG;
-                }
-                if *s.offset(2isize) as ::core::ffi::c_int >= 0xb6 as ::core::ffi::c_int
-                    && *s.offset(2isize) as ::core::ffi::c_int <= 0xbf as ::core::ffi::c_int
-                {
-                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_JUNGSEONG;
-                }
-            }
-            0x86 => {
-                if *s.offset(2isize) as ::core::ffi::c_int >= 0x80 as ::core::ffi::c_int
-                    && *s.offset(2isize) as ::core::ffi::c_int <= 0xa7 as ::core::ffi::c_int
-                {
-                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_JUNGSEONG;
-                }
-                if *s.offset(2isize) as ::core::ffi::c_int >= 0xa8 as ::core::ffi::c_int
-                    && *s.offset(2isize) as ::core::ffi::c_int <= 0xbf as ::core::ffi::c_int
-                {
-                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_JONGSEONG;
-                }
-            }
-            0x87 => {
-                if *s.offset(2isize) as ::core::ffi::c_int >= 0x80 as ::core::ffi::c_int
-                    && *s.offset(2isize) as ::core::ffi::c_int <= 0x82 as ::core::ffi::c_int
-                {
-                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_JONGSEONG;
-                }
-                if *s.offset(2isize) as ::core::ffi::c_int >= 0x83 as ::core::ffi::c_int
-                    && *s.offset(2isize) as ::core::ffi::c_int <= 0xbf as ::core::ffi::c_int
-                {
-                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_JONGSEONG;
-                }
-            }
-            _ => {}
-        },
-        0xea => {
-            if *s.offset(1isize) as ::core::ffi::c_int == 0xa5 as ::core::ffi::c_int
-                && *s.offset(2isize) as ::core::ffi::c_int >= 0xa0 as ::core::ffi::c_int
-                && *s.offset(2isize) as ::core::ffi::c_int <= 0xbc as ::core::ffi::c_int
-            {
-                return hanguljamo_subclass::HANGULJAMO_SUBCLASS_EXTENDED_OLD_CHOSEONG;
-            }
-        }
-        0xed => {
-            if *s.offset(1isize) as ::core::ffi::c_int == 0x9e as ::core::ffi::c_int
-                && *s.offset(2isize) as ::core::ffi::c_int >= 0xb0 as ::core::ffi::c_int
-                && *s.offset(2isize) as ::core::ffi::c_int <= 0xbf as ::core::ffi::c_int
-            {
-                return hanguljamo_subclass::HANGULJAMO_SUBCLASS_EXTENDED_OLD_JUNGSEONG;
-            }
-            if *s.offset(1isize) as ::core::ffi::c_int == 0x9f as ::core::ffi::c_int {
-                if *s.offset(2isize) as ::core::ffi::c_int >= 0x80 as ::core::ffi::c_int
-                    && *s.offset(2isize) as ::core::ffi::c_int <= 0x86 as ::core::ffi::c_int
-                {
-                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_EXTENDED_OLD_JUNGSEONG;
-                }
-                if *s.offset(2isize) as ::core::ffi::c_int >= 0x8b as ::core::ffi::c_int
-                    && *s.offset(2isize) as ::core::ffi::c_int <= 0xbb as ::core::ffi::c_int
-                {
-                    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_EXTENDED_OLD_JONGSEONG;
-                }
-            }
-        }
-        _ => {}
-    }
-    return hanguljamo_subclass::HANGULJAMO_SUBCLASS_NOT_HANGULJAMO;
-}
-unsafe extern "C" fn hanguljamo_get_class(mut s: *const u_char) -> hanguljamo_class {
-    match hanguljamo_get_subclass(s) {
-        hanguljamo_subclass::HANGULJAMO_SUBCLASS_CHOSEONG
-        | hanguljamo_subclass::HANGULJAMO_SUBCLASS_CHOSEONG_FILLER
-        | hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_CHOSEONG
-        | hanguljamo_subclass::HANGULJAMO_SUBCLASS_EXTENDED_OLD_CHOSEONG => {
-            return hanguljamo_class::HANGULJAMO_CLASS_CHOSEONG;
-        }
-        hanguljamo_subclass::HANGULJAMO_SUBCLASS_JUNGSEONG
-        | hanguljamo_subclass::HANGULJAMO_SUBCLASS_JUNGSEONG_FILLER
-        | hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_JUNGSEONG
-        | hanguljamo_subclass::HANGULJAMO_SUBCLASS_EXTENDED_OLD_JUNGSEONG => {
-            return hanguljamo_class::HANGULJAMO_CLASS_JUNGSEONG;
-        }
-        hanguljamo_subclass::HANGULJAMO_SUBCLASS_JONGSEONG
-        | hanguljamo_subclass::HANGULJAMO_SUBCLASS_OLD_JONGSEONG
-        | hanguljamo_subclass::HANGULJAMO_SUBCLASS_EXTENDED_OLD_JONGSEONG => {
-            return hanguljamo_class::HANGULJAMO_CLASS_JONGSEONG;
-        }
-        hanguljamo_subclass::HANGULJAMO_SUBCLASS_NOT_HANGULJAMO => {
-            return hanguljamo_class::HANGULJAMO_CLASS_NOT_HANGULJAMO;
-        }
-        _ => {}
-    }
-    return hanguljamo_class::HANGULJAMO_CLASS_NOT_HANGULJAMO;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hanguljamo_check_state(
-    mut p_ud: *const utf8_data,
-    mut ud: *const utf8_data,
-) -> hanguljamo_state {
-    let mut s: *const u_char = ::core::ptr::null::<u_char>();
-    if (*ud).size as ::core::ffi::c_int != 3 as ::core::ffi::c_int {
+
+/// How `character` relates to `previous`: an initial consonant starts a syllable, and a
+/// vowel after an initial consonant or a final consonant after a vowel continues one.
+fn jamo_state(previous: &Utf8Char, character: &Utf8Char) -> hanguljamo_state {
+    let Ok(bytes) = <[u8; 3]>::try_from(character.as_bytes()) else {
         return hanguljamo_state::HANGULJAMO_STATE_NOT_HANGULJAMO;
+    };
+    let class_before = match jamo_class(bytes) {
+        JamoClass::NotJamo => return hanguljamo_state::HANGULJAMO_STATE_NOT_HANGULJAMO,
+        JamoClass::Choseong => return hanguljamo_state::HANGULJAMO_STATE_CHOSEONG,
+        JamoClass::Jungseong => JamoClass::Choseong,
+        JamoClass::Jongseong => JamoClass::Jungseong,
+    };
+    // `previous` may already hold a combined sequence; its last letter is what counts.
+    match previous.as_bytes().last_chunk::<3>() {
+        Some(&last) if jamo_class(last) == class_before => {
+            hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE
+        }
+        _ => hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE,
     }
-    match hanguljamo_get_class(&raw const (*ud).data as *const u_char) {
-        hanguljamo_class::HANGULJAMO_CLASS_CHOSEONG => {
-            return hanguljamo_state::HANGULJAMO_STATE_CHOSEONG;
-        }
-        hanguljamo_class::HANGULJAMO_CLASS_JUNGSEONG => {
-            if ((*p_ud).size as ::core::ffi::c_int) < 3 as ::core::ffi::c_int {
-                return hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE;
-            }
-            s = (&raw const (*p_ud).data as *const u_char)
-                .offset((*p_ud).size as ::core::ffi::c_int as isize)
-                .offset(-(3 as ::core::ffi::c_int as isize));
-            if hanguljamo_get_class(s).0 == hanguljamo_class::HANGULJAMO_CLASS_CHOSEONG.0 {
-                return hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE;
-            }
-            return hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE;
-        }
-        hanguljamo_class::HANGULJAMO_CLASS_JONGSEONG => {
-            if ((*p_ud).size as ::core::ffi::c_int) < 3 as ::core::ffi::c_int {
-                return hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE;
-            }
-            s = (&raw const (*p_ud).data as *const u_char)
-                .offset((*p_ud).size as ::core::ffi::c_int as isize)
-                .offset(-(3 as ::core::ffi::c_int as isize));
-            if hanguljamo_get_class(s).0 == hanguljamo_class::HANGULJAMO_CLASS_JUNGSEONG.0 {
-                return hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE;
-            }
-            return hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE;
-        }
-        hanguljamo_class::HANGULJAMO_CLASS_NOT_HANGULJAMO => {
-            return hanguljamo_state::HANGULJAMO_STATE_NOT_HANGULJAMO;
-        }
-        _ => {}
+}
+
+/// # Safety
+/// `p_ud` and `ud` must be valid to read.
+pub unsafe fn hanguljamo_check_state(
+    p_ud: *const Utf8Char,
+    ud: *const Utf8Char,
+) -> hanguljamo_state {
+    jamo_state(&*p_ud, &*ud)
+}
+
+// Checked against the C2Rust translation with the differential run described in
+// `terminal::utf8`'s tests (every Jamo lead-byte sequence against seven predecessors and
+// the emoji planes against flags and skin tones); these cases pin each rule.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::utf8::tests::utf8_ctype;
+
+    fn character(text: &str) -> Utf8Char {
+        Utf8Char::from_parts(text.as_bytes(), 1)
     }
-    return hanguljamo_state::HANGULJAMO_STATE_NOT_HANGULJAMO;
+
+    #[test]
+    fn joiner_selector_and_filler_match_whole_characters() {
+        let joined = character("\u{1f468}\u{200d}");
+        unsafe {
+            assert_eq!(utf8_has_zwj(&joined), 1);
+            assert_eq!(utf8_is_zwj(&joined), 0);
+            assert_eq!(utf8_is_zwj(&character("\u{200d}")), 1);
+            assert_eq!(utf8_has_zwj(&character("a")), 0);
+            assert_eq!(utf8_is_vs(&character("\u{fe0f}")), 1);
+            assert_eq!(utf8_is_vs(&character("\u{fe0e}")), 0);
+            assert_eq!(utf8_is_hangul_filler(&character("\u{3164}")), 1);
+        }
+    }
+
+    #[test]
+    fn flags_pair_once_and_skin_tones_follow_the_emoji_that_take_them() {
+        let _ctype = utf8_ctype();
+        let letter_a = character("\u{1f1e6}");
+        let letter_b = character("\u{1f1e7}");
+        assert!(should_combine(&letter_a, &letter_b));
+        assert!(!should_combine(&character("\u{1f1e6}\u{1f1e7}"), &letter_b));
+
+        let skin_tone = character("\u{1f3fd}");
+        assert!(should_combine(&skin_tone, &character("\u{1f44b}")));
+        assert!(should_combine(&skin_tone, &character("\u{1f9df}")));
+        assert!(!should_combine(&skin_tone, &character("\u{1f600}")));
+        assert!(!should_combine(&character("\u{1f44b}"), &skin_tone));
+        // Bytes that do not decode never combine.
+        assert!(!should_combine(
+            &Utf8Char::from_parts(b"\xff", 1),
+            &letter_b
+        ));
+    }
+
+    #[test]
+    fn jamo_compose_initial_vowel_final() {
+        let initial = character("\u{1100}");
+        let vowel = character("\u{1161}");
+        let last = character("\u{11a8}");
+        let state = |previous: &Utf8Char, next: &Utf8Char| jamo_state(previous, next);
+        assert!(state(&Utf8Char::EMPTY, &initial) == hanguljamo_state::HANGULJAMO_STATE_CHOSEONG);
+        assert!(state(&initial, &vowel) == hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE);
+        assert!(
+            state(&character("\u{1100}\u{1161}"), &last)
+                == hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE
+        );
+        assert!(state(&initial, &last) == hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE);
+        assert!(
+            state(&character("a"), &vowel) == hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE
+        );
+        assert!(
+            state(&initial, &character("a")) == hanguljamo_state::HANGULJAMO_STATE_NOT_HANGULJAMO
+        );
+        // Extended blocks and fillers classify like their base letters.
+        assert!(
+            state(&character("\u{a960}"), &character("\u{d7b0}"))
+                == hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE
+        );
+        assert!(
+            state(&character("\u{115f}"), &character("\u{1160}"))
+                == hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE
+        );
+    }
 }

@@ -1,34 +1,16 @@
-pub use crate::config::options::options;
 use crate::config::options::options_get_number;
 
 use crate::events::events_fire;
 pub use crate::events::payload::event_payload;
 use crate::events::payload::{event_payload_create, event_payload_set_string};
 
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_options: *mut options;
-    unsafe fn clean_name(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn utf8_strvis(
-        _: *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: size_t,
-        _: ::core::ffi::c_int,
-    ) -> size_t;
-}
 use crate::app::log::{fatal, fatalx};
+use crate::app::tmux::{clean_name, global_options};
 use crate::platform::cstr_key::CStrKey;
 use crate::platform::libc_bindings::{free, time};
 pub use crate::platform::libc_bindings::{size_t, time_t, u_int};
+use crate::platform::xmalloc::{xasprintf, xmalloc, xstrdup};
+use crate::terminal::utf8::utf8_strvis;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ffi::CString;
@@ -505,13 +487,7 @@ mod tests {
 
         use super::super::*;
 
-        unsafe extern "C" {
-            unsafe fn xreallocarray(
-                _: *mut ::core::ffi::c_void,
-                _: size_t,
-                _: size_t,
-            ) -> *mut ::core::ffi::c_void;
-        }
+        use crate::platform::xmalloc::xreallocarray;
 
         /// A paste buffer over borrowed bytes. `paste_make_sample` reads only the data
         /// and the size, so no buffer has to be registered with the server.

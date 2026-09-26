@@ -15,15 +15,7 @@ use crate::mux::window::{window_count_panes, window_resize};
 
 use crate::events::events_fire_window;
 
-unsafe extern "C" {
-    unsafe fn args_string_percentage(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_longlong,
-        _: ::core::ffi::c_longlong,
-        _: ::core::ffi::c_longlong,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
-}
+use crate::command::arguments::args_string_percentage;
 pub use crate::platform::libc_bindings::u_int;
 #[derive(Copy, Clone)]
 #[repr(C)]

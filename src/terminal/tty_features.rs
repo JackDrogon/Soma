@@ -2,12 +2,10 @@ pub use crate::app::server_client::client;
 pub use crate::terminal::tty::tty_term;
 use crate::terminal::tty_term::{tty_term_apply, tty_term_has_name};
 
-unsafe extern "C" {
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-}
+use crate::app::log::log_debug;
 use crate::platform::libc_bindings::{free, strcasecmp, strcmp, strcspn, strlcat, strlen, strsep};
 pub use crate::platform::libc_bindings::{size_t, u_int, uint64_t};
+use crate::platform::xmalloc::xstrdup;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct tty_feature {

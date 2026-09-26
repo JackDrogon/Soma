@@ -16,7 +16,6 @@ use crate::mux::window::{
     window_fire_pane_moved, window_pane_is_floating, window_pane_resize, window_pane_stack_remove,
     window_pop_zoom, window_push_zoom, window_set_active_pane,
 };
-use crate::terminal::colour::colour_palette_from_option;
 use crate::ui::screen_redraw::redraw_invalidate_scene;
 
 pub use crate::command::arguments::args_parse;
@@ -265,8 +264,8 @@ unsafe extern "C" fn cmd_swap_pane_exec(
         if src_w != dst_w {
             window_pane_stack_remove(&raw mut (*src_w).last_panes, src_wp);
             window_pane_stack_remove(&raw mut (*dst_w).last_panes, dst_wp);
-            colour_palette_from_option(&raw mut (*src_wp).palette, (*src_wp).options);
-            colour_palette_from_option(&raw mut (*dst_wp).palette, (*dst_wp).options);
+            (*src_wp).palette.update_from_options((*src_wp).options);
+            (*dst_wp).palette.update_from_options((*dst_wp).options);
             layout_fix_panes(src_w, ::core::ptr::null_mut::<window_pane>());
             redraw_invalidate_scene(src_w);
             server_redraw_window(src_w);

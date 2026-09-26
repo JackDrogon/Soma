@@ -1244,7 +1244,7 @@ pub(crate) use crate::platform::compat::getprogname::getprogname;
 pub(crate) use crate::platform::compat::recallocarray::recallocarray;
 pub(crate) use crate::platform::compat::strtonum::strtonum;
 pub(crate) use crate::platform::compat::unvis::strunvis;
-pub(crate) use crate::platform::compat::vis::{strnvis, vis};
+pub(crate) use crate::platform::compat::vis::strnvis;
 
 unsafe extern "C" {
     pub(crate) static mut environ: *mut *mut ::core::ffi::c_char;

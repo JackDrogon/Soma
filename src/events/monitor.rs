@@ -17,14 +17,11 @@ use crate::mux::window::{
 use crate::mux::{PaneId, WindowId};
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 
-unsafe extern "C" {
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    static mut current_time: time_t;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
+use crate::app::log::{fatalx, log_debug};
+use crate::app::server::current_time;
 use crate::platform::libc_bindings::{free, sscanf, strchr, strcmp};
 pub use crate::platform::libc_bindings::{time_t, u_int};
+use crate::platform::xmalloc::xstrdup;
 use std::ffi::{CStr, CString};
 use std::time::Duration;
 use tokio::time::Instant;

@@ -1,249 +1,153 @@
-use crate::platform::libc_bindings::{strcasecmp, strchr, strcspn, strlen, strncasecmp, strspn};
+//! Cell attribute names (tmux `attributes.c`): the lists styles print and read.
 
-unsafe extern "C" {
-    unsafe fn xsnprintf(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-}
-pub use crate::platform::libc_bindings::{size_t, u_int};
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed {
-    pub name: *const ::core::ffi::c_char,
-    pub attr: ::core::ffi::c_int,
-}
-pub const GRID_ATTR_BRIGHT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const GRID_ATTR_DIM: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const GRID_ATTR_BLINK: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const GRID_ATTR_REVERSE: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const GRID_ATTR_HIDDEN: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const GRID_ATTR_ITALICS: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const GRID_ATTR_CHARSET: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
-pub const GRID_ATTR_STRIKETHROUGH: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE_2: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE_3: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE_4: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE_5: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
-pub const GRID_ATTR_OVERLINE: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-pub const GRID_ATTR_NOATTR: ::core::ffi::c_int = 0x4000 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn attributes_tostring(
-    mut attr: ::core::ffi::c_int,
-) -> *const ::core::ffi::c_char {
-    static mut buf: [::core::ffi::c_char; 512] = [0; 512];
-    let mut len: size_t = 0;
-    if attr == 0 as ::core::ffi::c_int {
-        return b"none\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    len = xsnprintf(
-        &raw mut buf as *mut ::core::ffi::c_char,
-        ::core::mem::size_of::<[::core::ffi::c_char; 512]>(),
-        b"%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s\0".as_ptr() as *const ::core::ffi::c_char,
-        if attr & GRID_ATTR_CHARSET != 0 {
-            b"acs,\0".as_ptr() as *const ::core::ffi::c_char
-        } else {
-            b"\0".as_ptr() as *const ::core::ffi::c_char
-        },
-        if attr & GRID_ATTR_BRIGHT != 0 {
-            b"bright,\0".as_ptr() as *const ::core::ffi::c_char
-        } else {
-            b"\0".as_ptr() as *const ::core::ffi::c_char
-        },
-        if attr & GRID_ATTR_DIM != 0 {
-            b"dim,\0".as_ptr() as *const ::core::ffi::c_char
-        } else {
-            b"\0".as_ptr() as *const ::core::ffi::c_char
-        },
-        if attr & GRID_ATTR_UNDERSCORE != 0 {
-            b"underscore,\0".as_ptr() as *const ::core::ffi::c_char
-        } else {
-            b"\0".as_ptr() as *const ::core::ffi::c_char
-        },
-        if attr & GRID_ATTR_BLINK != 0 {
-            b"blink,\0".as_ptr() as *const ::core::ffi::c_char
-        } else {
-            b"\0".as_ptr() as *const ::core::ffi::c_char
-        },
-        if attr & GRID_ATTR_REVERSE != 0 {
-            b"reverse,\0".as_ptr() as *const ::core::ffi::c_char
-        } else {
-            b"\0".as_ptr() as *const ::core::ffi::c_char
-        },
-        if attr & GRID_ATTR_HIDDEN != 0 {
-            b"hidden,\0".as_ptr() as *const ::core::ffi::c_char
-        } else {
-            b"\0".as_ptr() as *const ::core::ffi::c_char
-        },
-        if attr & GRID_ATTR_ITALICS != 0 {
-            b"italics,\0".as_ptr() as *const ::core::ffi::c_char
-        } else {
-            b"\0".as_ptr() as *const ::core::ffi::c_char
-        },
-        if attr & GRID_ATTR_STRIKETHROUGH != 0 {
-            b"strikethrough,\0".as_ptr() as *const ::core::ffi::c_char
-        } else {
-            b"\0".as_ptr() as *const ::core::ffi::c_char
-        },
-        if attr & GRID_ATTR_UNDERSCORE_2 != 0 {
-            b"double-underscore,\0".as_ptr() as *const ::core::ffi::c_char
-        } else {
-            b"\0".as_ptr() as *const ::core::ffi::c_char
-        },
-        if attr & GRID_ATTR_UNDERSCORE_3 != 0 {
-            b"curly-underscore,\0".as_ptr() as *const ::core::ffi::c_char
-        } else {
-            b"\0".as_ptr() as *const ::core::ffi::c_char
-        },
-        if attr & GRID_ATTR_UNDERSCORE_4 != 0 {
-            b"dotted-underscore,\0".as_ptr() as *const ::core::ffi::c_char
-        } else {
-            b"\0".as_ptr() as *const ::core::ffi::c_char
-        },
-        if attr & GRID_ATTR_UNDERSCORE_5 != 0 {
-            b"dashed-underscore,\0".as_ptr() as *const ::core::ffi::c_char
-        } else {
-            b"\0".as_ptr() as *const ::core::ffi::c_char
-        },
-        if attr & GRID_ATTR_OVERLINE != 0 {
-            b"overline,\0".as_ptr() as *const ::core::ffi::c_char
-        } else {
-            b"\0".as_ptr() as *const ::core::ffi::c_char
-        },
-        if attr & GRID_ATTR_NOATTR != 0 {
-            b"noattr,\0".as_ptr() as *const ::core::ffi::c_char
-        } else {
-            b"\0".as_ptr() as *const ::core::ffi::c_char
-        },
-    ) as size_t;
-    if len > 0 as size_t {
-        buf[len.wrapping_sub(1 as size_t)] = '\0' as ::core::ffi::c_char;
-    }
-    return &raw mut buf as *mut ::core::ffi::c_char;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn attributes_fromstring(
-    mut str: *const ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
-    let delimiters: [::core::ffi::c_char; 4] =
-        ::core::mem::transmute::<[u8; 4], [::core::ffi::c_char; 4]>(*b" ,|\0");
-    let mut attr: ::core::ffi::c_int = 0;
-    let mut end: size_t = 0;
-    let mut i: u_int = 0;
-    let mut table: [C2Rust_Unnamed; 15] = [
-        C2Rust_Unnamed {
-            name: b"acs\0".as_ptr() as *const ::core::ffi::c_char,
-            attr: GRID_ATTR_CHARSET,
-        },
-        C2Rust_Unnamed {
-            name: b"bright\0".as_ptr() as *const ::core::ffi::c_char,
-            attr: GRID_ATTR_BRIGHT,
-        },
-        C2Rust_Unnamed {
-            name: b"bold\0".as_ptr() as *const ::core::ffi::c_char,
-            attr: GRID_ATTR_BRIGHT,
-        },
-        C2Rust_Unnamed {
-            name: b"dim\0".as_ptr() as *const ::core::ffi::c_char,
-            attr: GRID_ATTR_DIM,
-        },
-        C2Rust_Unnamed {
-            name: b"underscore\0".as_ptr() as *const ::core::ffi::c_char,
-            attr: GRID_ATTR_UNDERSCORE,
-        },
-        C2Rust_Unnamed {
-            name: b"blink\0".as_ptr() as *const ::core::ffi::c_char,
-            attr: GRID_ATTR_BLINK,
-        },
-        C2Rust_Unnamed {
-            name: b"reverse\0".as_ptr() as *const ::core::ffi::c_char,
-            attr: GRID_ATTR_REVERSE,
-        },
-        C2Rust_Unnamed {
-            name: b"hidden\0".as_ptr() as *const ::core::ffi::c_char,
-            attr: GRID_ATTR_HIDDEN,
-        },
-        C2Rust_Unnamed {
-            name: b"italics\0".as_ptr() as *const ::core::ffi::c_char,
-            attr: GRID_ATTR_ITALICS,
-        },
-        C2Rust_Unnamed {
-            name: b"strikethrough\0".as_ptr() as *const ::core::ffi::c_char,
-            attr: GRID_ATTR_STRIKETHROUGH,
-        },
-        C2Rust_Unnamed {
-            name: b"double-underscore\0".as_ptr() as *const ::core::ffi::c_char,
-            attr: GRID_ATTR_UNDERSCORE_2,
-        },
-        C2Rust_Unnamed {
-            name: b"curly-underscore\0".as_ptr() as *const ::core::ffi::c_char,
-            attr: GRID_ATTR_UNDERSCORE_3,
-        },
-        C2Rust_Unnamed {
-            name: b"dotted-underscore\0".as_ptr() as *const ::core::ffi::c_char,
-            attr: GRID_ATTR_UNDERSCORE_4,
-        },
-        C2Rust_Unnamed {
-            name: b"dashed-underscore\0".as_ptr() as *const ::core::ffi::c_char,
-            attr: GRID_ATTR_UNDERSCORE_5,
-        },
-        C2Rust_Unnamed {
-            name: b"overline\0".as_ptr() as *const ::core::ffi::c_char,
-            attr: GRID_ATTR_OVERLINE,
-        },
-    ];
-    if *str as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-        || strcspn(str, &raw const delimiters as *const ::core::ffi::c_char) == 0usize
-    {
-        return -1 as ::core::ffi::c_int;
-    }
-    if !(strchr(
-        &raw const delimiters as *const ::core::ffi::c_char,
-        *str.offset(strlen(str).wrapping_sub(1 as size_t) as isize) as ::core::ffi::c_int,
-    ) as *const ::core::ffi::c_char)
-        .is_null()
-    {
-        return -1 as ::core::ffi::c_int;
-    }
-    if strcasecmp(str, b"default\0".as_ptr() as *const ::core::ffi::c_char)
-        == 0 as ::core::ffi::c_int
-        || strcasecmp(str, b"none\0".as_ptr() as *const ::core::ffi::c_char)
-            == 0 as ::core::ffi::c_int
-    {
-        return 0 as ::core::ffi::c_int;
-    }
-    attr = 0 as ::core::ffi::c_int;
-    loop {
-        end = strcspn(str, &raw const delimiters as *const ::core::ffi::c_char) as size_t;
-        i = 0 as u_int;
-        while (i as usize)
-            < ::core::mem::size_of::<[C2Rust_Unnamed; 15]>()
-                .wrapping_div(::core::mem::size_of::<C2Rust_Unnamed>())
-        {
-            if end == strlen(table[i as usize].name) {
-                if strncasecmp(str, table[i as usize].name, end) == 0 as ::core::ffi::c_int {
-                    attr |= table[i as usize].attr;
-                    break;
-                }
+use crate::terminal::grid::CellAttributes;
+use core::fmt;
+
+/// Every attribute a list can name, in the order tmux prints them.
+const ATTRIBUTE_NAMES: [(&str, CellAttributes); 14] = [
+    ("acs", CellAttributes::CHARSET),
+    ("bright", CellAttributes::BRIGHT),
+    ("dim", CellAttributes::DIM),
+    ("underscore", CellAttributes::UNDERSCORE),
+    ("blink", CellAttributes::BLINK),
+    ("reverse", CellAttributes::REVERSE),
+    ("hidden", CellAttributes::HIDDEN),
+    ("italics", CellAttributes::ITALICS),
+    ("strikethrough", CellAttributes::STRIKETHROUGH),
+    ("double-underscore", CellAttributes::DOUBLE_UNDERSCORE),
+    ("curly-underscore", CellAttributes::CURLY_UNDERSCORE),
+    ("dotted-underscore", CellAttributes::DOTTED_UNDERSCORE),
+    ("dashed-underscore", CellAttributes::DASHED_UNDERSCORE),
+    ("overline", CellAttributes::OVERLINE),
+];
+/// Read as `bright`, never printed.
+const BOLD: (&str, CellAttributes) = ("bold", CellAttributes::BRIGHT);
+/// Printed last; only the style parser reads it back, as a directive.
+const NO_ATTRIBUTES: (&str, CellAttributes) = ("noattr", CellAttributes::NO_ATTRIBUTES);
+
+/// An attribute list that names something unknown or is malformed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidAttributes;
+
+impl fmt::Display for CellAttributes {
+    /// tmux's `attributes_tostring`: the names joined by commas, `none` for no
+    /// attributes.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_empty() {
+            return f.write_str("none");
+        }
+        let mut separator = "";
+        for (name, attribute) in ATTRIBUTE_NAMES.iter().chain([&NO_ATTRIBUTES]) {
+            if self.contains(*attribute) {
+                write!(f, "{separator}{name}")?;
+                separator = ",";
             }
-            i = i.wrapping_add(1);
         }
-        if i as usize
-            == ::core::mem::size_of::<[C2Rust_Unnamed; 15]>()
-                .wrapping_div(::core::mem::size_of::<C2Rust_Unnamed>())
-        {
-            return -1 as ::core::ffi::c_int;
+        Ok(())
+    }
+}
+
+impl TryFrom<&[u8]> for CellAttributes {
+    type Error = InvalidAttributes;
+
+    /// tmux's `attributes_fromstring`: names separated by commas, spaces or
+    /// `|`, matched ASCII case-insensitively, or `default`/`none` alone for no
+    /// attributes. A separator may not start or end the list.
+    fn try_from(list: &[u8]) -> Result<Self, InvalidAttributes> {
+        let is_separator = |byte: &u8| b" ,|".contains(byte);
+        let (Some(first), Some(last)) = (list.first(), list.last()) else {
+            return Err(InvalidAttributes);
+        };
+        if is_separator(first) || is_separator(last) {
+            return Err(InvalidAttributes);
         }
-        str = str.offset(end.wrapping_add(strspn(
-            str.offset(end as isize),
-            &raw const delimiters as *const ::core::ffi::c_char,
-        )) as isize);
-        if *str as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-            break;
+        if list.eq_ignore_ascii_case(b"default") || list.eq_ignore_ascii_case(b"none") {
+            return Ok(Self::empty());
+        }
+
+        list.split(is_separator)
+            .filter(|name| !name.is_empty())
+            .try_fold(Self::empty(), |attributes, name| {
+                let (_, attribute) = ATTRIBUTE_NAMES
+                    .iter()
+                    .chain([&BOLD])
+                    .find(|(known, _)| name.eq_ignore_ascii_case(known.as_bytes()))
+                    .ok_or(InvalidAttributes)?;
+                Ok(attributes | *attribute)
+            })
+    }
+}
+
+// The trait impls replaced the C2Rust translation (`xsnprintf` over a static
+// buffer, `strcspn`/`strncasecmp` loops) after a differential run: printing
+// every combination of the 15 defined bits plus an unknown one, and parsing
+// every name alone, upper-cased and around seven separators, plus 200,000
+// generated lists with random case (200,529 lists; identical results). These
+// cases pin each rule.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn from_string(text: &[u8]) -> Option<CellAttributes> {
+        CellAttributes::try_from(text).ok()
+    }
+
+    #[test]
+    fn printed_attributes_parse_back() {
+        // `noattr` is printed but, as in tmux, only the style parser accepts it.
+        let named = CellAttributes::all().difference(CellAttributes::NO_ATTRIBUTES);
+        for attribute in named.iter() {
+            let text = attribute.to_string();
+            assert_eq!(from_string(text.as_bytes()), Some(attribute), "{text:?}");
+        }
+        let combinations = [
+            CellAttributes::BRIGHT | CellAttributes::UNDERSCORE,
+            CellAttributes::CHARSET | CellAttributes::REVERSE | CellAttributes::OVERLINE,
+            CellAttributes::ALL_UNDERSCORES,
+            named,
+        ];
+        for attributes in combinations {
+            let text = attributes.to_string();
+            assert_eq!(from_string(text.as_bytes()), Some(attributes), "{text:?}");
+        }
+
+        assert_eq!(CellAttributes::empty().to_string(), "none");
+        assert_eq!(
+            (CellAttributes::BRIGHT | CellAttributes::NO_ATTRIBUTES).to_string(),
+            "bright,noattr"
+        );
+        // Bits without a name print nothing, as tmux's empty `%s`s did.
+        assert_eq!(CellAttributes::from_bits_retain(0x8000).to_string(), "");
+    }
+
+    #[test]
+    fn names_and_separators() {
+        assert_eq!(from_string(b"none"), Some(CellAttributes::empty()));
+        assert_eq!(from_string(b"DEFAULT"), Some(CellAttributes::empty()));
+        assert_eq!(from_string(b"bold"), Some(CellAttributes::BRIGHT));
+        assert_eq!(
+            from_string(b"acs|Dim italics"),
+            Some(CellAttributes::CHARSET | CellAttributes::DIM | CellAttributes::ITALICS)
+        );
+        assert_eq!(
+            from_string(b"BOLD,, |bright"),
+            Some(CellAttributes::BRIGHT),
+            "runs of separators between names"
+        );
+    }
+
+    #[test]
+    fn malformed_lists_are_rejected() {
+        for text in [
+            &b""[..],
+            b",bright",
+            b"bright,",
+            b"bright,,unknown",
+            b"noattr",
+            b"none,dim",
+            b"bright\tdim",
+        ] {
+            assert_eq!(from_string(text), None, "{text:?}");
         }
     }
-    return attr;
 }

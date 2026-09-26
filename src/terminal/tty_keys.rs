@@ -1,19 +1,20 @@
-pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::app::server_client::{client, key_event};
 use crate::app::server_client::{server_client_handle_key, server_client_update_theme_colours};
 use crate::events::events_fire_client;
 use crate::runtime::deadline::DeadlineKind;
-use crate::terminal::grid::{utf8_char, utf8_data};
+use crate::terminal::grid::utf8_char;
 pub use crate::terminal::tty::tty;
 pub use crate::terminal::tty::tty_code_code;
 use crate::terminal::tty::{tty_arm_deadline, tty_cancel_deadline};
 use crate::terminal::tty::{tty_invalidate, tty_set_size, tty_update_features};
 use crate::terminal::tty_features::{tty_default_features, tty_parse_client_features};
 use crate::terminal::tty_term::tty_term_string;
-use crate::terminal::utf8::utf8_state;
+use crate::terminal::utf8::{
+    Utf8Char, utf8_append, utf8_from_data, utf8_fromwc, utf8_open, utf8_state,
+};
 
-use crate::config::key_string::{c0_control, key_code_special};
-pub use crate::config::key_string::{key_code, key_code_type};
-pub use crate::config::options::options;
+pub use crate::config::key_string::Key;
+use crate::config::key_string::{KEYC_NUSER, KeyModifiers, c0_control, key_to_cstring};
 use crate::mux::session::session_theme_changed;
 use crate::mux::window::window_update_focus;
 use crate::terminal::input::input_request_reply;
@@ -26,36 +27,69 @@ use crate::config::options::{
     options_array_get_index, options_array_item_string, options_get, options_get_number,
 };
 
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    static mut global_options: *mut options;
-    unsafe fn paste_add(_: *const ::core::ffi::c_char, _: *mut ::core::ffi::c_char, _: size_t);
-    unsafe fn key_string_lookup_key(
-        _: key_code,
-        _: ::core::ffi::c_int,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn colour_tostring(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
-    unsafe fn colour_parseX11(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn utf8_fromwc(wc: wchar_t, _: *mut utf8_data) -> utf8_state;
-    unsafe fn utf8_from_data(_: *const utf8_data, _: *mut utf8_char) -> utf8_state;
-    unsafe fn utf8_open(_: *mut utf8_data, _: u_char) -> utf8_state;
-    unsafe fn utf8_append(_: *mut utf8_data, _: u_char) -> utf8_state;
-    unsafe fn log_get_level() -> ::core::ffi::c_int;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-}
+use crate::app::log::{log_debug, log_get_level};
+use crate::app::paste::paste_add;
+use crate::app::tmux::global_options;
 pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 use crate::platform::libc_bindings::{
     __ctype_b_loc, free, memcmp, memcpy, sscanf, strcspn, strlcpy, strlen, strncmp, strsep, strtol,
     strtoul,
 };
 pub use crate::platform::libc_bindings::{cc_t, size_t, u_char, u_int, uint64_t, wchar_t};
+use crate::platform::xmalloc::{xcalloc, xmalloc, xstrdup};
+use crate::terminal::colour::Colour;
+use core::ffi::CStr;
+use std::ffi::CString;
+
+/// One mouse report from the client terminal, and where the server resolved it.
+///
+/// `tty_keys_mouse` fills the coordinates and buttons from the terminal's
+/// sequence; `server_client_check_mouse` then records the status line layout,
+/// the window view offset and the session, window and pane under the pointer.
+/// The default value is the all-zero event C code built with `memset`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MouseEvent {
+    /// Set once the server has resolved this event as mouse input; key events
+    /// carry an event that is not valid.
+    pub valid: bool,
+    /// The event came from a double-click timeout and must not be passed on to
+    /// the pane.
+    pub ignore: bool,
+    /// The mouse key the server resolved the event to.
+    pub key: Key,
+    /// First status line row, or -1 when the client shows no status line; the
+    /// value `status_at_line` returns.
+    pub status_at: i32,
+    pub status_lines: u32,
+    pub x: u32,
+    pub y: u32,
+    /// Button and modifier bits in the terminal's encoding (`MOUSE_MASK_*`).
+    pub button: u32,
+    /// Position and button of the previous report from this terminal.
+    pub last_x: u32,
+    pub last_y: u32,
+    pub last_button: u32,
+    /// Top-left of the window area this client shows, from `tty_window_offset`.
+    pub offset_x: u32,
+    pub offset_y: u32,
+    // Object ids with -1 for "none". They stay signed rather than `Option`
+    // because the zero-initialised event is id 0, not "none", and callers
+    // compare `pane_id` with the client's `click_wp`, which shares the
+    // encoding.
+    pub session_id: i32,
+    pub window_id: i32,
+    pub pane_id: i32,
+    /// SGR final byte (`M` press, `m` release), or `' '` for other encodings.
+    pub sgr_type: u32,
+    /// Button bits as the SGR sequence sent them, before release rewriting.
+    pub sgr_button: u32,
+}
+
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct tty_key {
     pub ch: ::core::ffi::c_char,
-    pub key: key_code,
+    pub key: Key,
     pub left: *mut tty_key,
     pub right: *mut tty_key,
     pub next: *mut tty_key,
@@ -64,32 +98,21 @@ pub struct tty_key {
 #[repr(C)]
 pub struct tty_default_key_code {
     pub code: tty_code_code,
-    pub key: key_code,
+    pub key: Key,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct tty_default_key_raw {
     pub string: *const ::core::ffi::c_char,
-    pub key: key_code,
+    pub key: Key,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct tty_default_key_xterm {
     pub template: *const ::core::ffi::c_char,
-    pub key: key_code,
+    pub key: Key,
 }
 pub use crate::platform::libc_bindings::{_POSIX_VDISABLE, VERASE};
-pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_SHIFT: ::core::ffi::c_ulonglong = 0x400000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_KEYPAD: ::core::ffi::c_ulonglong = 0x2000000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_CURSOR: ::core::ffi::c_ulonglong = 0x4000000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_IMPLIED_META: ::core::ffi::c_ulonglong = 0x8000000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong =
-    0xff0000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
-pub const KEYC_NUSER: ::core::ffi::c_int = 1000 as ::core::ffi::c_int;
 pub const MOUSE_PARAM_BTN_OFF: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
 pub const MOUSE_PARAM_POS_OFF: ::core::ffi::c_int = 0x21 as ::core::ffi::c_int;
 pub const MOUSE_MASK_BUTTONS: ::core::ffi::c_int = 195 as ::core::ffi::c_int;
@@ -111,1126 +134,1215 @@ pub const CLIENT_FOCUSED: ::core::ffi::c_int = 0x8000 as ::core::ffi::c_int;
 static mut tty_default_raw_keys: [tty_default_key_raw; 102] = [
     tty_default_key_raw {
         string: b"\x1BO[\0".as_ptr() as *const ::core::ffi::c_char,
-        key: '\u{1b}' as key_code,
+        key: Key::from_char('\u{1b}'),
     },
     tty_default_key_raw {
         string: b"\x1BOo\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_KP_SLASH.0 as key_code | KEYC_KEYPAD,
+        key: Key::KP_SLASH.with_modifiers(KeyModifiers::KEYPAD),
     },
     tty_default_key_raw {
         string: b"\x1BOj\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_KP_STAR.0 as key_code | KEYC_KEYPAD,
+        key: Key::KP_STAR.with_modifiers(KeyModifiers::KEYPAD),
     },
     tty_default_key_raw {
         string: b"\x1BOm\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_KP_MINUS.0 as key_code | KEYC_KEYPAD,
+        key: Key::KP_MINUS.with_modifiers(KeyModifiers::KEYPAD),
     },
     tty_default_key_raw {
         string: b"\x1BOw\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_KP_SEVEN.0 as key_code | KEYC_KEYPAD,
+        key: Key::KP_SEVEN.with_modifiers(KeyModifiers::KEYPAD),
     },
     tty_default_key_raw {
         string: b"\x1BOx\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_KP_EIGHT.0 as key_code | KEYC_KEYPAD,
+        key: Key::KP_EIGHT.with_modifiers(KeyModifiers::KEYPAD),
     },
     tty_default_key_raw {
         string: b"\x1BOy\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_KP_NINE.0 as key_code | KEYC_KEYPAD,
+        key: Key::KP_NINE.with_modifiers(KeyModifiers::KEYPAD),
     },
     tty_default_key_raw {
         string: b"\x1BOk\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_KP_PLUS.0 as key_code | KEYC_KEYPAD,
+        key: Key::KP_PLUS.with_modifiers(KeyModifiers::KEYPAD),
     },
     tty_default_key_raw {
         string: b"\x1BOt\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_KP_FOUR.0 as key_code | KEYC_KEYPAD,
+        key: Key::KP_FOUR.with_modifiers(KeyModifiers::KEYPAD),
     },
     tty_default_key_raw {
         string: b"\x1BOu\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_KP_FIVE.0 as key_code | KEYC_KEYPAD,
+        key: Key::KP_FIVE.with_modifiers(KeyModifiers::KEYPAD),
     },
     tty_default_key_raw {
         string: b"\x1BOv\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_KP_SIX.0 as key_code | KEYC_KEYPAD,
+        key: Key::KP_SIX.with_modifiers(KeyModifiers::KEYPAD),
     },
     tty_default_key_raw {
         string: b"\x1BOq\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_KP_ONE.0 as key_code | KEYC_KEYPAD,
+        key: Key::KP_ONE.with_modifiers(KeyModifiers::KEYPAD),
     },
     tty_default_key_raw {
         string: b"\x1BOr\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_KP_TWO.0 as key_code | KEYC_KEYPAD,
+        key: Key::KP_TWO.with_modifiers(KeyModifiers::KEYPAD),
     },
     tty_default_key_raw {
         string: b"\x1BOs\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_KP_THREE.0 as key_code | KEYC_KEYPAD,
+        key: Key::KP_THREE.with_modifiers(KeyModifiers::KEYPAD),
     },
     tty_default_key_raw {
         string: b"\x1BOM\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_KP_ENTER.0 as key_code | KEYC_KEYPAD,
+        key: Key::KP_ENTER.with_modifiers(KeyModifiers::KEYPAD),
     },
     tty_default_key_raw {
         string: b"\x1BOp\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_KP_ZERO.0 as key_code | KEYC_KEYPAD,
+        key: Key::KP_ZERO.with_modifiers(KeyModifiers::KEYPAD),
     },
     tty_default_key_raw {
         string: b"\x1BOn\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_KP_PERIOD.0 as key_code | KEYC_KEYPAD,
+        key: Key::KP_PERIOD.with_modifiers(KeyModifiers::KEYPAD),
     },
     tty_default_key_raw {
         string: b"\x1BOA\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_UP.0 as key_code | KEYC_CURSOR,
+        key: Key::UP.with_modifiers(KeyModifiers::CURSOR),
     },
     tty_default_key_raw {
         string: b"\x1BOB\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_DOWN.0 as key_code | KEYC_CURSOR,
+        key: Key::DOWN.with_modifiers(KeyModifiers::CURSOR),
     },
     tty_default_key_raw {
         string: b"\x1BOC\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_RIGHT.0 as key_code | KEYC_CURSOR,
+        key: Key::RIGHT.with_modifiers(KeyModifiers::CURSOR),
     },
     tty_default_key_raw {
         string: b"\x1BOD\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_LEFT.0 as key_code | KEYC_CURSOR,
+        key: Key::LEFT.with_modifiers(KeyModifiers::CURSOR),
     },
     tty_default_key_raw {
         string: b"\x1B[A\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_UP.0 as key_code | KEYC_CURSOR,
+        key: Key::UP.with_modifiers(KeyModifiers::CURSOR),
     },
     tty_default_key_raw {
         string: b"\x1B[B\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_DOWN.0 as key_code | KEYC_CURSOR,
+        key: Key::DOWN.with_modifiers(KeyModifiers::CURSOR),
     },
     tty_default_key_raw {
         string: b"\x1B[C\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_RIGHT.0 as key_code | KEYC_CURSOR,
+        key: Key::RIGHT.with_modifiers(KeyModifiers::CURSOR),
     },
     tty_default_key_raw {
         string: b"\x1B[D\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_LEFT.0 as key_code | KEYC_CURSOR,
+        key: Key::LEFT.with_modifiers(KeyModifiers::CURSOR),
     },
     tty_default_key_raw {
         string: b"\x1B\x1BOA\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_UP.0 as key_code | KEYC_CURSOR | KEYC_META,
+        key: Key::UP.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::META)),
     },
     tty_default_key_raw {
         string: b"\x1B\x1BOB\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_DOWN.0 as key_code | KEYC_CURSOR | KEYC_META,
+        key: Key::DOWN.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::META)),
     },
     tty_default_key_raw {
         string: b"\x1B\x1BOC\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_RIGHT.0 as key_code | KEYC_CURSOR | KEYC_META,
+        key: Key::RIGHT.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::META)),
     },
     tty_default_key_raw {
         string: b"\x1B\x1BOD\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_LEFT.0 as key_code | KEYC_CURSOR | KEYC_META,
+        key: Key::LEFT.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::META)),
     },
     tty_default_key_raw {
         string: b"\x1B\x1B[A\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_UP.0 as key_code | KEYC_CURSOR | KEYC_META,
+        key: Key::UP.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::META)),
     },
     tty_default_key_raw {
         string: b"\x1B\x1B[B\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_DOWN.0 as key_code | KEYC_CURSOR | KEYC_META,
+        key: Key::DOWN.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::META)),
     },
     tty_default_key_raw {
         string: b"\x1B\x1B[C\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_RIGHT.0 as key_code | KEYC_CURSOR | KEYC_META,
+        key: Key::RIGHT.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::META)),
     },
     tty_default_key_raw {
         string: b"\x1B\x1B[D\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_LEFT.0 as key_code | KEYC_CURSOR | KEYC_META,
+        key: Key::LEFT.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::META)),
     },
     tty_default_key_raw {
         string: b"\x1BOH\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_HOME.0 as key_code,
+        key: Key::HOME,
     },
     tty_default_key_raw {
         string: b"\x1BOF\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_END.0 as key_code,
+        key: Key::END,
     },
     tty_default_key_raw {
         string: b"\x1B\x1BOH\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_HOME.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::HOME.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_raw {
         string: b"\x1B\x1BOF\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_END.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::END.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_raw {
         string: b"\x1B[H\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_HOME.0 as key_code,
+        key: Key::HOME,
     },
     tty_default_key_raw {
         string: b"\x1B[F\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_END.0 as key_code,
+        key: Key::END,
     },
     tty_default_key_raw {
         string: b"\x1B\x1B[H\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_HOME.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::HOME.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_raw {
         string: b"\x1B\x1B[F\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_END.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::END.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_raw {
         string: b"\x1BOa\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_UP.0 as key_code | KEYC_CTRL,
+        key: Key::UP.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_raw {
         string: b"\x1BOb\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_DOWN.0 as key_code | KEYC_CTRL,
+        key: Key::DOWN.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_raw {
         string: b"\x1BOc\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_RIGHT.0 as key_code | KEYC_CTRL,
+        key: Key::RIGHT.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_raw {
         string: b"\x1BOd\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_LEFT.0 as key_code | KEYC_CTRL,
+        key: Key::LEFT.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_raw {
         string: b"\x1B[a\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_UP.0 as key_code | KEYC_SHIFT,
+        key: Key::UP.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_raw {
         string: b"\x1B[b\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_DOWN.0 as key_code | KEYC_SHIFT,
+        key: Key::DOWN.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_raw {
         string: b"\x1B[c\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_RIGHT.0 as key_code | KEYC_SHIFT,
+        key: Key::RIGHT.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_raw {
         string: b"\x1B[d\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_LEFT.0 as key_code | KEYC_SHIFT,
+        key: Key::LEFT.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_raw {
         string: b"\x1B[11~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F1.0 as key_code,
+        key: Key::F1,
     },
     tty_default_key_raw {
         string: b"\x1B[12~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F2.0 as key_code,
+        key: Key::F2,
     },
     tty_default_key_raw {
         string: b"\x1B[13~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F3.0 as key_code,
+        key: Key::F3,
     },
     tty_default_key_raw {
         string: b"\x1B[14~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F4.0 as key_code,
+        key: Key::F4,
     },
     tty_default_key_raw {
         string: b"\x1B[15~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F5.0 as key_code,
+        key: Key::F5,
     },
     tty_default_key_raw {
         string: b"\x1B[17~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F6.0 as key_code,
+        key: Key::F6,
     },
     tty_default_key_raw {
         string: b"\x1B[18~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F7.0 as key_code,
+        key: Key::F7,
     },
     tty_default_key_raw {
         string: b"\x1B[19~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F8.0 as key_code,
+        key: Key::F8,
     },
     tty_default_key_raw {
         string: b"\x1B[20~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F9.0 as key_code,
+        key: Key::F9,
     },
     tty_default_key_raw {
         string: b"\x1B[21~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F10.0 as key_code,
+        key: Key::F10,
     },
     tty_default_key_raw {
         string: b"\x1B[23~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F1.0 as key_code | KEYC_SHIFT,
+        key: Key::F1.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_raw {
         string: b"\x1B[24~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F2.0 as key_code | KEYC_SHIFT,
+        key: Key::F2.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_raw {
         string: b"\x1B[25~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F3.0 as key_code | KEYC_SHIFT,
+        key: Key::F3.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_raw {
         string: b"\x1B[26~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F4.0 as key_code | KEYC_SHIFT,
+        key: Key::F4.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_raw {
         string: b"\x1B[28~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F5.0 as key_code | KEYC_SHIFT,
+        key: Key::F5.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_raw {
         string: b"\x1B[29~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F6.0 as key_code | KEYC_SHIFT,
+        key: Key::F6.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_raw {
         string: b"\x1B[31~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F7.0 as key_code | KEYC_SHIFT,
+        key: Key::F7.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_raw {
         string: b"\x1B[32~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F8.0 as key_code | KEYC_SHIFT,
+        key: Key::F8.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_raw {
         string: b"\x1B[33~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F9.0 as key_code | KEYC_SHIFT,
+        key: Key::F9.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_raw {
         string: b"\x1B[34~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F10.0 as key_code | KEYC_SHIFT,
+        key: Key::F10.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_raw {
         string: b"\x1B[23$\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F11.0 as key_code | KEYC_SHIFT,
+        key: Key::F11.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_raw {
         string: b"\x1B[24$\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F12.0 as key_code | KEYC_SHIFT,
+        key: Key::F12.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_raw {
         string: b"\x1B[11^\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F1.0 as key_code | KEYC_CTRL,
+        key: Key::F1.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_raw {
         string: b"\x1B[12^\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F2.0 as key_code | KEYC_CTRL,
+        key: Key::F2.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_raw {
         string: b"\x1B[13^\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F3.0 as key_code | KEYC_CTRL,
+        key: Key::F3.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_raw {
         string: b"\x1B[14^\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F4.0 as key_code | KEYC_CTRL,
+        key: Key::F4.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_raw {
         string: b"\x1B[15^\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F5.0 as key_code | KEYC_CTRL,
+        key: Key::F5.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_raw {
         string: b"\x1B[17^\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F6.0 as key_code | KEYC_CTRL,
+        key: Key::F6.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_raw {
         string: b"\x1B[18^\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F7.0 as key_code | KEYC_CTRL,
+        key: Key::F7.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_raw {
         string: b"\x1B[19^\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F8.0 as key_code | KEYC_CTRL,
+        key: Key::F8.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_raw {
         string: b"\x1B[20^\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F9.0 as key_code | KEYC_CTRL,
+        key: Key::F9.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_raw {
         string: b"\x1B[21^\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F10.0 as key_code | KEYC_CTRL,
+        key: Key::F10.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_raw {
         string: b"\x1B[23^\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F11.0 as key_code | KEYC_CTRL,
+        key: Key::F11.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_raw {
         string: b"\x1B[24^\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F12.0 as key_code | KEYC_CTRL,
+        key: Key::F12.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_raw {
         string: b"\x1B[11@\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F1.0 as key_code | KEYC_CTRL | KEYC_SHIFT,
+        key: Key::F1.with_modifiers(KeyModifiers::CTRL.union(KeyModifiers::SHIFT)),
     },
     tty_default_key_raw {
         string: b"\x1B[12@\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F2.0 as key_code | KEYC_CTRL | KEYC_SHIFT,
+        key: Key::F2.with_modifiers(KeyModifiers::CTRL.union(KeyModifiers::SHIFT)),
     },
     tty_default_key_raw {
         string: b"\x1B[13@\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F3.0 as key_code | KEYC_CTRL | KEYC_SHIFT,
+        key: Key::F3.with_modifiers(KeyModifiers::CTRL.union(KeyModifiers::SHIFT)),
     },
     tty_default_key_raw {
         string: b"\x1B[14@\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F4.0 as key_code | KEYC_CTRL | KEYC_SHIFT,
+        key: Key::F4.with_modifiers(KeyModifiers::CTRL.union(KeyModifiers::SHIFT)),
     },
     tty_default_key_raw {
         string: b"\x1B[15@\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F5.0 as key_code | KEYC_CTRL | KEYC_SHIFT,
+        key: Key::F5.with_modifiers(KeyModifiers::CTRL.union(KeyModifiers::SHIFT)),
     },
     tty_default_key_raw {
         string: b"\x1B[17@\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F6.0 as key_code | KEYC_CTRL | KEYC_SHIFT,
+        key: Key::F6.with_modifiers(KeyModifiers::CTRL.union(KeyModifiers::SHIFT)),
     },
     tty_default_key_raw {
         string: b"\x1B[18@\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F7.0 as key_code | KEYC_CTRL | KEYC_SHIFT,
+        key: Key::F7.with_modifiers(KeyModifiers::CTRL.union(KeyModifiers::SHIFT)),
     },
     tty_default_key_raw {
         string: b"\x1B[19@\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F8.0 as key_code | KEYC_CTRL | KEYC_SHIFT,
+        key: Key::F8.with_modifiers(KeyModifiers::CTRL.union(KeyModifiers::SHIFT)),
     },
     tty_default_key_raw {
         string: b"\x1B[20@\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F9.0 as key_code | KEYC_CTRL | KEYC_SHIFT,
+        key: Key::F9.with_modifiers(KeyModifiers::CTRL.union(KeyModifiers::SHIFT)),
     },
     tty_default_key_raw {
         string: b"\x1B[21@\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F10.0 as key_code | KEYC_CTRL | KEYC_SHIFT,
+        key: Key::F10.with_modifiers(KeyModifiers::CTRL.union(KeyModifiers::SHIFT)),
     },
     tty_default_key_raw {
         string: b"\x1B[23@\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F11.0 as key_code | KEYC_CTRL | KEYC_SHIFT,
+        key: Key::F11.with_modifiers(KeyModifiers::CTRL.union(KeyModifiers::SHIFT)),
     },
     tty_default_key_raw {
         string: b"\x1B[24@\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F12.0 as key_code | KEYC_CTRL | KEYC_SHIFT,
+        key: Key::F12.with_modifiers(KeyModifiers::CTRL.union(KeyModifiers::SHIFT)),
     },
     tty_default_key_raw {
         string: b"\x1B[I\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_FOCUS_IN.0 as key_code,
+        key: Key::FOCUS_IN,
     },
     tty_default_key_raw {
         string: b"\x1B[O\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_FOCUS_OUT.0 as key_code,
+        key: Key::FOCUS_OUT,
     },
     tty_default_key_raw {
         string: b"\x1B[200~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_PASTE_START.0 as key_code | KEYC_IMPLIED_META,
+        key: Key::PASTE_START.with_modifiers(KeyModifiers::IMPLIED_META),
     },
     tty_default_key_raw {
         string: b"\x1B[201~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_PASTE_END.0 as key_code | KEYC_IMPLIED_META,
+        key: Key::PASTE_END.with_modifiers(KeyModifiers::IMPLIED_META),
     },
     tty_default_key_raw {
         string: b"\x1B[1;5Z\0".as_ptr() as *const ::core::ffi::c_char,
-        key: '\t' as key_code | KEYC_CTRL | KEYC_SHIFT,
+        key: Key::from_char('\t').with_modifiers(KeyModifiers::CTRL.union(KeyModifiers::SHIFT)),
     },
     tty_default_key_raw {
         string: b"\x1B[?997;1n\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_REPORT_DARK_THEME.0 as key_code,
+        key: Key::REPORT_DARK_THEME,
     },
     tty_default_key_raw {
         string: b"\x1B[?997;2n\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_REPORT_LIGHT_THEME.0 as key_code,
+        key: Key::REPORT_LIGHT_THEME,
     },
 ];
 static mut tty_default_xterm_keys: [tty_default_key_xterm; 30] = [
     tty_default_key_xterm {
         template: b"\x1B[1;_P\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F1.0 as key_code,
+        key: Key::F1,
     },
     tty_default_key_xterm {
         template: b"\x1BO1;_P\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F1.0 as key_code,
+        key: Key::F1,
     },
     tty_default_key_xterm {
         template: b"\x1BO_P\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F1.0 as key_code,
+        key: Key::F1,
     },
     tty_default_key_xterm {
         template: b"\x1B[1;_Q\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F2.0 as key_code,
+        key: Key::F2,
     },
     tty_default_key_xterm {
         template: b"\x1BO1;_Q\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F2.0 as key_code,
+        key: Key::F2,
     },
     tty_default_key_xterm {
         template: b"\x1BO_Q\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F2.0 as key_code,
+        key: Key::F2,
     },
     tty_default_key_xterm {
         template: b"\x1B[1;_R\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F3.0 as key_code,
+        key: Key::F3,
     },
     tty_default_key_xterm {
         template: b"\x1BO1;_R\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F3.0 as key_code,
+        key: Key::F3,
     },
     tty_default_key_xterm {
         template: b"\x1BO_R\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F3.0 as key_code,
+        key: Key::F3,
     },
     tty_default_key_xterm {
         template: b"\x1B[1;_S\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F4.0 as key_code,
+        key: Key::F4,
     },
     tty_default_key_xterm {
         template: b"\x1BO1;_S\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F4.0 as key_code,
+        key: Key::F4,
     },
     tty_default_key_xterm {
         template: b"\x1BO_S\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F4.0 as key_code,
+        key: Key::F4,
     },
     tty_default_key_xterm {
         template: b"\x1B[15;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F5.0 as key_code,
+        key: Key::F5,
     },
     tty_default_key_xterm {
         template: b"\x1B[17;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F6.0 as key_code,
+        key: Key::F6,
     },
     tty_default_key_xterm {
         template: b"\x1B[18;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F7.0 as key_code,
+        key: Key::F7,
     },
     tty_default_key_xterm {
         template: b"\x1B[19;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F8.0 as key_code,
+        key: Key::F8,
     },
     tty_default_key_xterm {
         template: b"\x1B[20;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F9.0 as key_code,
+        key: Key::F9,
     },
     tty_default_key_xterm {
         template: b"\x1B[21;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F10.0 as key_code,
+        key: Key::F10,
     },
     tty_default_key_xterm {
         template: b"\x1B[23;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F11.0 as key_code,
+        key: Key::F11,
     },
     tty_default_key_xterm {
         template: b"\x1B[24;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_F12.0 as key_code,
+        key: Key::F12,
     },
     tty_default_key_xterm {
         template: b"\x1B[1;_A\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_UP.0 as key_code,
+        key: Key::UP,
     },
     tty_default_key_xterm {
         template: b"\x1B[1;_B\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_DOWN.0 as key_code,
+        key: Key::DOWN,
     },
     tty_default_key_xterm {
         template: b"\x1B[1;_C\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_RIGHT.0 as key_code,
+        key: Key::RIGHT,
     },
     tty_default_key_xterm {
         template: b"\x1B[1;_D\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_LEFT.0 as key_code,
+        key: Key::LEFT,
     },
     tty_default_key_xterm {
         template: b"\x1B[1;_H\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_HOME.0 as key_code,
+        key: Key::HOME,
     },
     tty_default_key_xterm {
         template: b"\x1B[1;_F\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_END.0 as key_code,
+        key: Key::END,
     },
     tty_default_key_xterm {
         template: b"\x1B[5;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_PPAGE.0 as key_code,
+        key: Key::PPAGE,
     },
     tty_default_key_xterm {
         template: b"\x1B[6;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_NPAGE.0 as key_code,
+        key: Key::NPAGE,
     },
     tty_default_key_xterm {
         template: b"\x1B[2;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_IC.0 as key_code,
+        key: Key::IC,
     },
     tty_default_key_xterm {
         template: b"\x1B[3;_~\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_DC.0 as key_code,
+        key: Key::DC,
     },
 ];
-static mut tty_default_xterm_modifiers: [key_code; 10] = [
-    0 as key_code,
-    0 as key_code,
-    KEYC_SHIFT,
-    KEYC_META | KEYC_IMPLIED_META,
-    KEYC_SHIFT | KEYC_META | KEYC_IMPLIED_META,
-    KEYC_CTRL,
-    KEYC_SHIFT | KEYC_CTRL,
-    KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
-    KEYC_SHIFT | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
-    KEYC_META | KEYC_IMPLIED_META,
+static mut tty_default_xterm_modifiers: [KeyModifiers; 10] = [
+    KeyModifiers::empty(),
+    KeyModifiers::empty(),
+    KeyModifiers::SHIFT,
+    KeyModifiers::META.union(KeyModifiers::IMPLIED_META),
+    KeyModifiers::SHIFT
+        .union(KeyModifiers::META)
+        .union(KeyModifiers::IMPLIED_META),
+    KeyModifiers::CTRL,
+    KeyModifiers::SHIFT.union(KeyModifiers::CTRL),
+    KeyModifiers::META
+        .union(KeyModifiers::IMPLIED_META)
+        .union(KeyModifiers::CTRL),
+    KeyModifiers::SHIFT
+        .union(KeyModifiers::META)
+        .union(KeyModifiers::IMPLIED_META)
+        .union(KeyModifiers::CTRL),
+    KeyModifiers::META.union(KeyModifiers::IMPLIED_META),
 ];
 static mut tty_default_code_keys: [tty_default_key_code; 136] = [
     tty_default_key_code {
         code: tty_code_code::TTYC_KF1,
-        key: key_code_special::KEYC_F1.0 as key_code,
+        key: Key::F1,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF2,
-        key: key_code_special::KEYC_F2.0 as key_code,
+        key: Key::F2,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF3,
-        key: key_code_special::KEYC_F3.0 as key_code,
+        key: Key::F3,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF4,
-        key: key_code_special::KEYC_F4.0 as key_code,
+        key: Key::F4,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF5,
-        key: key_code_special::KEYC_F5.0 as key_code,
+        key: Key::F5,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF6,
-        key: key_code_special::KEYC_F6.0 as key_code,
+        key: Key::F6,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF7,
-        key: key_code_special::KEYC_F7.0 as key_code,
+        key: Key::F7,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF8,
-        key: key_code_special::KEYC_F8.0 as key_code,
+        key: Key::F8,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF9,
-        key: key_code_special::KEYC_F9.0 as key_code,
+        key: Key::F9,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF10,
-        key: key_code_special::KEYC_F10.0 as key_code,
+        key: Key::F10,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF11,
-        key: key_code_special::KEYC_F11.0 as key_code,
+        key: Key::F11,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF12,
-        key: key_code_special::KEYC_F12.0 as key_code,
+        key: Key::F12,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF13,
-        key: key_code_special::KEYC_F1.0 as key_code | KEYC_SHIFT,
+        key: Key::F1.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF14,
-        key: key_code_special::KEYC_F2.0 as key_code | KEYC_SHIFT,
+        key: Key::F2.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF15,
-        key: key_code_special::KEYC_F3.0 as key_code | KEYC_SHIFT,
+        key: Key::F3.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF16,
-        key: key_code_special::KEYC_F4.0 as key_code | KEYC_SHIFT,
+        key: Key::F4.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF17,
-        key: key_code_special::KEYC_F5.0 as key_code | KEYC_SHIFT,
+        key: Key::F5.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF18,
-        key: key_code_special::KEYC_F6.0 as key_code | KEYC_SHIFT,
+        key: Key::F6.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF19,
-        key: key_code_special::KEYC_F7.0 as key_code | KEYC_SHIFT,
+        key: Key::F7.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF20,
-        key: key_code_special::KEYC_F8.0 as key_code | KEYC_SHIFT,
+        key: Key::F8.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF21,
-        key: key_code_special::KEYC_F9.0 as key_code | KEYC_SHIFT,
+        key: Key::F9.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF22,
-        key: key_code_special::KEYC_F10.0 as key_code | KEYC_SHIFT,
+        key: Key::F10.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF23,
-        key: key_code_special::KEYC_F11.0 as key_code | KEYC_SHIFT,
+        key: Key::F11.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF24,
-        key: key_code_special::KEYC_F12.0 as key_code | KEYC_SHIFT,
+        key: Key::F12.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF25,
-        key: key_code_special::KEYC_F1.0 as key_code | KEYC_CTRL,
+        key: Key::F1.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF26,
-        key: key_code_special::KEYC_F2.0 as key_code | KEYC_CTRL,
+        key: Key::F2.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF27,
-        key: key_code_special::KEYC_F3.0 as key_code | KEYC_CTRL,
+        key: Key::F3.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF28,
-        key: key_code_special::KEYC_F4.0 as key_code | KEYC_CTRL,
+        key: Key::F4.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF29,
-        key: key_code_special::KEYC_F5.0 as key_code | KEYC_CTRL,
+        key: Key::F5.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF30,
-        key: key_code_special::KEYC_F6.0 as key_code | KEYC_CTRL,
+        key: Key::F6.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF31,
-        key: key_code_special::KEYC_F7.0 as key_code | KEYC_CTRL,
+        key: Key::F7.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF32,
-        key: key_code_special::KEYC_F8.0 as key_code | KEYC_CTRL,
+        key: Key::F8.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF33,
-        key: key_code_special::KEYC_F9.0 as key_code | KEYC_CTRL,
+        key: Key::F9.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF34,
-        key: key_code_special::KEYC_F10.0 as key_code | KEYC_CTRL,
+        key: Key::F10.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF35,
-        key: key_code_special::KEYC_F11.0 as key_code | KEYC_CTRL,
+        key: Key::F11.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF36,
-        key: key_code_special::KEYC_F12.0 as key_code | KEYC_CTRL,
+        key: Key::F12.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF37,
-        key: key_code_special::KEYC_F1.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::F1.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF38,
-        key: key_code_special::KEYC_F2.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::F2.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF39,
-        key: key_code_special::KEYC_F3.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::F3.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF40,
-        key: key_code_special::KEYC_F4.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::F4.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF41,
-        key: key_code_special::KEYC_F5.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::F5.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF42,
-        key: key_code_special::KEYC_F6.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::F6.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF43,
-        key: key_code_special::KEYC_F7.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::F7.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF44,
-        key: key_code_special::KEYC_F8.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::F8.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF45,
-        key: key_code_special::KEYC_F9.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::F9.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF46,
-        key: key_code_special::KEYC_F10.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::F10.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF47,
-        key: key_code_special::KEYC_F11.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::F11.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF48,
-        key: key_code_special::KEYC_F12.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::F12.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF49,
-        key: key_code_special::KEYC_F1.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::F1.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF50,
-        key: key_code_special::KEYC_F2.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::F2.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF51,
-        key: key_code_special::KEYC_F3.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::F3.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF52,
-        key: key_code_special::KEYC_F4.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::F4.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF53,
-        key: key_code_special::KEYC_F5.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::F5.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF54,
-        key: key_code_special::KEYC_F6.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::F6.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF55,
-        key: key_code_special::KEYC_F7.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::F7.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF56,
-        key: key_code_special::KEYC_F8.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::F8.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF57,
-        key: key_code_special::KEYC_F9.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::F9.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF58,
-        key: key_code_special::KEYC_F10.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::F10.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF59,
-        key: key_code_special::KEYC_F11.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::F11.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF60,
-        key: key_code_special::KEYC_F12.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::F12.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF61,
-        key: key_code_special::KEYC_F1.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_SHIFT,
+        key: Key::F1.with_modifiers(
+            KeyModifiers::META
+                .union(KeyModifiers::IMPLIED_META)
+                .union(KeyModifiers::SHIFT),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF62,
-        key: key_code_special::KEYC_F2.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_SHIFT,
+        key: Key::F2.with_modifiers(
+            KeyModifiers::META
+                .union(KeyModifiers::IMPLIED_META)
+                .union(KeyModifiers::SHIFT),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KF63,
-        key: key_code_special::KEYC_F3.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_SHIFT,
+        key: Key::F3.with_modifiers(
+            KeyModifiers::META
+                .union(KeyModifiers::IMPLIED_META)
+                .union(KeyModifiers::SHIFT),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KICH1,
-        key: key_code_special::KEYC_IC.0 as key_code,
+        key: Key::IC,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDCH1,
-        key: key_code_special::KEYC_DC.0 as key_code,
+        key: Key::DC,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KHOME,
-        key: key_code_special::KEYC_HOME.0 as key_code,
+        key: Key::HOME,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KEND,
-        key: key_code_special::KEYC_END.0 as key_code,
+        key: Key::END,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KNP,
-        key: key_code_special::KEYC_NPAGE.0 as key_code,
+        key: Key::NPAGE,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KPP,
-        key: key_code_special::KEYC_PPAGE.0 as key_code,
+        key: Key::PPAGE,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KCBT,
-        key: key_code_special::KEYC_BTAB.0 as key_code,
+        key: Key::BTAB,
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KCUU1,
-        key: key_code_special::KEYC_UP.0 as key_code | KEYC_CURSOR,
+        key: Key::UP.with_modifiers(KeyModifiers::CURSOR),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KCUD1,
-        key: key_code_special::KEYC_DOWN.0 as key_code | KEYC_CURSOR,
+        key: Key::DOWN.with_modifiers(KeyModifiers::CURSOR),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KCUB1,
-        key: key_code_special::KEYC_LEFT.0 as key_code | KEYC_CURSOR,
+        key: Key::LEFT.with_modifiers(KeyModifiers::CURSOR),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KCUF1,
-        key: key_code_special::KEYC_RIGHT.0 as key_code | KEYC_CURSOR,
+        key: Key::RIGHT.with_modifiers(KeyModifiers::CURSOR),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDC2,
-        key: key_code_special::KEYC_DC.0 as key_code | KEYC_SHIFT,
+        key: Key::DC.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDC3,
-        key: key_code_special::KEYC_DC.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::DC.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDC4,
-        key: key_code_special::KEYC_DC.0 as key_code | KEYC_SHIFT | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::DC.with_modifiers(
+            KeyModifiers::SHIFT
+                .union(KeyModifiers::META)
+                .union(KeyModifiers::IMPLIED_META),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDC5,
-        key: key_code_special::KEYC_DC.0 as key_code | KEYC_CTRL,
+        key: Key::DC.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDC6,
-        key: key_code_special::KEYC_DC.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::DC.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDC7,
-        key: key_code_special::KEYC_DC.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
+        key: Key::DC.with_modifiers(
+            KeyModifiers::META
+                .union(KeyModifiers::IMPLIED_META)
+                .union(KeyModifiers::CTRL),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KIND,
-        key: key_code_special::KEYC_DOWN.0 as key_code | KEYC_SHIFT,
+        key: Key::DOWN.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDN2,
-        key: key_code_special::KEYC_DOWN.0 as key_code | KEYC_SHIFT,
+        key: Key::DOWN.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDN3,
-        key: key_code_special::KEYC_DOWN.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::DOWN.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDN4,
-        key: key_code_special::KEYC_DOWN.0 as key_code | KEYC_SHIFT | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::DOWN.with_modifiers(
+            KeyModifiers::SHIFT
+                .union(KeyModifiers::META)
+                .union(KeyModifiers::IMPLIED_META),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDN5,
-        key: key_code_special::KEYC_DOWN.0 as key_code | KEYC_CTRL,
+        key: Key::DOWN.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDN6,
-        key: key_code_special::KEYC_DOWN.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::DOWN.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KDN7,
-        key: key_code_special::KEYC_DOWN.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
+        key: Key::DOWN.with_modifiers(
+            KeyModifiers::META
+                .union(KeyModifiers::IMPLIED_META)
+                .union(KeyModifiers::CTRL),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KEND2,
-        key: key_code_special::KEYC_END.0 as key_code | KEYC_SHIFT,
+        key: Key::END.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KEND3,
-        key: key_code_special::KEYC_END.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::END.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KEND4,
-        key: key_code_special::KEYC_END.0 as key_code | KEYC_SHIFT | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::END.with_modifiers(
+            KeyModifiers::SHIFT
+                .union(KeyModifiers::META)
+                .union(KeyModifiers::IMPLIED_META),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KEND5,
-        key: key_code_special::KEYC_END.0 as key_code | KEYC_CTRL,
+        key: Key::END.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KEND6,
-        key: key_code_special::KEYC_END.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::END.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KEND7,
-        key: key_code_special::KEYC_END.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
+        key: Key::END.with_modifiers(
+            KeyModifiers::META
+                .union(KeyModifiers::IMPLIED_META)
+                .union(KeyModifiers::CTRL),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KHOM2,
-        key: key_code_special::KEYC_HOME.0 as key_code | KEYC_SHIFT,
+        key: Key::HOME.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KHOM3,
-        key: key_code_special::KEYC_HOME.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::HOME.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KHOM4,
-        key: key_code_special::KEYC_HOME.0 as key_code | KEYC_SHIFT | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::HOME.with_modifiers(
+            KeyModifiers::SHIFT
+                .union(KeyModifiers::META)
+                .union(KeyModifiers::IMPLIED_META),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KHOM5,
-        key: key_code_special::KEYC_HOME.0 as key_code | KEYC_CTRL,
+        key: Key::HOME.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KHOM6,
-        key: key_code_special::KEYC_HOME.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::HOME.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KHOM7,
-        key: key_code_special::KEYC_HOME.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
+        key: Key::HOME.with_modifiers(
+            KeyModifiers::META
+                .union(KeyModifiers::IMPLIED_META)
+                .union(KeyModifiers::CTRL),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KIC2,
-        key: key_code_special::KEYC_IC.0 as key_code | KEYC_SHIFT,
+        key: Key::IC.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KIC3,
-        key: key_code_special::KEYC_IC.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::IC.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KIC4,
-        key: key_code_special::KEYC_IC.0 as key_code | KEYC_SHIFT | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::IC.with_modifiers(
+            KeyModifiers::SHIFT
+                .union(KeyModifiers::META)
+                .union(KeyModifiers::IMPLIED_META),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KIC5,
-        key: key_code_special::KEYC_IC.0 as key_code | KEYC_CTRL,
+        key: Key::IC.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KIC6,
-        key: key_code_special::KEYC_IC.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::IC.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KIC7,
-        key: key_code_special::KEYC_IC.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
+        key: Key::IC.with_modifiers(
+            KeyModifiers::META
+                .union(KeyModifiers::IMPLIED_META)
+                .union(KeyModifiers::CTRL),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KLFT2,
-        key: key_code_special::KEYC_LEFT.0 as key_code | KEYC_SHIFT,
+        key: Key::LEFT.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KLFT3,
-        key: key_code_special::KEYC_LEFT.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::LEFT.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KLFT4,
-        key: key_code_special::KEYC_LEFT.0 as key_code | KEYC_SHIFT | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::LEFT.with_modifiers(
+            KeyModifiers::SHIFT
+                .union(KeyModifiers::META)
+                .union(KeyModifiers::IMPLIED_META),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KLFT5,
-        key: key_code_special::KEYC_LEFT.0 as key_code | KEYC_CTRL,
+        key: Key::LEFT.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KLFT6,
-        key: key_code_special::KEYC_LEFT.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::LEFT.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KLFT7,
-        key: key_code_special::KEYC_LEFT.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
+        key: Key::LEFT.with_modifiers(
+            KeyModifiers::META
+                .union(KeyModifiers::IMPLIED_META)
+                .union(KeyModifiers::CTRL),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KNXT2,
-        key: key_code_special::KEYC_NPAGE.0 as key_code | KEYC_SHIFT,
+        key: Key::NPAGE.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KNXT3,
-        key: key_code_special::KEYC_NPAGE.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::NPAGE.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KNXT4,
-        key: key_code_special::KEYC_NPAGE.0 as key_code
-            | KEYC_SHIFT
-            | KEYC_META
-            | KEYC_IMPLIED_META,
+        key: Key::NPAGE.with_modifiers(
+            KeyModifiers::SHIFT
+                .union(KeyModifiers::META)
+                .union(KeyModifiers::IMPLIED_META),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KNXT5,
-        key: key_code_special::KEYC_NPAGE.0 as key_code | KEYC_CTRL,
+        key: Key::NPAGE.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KNXT6,
-        key: key_code_special::KEYC_NPAGE.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::NPAGE.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KNXT7,
-        key: key_code_special::KEYC_NPAGE.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
+        key: Key::NPAGE.with_modifiers(
+            KeyModifiers::META
+                .union(KeyModifiers::IMPLIED_META)
+                .union(KeyModifiers::CTRL),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KPRV2,
-        key: key_code_special::KEYC_PPAGE.0 as key_code | KEYC_SHIFT,
+        key: Key::PPAGE.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KPRV3,
-        key: key_code_special::KEYC_PPAGE.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::PPAGE.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KPRV4,
-        key: key_code_special::KEYC_PPAGE.0 as key_code
-            | KEYC_SHIFT
-            | KEYC_META
-            | KEYC_IMPLIED_META,
+        key: Key::PPAGE.with_modifiers(
+            KeyModifiers::SHIFT
+                .union(KeyModifiers::META)
+                .union(KeyModifiers::IMPLIED_META),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KPRV5,
-        key: key_code_special::KEYC_PPAGE.0 as key_code | KEYC_CTRL,
+        key: Key::PPAGE.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KPRV6,
-        key: key_code_special::KEYC_PPAGE.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::PPAGE.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KPRV7,
-        key: key_code_special::KEYC_PPAGE.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
+        key: Key::PPAGE.with_modifiers(
+            KeyModifiers::META
+                .union(KeyModifiers::IMPLIED_META)
+                .union(KeyModifiers::CTRL),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KRIT2,
-        key: key_code_special::KEYC_RIGHT.0 as key_code | KEYC_SHIFT,
+        key: Key::RIGHT.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KRIT3,
-        key: key_code_special::KEYC_RIGHT.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::RIGHT.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KRIT4,
-        key: key_code_special::KEYC_RIGHT.0 as key_code
-            | KEYC_SHIFT
-            | KEYC_META
-            | KEYC_IMPLIED_META,
+        key: Key::RIGHT.with_modifiers(
+            KeyModifiers::SHIFT
+                .union(KeyModifiers::META)
+                .union(KeyModifiers::IMPLIED_META),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KRIT5,
-        key: key_code_special::KEYC_RIGHT.0 as key_code | KEYC_CTRL,
+        key: Key::RIGHT.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KRIT6,
-        key: key_code_special::KEYC_RIGHT.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::RIGHT.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KRIT7,
-        key: key_code_special::KEYC_RIGHT.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
+        key: Key::RIGHT.with_modifiers(
+            KeyModifiers::META
+                .union(KeyModifiers::IMPLIED_META)
+                .union(KeyModifiers::CTRL),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KRI,
-        key: key_code_special::KEYC_UP.0 as key_code | KEYC_SHIFT,
+        key: Key::UP.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KUP2,
-        key: key_code_special::KEYC_UP.0 as key_code | KEYC_SHIFT,
+        key: Key::UP.with_modifiers(KeyModifiers::SHIFT),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KUP3,
-        key: key_code_special::KEYC_UP.0 as key_code | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::UP.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KUP4,
-        key: key_code_special::KEYC_UP.0 as key_code | KEYC_SHIFT | KEYC_META | KEYC_IMPLIED_META,
+        key: Key::UP.with_modifiers(
+            KeyModifiers::SHIFT
+                .union(KeyModifiers::META)
+                .union(KeyModifiers::IMPLIED_META),
+        ),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KUP5,
-        key: key_code_special::KEYC_UP.0 as key_code | KEYC_CTRL,
+        key: Key::UP.with_modifiers(KeyModifiers::CTRL),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KUP6,
-        key: key_code_special::KEYC_UP.0 as key_code | KEYC_SHIFT | KEYC_CTRL,
+        key: Key::UP.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     tty_default_key_code {
         code: tty_code_code::TTYC_KUP7,
-        key: key_code_special::KEYC_UP.0 as key_code | KEYC_META | KEYC_IMPLIED_META | KEYC_CTRL,
+        key: Key::UP.with_modifiers(
+            KeyModifiers::META
+                .union(KeyModifiers::IMPLIED_META)
+                .union(KeyModifiers::CTRL),
+        ),
     },
 ];
 unsafe extern "C" fn tty_keys_add(
     mut tty: *mut tty,
     mut s: *const ::core::ffi::c_char,
-    mut key: key_code,
+    mut key: Key,
 ) {
     let mut tk: *mut tty_key = ::core::ptr::null_mut::<tty_key>();
     let mut size: size_t = 0;
-    let mut keystr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    keystr = key_string_lookup_key(key, 1 as ::core::ffi::c_int);
+    let keystr = key_to_cstring(key, true);
     tk = tty_keys_find(tty, s, strlen(s), &raw mut size) as *mut tty_key;
     if tk.is_null() {
         log_debug(
             b"new key %s: 0x%llx (%s)\0".as_ptr() as *const ::core::ffi::c_char,
             s,
-            key,
-            keystr,
+            u64::from(key),
+            keystr.as_ptr(),
         );
         tty_keys_add1(&raw mut (*tty).key_tree, s, key);
     } else {
         log_debug(
             b"replacing key %s: 0x%llx (%s)\0".as_ptr() as *const ::core::ffi::c_char,
             s,
-            key,
-            keystr,
+            u64::from(key),
+            keystr.as_ptr(),
         );
         (*tk).key = key;
     };
@@ -1238,7 +1350,7 @@ unsafe extern "C" fn tty_keys_add(
 unsafe extern "C" fn tty_keys_add1(
     mut tkp: *mut *mut tty_key,
     mut s: *const ::core::ffi::c_char,
-    mut key: key_code,
+    mut key: Key,
 ) {
     let mut tk: *mut tty_key = ::core::ptr::null_mut::<tty_key>();
     tk = *tkp;
@@ -1246,7 +1358,7 @@ unsafe extern "C" fn tty_keys_add1(
         *tkp = xcalloc(1 as size_t, ::core::mem::size_of::<tty_key>()) as *mut tty_key;
         tk = *tkp;
         (*tk).ch = *s;
-        (*tk).key = key_code_special::KEYC_UNKNOWN.0 as key_code;
+        (*tk).key = Key::UNKNOWN;
     }
     if *s as ::core::ffi::c_int == (*tk).ch as ::core::ffi::c_int {
         s = s.offset(1);
@@ -1272,7 +1384,7 @@ pub unsafe extern "C" fn tty_keys_build(mut tty: *mut tty) {
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut copy: [::core::ffi::c_char; 16] = [0; 16];
-    let mut key: key_code = 0;
+    let mut key = Key::default();
     if !(*tty).key_tree.is_null() {
         tty_keys_free(tty);
     }
@@ -1286,8 +1398,8 @@ pub unsafe extern "C" fn tty_keys_build(mut tty: *mut tty) {
             (&raw const tty_default_xterm_keys as *const tty_default_key_xterm).offset(i as isize);
         j = 2 as u_int;
         while (j as usize)
-            < ::core::mem::size_of::<[key_code; 10]>()
-                .wrapping_div(::core::mem::size_of::<key_code>())
+            < ::core::mem::size_of::<[KeyModifiers; 10]>()
+                .wrapping_div(::core::mem::size_of::<KeyModifiers>())
         {
             strlcpy(
                 &raw mut copy as *mut ::core::ffi::c_char,
@@ -1340,9 +1452,7 @@ pub unsafe extern "C" fn tty_keys_build(mut tty: *mut tty) {
                 tty_keys_add(
                     tty,
                     options_array_item_string(item),
-                    key_code_special::KEYC_USER
-                        .0
-                        .wrapping_add(i as ::core::ffi::c_ulong) as key_code,
+                    Key::from(u64::from(Key::USER).wrapping_add(i as u64)),
                 );
             }
             i = i.wrapping_add(1);
@@ -1390,9 +1500,7 @@ unsafe extern "C" fn tty_keys_find1(
         buf = buf.offset(1);
         len = len.wrapping_sub(1);
         *size = (*size).wrapping_add(1);
-        if len == 0 as size_t
-            || (*tk).next.is_null() && (*tk).key != key_code_special::KEYC_UNKNOWN.0 as key_code
-        {
+        if len == 0 as size_t || (*tk).next.is_null() && (*tk).key != Key::UNKNOWN {
             return tk;
         }
         tk = (*tk).next;
@@ -1424,19 +1532,14 @@ unsafe extern "C" fn tty_keys_next1(
     mut tty: *mut tty,
     mut buf: *const ::core::ffi::c_char,
     mut len: size_t,
-    mut key: *mut key_code,
+    mut key: *mut Key,
     mut size: *mut size_t,
     mut expired: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
     let mut c: *mut client = (*tty).client;
     let mut tk: *mut tty_key = ::core::ptr::null_mut::<tty_key>();
     let mut tk1: *mut tty_key = ::core::ptr::null_mut::<tty_key>();
-    let mut ud: utf8_data = utf8_data {
-        data: [0; 32],
-        have: 0,
-        size: 0,
-        width: 0,
-    };
+    let mut ud: Utf8Char = Utf8Char::EMPTY;
     let mut more: utf8_state = utf8_state::UTF8_MORE;
     let mut uc: utf8_char = 0;
     let mut i: u_int = 0;
@@ -1449,13 +1552,13 @@ unsafe extern "C" fn tty_keys_next1(
         expired,
     );
     tk = tty_keys_find(tty, buf, len, size) as *mut tty_key;
-    if !tk.is_null() && (*tk).key != key_code_special::KEYC_UNKNOWN.0 as key_code {
+    if !tk.is_null() && (*tk).key != Key::UNKNOWN {
         tk1 = tk;
         loop {
             log_debug(
                 b"%s: keys in list: %#llx\0".as_ptr() as *const ::core::ffi::c_char,
                 (*c).name,
-                (*tk1).key,
+                u64::from((*tk1).key),
             );
             tk1 = (*tk1).next;
             if tk1.is_null() {
@@ -1466,27 +1569,24 @@ unsafe extern "C" fn tty_keys_next1(
             return 1 as ::core::ffi::c_int;
         }
         *key = (*tk).key;
-        if *key & KEYC_MASK_KEY == key_code_special::KEYC_PASTE_START.0 as ::core::ffi::c_ulonglong
-        {
+        if (*key).base() == Key::PASTE_START {
             (*tty).flags |= TTY_BRACKETPASTE;
-        } else if *key & KEYC_MASK_KEY
-            == key_code_special::KEYC_PASTE_END.0 as ::core::ffi::c_ulonglong
-        {
+        } else if (*key).base() == Key::PASTE_END {
             (*tty).flags &= !TTY_BRACKETPASTE;
         }
         return 0 as ::core::ffi::c_int;
     }
     more = utf8_open(&raw mut ud, *buf as u_char);
     if more.0 == utf8_state::UTF8_MORE.0 {
-        *size = ud.size as size_t;
-        if len < ud.size as size_t {
+        *size = ud.len() as size_t;
+        if len < ud.len() as size_t {
             if expired == 0 {
                 return 1 as ::core::ffi::c_int;
             }
             return -1 as ::core::ffi::c_int;
         }
         i = 1 as u_int;
-        while i < ud.size as u_int {
+        while i < ud.len() as u_int {
             more = utf8_append(&raw mut ud, *buf.offset(i as isize) as u_char);
             i = i.wrapping_add(1);
         }
@@ -1496,13 +1596,13 @@ unsafe extern "C" fn tty_keys_next1(
         if utf8_from_data(&raw mut ud, &raw mut uc).0 != utf8_state::UTF8_DONE.0 {
             return -1 as ::core::ffi::c_int;
         }
-        *key = uc as key_code;
+        *key = Key::from(uc as u64);
         log_debug(
             b"%s: UTF-8 key %.*s %#llx\0".as_ptr() as *const ::core::ffi::c_char,
             (*c).name,
-            ud.size as ::core::ffi::c_int,
-            &raw mut ud.data as *mut u_char,
-            *key,
+            ud.len() as ::core::ffi::c_int,
+            ud.as_ptr(),
+            u64::from(*key),
         );
         return 0 as ::core::ffi::c_int;
     }
@@ -1637,29 +1737,10 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
     let mut delay: ::core::ffi::c_int = 0;
     let mut expired: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut n: ::core::ffi::c_int = 0;
-    let mut bg: ::core::ffi::c_int = (*tty).bg;
-    let mut key: key_code = 0;
-    let mut onlykey: key_code = 0;
-    let mut m: mouse_event = mouse_event {
-        valid: 0 as ::core::ffi::c_int,
-        ignore: 0,
-        key: 0,
-        statusat: 0,
-        statuslines: 0,
-        x: 0,
-        y: 0,
-        b: 0,
-        lx: 0,
-        ly: 0,
-        lb: 0,
-        ox: 0,
-        oy: 0,
-        s: 0,
-        w: 0,
-        wp: 0,
-        sgr_type: 0,
-        sgr_b: 0,
-    };
+    let mut bg: Option<Colour> = (*tty).bg;
+    let mut key = Key::default();
+    let mut onlykey: u64 = 0;
+    let mut m = MouseEvent::default();
     let mut event: *mut key_event = ::core::ptr::null_mut::<key_event>();
     buf = (*(*tty).input).as_ptr().cast();
     len = (*(*tty).input).len();
@@ -1676,7 +1757,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
     '_partial_key: {
         match tty_keys_clipboard(tty, buf, len, &raw mut size) {
             0 => {
-                key = key_code_special::KEYC_UNKNOWN.0 as key_code;
+                key = Key::UNKNOWN;
                 c2rust_current_block = C2Rust_Block::complete_key;
                 break '_partial_key;
             }
@@ -1689,7 +1770,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
         }
         match tty_keys_sync(tty, buf, len, &raw mut size) {
             0 => {
-                key = key_code_special::KEYC_UNKNOWN.0 as key_code;
+                key = Key::UNKNOWN;
                 c2rust_current_block = C2Rust_Block::complete_key;
                 break '_partial_key;
             }
@@ -1702,7 +1783,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
         }
         match tty_keys_device_attributes(tty, buf, len, &raw mut size) {
             0 => {
-                key = key_code_special::KEYC_UNKNOWN.0 as key_code;
+                key = Key::UNKNOWN;
                 c2rust_current_block = C2Rust_Block::complete_key;
                 break '_partial_key;
             }
@@ -1715,7 +1796,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
         }
         match tty_keys_device_attributes2(tty, buf, len, &raw mut size) {
             0 => {
-                key = key_code_special::KEYC_UNKNOWN.0 as key_code;
+                key = Key::UNKNOWN;
                 c2rust_current_block = C2Rust_Block::complete_key;
                 break '_partial_key;
             }
@@ -1728,7 +1809,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
         }
         match tty_keys_extended_device_attributes(tty, buf, len, &raw mut size) {
             0 => {
-                key = key_code_special::KEYC_UNKNOWN.0 as key_code;
+                key = Key::UNKNOWN;
                 c2rust_current_block = C2Rust_Block::complete_key;
                 break '_partial_key;
             }
@@ -1748,7 +1829,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
             &raw mut (*tty).bg,
         ) {
             0 => {
-                key = key_code_special::KEYC_UNKNOWN.0 as key_code;
+                key = Key::UNKNOWN;
                 if (*tty).bg != bg {
                     server_client_update_theme_colours(c);
                 }
@@ -1769,7 +1850,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
         }
         match tty_keys_palette(tty, buf, len, &raw mut size) {
             0 => {
-                key = key_code_special::KEYC_UNKNOWN.0 as key_code;
+                key = Key::UNKNOWN;
                 c2rust_current_block = C2Rust_Block::complete_key;
                 break '_partial_key;
             }
@@ -1782,19 +1863,19 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
         }
         match tty_keys_mouse(tty, buf, len, &raw mut size, &raw mut m) {
             0 => {
-                key = key_code_special::KEYC_MOUSE.0 as key_code;
+                key = Key::MOUSE;
                 c2rust_current_block = C2Rust_Block::complete_key;
                 break '_partial_key;
             }
             -1 => {}
             -2 => {
-                key = key_code_special::KEYC_MOUSE.0 as key_code;
+                key = Key::MOUSE;
                 log_debug(
                     b"%s: discard key %.*s %#llx\0".as_ptr() as *const ::core::ffi::c_char,
                     (*c).name,
                     size as ::core::ffi::c_int,
                     buf,
-                    key,
+                    u64::from(key),
                 );
                 (*(*tty).input).drain(..size);
                 return 1 as ::core::ffi::c_int;
@@ -1819,7 +1900,7 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
         }
         match tty_keys_winsz(tty, buf, len, &raw mut size) {
             0 => {
-                key = key_code_special::KEYC_UNKNOWN.0 as key_code;
+                key = Key::UNKNOWN;
                 c2rust_current_block = C2Rust_Block::complete_key;
             }
             1 => {
@@ -1895,18 +1976,18 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                     (*c).name,
                     size as ::core::ffi::c_int,
                     buf,
-                    key,
+                    u64::from(key),
                 );
                 tty_cancel_deadline(tty, DeadlineKind::TtyKey);
                 (*tty).flags &= !TTY_TIMER;
-                if key == key_code_special::KEYC_FOCUS_OUT.0 as key_code {
+                if key == Key::FOCUS_OUT {
                     (*c).flags &= !CLIENT_FOCUSED as uint64_t;
                     window_update_focus((*(*(*c).session).curw).window);
                     events_fire_client(
                         b"client-focus-out\0".as_ptr() as *const ::core::ffi::c_char,
                         c,
                     );
-                } else if key == key_code_special::KEYC_FOCUS_IN.0 as key_code {
+                } else if key == Key::FOCUS_IN {
                     (*c).flags |= CLIENT_FOCUSED as uint64_t;
                     events_fire_client(
                         b"client-focus-in\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1914,15 +1995,11 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                     );
                     window_update_focus((*(*(*c).session).curw).window);
                 }
-                if key != key_code_special::KEYC_UNKNOWN.0 as key_code {
+                if key != Key::UNKNOWN {
                     event =
                         xcalloc(1 as size_t, ::core::mem::size_of::<key_event>()) as *mut key_event;
                     (*event).key = key;
-                    memcpy(
-                        &raw mut (*event).m as *mut ::core::ffi::c_void,
-                        &raw mut m as *const ::core::ffi::c_void,
-                        ::core::mem::size_of::<mouse_event>(),
-                    );
+                    (*event).m = m;
                     (*event).buf = xmalloc(size) as *mut ::core::ffi::c_char;
                     (*event).len = size;
                     memcpy(
@@ -1959,13 +2036,13 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                         expired,
                     );
                     if n == 0 as ::core::ffi::c_int {
-                        if key & KEYC_IMPLIED_META != 0 {
-                            key = '\u{1b}' as key_code;
+                        if key.has(KeyModifiers::IMPLIED_META) {
+                            key = Key::from_char('\u{1b}');
                             size = 1 as size_t;
                             c2rust_current_block = C2Rust_Block::complete_key;
                             continue;
                         } else {
-                            key |= KEYC_META;
+                            key |= KeyModifiers::META;
                             size = size.wrapping_add(1);
                             c2rust_current_block = C2Rust_Block::complete_key;
                             continue;
@@ -1978,18 +2055,16 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                 if *buf as ::core::ffi::c_int == '\u{1b}' as ::core::ffi::c_int
                     && len >= 2 as size_t
                 {
-                    key = (*buf.offset(1isize) as u_char as ::core::ffi::c_ulonglong | KEYC_META)
-                        as key_code;
+                    key = Key::from(*buf.offset(1isize) as u_char as u64) | KeyModifiers::META;
                     size = 2 as size_t;
                 } else {
-                    key = *buf.offset(0isize) as u_char as key_code;
+                    key = Key::from(*buf.offset(0isize) as u_char as u64);
                     size = 1 as size_t;
                 }
-                if key & KEYC_MASK_KEY
-                    == c0_control::C0_NUL.0 as ::core::ffi::c_int as ::core::ffi::c_ulonglong
-                {
-                    key =
-                        (' ' as ::core::ffi::c_ulonglong | KEYC_CTRL | key & KEYC_META) as key_code;
+                if key.base() == c0_control::C0_NUL.key() {
+                    key = Key::from_char(' ')
+                        | KeyModifiers::CTRL
+                        | (key.modifiers() & KeyModifiers::META);
                 }
                 bspace = (*tty)
                     .tio
@@ -1997,35 +2072,36 @@ pub unsafe extern "C" fn tty_keys_next(mut tty: *mut tty) -> ::core::ffi::c_int 
                     .map(|termios| termios.control_chars[VERASE as usize])
                     .unwrap_or(_POSIX_VDISABLE as cc_t);
                 if bspace as ::core::ffi::c_int != _POSIX_VDISABLE {
-                    if key == bspace as key_code {
+                    if key == Key::from(bspace as u64) {
                         log_debug(
                             b"%s: key %#llx is BSpace\0".as_ptr() as *const ::core::ffi::c_char,
                             (*c).name,
-                            key,
+                            u64::from(key),
                         );
-                        key = key_code_special::KEYC_BSPACE.0 as key_code;
+                        key = Key::BSPACE;
                     }
-                    if key == bspace as ::core::ffi::c_ulonglong | KEYC_META {
+                    if key == Key::from(bspace as u64) | KeyModifiers::META {
                         log_debug(
                             b"%s: key %#llx is M-BSpace\0".as_ptr() as *const ::core::ffi::c_char,
                             (*c).name,
-                            key,
+                            u64::from(key),
                         );
-                        key = (key_code_special::KEYC_BSPACE.0 as ::core::ffi::c_ulonglong
-                            | KEYC_META) as key_code;
+                        key = Key::BSPACE | KeyModifiers::META;
                     }
                 }
-                onlykey = (key & KEYC_MASK_KEY) as key_code;
-                if onlykey < 0x20 as key_code
-                    && onlykey != c0_control::C0_HT.0 as ::core::ffi::c_int as key_code
-                    && onlykey != c0_control::C0_CR.0 as ::core::ffi::c_int as key_code
-                    && onlykey != c0_control::C0_ESC.0 as ::core::ffi::c_int as key_code
+                onlykey = u64::from(key.base());
+                if onlykey < 0x20
+                    && onlykey != u64::from(c0_control::C0_HT.key())
+                    && onlykey != u64::from(c0_control::C0_CR.key())
+                    && onlykey != u64::from(c0_control::C0_ESC.key())
                 {
-                    onlykey |= 0x40 as key_code;
-                    if onlykey >= 'A' as key_code && onlykey <= 'Z' as key_code {
-                        onlykey |= 0x20 as key_code;
+                    onlykey |= 0x40;
+                    if onlykey >= 'A' as u64 && onlykey <= 'Z' as u64 {
+                        onlykey |= 0x20;
                     }
-                    key = (onlykey | KEYC_CTRL | key & KEYC_META) as key_code;
+                    key = Key::from(onlykey)
+                        | KeyModifiers::CTRL
+                        | (key.modifiers() & KeyModifiers::META);
                 }
                 c2rust_current_block = C2Rust_Block::complete_key;
             }
@@ -2037,7 +2113,7 @@ unsafe extern "C" fn tty_keys_extended_key(
     mut buf: *const ::core::ffi::c_char,
     mut len: size_t,
     mut size: *mut size_t,
-    mut key: *mut key_code,
+    mut key: *mut Key,
 ) -> ::core::ffi::c_int {
     let mut c: *mut client = (*tty).client;
     let mut end: size_t = 0;
@@ -2045,14 +2121,9 @@ unsafe extern "C" fn tty_keys_extended_key(
     let mut modifiers: u_int = 0;
     let mut tmp: [::core::ffi::c_char; 64] = [0; 64];
     let mut bspace: cc_t = 0;
-    let mut nkey: key_code = 0;
-    let mut onlykey: key_code = 0;
-    let mut ud: utf8_data = utf8_data {
-        data: [0; 32],
-        have: 0,
-        size: 0,
-        width: 0,
-    };
+    let mut nkey = Key::default();
+    let mut onlykey: u64 = 0;
+    let mut ud: Utf8Char = Utf8Char::EMPTY;
     let mut uc: utf8_char = 0;
     *size = 0 as size_t;
     if *buf.offset(0isize) as ::core::ffi::c_int != '\u{1b}' as ::core::ffi::c_int {
@@ -2125,17 +2196,15 @@ unsafe extern "C" fn tty_keys_extended_key(
         .map(|termios| termios.control_chars[VERASE as usize])
         .unwrap_or(_POSIX_VDISABLE as cc_t);
     if bspace as ::core::ffi::c_int != _POSIX_VDISABLE && number == bspace as u_int {
-        nkey = key_code_special::KEYC_BSPACE.0 as key_code;
+        nkey = Key::BSPACE;
     } else {
-        nkey = number as key_code;
+        nkey = Key::from(number as u64);
     }
-    if nkey != key_code_special::KEYC_BSPACE.0 as key_code
-        && nkey & !(0x7f as ::core::ffi::c_int) as key_code != 0
-    {
-        if utf8_fromwc(nkey as wchar_t, &raw mut ud).0 == utf8_state::UTF8_DONE.0
+    if nkey != Key::BSPACE && u64::from(nkey) & !0x7f != 0 {
+        if utf8_fromwc(u64::from(nkey) as wchar_t, &raw mut ud).0 == utf8_state::UTF8_DONE.0
             && utf8_from_data(&raw mut ud, &raw mut uc).0 == utf8_state::UTF8_DONE.0
         {
-            nkey = uc as key_code;
+            nkey = Key::from(uc as u64);
         } else {
             return -1 as ::core::ffi::c_int;
         }
@@ -2143,32 +2212,28 @@ unsafe extern "C" fn tty_keys_extended_key(
     if modifiers > 0 as u_int {
         modifiers = modifiers.wrapping_sub(1);
         if modifiers & 1 as u_int != 0 {
-            nkey |= KEYC_SHIFT;
+            nkey |= KeyModifiers::SHIFT;
         }
         if modifiers & 2 as u_int != 0 {
-            nkey |= KEYC_META | KEYC_IMPLIED_META;
+            nkey |= KeyModifiers::META | KeyModifiers::IMPLIED_META;
         }
         if modifiers & 4 as u_int != 0 {
-            nkey |= KEYC_CTRL;
+            nkey |= KeyModifiers::CTRL;
         }
         if modifiers & 8 as u_int != 0 {
-            nkey |= KEYC_META | KEYC_IMPLIED_META;
+            nkey |= KeyModifiers::META | KeyModifiers::IMPLIED_META;
         }
     }
-    if nkey & KEYC_MASK_KEY == '\t' as ::core::ffi::c_ulonglong && nkey & KEYC_SHIFT != 0 {
-        nkey = (key_code_special::KEYC_BTAB.0 as ::core::ffi::c_ulonglong
-            | nkey & !KEYC_MASK_KEY & !KEYC_SHIFT) as key_code;
+    if nkey.base() == Key::from_char('\t') && nkey.has(KeyModifiers::SHIFT) {
+        nkey = nkey
+            .with_base(Key::BTAB)
+            .without_modifiers(KeyModifiers::SHIFT);
     }
-    onlykey = (nkey & KEYC_MASK_KEY) as key_code;
-    if (onlykey > 0x20 as key_code && onlykey < 0x7f as key_code
-        || nkey & KEYC_MASK_TYPE
-            == (key_code_type::KEYC_TYPE_UNICODE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong)
-                << 32 as ::core::ffi::c_int
-            && nkey & KEYC_MASK_KEY > 0x7f as ::core::ffi::c_ulonglong)
-        && nkey & KEYC_MASK_MODIFIERS == KEYC_SHIFT
+    onlykey = u64::from(nkey.base());
+    if (onlykey > 0x20 && onlykey < 0x7f || nkey.is_unicode())
+        && nkey.modifiers() == KeyModifiers::SHIFT
     {
-        nkey &= !KEYC_SHIFT;
+        nkey = nkey.without_modifiers(KeyModifiers::SHIFT);
     }
     if log_get_level() != 0 as ::core::ffi::c_int {
         log_debug(
@@ -2176,8 +2241,8 @@ unsafe extern "C" fn tty_keys_extended_key(
             (*c).name,
             *size as ::core::ffi::c_int,
             buf,
-            nkey,
-            key_string_lookup_key(nkey, 1 as ::core::ffi::c_int),
+            u64::from(nkey),
+            key_to_cstring(nkey, true).as_ptr(),
         );
     }
     *key = nkey;
@@ -2188,7 +2253,7 @@ unsafe extern "C" fn tty_keys_mouse(
     mut buf: *const ::core::ffi::c_char,
     mut len: size_t,
     mut size: *mut size_t,
-    mut m: *mut mouse_event,
+    mut m: *mut MouseEvent,
 ) -> ::core::ffi::c_int {
     let mut c: *mut client = (*tty).client;
     let mut i: u_int = 0;
@@ -2336,14 +2401,14 @@ unsafe extern "C" fn tty_keys_mouse(
     } else {
         return -1 as ::core::ffi::c_int;
     }
-    (*m).lx = (*tty).mouse_last_x;
+    (*m).last_x = (*tty).mouse_last_x;
     (*m).x = x;
-    (*m).ly = (*tty).mouse_last_y;
+    (*m).last_y = (*tty).mouse_last_y;
     (*m).y = y;
-    (*m).lb = (*tty).mouse_last_b;
-    (*m).b = b;
+    (*m).last_button = (*tty).mouse_last_b;
+    (*m).button = b;
     (*m).sgr_type = sgr_type as u_int;
-    (*m).sgr_b = sgr_b;
+    (*m).sgr_button = sgr_b;
     (*tty).mouse_last_x = x;
     (*tty).mouse_last_y = y;
     (*tty).mouse_last_b = b;
@@ -3046,13 +3111,12 @@ pub unsafe extern "C" fn tty_keys_colours(
     mut buf: *const ::core::ffi::c_char,
     mut len: size_t,
     mut size: *mut size_t,
-    mut fg: *mut ::core::ffi::c_int,
-    mut bg: *mut ::core::ffi::c_int,
+    mut fg: *mut Option<Colour>,
+    mut bg: *mut Option<Colour>,
 ) -> ::core::ffi::c_int {
     let mut c: *mut client = (*tty).client;
     let mut i: u_int = 0;
     let mut tmp: [::core::ffi::c_char; 128] = [0; 128];
-    let mut n: ::core::ffi::c_int = 0;
     *size = 0 as size_t;
     if *buf.offset(0isize) as ::core::ffi::c_int != '\u{1b}' as ::core::ffi::c_int {
         return -1 as ::core::ffi::c_int;
@@ -3121,38 +3185,41 @@ pub unsafe extern "C" fn tty_keys_colours(
     } else {
         tmp[i as usize] = '\0' as ::core::ffi::c_char;
     }
-    n = colour_parseX11(&raw mut tmp as *mut ::core::ffi::c_char);
-    if n != -1 as ::core::ffi::c_int
-        && *buf.offset(3isize) as ::core::ffi::c_int == '0' as ::core::ffi::c_int
-    {
+    let Ok(colour) =
+        Colour::parse_x11(CStr::from_ptr(&raw const tmp as *const ::core::ffi::c_char).to_bytes())
+    else {
+        return 0 as ::core::ffi::c_int;
+    };
+    let name = CString::from(colour);
+    if *buf.offset(3isize) as ::core::ffi::c_int == '0' as ::core::ffi::c_int {
         if !c.is_null() {
             log_debug(
                 b"%s fg is %s\0".as_ptr() as *const ::core::ffi::c_char,
                 (*c).name,
-                colour_tostring(n),
+                name.as_ptr(),
             );
         } else {
             log_debug(
                 b"fg is %s\0".as_ptr() as *const ::core::ffi::c_char,
-                colour_tostring(n),
+                name.as_ptr(),
             );
         }
-        *fg = n;
+        *fg = Some(colour);
         (*tty).flags &= !TTY_WAITFG;
-    } else if n != -1 as ::core::ffi::c_int {
+    } else {
         if !c.is_null() {
             log_debug(
                 b"%s bg is %s\0".as_ptr() as *const ::core::ffi::c_char,
                 (*c).name,
-                colour_tostring(n),
+                name.as_ptr(),
             );
         } else {
             log_debug(
                 b"bg is %s\0".as_ptr() as *const ::core::ffi::c_char,
-                colour_tostring(n),
+                name.as_ptr(),
             );
         }
-        *bg = n;
+        *bg = Some(colour);
         (*tty).flags &= !TTY_WAITBG;
     }
     return 0 as ::core::ffi::c_int;
@@ -3240,7 +3307,10 @@ unsafe extern "C" fn tty_keys_palette(
     if idx < 0 as ::core::ffi::c_int || idx > 255 as ::core::ffi::c_int {
         return -1 as ::core::ffi::c_int;
     }
-    pd.c = colour_parseX11(endptr.offset(1 as ::core::ffi::c_int as isize));
+    pd.c = Colour::parse_x11(
+        CStr::from_ptr(endptr.offset(1 as ::core::ffi::c_int as isize)).to_bytes(),
+    )
+    .map_or(-1, i32::from);
     if pd.c == -1 as ::core::ffi::c_int {
         return 0 as ::core::ffi::c_int;
     }
@@ -3251,4 +3321,95 @@ unsafe extern "C" fn tty_keys_palette(
         &raw mut pd as *mut ::core::ffi::c_void,
     );
     return 0 as ::core::ffi::c_int;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::MaybeUninit;
+
+    /// Run `tty_keys_mouse` on `bytes` for a terminal whose previous report was
+    /// button 1 pressed at (4,7); returns the parser's result, the bytes it
+    /// consumed and the event it filled.
+    fn parse_mouse(bytes: &[u8]) -> (i32, usize, MouseEvent) {
+        // The parser only reads the client's name, for its log line.
+        let mut client_storage = Box::new(MaybeUninit::<client>::zeroed());
+        let client = client_storage.as_mut_ptr();
+        let mut terminal = tty::new();
+        let mut size: size_t = 0;
+        let mut event = MouseEvent::default();
+        unsafe {
+            (*client).name = c"mouse-test".as_ptr().cast_mut();
+            terminal.client = client;
+            terminal.mouse_last_x = 4;
+            terminal.mouse_last_y = 7;
+            terminal.mouse_last_b = 0;
+            let result = tty_keys_mouse(
+                &raw mut terminal,
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                &raw mut size,
+                &raw mut event,
+            );
+            assert_eq!(
+                (terminal.mouse_last_x, terminal.mouse_last_y),
+                (event.x, event.y),
+                "the report becomes the terminal's last position"
+            );
+            (result, size, event)
+        }
+    }
+
+    #[test]
+    fn default_event_is_the_zeroed_c_event() {
+        // Containers holding an event are still zero-filled by xcalloc, so the
+        // two must agree.
+        let zeroed = unsafe { MaybeUninit::<MouseEvent>::zeroed().assume_init() };
+        assert_eq!(MouseEvent::default(), zeroed);
+        assert!(!zeroed.valid);
+        assert_eq!(zeroed.pane_id, 0);
+    }
+
+    #[test]
+    fn legacy_report_fills_position_and_button() {
+        // Button 3 (value 2) at column 10, row 5, each offset by the X10 bias.
+        let (result, size, event) = parse_mouse(b"\x1b[M\x22\x2b\x26");
+        assert_eq!((result, size), (0, 6));
+        assert_eq!(
+            event,
+            MouseEvent {
+                x: 10,
+                y: 5,
+                button: 2,
+                last_x: 4,
+                last_y: 7,
+                last_button: 0,
+                sgr_type: ' ' as u32,
+                ..MouseEvent::default()
+            }
+        );
+    }
+
+    #[test]
+    fn sgr_release_keeps_the_sent_button_apart() {
+        let bytes = b"\x1b[<2;11;6m";
+        let (result, size, event) = parse_mouse(bytes);
+        assert_eq!((result, size), (0, bytes.len()));
+        assert_eq!(
+            event,
+            MouseEvent {
+                x: 10,
+                y: 5,
+                // A release is button 3 in the legacy encoding; the SGR button
+                // survives separately.
+                button: 3,
+                sgr_type: 'm' as u32,
+                sgr_button: 2,
+                last_x: 4,
+                last_y: 7,
+                last_button: 0,
+                ..MouseEvent::default()
+            }
+        );
+    }
 }

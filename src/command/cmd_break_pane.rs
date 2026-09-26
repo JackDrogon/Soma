@@ -35,7 +35,6 @@ use crate::mux::window::{
     window_lost_pane, window_pane_is_floating, window_remove_ref, window_set_active_pane,
     window_set_name, winlink_find_by_index, winlink_find_by_window, winlink_shuffle_up,
 };
-use crate::terminal::colour::colour_palette_from_option;
 use crate::ui::window_border::window_set_fill_cells;
 
 pub use crate::command::arguments::args_parse;
@@ -296,7 +295,7 @@ unsafe extern "C" fn cmd_break_pane_exec(
         wl = session_attach(dst_s, w, idx, &raw mut cause);
         layout_init(w, wp);
         (*wp).flags |= PANE_CHANGED;
-        colour_palette_from_option(&raw mut (*wp).palette, (*wp).options);
+        (*wp).palette.update_from_options((*wp).options);
         window_remove_ref(
             w,
             b"cmd_break_pane_exec\0".as_ptr() as *const ::core::ffi::c_char,

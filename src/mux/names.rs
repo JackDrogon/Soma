@@ -12,19 +12,9 @@ use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use std::time::Duration;
 use tokio::time::Instant;
 
-unsafe extern "C" {
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn clean_name(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn cmd_stringify_argv(
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
+use crate::app::log::{fatalx, log_debug};
+use crate::app::tmux::clean_name;
+use crate::command::cmd::cmd_stringify_argv;
 pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 pub use crate::platform::libc_bindings::NULL;
 use crate::platform::libc_bindings::{
@@ -32,6 +22,7 @@ use crate::platform::libc_bindings::{
     strncmp,
 };
 pub use crate::platform::libc_bindings::{__suseconds_t, __time_t, size_t, timeval, u_char};
+use crate::platform::xmalloc::xstrdup;
 pub const NAME_INTERVAL: ::core::ffi::c_int = 500000 as ::core::ffi::c_int;
 pub const PANE_CHANGED: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const FORMAT_WINDOW: ::core::ffi::c_uint = 0x40000000 as ::core::ffi::c_uint;

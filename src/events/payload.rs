@@ -18,7 +18,7 @@
 //! payload worth keeping, so a refused allocation is fatal under the same
 //! diagnostic `xcalloc`, `xstrdup` and `xvasprintf` reported.
 
-use crate::app::log::fatal;
+use crate::app::log::{fatal, log_debug};
 use crate::app::server_client::client;
 use crate::app::server_client::server_client_unref;
 pub use crate::command::cmd_find::cmd_find_state;
@@ -45,9 +45,6 @@ use crate::mux::window::{
     window_remove_ref, winlink_find_by_index,
 };
 
-unsafe extern "C" {
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-}
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::{time_t, u_int};
 

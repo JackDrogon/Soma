@@ -3,6 +3,7 @@ pub use crate::app::server_client::client;
 use crate::app::server_client::server_client_set_flags;
 use crate::app::server_fn::{server_redraw_client, server_status_client};
 use crate::platform::libc_bindings::{free, sscanf, strchr, strcmp, strlen, strtonum};
+use crate::terminal::colour::Colour;
 pub use crate::terminal::tty::tty;
 use crate::terminal::tty::{tty_clipboard_query, tty_set_size, tty_update_client_offset};
 use crate::terminal::tty_keys::tty_keys_colours;
@@ -227,8 +228,8 @@ unsafe extern "C" fn cmd_refresh_client_update_offset(
 unsafe extern "C" fn cmd_refresh_report(mut tty: *mut tty, mut value: *const ::core::ffi::c_char) {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut pane: u_int = 0;
-    let mut fg: ::core::ffi::c_int = 0;
-    let mut bg: ::core::ffi::c_int = 0;
+    let mut fg: Option<Colour> = None;
+    let mut bg: Option<Colour> = None;
     let mut size: size_t = 0 as size_t;
     let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut split: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();

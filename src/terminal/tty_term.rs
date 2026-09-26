@@ -8,8 +8,6 @@ use crate::terminal::tty_features::tty_apply_features;
 use crate::terminal::tty_features::tty_parse_client_features;
 use std::ffi::{CStr, CString};
 
-pub use crate::config::options::options;
-
 pub use crate::config::options::options_entry;
 
 pub use crate::config::options::options_array_item;
@@ -17,33 +15,13 @@ use crate::config::options::{
     options_array_first, options_array_item_string, options_array_next, options_get_only,
 };
 
-unsafe extern "C" {
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn xsnprintf(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_options: *mut options;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
+use crate::app::log::{fatalx, log_debug};
+use crate::app::tmux::global_options;
 use crate::platform::libc_bindings::{
     fnmatch, free, memset, strcasecmp, strchr, strcmp, strcspn, strlen, strncmp, strstr,
 };
 pub use crate::platform::libc_bindings::{size_t, u_char, u_int};
+use crate::platform::xmalloc::{xasprintf, xcalloc, xreallocarray, xsnprintf, xstrdup};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct tty_code {

@@ -6,11 +6,13 @@ use crate::command::cmd_find::{
     cmd_find_from_pane, cmd_find_from_session, cmd_find_from_winlink, cmd_find_from_winlink_pane,
     cmd_find_valid_state,
 };
-use crate::command::cmd_parse::{cmd_parse_input, cmd_parse_result, cmd_parse_status};
+use crate::command::cmd_parse::{
+    cmd_parse_from_string, cmd_parse_input, cmd_parse_result, cmd_parse_status,
+};
 use crate::command::cmd_queue::{
     cmdq_add_formats, cmdq_append, cmdq_error_fmt, cmdq_free_state, cmdq_get_client,
-    cmdq_get_command, cmdq_get_event, cmdq_get_target, cmdq_insert_after, cmdq_new_state,
-    cmdq_running,
+    cmdq_get_command, cmdq_get_event, cmdq_get_flags, cmdq_get_target, cmdq_insert_after,
+    cmdq_new_state, cmdq_running,
 };
 use crate::events::payload::{
     event_payload_add_formats, event_payload_create, event_payload_get_client,
@@ -58,24 +60,11 @@ use crate::mux::model::MonitorKey;
 
 pub use crate::command::cmd_queue::cmdq_state;
 
-unsafe extern "C" {
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_s_options: *mut options;
-    unsafe fn cmd_list_print(_: *const cmd_list, _: ::core::ffi::c_int)
-    -> *mut ::core::ffi::c_char;
-    unsafe fn cmd_parse_from_string(
-        _: *const ::core::ffi::c_char,
-        _: *mut cmd_parse_input,
-    ) -> *mut cmd_parse_result;
-    unsafe fn cmdq_get_flags(_: *mut cmdq_item) -> ::core::ffi::c_int;
-    unsafe fn log_get_level() -> ::core::ffi::c_int;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-}
+use crate::app::log::{log_debug, log_get_level};
+use crate::app::tmux::global_s_options;
+use crate::command::cmd::cmd_list_print;
 pub use crate::platform::libc_bindings::{time_t, u_int};
+use crate::platform::xmalloc::xasprintf;
 
 #[derive(Copy, Clone)]
 #[repr(C)]

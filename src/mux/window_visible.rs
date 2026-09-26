@@ -8,11 +8,9 @@ use crate::mux::window::{
     window_pane_is_floating, window_pane_is_visible, window_pane_scrollbar_reserve,
 };
 
-unsafe extern "C" {
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-}
 use crate::platform::libc_bindings::memcpy;
 pub use crate::platform::libc_bindings::{size_t, u_int};
+use crate::platform::xmalloc::xcalloc;
 pub const PANE_SCROLLBARS_LEFT: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_position_is_visible(
@@ -129,7 +127,8 @@ pub unsafe extern "C" fn window_visible_ranges(
                             || py > bb)
                         {
                             if !(window_pane_is_floating(wp) == 0 && (py == tb || py == bb)) {
-                                sb_w = (*wp).scrollbar_style.width + (*wp).scrollbar_style.pad;
+                                sb_w = (*wp).scrollbar_style.scrollbar_width()
+                                    + (*wp).scrollbar_style.scrollbar_pad();
                                 if window_pane_scrollbar_reserve(wp) != 0 {
                                     sb_pos = (*w).sb_pos;
                                 } else {

@@ -1,9 +1,11 @@
 use crate::app::core::CoreHandle;
+use crate::app::log::{fatal, fatalx, log_debug};
 pub use crate::app::server_client::client;
 use crate::app::server_client::server_client_unref;
-pub use crate::command::cmd::{cmd, cmd_entry, cmd_list};
+pub use crate::command::cmd::{cmd, cmd_list};
 use crate::command::cmd::{
-    cmd_list_copy, cmd_list_first, cmd_list_free, cmd_list_print, cmd_log_argv,
+    cmd_append_argv, cmd_get_args, cmd_get_entry, cmd_get_source, cmd_list_copy, cmd_list_first,
+    cmd_list_free, cmd_list_print, cmd_log_argv, cmd_template_replace,
 };
 use crate::command::cmd_find::cmd_find_copy_state;
 pub use crate::command::cmd_find::cmd_find_state;
@@ -16,47 +18,11 @@ use crate::format::format_single_from_target;
 
 use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
 use crate::platform::libc_bindings::{__ctype_b_loc, free, strchr, strcspn, strlen, strtonum};
+pub use crate::platform::libc_bindings::{CTypeMask as C2Rust_Unnamed, size_t, u_char, u_int};
+use crate::platform::xmalloc::{xasprintf, xcalloc, xmemdup, xrecallocarray, xstrdup};
+use crate::terminal::utf8::utf8_stravis;
 use std::collections::BTreeMap;
 use std::ops::Bound;
-
-unsafe extern "C" {
-    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xmemdup(_: *const ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_char;
-    unsafe fn xrecallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn cmd_append_argv(
-        _: *mut ::core::ffi::c_int,
-        _: *mut *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-    );
-    unsafe fn cmd_get_entry(_: *mut cmd) -> *const cmd_entry;
-    unsafe fn cmd_get_args(_: *mut cmd) -> *mut args;
-    unsafe fn cmd_get_source(_: *mut cmd, _: *mut *const ::core::ffi::c_char, _: *mut u_int);
-    unsafe fn cmd_template_replace(
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn utf8_stravis(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> size_t;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
-pub use crate::platform::libc_bindings::{CTypeMask as C2Rust_Unnamed, size_t, u_char, u_int};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct args {

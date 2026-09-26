@@ -1,8 +1,10 @@
 use crate::app::core::CoreHandle;
+use crate::app::log::{fatalx, log_debug};
 use crate::app::server::clients as server_clients;
 use crate::app::server::server_add_message;
+pub use crate::app::server_client::client;
 use crate::app::server_client::server_client_clear_overlay;
-pub use crate::app::server_client::{client, mouse_event};
+use crate::app::tmux::global_s_options;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_queue::cmdq_append;
 use crate::command::cmd_queue::cmdq_get_callback1;
@@ -12,15 +14,17 @@ use crate::format::{
     format_add, format_create, format_create_defaults, format_defaults, format_expand_time,
     format_free,
 };
-pub use crate::mux::session::{options, session};
+pub use crate::mux::session::session;
 pub use crate::mux::window::{window_pane, winlink};
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
 use crate::platform::opaque::OpaqueCString;
+use crate::platform::xmalloc::{xcalloc, xmalloc};
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
-pub use crate::terminal::grid::{grid, grid_cell, utf8_data};
+use crate::terminal::colour::{AnsiColour, Colour};
+pub use crate::terminal::grid::{Cell, grid};
 use crate::terminal::grid::{grid_cells_equal, grid_compare};
 pub use crate::terminal::screen::{
-    hyperlinks, progress_bar, progress_bar_state, screen, screen_cursor_style, screen_sel,
+    Hyperlinks, progress_bar, progress_bar_state, screen, screen_cursor_style, screen_sel,
     screen_titles, screen_write_cline,
 };
 use crate::terminal::screen::{screen_free, screen_init, screen_resize};
@@ -29,13 +33,12 @@ use crate::terminal::screen_write::{
     screen_write_cursormove, screen_write_fast_copy, screen_write_putc, screen_write_start,
     screen_write_stop,
 };
-pub use crate::terminal::style::{
-    format_tree, style, style_align, style_line_entry, style_range, style_ranges,
-};
 use crate::terminal::style::{
-    style_apply, style_ranges_free, style_ranges_get_range, style_ranges_init,
+    Align, Style, style_apply, style_ranges_free, style_ranges_get_range, style_ranges_init,
 };
+pub use crate::terminal::style::{format_tree, style_line_entry, style_range, style_ranges};
 pub use crate::terminal::tty::tty;
+use crate::terminal::tty_keys::MouseEvent;
 pub use crate::ui::prompt::{
     prompt, prompt_create_data, prompt_draw_data, prompt_free_cb, prompt_input_cb,
     prompt_key_result, prompt_result, prompt_type,
@@ -59,15 +62,7 @@ use crate::config::options::{
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    static mut global_s_options: *mut options;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
-use crate::config::key_string::key_code_special;
-pub use crate::config::key_string::{key_code, key_code_type};
+pub use crate::config::key_string::Key;
 pub use crate::platform::libc_bindings::bitstr_t;
 use crate::platform::libc_bindings::{free, memcpy, memset, strcmp, strlen};
 pub use crate::platform::libc_bindings::{size_t, u_char, u_int, uint64_t};
@@ -78,7 +73,7 @@ pub struct status_line {
     pub active: *mut screen,
     pub references: ::core::ffi::c_int,
     pub prompt_cx: u_int,
-    pub style: grid_cell,
+    pub style: Cell,
     pub entries: [style_line_entry; 5],
 }
 
@@ -98,8 +93,6 @@ pub struct status_prompt_data {
     pub freecb: prompt_free_cb,
     pub data: *mut ::core::ffi::c_void,
 }
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const MOUSE_MASK_BUTTONS: ::core::ffi::c_int = 195 as ::core::ffi::c_int;
 pub const MOUSE_MASK_DRAG: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
 pub const MOUSE_BUTTON_1: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -350,22 +343,9 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> ::core::ffi::c_int
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut lines: u_int = 0;
     let mut i: u_int = 0;
     let mut n: u_int = 0;
@@ -373,8 +353,6 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> ::core::ffi::c_int
     let mut flags: ::core::ffi::c_int = 0;
     let mut force: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut changed: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut fg: ::core::ffi::c_int = 0;
-    let mut bg: ::core::ffi::c_int = 0;
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -413,26 +391,29 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> ::core::ffi::c_int
         b"status-style\0".as_ptr() as *const ::core::ffi::c_char,
         ft,
     );
-    fg = options_get_number(
+    // Colour options still hold the C encoding.
+    let fg = Colour::try_from(options_get_number(
         (*s).options,
         b"status-fg\0".as_ptr() as *const ::core::ffi::c_char,
-    ) as ::core::ffi::c_int;
-    if !(fg == 8 as ::core::ffi::c_int || fg == 9 as ::core::ffi::c_int) {
-        gc.fg = fg;
+    ) as ::core::ffi::c_int)
+    .expect("colour options hold encoded colours");
+    if !fg.is_default_or_terminal() {
+        gc.foreground = fg;
     }
-    bg = options_get_number(
+    let bg = Colour::try_from(options_get_number(
         (*s).options,
         b"status-bg\0".as_ptr() as *const ::core::ffi::c_char,
-    ) as ::core::ffi::c_int;
-    if !(bg == 8 as ::core::ffi::c_int || bg == 9 as ::core::ffi::c_int) {
-        gc.bg = bg;
+    ) as ::core::ffi::c_int)
+    .expect("colour options hold encoded colours");
+    if !bg.is_default_or_terminal() {
+        gc.background = bg;
     }
     if grid_cells_equal(&raw mut gc, &raw mut (*sl).style) == 0 {
         force = 1 as ::core::ffi::c_int;
         memcpy(
             &raw mut (*sl).style as *mut ::core::ffi::c_void,
             &raw mut gc as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
     }
     if (*(*sl).screen.grid).sx != width || (*(*sl).screen.grid).sy != lines {
@@ -541,7 +522,7 @@ mod tests {
         use crate::app::server::tests::message::MessageLog;
         use crate::app::tmux::{global_options, global_s_options};
         use crate::config::options::{
-            options_create, options_default, options_free, options_search,
+            options, options_create, options_default, options_free, options_search,
         };
         use crate::platform::alloc_failure_harness::{
             arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root,
@@ -1057,22 +1038,18 @@ unsafe extern "C" fn status_message_area(
     mut area_w: *mut u_int,
 ) {
     let mut s: *mut session = (*c).session;
-    let mut sy: *mut style = ::core::ptr::null_mut::<style>();
+    let mut sy: *mut Style = ::core::ptr::null_mut::<Style>();
     let mut w: u_int = 0;
     sy = options_string_to_style(
         (*s).options,
         b"message-style\0".as_ptr() as *const ::core::ffi::c_char,
         ::core::ptr::null_mut::<format_tree>(),
     );
-    if !sy.is_null() && (*sy).width >= 0 as ::core::ffi::c_int {
-        if (*sy).width_percentage != 0 {
-            w = (*c)
-                .tty
-                .sx
-                .wrapping_mul((*sy).width as u_int)
-                .wrapping_div(100 as u_int);
+    if let Some(width) = sy.as_ref().and_then(|sy| sy.width) {
+        if (*sy).width_percentage {
+            w = (*c).tty.sx.wrapping_mul(width).wrapping_div(100 as u_int);
         } else {
-            w = (*sy).width as u_int;
+            w = width;
         }
     } else {
         w = (*c).tty.sx;
@@ -1082,10 +1059,10 @@ unsafe extern "C" fn status_message_area(
     }
     if !sy.is_null() {
         match (*sy).align {
-            style_align::STYLE_ALIGN_CENTRE | style_align::STYLE_ALIGN_ABSOLUTE_CENTRE => {
+            Align::Centre | Align::AbsoluteCentre => {
                 *area_x = (*c).tty.sx.wrapping_sub(w).wrapping_div(2 as u_int);
             }
-            style_align::STYLE_ALIGN_RIGHT => {
+            Align::Right => {
                 *area_x = (*c).tty.sx.wrapping_sub(w);
             }
             _ => {
@@ -1108,7 +1085,7 @@ pub unsafe extern "C" fn status_message_redraw(mut c: *mut client) -> ::core::ff
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut s: *mut session = (*c).session;
     let mut old_screen: screen = screen {
@@ -1130,25 +1107,12 @@ pub unsafe extern "C" fn status_message_redraw(mut c: *mut client) -> ::core::ff
         saved_cx: 0,
         saved_cy: 0,
         saved_grid: ::core::ptr::null_mut::<grid>(),
-        saved_cell: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        saved_cell: Cell::ZEROED,
         saved_flags: 0,
         tabs: ::core::ptr::null_mut::<bitstr_t>(),
         sel: ::core::ptr::null_mut::<screen_sel>(),
         write_list: ::core::ptr::null_mut::<screen_write_cline>(),
-        hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+        hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         progress_bar: progress_bar {
             state: progress_bar_state::PROGRESS_BAR_HIDDEN,
             progress: 0,
@@ -1158,20 +1122,7 @@ pub unsafe extern "C" fn status_message_redraw(mut c: *mut client) -> ::core::ff
     let mut messageline: u_int = 0;
     let mut ax: u_int = 0;
     let mut aw: u_int = 0;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut msgfmt: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -1302,7 +1253,11 @@ unsafe extern "C" fn status_prompt_accept(
 ) -> cmd_retval {
     let mut c: *mut client = data as *mut client;
     if !(*c).prompt.is_null() {
-        status_prompt_key(c, 'y' as key_code, ::core::ptr::null_mut::<mouse_event>());
+        status_prompt_key(
+            c,
+            Key::from_char('y'),
+            ::core::ptr::null_mut::<MouseEvent>(),
+        );
     }
     return cmd_retval::CMD_RETURN_NORMAL;
 }
@@ -1325,34 +1280,8 @@ pub unsafe extern "C" fn status_prompt_set(
         input: ::core::ptr::null::<::core::ffi::c_char>(),
         r#type: prompt_type::PROMPT_TYPE_COMMAND,
         flags: 0,
-        style: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
-        command_style: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        style: Cell::ZEROED,
+        command_style: Cell::ZEROED,
         style_str: ::core::ptr::null::<::core::ffi::c_char>(),
         command_style_str: ::core::ptr::null::<::core::ffi::c_char>(),
         cstyle: screen_cursor_style::SCREEN_CURSOR_DEFAULT,
@@ -1476,7 +1405,7 @@ pub unsafe extern "C" fn status_prompt_redraw(mut c: *mut client) -> ::core::ffi
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut old_screen: screen = screen {
         title: ::core::ptr::null_mut::<::core::ffi::c_char>(),
@@ -1497,25 +1426,12 @@ pub unsafe extern "C" fn status_prompt_redraw(mut c: *mut client) -> ::core::ffi
         saved_cx: 0,
         saved_cy: 0,
         saved_grid: ::core::ptr::null_mut::<grid>(),
-        saved_cell: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        saved_cell: Cell::ZEROED,
         saved_flags: 0,
         tabs: ::core::ptr::null_mut::<bitstr_t>(),
         sel: ::core::ptr::null_mut::<screen_sel>(),
         write_list: ::core::ptr::null_mut::<screen_write_cline>(),
-        hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+        hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         progress_bar: progress_bar {
             state: progress_bar_state::PROGRESS_BAR_HIDDEN,
             progress: 0,
@@ -1585,27 +1501,18 @@ pub unsafe extern "C" fn status_prompt_cursor(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn status_prompt_key(
     mut c: *mut client,
-    mut key: key_code,
-    mut m: *mut mouse_event,
+    mut key: Key,
+    mut m: *mut MouseEvent,
 ) -> prompt_key_result {
     let mut result: prompt_key_result = prompt_key_result::PROMPT_KEY_NOT_HANDLED;
     let mut ax: u_int = 0;
     let mut aw: u_int = 0;
     let mut redraw: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    if key & KEYC_MASK_KEY == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-        || key & KEYC_MASK_TYPE
-            >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong)
-                << 32 as ::core::ffi::c_int
-            && key & KEYC_MASK_TYPE
-                <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong)
-                    << 32 as ::core::ffi::c_int
-    {
+    if key.is_mouse() {
         if m.is_null()
-            || (*m).b & MOUSE_MASK_BUTTONS as u_int != MOUSE_BUTTON_1 as u_int
-            || (*m).b & MOUSE_MASK_DRAG as u_int != 0
-            || (*m).b & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
+            || (*m).button & MOUSE_MASK_BUTTONS as u_int != MOUSE_BUTTON_1 as u_int
+            || (*m).button & MOUSE_MASK_DRAG as u_int != 0
+            || (*m).button & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
             || (*m).y != status_prompt_screen_line(c)
         {
             return prompt_key_result::PROMPT_KEY_NOT_HANDLED;

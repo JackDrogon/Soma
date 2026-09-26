@@ -6,13 +6,15 @@ use crate::app::server_client::{server_client_get_cwd, server_client_remove_pane
 use crate::app::server_fn::{
     server_redraw_window, server_redraw_window_borders, server_status_window,
 };
-use crate::command::cmd::{cmd_log_argv, cmd_retval};
+use crate::command::cmd::{
+    cmd_copy_argv, cmd_free_argv, cmd_log_argv, cmd_retval, cmd_stringify_argv,
+};
 use crate::command::cmd_find::cmd_find_from_winlink_pane;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_queue::cmdq_complete_pending;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_get_target};
-pub use crate::config::options::options;
+use crate::config::options::{options_get_number, options_get_string, options_set_number};
 use crate::environment::{self as environment, EnvironmentValue, environ, environ_for_session};
 use crate::format::format_single;
 use crate::mux::layout::{
@@ -35,9 +37,6 @@ use crate::process::{
 };
 pub use crate::terminal::input::input_ctx;
 use crate::terminal::input::input_free;
-pub use crate::terminal::screen::screen;
-
-use crate::config::options::{options_get_number, options_get_string, options_set_number};
 
 use crate::app::server::clients as server_clients;
 use crate::control::control_reset_pane;
@@ -58,44 +57,9 @@ use crate::mux::window::{
 };
 use crate::ui::window_border::window_set_fill_cells;
 
-unsafe extern "C" {
-    unsafe fn fdforkpty(
-        _: ::core::ffi::c_int,
-        _: *mut ::core::ffi::c_int,
-        _: *mut ::core::ffi::c_char,
-        _: *mut termios,
-        _: *mut winsize,
-    ) -> pid_t;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn xsnprintf(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_options: *mut options;
-    static mut ptm_fd: ::core::ffi::c_int;
-    unsafe fn checkshell(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn find_home() -> *const ::core::ffi::c_char;
-    unsafe fn cmd_copy_argv(
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> *mut *mut ::core::ffi::c_char;
-    unsafe fn cmd_free_argv(_: ::core::ffi::c_int, _: *mut *mut ::core::ffi::c_char);
-    unsafe fn cmd_stringify_argv(
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn screen_reinit(_: *mut screen, _: ::core::ffi::c_int);
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-}
-pub use crate::config::key_string::key_code;
+use crate::app::log::log_debug;
+use crate::app::tmux::{checkshell, find_home, global_options, ptm_fd};
+use crate::platform::compat::fdforkpty::fdforkpty;
 use crate::platform::libc_bindings::{
     __errno_location, chdir, close, fclose, fdopen, fopen, fread, free, fseeko, ftello, fwrite,
     getcwd, malloc, memset, mkstemp, sigfillset, sigprocmask, strerror, unlink,
@@ -104,6 +68,8 @@ pub use crate::platform::libc_bindings::{
     __off_t, FILE, SEEK_END, SEEK_SET, SIG_BLOCK, SIG_SETMASK, SIGHUP, SIZE_MAX, cc_t, off_t,
     pid_t, sigset_t, size_t, termios, u_int, uint64_t, uintmax_t, winsize,
 };
+use crate::platform::xmalloc::{xasprintf, xcalloc, xsnprintf, xstrdup};
+use crate::terminal::screen::screen_reinit;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct spawn_editor_state {
@@ -1153,8 +1119,8 @@ pub unsafe extern "C" fn spawn_pane(
         let key = options_get_number(
             global_options,
             b"backspace\0".as_ptr() as *const ::core::ffi::c_char,
-        ) as key_code;
-        let backspace = if key >= 0x7f as key_code {
+        ) as u64;
+        let backspace = if key >= 0x7f {
             0x7f as cc_t
         } else {
             key as cc_t

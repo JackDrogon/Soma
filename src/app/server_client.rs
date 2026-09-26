@@ -22,7 +22,7 @@ use crate::mux::model::{ClientKey, FileScope};
 pub use crate::mux::session::{options, session};
 use crate::mux::session::{session_find_by_id, session_theme_changed, session_update_activity};
 pub use crate::mux::window::{
-    pane_lines, visible_range, visible_ranges, window, window_mode, window_mode_entry, window_pane,
+    pane_lines, visible_range, visible_ranges, window, window_mode_entry, window_pane,
     window_pane_offset, window_pane_resize, window_pane_resizes, winlink,
 };
 use crate::mux::window::{
@@ -40,7 +40,7 @@ use crate::mux::window::{
 };
 use crate::mux::{PaneId, SessionId};
 use crate::platform::opaque::{OpaqueBox, OpaqueCString};
-pub use crate::process::proc::{msgtype, tmuxpeer, tmuxproc};
+pub use crate::process::proc::{msgtype, tmuxpeer};
 use crate::process::proc::{proc_add_peer, proc_kill_peer, proc_remove_peer, proc_send};
 use crate::runtime::buffer::Buffer;
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
@@ -48,7 +48,8 @@ use crate::runtime::io::{ModelLink, UnregisteredResource};
 use crate::runtime::witness::Descriptor;
 use crate::terminal::screen::screen_mode_to_string;
 pub use crate::terminal::screen::{progress_bar, screen};
-pub use crate::terminal::style::{format_tree, style_range, style_range_type};
+use crate::terminal::style::RangeType;
+pub use crate::terminal::style::{format_tree, style_range};
 pub use crate::terminal::tty::tty;
 use crate::terminal::tty::{
     tty_block_maybe, tty_close, tty_cursor, tty_drive, tty_free, tty_handle_deadline, tty_init,
@@ -58,6 +59,7 @@ use crate::terminal::tty::{
     tty_update_mode, tty_window_offset,
 };
 use crate::terminal::tty_driver::{TtyDriverEvent, TtyTerminalCause};
+use crate::terminal::tty_keys::MouseEvent;
 pub use crate::ui::prompt::prompt_key_result;
 pub use crate::ui::status::status_line;
 use crate::ui::status::{
@@ -124,78 +126,16 @@ use crate::ui::window_copy::window_copy_add;
 
 pub use crate::command::cmd_queue::cmdq_state;
 
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xrecallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn xsnprintf(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_options: *mut options;
-    static mut global_s_options: *mut options;
-    unsafe fn checkshell(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
-    unsafe fn find_home() -> *const ::core::ffi::c_char;
-    static mut cfg_finished: ::core::ffi::c_int;
-    unsafe fn start_cfg();
-    unsafe fn tty_term_free_list(_: *mut *mut ::core::ffi::c_char, _: u_int);
-    unsafe fn tty_get_features(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
-    unsafe fn cmd_unpack_argv(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: ::core::ffi::c_int,
-        _: *mut *mut *mut ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn cmd_free_argv(_: ::core::ffi::c_int, _: *mut *mut ::core::ffi::c_char);
-    unsafe fn cmdq_new() -> *mut cmdq_list;
-    unsafe fn cmdq_free(_: *mut cmdq_list);
-    unsafe fn cmdq_get_error(_: *const ::core::ffi::c_char) -> *mut cmdq_item;
-    unsafe fn cmdq_insert_after(_: *mut cmdq_item, _: *mut cmdq_item) -> *mut cmdq_item;
-    unsafe fn key_string_lookup_key(
-        _: key_code,
-        _: ::core::ffi::c_int,
-    ) -> *const ::core::ffi::c_char;
-    static mut server_proc: *mut tmuxproc;
-    static mut current_time: time_t;
-    unsafe fn server_update_socket();
-    unsafe fn server_check_unattached();
-    unsafe fn recalculate_sizes();
-    unsafe fn colour_totheme(_: ::core::ffi::c_int) -> client_theme;
-    unsafe fn colour_fromstring(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn colour_theme_option(_: u_int, _: client_theme) -> *const ::core::ffi::c_char;
-    unsafe fn colour_theme_terminal_colour(_: u_int) -> ::core::ffi::c_int;
-    unsafe fn window_position_is_visible(_: *mut visible_ranges, _: u_int) -> ::core::ffi::c_int;
-    static window_view_mode: window_mode;
-    unsafe fn utf8_stravisx(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: size_t,
-        _: ::core::ffi::c_int,
-    ) -> size_t;
-    unsafe fn utf8_sanitize(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn log_get_level() -> ::core::ffi::c_int;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-}
+use crate::app::log::{fatal, log_debug, log_get_level};
+use crate::app::server::{current_time, server_proc, server_update_socket};
+use crate::app::server_fn::server_check_unattached;
+use crate::app::tmux::{checkshell, find_home, global_options, global_s_options, setblocking};
+use crate::command::cmd::{cmd_free_argv, cmd_unpack_argv};
+use crate::command::cmd_queue::{cmdq_free, cmdq_get_error, cmdq_insert_after, cmdq_new};
+use crate::config::cfg::{cfg_finished, start_cfg};
+use crate::config::key_string::key_to_cstring;
+use crate::mux::resize::recalculate_sizes;
+use crate::mux::window_visible::window_position_is_visible;
 pub use crate::platform::libc_bindings::{
     __suseconds_t, __time_t, pid_t, size_t, ssize_t, time_t, timeval, u_int, uint32_t, uint64_t,
 };
@@ -203,6 +143,14 @@ use crate::platform::libc_bindings::{
     access, free, gettimeofday, isatty, memcpy, sscanf, strchr, strcmp, strlcat, strlen, strsep,
     ttyname,
 };
+use crate::platform::xmalloc::{
+    xasprintf, xcalloc, xmalloc, xreallocarray, xrecallocarray, xsnprintf, xstrdup,
+};
+use crate::terminal::colour::{Colour, ThemeColour};
+use crate::terminal::tty_features::tty_get_features;
+use crate::terminal::tty_term::tty_term_free_list;
+use crate::terminal::utf8::{utf8_sanitize, utf8_stravisx};
+use crate::ui::window_copy::window_view_mode;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct msg_command {
@@ -250,7 +198,7 @@ pub struct client {
     pub click_wp: ::core::ffi::c_int,
     pub(crate) exit_deadline_order: Option<DeadlineDispatchOrder>,
     pub click_button: u_int,
-    pub click_event: mouse_event,
+    pub click_event: MouseEvent,
     pub status: status_line,
     pub(crate) status_deadline_order: Option<DeadlineDispatchOrder>,
     pub(crate) format_cycle_deadline_order: Option<DeadlineDispatchOrder>,
@@ -262,7 +210,7 @@ pub struct client {
     pub exit_session: *mut ::core::ffi::c_char,
     pub exit_message: *mut ::core::ffi::c_char,
     pub keytable: *mut key_table,
-    pub last_key: key_code,
+    pub last_key: Key,
     pub paste_time: time_t,
     pub message_ignore_keys: ::core::ffi::c_int,
     pub message_ignore_styles: ::core::ffi::c_int,
@@ -280,7 +228,8 @@ pub struct client {
     pub session: *mut session,
     pub last_session: *mut session,
     pub references: ::core::ffi::c_int,
-    pub theme_colours: [::core::ffi::c_int; 10],
+    /// Resolved value of each `ThemeColour`; never itself a theme colour.
+    pub theme_colours: [Colour; ThemeColour::COUNT],
     pub pan_window: *mut ::core::ffi::c_void,
     pub pan_ox: u_int,
     pub pan_oy: u_int,
@@ -350,35 +299,14 @@ pub type overlay_key_cb = Option<
 #[repr(C)]
 pub struct key_event {
     pub client: *mut client,
-    pub key: key_code,
-    pub m: mouse_event,
+    pub key: Key,
+    pub m: MouseEvent,
     pub buf: *mut ::core::ffi::c_char,
     pub len: size_t,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct mouse_event {
-    pub valid: ::core::ffi::c_int,
-    pub ignore: ::core::ffi::c_int,
-    pub key: key_code,
-    pub statusat: ::core::ffi::c_int,
-    pub statuslines: u_int,
-    pub x: u_int,
-    pub y: u_int,
-    pub b: u_int,
-    pub lx: u_int,
-    pub ly: u_int,
-    pub lb: u_int,
-    pub ox: u_int,
-    pub oy: u_int,
-    pub s: ::core::ffi::c_int,
-    pub w: ::core::ffi::c_int,
-    pub wp: ::core::ffi::c_int,
-    pub sgr_type: u_int,
-    pub sgr_b: u_int,
-}
-use crate::config::key_string::key_code_special;
-pub use crate::config::key_string::{key_code, key_code_type};
+pub use crate::config::key_string::Key;
+use crate::config::key_string::KeyModifiers;
+use crate::config::key_string::{KeyType, MouseLocation};
 pub type overlay_draw_cb =
     Option<unsafe extern "C" fn(*mut client, *mut ::core::ffi::c_void) -> ()>;
 pub type overlay_mode_cb = Option<
@@ -420,46 +348,12 @@ pub struct input_requests {
     pub tqh_first: *mut input_request,
     pub tqh_last: *mut *mut input_request,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct key_code_mouse_location(pub ::core::ffi::c_uint);
-impl key_code_mouse_location {
-    pub const KEYC_MOUSE_LOCATION_PANE: Self = Self(0);
-    pub const KEYC_MOUSE_LOCATION_STATUS: Self = Self(1);
-    pub const KEYC_MOUSE_LOCATION_STATUS_LEFT: Self = Self(2);
-    pub const KEYC_MOUSE_LOCATION_STATUS_RIGHT: Self = Self(3);
-    pub const KEYC_MOUSE_LOCATION_STATUS_DEFAULT: Self = Self(4);
-    pub const KEYC_MOUSE_LOCATION_BORDER: Self = Self(5);
-    pub const KEYC_MOUSE_LOCATION_SCROLLBAR_UP: Self = Self(6);
-    pub const KEYC_MOUSE_LOCATION_SCROLLBAR_SLIDER: Self = Self(7);
-    pub const KEYC_MOUSE_LOCATION_SCROLLBAR_DOWN: Self = Self(8);
-    pub const KEYC_MOUSE_LOCATION_EMPTY: Self = Self(9);
-    pub const KEYC_MOUSE_LOCATION_CONTROL0: Self = Self(10);
-    pub const KEYC_MOUSE_LOCATION_CONTROL1: Self = Self(11);
-    pub const KEYC_MOUSE_LOCATION_CONTROL2: Self = Self(12);
-    pub const KEYC_MOUSE_LOCATION_CONTROL3: Self = Self(13);
-    pub const KEYC_MOUSE_LOCATION_CONTROL4: Self = Self(14);
-    pub const KEYC_MOUSE_LOCATION_CONTROL5: Self = Self(15);
-    pub const KEYC_MOUSE_LOCATION_CONTROL6: Self = Self(16);
-    pub const KEYC_MOUSE_LOCATION_CONTROL7: Self = Self(17);
-    pub const KEYC_MOUSE_LOCATION_CONTROL8: Self = Self(18);
-    pub const KEYC_MOUSE_LOCATION_CONTROL9: Self = Self(19);
-    pub const KEYC_MOUSE_LOCATION_NOWHERE: Self = Self(20);
-}
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::{_PATH_BSHELL, _PATH_TTY, X_OK};
 pub use crate::platform::libc_bindings::{
     EINTR, SIZE_MAX, STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO, UINT_MAX,
 };
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NOSLASH, VIS_OCTAL};
-pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_SHIFT: ::core::ffi::c_ulonglong = 0x400000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_SENT: ::core::ffi::c_ulonglong = 0x40000000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong =
-    0xff0000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const KEYC_CLICK_TIMEOUT: ::core::ffi::c_int = 300 as ::core::ffi::c_int;
 pub const KEYC_MOUSE_LOCATION_SHIFT: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const KEYC_MOUSE_BUTTON_SHIFT: ::core::ffi::c_int = 8 as ::core::ffi::c_int;
@@ -475,8 +369,6 @@ pub const ALL_MOUSE_MODES: ::core::ffi::c_int =
     MODE_MOUSE_STANDARD | MODE_MOUSE_BUTTON | MODE_MOUSE_ALL;
 pub const CURSOR_MODES: ::core::ffi::c_int =
     MODE_CURSOR | MODE_CURSOR_BLINKING | MODE_CURSOR_VERY_VISIBLE;
-pub const COLOUR_FLAG_THEME: ::core::ffi::c_int = 0x4000000 as ::core::ffi::c_int;
-pub const COLOUR_THEME_COUNT: ::core::ffi::c_int = 10 as ::core::ffi::c_int;
 pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const PANE_EXITED: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
 pub const PANE_STYLECHANGED: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
@@ -858,7 +750,6 @@ unsafe fn server_client_create_inner(
     add_peer: impl FnOnce(*mut client) -> *mut tmuxpeer,
 ) -> *mut client {
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut i: u_int = 0;
     let mut allocation = Box::<MaybeUninit<client>>::new(MaybeUninit::zeroed());
     c = allocation.as_mut_ptr();
     std::ptr::addr_of_mut!((*c).tty).write(tty::new());
@@ -900,11 +791,7 @@ unsafe fn server_client_create_inner(
     (*c).environ = environment::environ_create();
     (*c).fd = -1 as ::core::ffi::c_int;
     (*c).queue = cmdq_new();
-    i = 0 as u_int;
-    while i < COLOUR_THEME_COUNT as u_int {
-        (*c).theme_colours[i as usize] = 8 as ::core::ffi::c_int;
-        i = i.wrapping_add(1);
-    }
+    (*c).theme_colours = [Colour::Default; ThemeColour::COUNT];
     (*c).theme = client_theme::THEME_UNKNOWN;
     status_init(c);
     (*c).flags |= CLIENT_FOCUSED as uint64_t;
@@ -1395,8 +1282,8 @@ unsafe extern "C" fn server_client_in_scrollbar_area(
     if py < (*wp).yoff || py >= (*wp).yoff + (*wp).sy as ::core::ffi::c_int {
         return 0 as ::core::ffi::c_int;
     }
-    width = (*wp).scrollbar_style.width as u_int;
-    pad = (*wp).scrollbar_style.pad as u_int;
+    width = (*wp).scrollbar_style.scrollbar_width() as u_int;
+    pad = (*wp).scrollbar_style.scrollbar_pad() as u_int;
     total = width.wrapping_add(pad);
     if total == 0 as u_int || total > (*wp).sx {
         total = (*wp).sx;
@@ -1418,7 +1305,7 @@ unsafe extern "C" fn server_client_update_scrollbar_hover(
 ) {
     let mut w: *mut window = (*(*(*c).session).curw).window;
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    if r#type != key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int {
+    if r#type != KeyType::MouseMove as ::core::ffi::c_int {
         return;
     }
     wp = (*w).panes.tqh_first;
@@ -1440,7 +1327,7 @@ unsafe extern "C" fn server_client_check_mouse_in_pane(
     mut px: ::core::ffi::c_int,
     mut py: ::core::ffi::c_int,
     mut sl_mpos: *mut u_int,
-) -> key_code_mouse_location {
+) -> MouseLocation {
     let mut w: *mut window = (*wp).window;
     let mut fwp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut pane_status: ::core::ffi::c_int = 0;
@@ -1459,8 +1346,8 @@ unsafe extern "C" fn server_client_check_mouse_in_pane(
     pane_status = window_pane_get_pane_status(wp);
     sb_overlay = window_pane_scrollbar_overlay(wp);
     if window_pane_scrollbar_visible(wp) != 0 {
-        sb_w = (*wp).scrollbar_style.width;
-        sb_pad = (*wp).scrollbar_style.pad;
+        sb_w = (*wp).scrollbar_style.scrollbar_width();
+        sb_pad = (*wp).scrollbar_style.scrollbar_pad();
         if sb_overlay != 0 && sb_w > (*wp).sx as ::core::ffi::c_int {
             sb_w = (*wp).sx as ::core::ffi::c_int;
         }
@@ -1500,17 +1387,17 @@ unsafe extern "C" fn server_client_check_mouse_in_pane(
                 .wrapping_add((*wp).sb_slider_h)
                 .wrapping_sub(1 as u_int) as ::core::ffi::c_int;
             if py < sl_top {
-                return key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_UP;
+                return MouseLocation::ScrollbarUp;
             } else if py >= sl_top && py <= sl_bottom {
                 *sl_mpos = (py as u_int)
                     .wrapping_sub((*wp).sb_slider_y)
                     .wrapping_sub((*wp).yoff as u_int);
-                return key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_SLIDER;
+                return MouseLocation::ScrollbarSlider;
             } else {
-                return key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_DOWN;
+                return MouseLocation::ScrollbarDown;
             }
         }
-        return key_code_mouse_location::KEYC_MOUSE_LOCATION_PANE;
+        return MouseLocation::Pane;
     }
     if (pane_status != PANE_STATUS_OFF
         && py != pane_status_line
@@ -1534,14 +1421,14 @@ unsafe extern "C" fn server_client_check_mouse_in_pane(
                 .wrapping_add((*wp).sb_slider_h)
                 .wrapping_sub(1 as u_int) as ::core::ffi::c_int;
             if py < sl_top {
-                return key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_UP;
+                return MouseLocation::ScrollbarUp;
             } else if py >= sl_top && py <= sl_bottom {
                 *sl_mpos = (py as u_int)
                     .wrapping_sub((*wp).sb_slider_y)
                     .wrapping_sub((*wp).yoff as u_int);
-                return key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_SLIDER;
+                return MouseLocation::ScrollbarSlider;
             } else {
-                return key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_DOWN;
+                return MouseLocation::ScrollbarDown;
             }
         } else if window_pane_is_floating(wp) != 0
             && window_pane_get_pane_lines(wp).0 != pane_lines::PANE_LINES_NONE.0
@@ -1549,9 +1436,9 @@ unsafe extern "C" fn server_client_check_mouse_in_pane(
                 || py == (*wp).yoff - 1 as ::core::ffi::c_int
                 || py == (*wp).yoff + (*wp).sy as ::core::ffi::c_int)
         {
-            return key_code_mouse_location::KEYC_MOUSE_LOCATION_BORDER;
+            return MouseLocation::Border;
         } else {
-            return key_code_mouse_location::KEYC_MOUSE_LOCATION_PANE;
+            return MouseLocation::Pane;
         }
     } else {
         fwp = (*w).panes.tqh_first;
@@ -1561,8 +1448,8 @@ unsafe extern "C" fn server_client_check_mouse_in_pane(
                     && window_pane_get_pane_lines(fwp).0 == pane_lines::PANE_LINES_NONE.0)
                 {
                     if window_pane_scrollbar_reserve(fwp) != 0 {
-                        sb_w = (*fwp).scrollbar_style.width;
-                        sb_pad = (*fwp).scrollbar_style.pad;
+                        sb_w = (*fwp).scrollbar_style.scrollbar_width();
+                        sb_pad = (*fwp).scrollbar_style.scrollbar_pad();
                     } else {
                         sb_w = 0 as ::core::ffi::c_int;
                         sb_pad = 0 as ::core::ffi::c_int;
@@ -1609,16 +1496,16 @@ unsafe extern "C" fn server_client_check_mouse_in_pane(
             fwp = (*fwp).entry.tqe_next;
         }
         if !fwp.is_null() {
-            return key_code_mouse_location::KEYC_MOUSE_LOCATION_BORDER;
+            return MouseLocation::Border;
         }
     }
-    return key_code_mouse_location::KEYC_MOUSE_LOCATION_NOWHERE;
+    return MouseLocation::Nowhere;
 }
 unsafe extern "C" fn server_client_check_mouse(
     mut c: *mut client,
     mut event: *mut key_event,
-) -> key_code {
-    let mut m: *mut mouse_event = &raw mut (*event).m;
+) -> Key {
+    let mut m: *mut MouseEvent = &raw mut (*event).m;
     let mut s: *mut session = (*c).session;
     let mut fs: *mut session = ::core::ptr::null_mut::<session>();
     let mut w: *mut window = (*(*s).curw).window;
@@ -1638,20 +1525,20 @@ unsafe extern "C" fn server_client_check_mouse(
     let mut bn: u_int = 0;
     let mut ignore: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut modal_drag: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut key: key_code = 0;
+    let mut key = Key::default();
     let (core, client_key) = server_client_core(c);
     let deadline_owner = DeadlineOwner::Client(client_key);
     let mut sr: *mut style_range = ::core::ptr::null_mut::<style_range>();
-    let mut r#type: key_code_type = key_code_type::KEYC_TYPE_NOTYPE;
-    let mut loc: key_code_mouse_location = key_code_mouse_location::KEYC_MOUSE_LOCATION_NOWHERE;
+    let mut r#type: KeyType = KeyType::NoType;
+    let mut loc: MouseLocation = MouseLocation::Nowhere;
     log_debug(
         b"%s mouse %02x at %u,%u (last %u,%u) (%d)\0".as_ptr() as *const ::core::ffi::c_char,
         (*c).name,
-        (*m).b,
+        (*m).button,
         (*m).x,
         (*m).y,
-        (*m).lx,
-        (*m).ly,
+        (*m).last_x,
+        (*m).last_y,
         (*c).tty.mouse_drag_flag,
     );
     if (*c).tty.mouse_last_pane != -1 as ::core::ffi::c_int {
@@ -1665,11 +1552,11 @@ unsafe extern "C" fn server_client_check_mouse(
         }
     }
     '_have_event: {
-        if (*event).key == key_code_special::KEYC_DOUBLECLICK.0 as key_code {
-            r#type = key_code_type::KEYC_TYPE_DOUBLECLICK;
+        if (*event).key == Key::DOUBLECLICK {
+            r#type = KeyType::DoubleClick;
             x = (*m).x;
             y = (*m).y;
-            b = (*m).b;
+            b = (*m).button;
             ignore = 1 as ::core::ffi::c_int;
             log_debug(
                 b"double-click at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1677,14 +1564,14 @@ unsafe extern "C" fn server_client_check_mouse(
                 y,
             );
         } else if (*m).sgr_type != ' ' as u_int
-            && (*m).sgr_b & MOUSE_MASK_DRAG as u_int != 0
-            && (*m).sgr_b & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
+            && (*m).sgr_button & MOUSE_MASK_DRAG as u_int != 0
+            && (*m).sgr_button & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
             || (*m).sgr_type == ' ' as u_int
-                && (*m).b & MOUSE_MASK_DRAG as u_int != 0
-                && (*m).b & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
-                && (*m).lb & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
+                && (*m).button & MOUSE_MASK_DRAG as u_int != 0
+                && (*m).button & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
+                && (*m).last_button & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
         {
-            r#type = key_code_type::KEYC_TYPE_MOUSEMOVE;
+            r#type = KeyType::MouseMove;
             x = (*m).x;
             y = (*m).y;
             b = 0 as u_int;
@@ -1693,14 +1580,14 @@ unsafe extern "C" fn server_client_check_mouse(
                 x,
                 y,
             );
-        } else if (*m).b & MOUSE_MASK_DRAG as u_int != 0 {
-            r#type = key_code_type::KEYC_TYPE_MOUSEDRAG;
+        } else if (*m).button & MOUSE_MASK_DRAG as u_int != 0 {
+            r#type = KeyType::MouseDrag;
             if (*c).tty.mouse_drag_flag != 0 {
                 x = (*m).x;
                 y = (*m).y;
-                b = (*m).b;
-                if x == (*m).lx && y == (*m).ly {
-                    return key_code_special::KEYC_UNKNOWN.0 as key_code;
+                b = (*m).button;
+                if x == (*m).last_x && y == (*m).last_y {
+                    return Key::UNKNOWN;
                 }
                 log_debug(
                     b"drag update at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1708,38 +1595,38 @@ unsafe extern "C" fn server_client_check_mouse(
                     y,
                 );
             } else {
-                x = (*m).lx;
-                y = (*m).ly;
-                b = (*m).lb;
+                x = (*m).last_x;
+                y = (*m).last_y;
+                b = (*m).last_button;
                 log_debug(
                     b"drag start at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
                     x,
                     y,
                 );
             }
-        } else if (*m).b & MOUSE_MASK_BUTTONS as u_int == MOUSE_WHEEL_UP as u_int
-            || (*m).b & MOUSE_MASK_BUTTONS as u_int == MOUSE_WHEEL_DOWN as u_int
+        } else if (*m).button & MOUSE_MASK_BUTTONS as u_int == MOUSE_WHEEL_UP as u_int
+            || (*m).button & MOUSE_MASK_BUTTONS as u_int == MOUSE_WHEEL_DOWN as u_int
         {
-            if (*m).b & MOUSE_MASK_BUTTONS as u_int == MOUSE_WHEEL_UP as u_int {
-                r#type = key_code_type::KEYC_TYPE_WHEELUP;
+            if (*m).button & MOUSE_MASK_BUTTONS as u_int == MOUSE_WHEEL_UP as u_int {
+                r#type = KeyType::WheelUp;
             } else {
-                r#type = key_code_type::KEYC_TYPE_WHEELDOWN;
+                r#type = KeyType::WheelDown;
             }
             x = (*m).x;
             y = (*m).y;
-            b = (*m).b;
+            b = (*m).button;
             log_debug(
                 b"wheel at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
                 x,
                 y,
             );
-        } else if (*m).b & MOUSE_MASK_BUTTONS as u_int == 3 as u_int {
-            r#type = key_code_type::KEYC_TYPE_MOUSEUP;
+        } else if (*m).button & MOUSE_MASK_BUTTONS as u_int == 3 as u_int {
+            r#type = KeyType::MouseUp;
             x = (*m).x;
             y = (*m).y;
-            b = (*m).lb;
+            b = (*m).last_button;
             if (*m).sgr_type == 'm' as u_int {
-                b = (*m).sgr_b;
+                b = (*m).sgr_button;
             }
             log_debug(
                 b"up at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1750,10 +1637,10 @@ unsafe extern "C" fn server_client_check_mouse(
             if (*c).flags & CLIENT_DOUBLECLICK as uint64_t != 0 {
                 core.disarm(deadline_owner, DeadlineKind::ClientClick);
                 (*c).flags &= !CLIENT_DOUBLECLICK as uint64_t;
-                r#type = key_code_type::KEYC_TYPE_SECONDCLICK;
+                r#type = KeyType::SecondClick;
                 x = (*m).x;
                 y = (*m).y;
-                b = (*m).b;
+                b = (*m).button;
                 log_debug(
                     b"second-click at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
                     x,
@@ -1763,10 +1650,10 @@ unsafe extern "C" fn server_client_check_mouse(
             } else if (*c).flags & CLIENT_TRIPLECLICK as uint64_t != 0 {
                 core.disarm(deadline_owner, DeadlineKind::ClientClick);
                 (*c).flags &= !CLIENT_TRIPLECLICK as uint64_t;
-                r#type = key_code_type::KEYC_TYPE_TRIPLECLICK;
+                r#type = KeyType::TripleClick;
                 x = (*m).x;
                 y = (*m).y;
-                b = (*m).b;
+                b = (*m).button;
                 log_debug(
                     b"triple-click at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
                     x,
@@ -1774,11 +1661,11 @@ unsafe extern "C" fn server_client_check_mouse(
                 );
                 break '_have_event;
             }
-            if r#type.0 == key_code_type::KEYC_TYPE_NOTYPE.0 {
-                r#type = key_code_type::KEYC_TYPE_MOUSEDOWN;
+            if r#type == KeyType::NoType {
+                r#type = KeyType::MouseDown;
                 x = (*m).x;
                 y = (*m).y;
-                b = (*m).b;
+                b = (*m).button;
                 log_debug(
                     b"down at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
                     x,
@@ -1788,152 +1675,145 @@ unsafe extern "C" fn server_client_check_mouse(
             }
         }
     }
-    if r#type.0 == key_code_type::KEYC_TYPE_NOTYPE.0 {
-        return key_code_special::KEYC_UNKNOWN.0 as key_code;
+    if r#type == KeyType::NoType {
+        return Key::UNKNOWN;
     }
-    (*m).s = (*s).id.get() as ::core::ffi::c_int;
-    (*m).w = -1 as ::core::ffi::c_int;
-    (*m).wp = -1 as ::core::ffi::c_int;
-    (*m).ignore = ignore;
-    (*m).statusat = status_at_line(c);
-    (*m).statuslines = status_line_size(c);
-    if (*m).statusat != -1 as ::core::ffi::c_int
-        && y >= (*m).statusat as u_int
-        && y < ((*m).statusat as u_int).wrapping_add((*m).statuslines)
+    (*m).session_id = (*s).id.get() as ::core::ffi::c_int;
+    (*m).window_id = -1 as ::core::ffi::c_int;
+    (*m).pane_id = -1 as ::core::ffi::c_int;
+    (*m).ignore = ignore != 0;
+    (*m).status_at = status_at_line(c);
+    (*m).status_lines = status_line_size(c);
+    if (*m).status_at != -1 as ::core::ffi::c_int
+        && y >= (*m).status_at as u_int
+        && y < ((*m).status_at as u_int).wrapping_add((*m).status_lines)
     {
-        sr = status_get_range(c, x, y.wrapping_sub((*m).statusat as u_int));
+        sr = status_get_range(c, x, y.wrapping_sub((*m).status_at as u_int));
         if sr.is_null() {
-            loc = key_code_mouse_location::KEYC_MOUSE_LOCATION_STATUS_DEFAULT;
+            loc = MouseLocation::StatusDefault;
         } else {
             match (*sr).r#type {
-                style_range_type::STYLE_RANGE_NONE => {
-                    return key_code_special::KEYC_UNKNOWN.0 as key_code;
+                RangeType::None => {
+                    return Key::UNKNOWN;
                 }
-                style_range_type::STYLE_RANGE_LEFT => {
+                RangeType::Left => {
                     log_debug(b"mouse range: left\0".as_ptr() as *const ::core::ffi::c_char);
-                    loc = key_code_mouse_location::KEYC_MOUSE_LOCATION_STATUS_LEFT;
+                    loc = MouseLocation::StatusLeft;
                 }
-                style_range_type::STYLE_RANGE_RIGHT => {
+                RangeType::Right => {
                     log_debug(b"mouse range: right\0".as_ptr() as *const ::core::ffi::c_char);
-                    loc = key_code_mouse_location::KEYC_MOUSE_LOCATION_STATUS_RIGHT;
+                    loc = MouseLocation::StatusRight;
                 }
-                style_range_type::STYLE_RANGE_PANE => {
+                RangeType::Pane => {
                     fwp = window_pane_find_by_id(PaneId::new((*sr).argument));
                     if fwp.is_null() {
-                        return key_code_special::KEYC_UNKNOWN.0 as key_code;
+                        return Key::UNKNOWN;
                     }
-                    (*m).wp = (*sr).argument as ::core::ffi::c_int;
+                    (*m).pane_id = (*sr).argument as ::core::ffi::c_int;
                     log_debug(
                         b"mouse range: pane %%%u\0".as_ptr() as *const ::core::ffi::c_char,
-                        (*m).wp,
+                        (*m).pane_id,
                     );
-                    loc = key_code_mouse_location::KEYC_MOUSE_LOCATION_STATUS;
+                    loc = MouseLocation::Status;
                 }
-                style_range_type::STYLE_RANGE_WINDOW => {
+                RangeType::Window => {
                     fwl = winlink_find_by_index(
                         &raw mut (*s).windows,
                         (*sr).argument as ::core::ffi::c_int,
                     );
                     if fwl.is_null() {
-                        return key_code_special::KEYC_UNKNOWN.0 as key_code;
+                        return Key::UNKNOWN;
                     }
-                    (*m).w = (*(*fwl).window).id.get() as ::core::ffi::c_int;
+                    (*m).window_id = (*(*fwl).window).id.get() as ::core::ffi::c_int;
                     log_debug(
                         b"mouse range: window @%u\0".as_ptr() as *const ::core::ffi::c_char,
-                        (*m).w,
+                        (*m).window_id,
                     );
-                    loc = key_code_mouse_location::KEYC_MOUSE_LOCATION_STATUS;
+                    loc = MouseLocation::Status;
                 }
-                style_range_type::STYLE_RANGE_SESSION => {
+                RangeType::Session => {
                     fs = session_find_by_id(SessionId::new((*sr).argument));
                     if fs.is_null() {
-                        return key_code_special::KEYC_UNKNOWN.0 as key_code;
+                        return Key::UNKNOWN;
                     }
-                    (*m).s = (*sr).argument as ::core::ffi::c_int;
+                    (*m).session_id = (*sr).argument as ::core::ffi::c_int;
                     log_debug(
                         b"mouse range: session $%u\0".as_ptr() as *const ::core::ffi::c_char,
-                        (*m).s,
+                        (*m).session_id,
                     );
-                    loc = key_code_mouse_location::KEYC_MOUSE_LOCATION_STATUS;
+                    loc = MouseLocation::Status;
                 }
-                style_range_type::STYLE_RANGE_USER => {
+                RangeType::User => {
                     log_debug(b"mouse range: user\0".as_ptr() as *const ::core::ffi::c_char);
-                    loc = key_code_mouse_location::KEYC_MOUSE_LOCATION_STATUS;
+                    loc = MouseLocation::Status;
                 }
-                style_range_type::STYLE_RANGE_CONTROL => {
+                RangeType::Control => {
                     n = (*sr).argument;
                     log_debug(
                         b"mouse range: control %u\0".as_ptr() as *const ::core::ffi::c_char,
                         n,
                     );
-                    loc = key_code_mouse_location(
-                        (key_code_mouse_location::KEYC_MOUSE_LOCATION_CONTROL0.0
-                            as ::core::ffi::c_int as u_int)
-                            .wrapping_add(n),
-                    );
+                    loc = MouseLocation::try_from((MouseLocation::Control0 as u32).wrapping_add(n))
+                        .expect("control ranges are 0-9");
                 }
-                _ => {}
             }
         }
     }
-    if loc.0 == key_code_mouse_location::KEYC_MOUSE_LOCATION_NOWHERE.0
-        && (*c).tty.mouse_scrolling_flag != 0
-    {
+    if loc == MouseLocation::Nowhere && (*c).tty.mouse_scrolling_flag != 0 {
         if !lwp.is_null() {
-            loc = key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_SLIDER;
-            (*m).wp = (*lwp).id.get() as ::core::ffi::c_int;
-            (*m).w = (*(*lwp).window).id.get() as ::core::ffi::c_int;
+            loc = MouseLocation::ScrollbarSlider;
+            (*m).pane_id = (*lwp).id.get() as ::core::ffi::c_int;
+            (*m).window_id = (*(*lwp).window).id.get() as ::core::ffi::c_int;
         }
-    } else if loc.0 == key_code_mouse_location::KEYC_MOUSE_LOCATION_NOWHERE.0 {
+    } else if loc == MouseLocation::Nowhere {
         px = x;
-        if (*m).statusat == 0 as ::core::ffi::c_int && y >= (*m).statuslines {
-            py = y.wrapping_sub((*m).statuslines);
-        } else if (*m).statusat > 0 as ::core::ffi::c_int && y >= (*m).statusat as u_int {
-            py = ((*m).statusat - 1 as ::core::ffi::c_int) as u_int;
+        if (*m).status_at == 0 as ::core::ffi::c_int && y >= (*m).status_lines {
+            py = y.wrapping_sub((*m).status_lines);
+        } else if (*m).status_at > 0 as ::core::ffi::c_int && y >= (*m).status_at as u_int {
+            py = ((*m).status_at - 1 as ::core::ffi::c_int) as u_int;
         } else {
             py = y;
         }
         tty_window_offset(
             &raw mut (*c).tty,
-            &raw mut (*m).ox,
-            &raw mut (*m).oy,
+            &raw mut (*m).offset_x,
+            &raw mut (*m).offset_y,
             &raw mut sx,
             &raw mut sy,
         );
         log_debug(
             b"mouse window @%u at %u,%u (%ux%u)\0".as_ptr() as *const ::core::ffi::c_char,
             (*w).id.get(),
-            (*m).ox,
-            (*m).oy,
+            (*m).offset_x,
+            (*m).offset_y,
             sx,
             sy,
         );
         if px > sx || py > sy {
             server_client_update_scrollbar_hover(
                 c,
-                r#type.0 as ::core::ffi::c_int,
+                r#type as ::core::ffi::c_int,
                 -1 as ::core::ffi::c_int,
                 -1 as ::core::ffi::c_int,
             );
-            return key_code_special::KEYC_UNKNOWN.0 as key_code;
+            return Key::UNKNOWN;
         }
-        px = px.wrapping_add((*m).ox);
-        py = py.wrapping_add((*m).oy);
+        px = px.wrapping_add((*m).offset_x);
+        py = py.wrapping_add((*m).offset_y);
         if !(*w).modal.is_null() && window_pane_contains((*w).modal, px, py) == 0 {
             if lwp == (*w).modal
                 && (*c).tty.mouse_drag_flag != 0 as ::core::ffi::c_int
-                && (r#type.0 == key_code_type::KEYC_TYPE_MOUSEDRAG.0
-                    || r#type.0 == key_code_type::KEYC_TYPE_MOUSEUP.0)
+                && (r#type == KeyType::MouseDrag || r#type == KeyType::MouseUp)
             {
                 modal_drag = 1 as ::core::ffi::c_int;
                 wp = lwp;
-                loc = key_code_mouse_location::KEYC_MOUSE_LOCATION_PANE;
-                (*m).wp = (*wp).id.get() as ::core::ffi::c_int;
-                (*m).w = (*(*wp).window).id.get() as ::core::ffi::c_int;
+                loc = MouseLocation::Pane;
+                (*m).pane_id = (*wp).id.get() as ::core::ffi::c_int;
+                (*m).window_id = (*(*wp).window).id.get() as ::core::ffi::c_int;
             } else {
                 server_client_update_scrollbar_hover(
                     c,
-                    r#type.0 as ::core::ffi::c_int,
+                    r#type as ::core::ffi::c_int,
                     -1 as ::core::ffi::c_int,
                     -1 as ::core::ffi::c_int,
                 );
@@ -1944,31 +1824,31 @@ unsafe extern "C" fn server_client_check_mouse(
                 (*c).tty.mouse_slider_mpos = -1 as ::core::ffi::c_int;
                 (*c).tty.mouse_last_pane = -1 as ::core::ffi::c_int;
                 if (*(*w).modal).flags & PANE_CLOSEONCLICK != 0
-                    && (r#type.0 == key_code_type::KEYC_TYPE_MOUSEDOWN.0
-                        || r#type.0 == key_code_type::KEYC_TYPE_SECONDCLICK.0
-                        || r#type.0 == key_code_type::KEYC_TYPE_TRIPLECLICK.0)
+                    && (r#type == KeyType::MouseDown
+                        || r#type == KeyType::SecondClick
+                        || r#type == KeyType::TripleClick)
                 {
                     server_kill_pane((*w).modal);
                 }
-                return key_code_special::KEYC_UNKNOWN.0 as key_code;
+                return Key::UNKNOWN;
             }
         }
         server_client_update_scrollbar_hover(
             c,
-            r#type.0 as ::core::ffi::c_int,
+            r#type as ::core::ffi::c_int,
             px as ::core::ffi::c_int,
             py as ::core::ffi::c_int,
         );
         if modal_drag == 0 {
-            if r#type.0 == key_code_type::KEYC_TYPE_MOUSEDRAG.0 && !lwp.is_null() {
+            if r#type == KeyType::MouseDrag && !lwp.is_null() {
                 wp = lwp;
             } else {
                 wp = window_get_active_at(w, px, py);
             }
         }
         if wp.is_null() {
-            loc = key_code_mouse_location::KEYC_MOUSE_LOCATION_EMPTY;
-            (*m).w = (*w).id.get() as ::core::ffi::c_int;
+            loc = MouseLocation::Empty;
+            (*m).window_id = (*w).id.get() as ::core::ffi::c_int;
             log_debug(
                 b"mouse %u,%u on empty area\0".as_ptr() as *const ::core::ffi::c_char,
                 x,
@@ -1983,57 +1863,54 @@ unsafe extern "C" fn server_client_check_mouse(
                     &raw mut sl_mpos,
                 );
             }
-            if loc.0 == key_code_mouse_location::KEYC_MOUSE_LOCATION_PANE.0 {
+            if loc == MouseLocation::Pane {
                 log_debug(
                     b"mouse %u,%u on pane %%%u\0".as_ptr() as *const ::core::ffi::c_char,
                     x,
                     y,
                     (*wp).id.get(),
                 );
-            } else if loc.0 == key_code_mouse_location::KEYC_MOUSE_LOCATION_BORDER.0 {
+            } else if loc == MouseLocation::Border {
                 sr = window_pane_status_get_range(wp, px, py);
                 if !sr.is_null() {
                     n = (*sr).argument;
-                    loc = key_code_mouse_location(
-                        (key_code_mouse_location::KEYC_MOUSE_LOCATION_CONTROL0.0
-                            as ::core::ffi::c_int as u_int)
-                            .wrapping_add(n),
-                    );
+                    loc = MouseLocation::try_from((MouseLocation::Control0 as u32).wrapping_add(n))
+                        .expect("control ranges are 0-9");
                 }
                 log_debug(
                     b"mouse on pane %%%u border\0".as_ptr() as *const ::core::ffi::c_char,
                     (*wp).id.get(),
                 );
-            } else if loc.0 == key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_UP.0
-                || loc.0 == key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_SLIDER.0
-                || loc.0 == key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_DOWN.0
+            } else if loc == MouseLocation::ScrollbarUp
+                || loc == MouseLocation::ScrollbarSlider
+                || loc == MouseLocation::ScrollbarDown
             {
                 log_debug(
                     b"mouse on pane %%%u scrollbar\0".as_ptr() as *const ::core::ffi::c_char,
                     (*wp).id.get(),
                 );
             }
-            (*m).wp = (*wp).id.get() as ::core::ffi::c_int;
-            (*m).w = (*(*wp).window).id.get() as ::core::ffi::c_int;
+            (*m).pane_id = (*wp).id.get() as ::core::ffi::c_int;
+            (*m).window_id = (*(*wp).window).id.get() as ::core::ffi::c_int;
         }
     } else {
         server_client_update_scrollbar_hover(
             c,
-            r#type.0 as ::core::ffi::c_int,
+            r#type as ::core::ffi::c_int,
             -1 as ::core::ffi::c_int,
             -1 as ::core::ffi::c_int,
         );
     }
-    if r#type.0 == key_code_type::KEYC_TYPE_MOUSEDOWN.0
-        || r#type.0 == key_code_type::KEYC_TYPE_SECONDCLICK.0
-        || r#type.0 == key_code_type::KEYC_TYPE_TRIPLECLICK.0
+    if r#type == KeyType::MouseDown
+        || r#type == KeyType::SecondClick
+        || r#type == KeyType::TripleClick
     {
-        if r#type.0 != key_code_type::KEYC_TYPE_MOUSEDOWN.0
-            && ((*m).b != (*c).click_button
-                || loc.0 != key_code_mouse_location((*c).click_loc as ::core::ffi::c_uint).0
-                || (*m).wp != (*c).click_wp)
+        if r#type != KeyType::MouseDown
+            && ((*m).button != (*c).click_button
+                || loc as ::core::ffi::c_int != (*c).click_loc
+                || (*m).pane_id != (*c).click_wp)
         {
-            r#type = key_code_type::KEYC_TYPE_MOUSEDOWN;
+            r#type = KeyType::MouseDown;
             log_debug(
                 b"click sequence reset at %u,%u\0".as_ptr() as *const ::core::ffi::c_char,
                 x,
@@ -2042,17 +1919,11 @@ unsafe extern "C" fn server_client_check_mouse(
             (*c).flags &= !CLIENT_TRIPLECLICK as uint64_t;
             (*c).flags |= CLIENT_DOUBLECLICK as uint64_t;
         }
-        if r#type.0 != key_code_type::KEYC_TYPE_TRIPLECLICK.0
-            && KEYC_CLICK_TIMEOUT != 0 as ::core::ffi::c_int
-        {
-            memcpy(
-                &raw mut (*c).click_event as *mut ::core::ffi::c_void,
-                m as *const ::core::ffi::c_void,
-                ::core::mem::size_of::<mouse_event>(),
-            );
-            (*c).click_button = (*m).b;
-            (*c).click_loc = loc.0 as ::core::ffi::c_int;
-            (*c).click_wp = (*m).wp;
+        if r#type != KeyType::TripleClick && KEYC_CLICK_TIMEOUT != 0 as ::core::ffi::c_int {
+            (*c).click_event = *m;
+            (*c).click_button = (*m).button;
+            (*c).click_loc = loc as ::core::ffi::c_int;
+            (*c).click_wp = (*m).pane_id;
             log_debug(b"click timer started\0".as_ptr() as *const ::core::ffi::c_char);
             core.try_arm(
                 deadline_owner,
@@ -2070,12 +1941,12 @@ unsafe extern "C" fn server_client_check_mouse(
             });
         }
     }
-    key = key_code_special::KEYC_UNKNOWN.0 as key_code;
-    if r#type.0 != key_code_type::KEYC_TYPE_MOUSEDRAG.0
-        && r#type.0 != key_code_type::KEYC_TYPE_WHEELUP.0
-        && r#type.0 != key_code_type::KEYC_TYPE_WHEELDOWN.0
-        && r#type.0 != key_code_type::KEYC_TYPE_DOUBLECLICK.0
-        && r#type.0 != key_code_type::KEYC_TYPE_TRIPLECLICK.0
+    key = Key::UNKNOWN;
+    if r#type != KeyType::MouseDrag
+        && r#type != KeyType::WheelUp
+        && r#type != KeyType::WheelDown
+        && r#type != KeyType::DoubleClick
+        && r#type != KeyType::TripleClick
         && (*c).tty.mouse_drag_flag != 0 as ::core::ffi::c_int
     {
         if (*c).tty.mouse_drag_release.is_some() {
@@ -2086,15 +1957,13 @@ unsafe extern "C" fn server_client_check_mouse(
         (*c).tty.mouse_drag_update = None;
         (*c).tty.mouse_drag_release = None;
         (*c).tty.mouse_scrolling_flag = 0 as ::core::ffi::c_int;
-        r#type = key_code_type::KEYC_TYPE_MOUSEDRAGEND;
+        r#type = KeyType::MouseDragEnd;
         (*c).tty.mouse_drag_flag = 0 as ::core::ffi::c_int;
         (*c).tty.mouse_slider_mpos = -1 as ::core::ffi::c_int;
         (*c).tty.mouse_last_pane = -1 as ::core::ffi::c_int;
     }
-    if r#type.0 == key_code_type::KEYC_TYPE_MOUSEMOVE.0
-        && loc.0 == key_code_mouse_location::KEYC_MOUSE_LOCATION_PANE.0
-    {
-        key = key_code_special::KEYC_MOUSEMOVE_PANE.0 as key_code;
+    if r#type == KeyType::MouseMove && loc == MouseLocation::Pane {
+        key = Key::MOUSEMOVE_PANE;
         if !wp.is_null()
             && wp != (*w).active
             && options_get_number(
@@ -2108,9 +1977,9 @@ unsafe extern "C" fn server_client_check_mouse(
             server_status_window(w);
         }
     }
-    if r#type.0 == key_code_type::KEYC_TYPE_MOUSEDRAG.0 {
+    if r#type == KeyType::MouseDrag {
         if (*c).tty.mouse_drag_update.is_some() {
-            key = key_code_special::KEYC_DRAGGING.0 as key_code;
+            key = Key::DRAGGING;
         }
         if (*c).tty.mouse_drag_flag == 0 as ::core::ffi::c_int {
             (*c).tty.mouse_drag_x = px;
@@ -2126,18 +1995,18 @@ unsafe extern "C" fn server_client_check_mouse(
             }
         }
         if (*c).tty.mouse_scrolling_flag == 0 as ::core::ffi::c_int
-            && loc.0 == key_code_mouse_location::KEYC_MOUSE_LOCATION_SCROLLBAR_SLIDER.0
+            && loc == MouseLocation::ScrollbarSlider
         {
             (*c).tty.mouse_scrolling_flag = 1 as ::core::ffi::c_int;
-            if (*m).statusat == 0 as ::core::ffi::c_int {
+            if (*m).status_at == 0 as ::core::ffi::c_int {
                 (*c).tty.mouse_slider_mpos =
-                    sl_mpos.wrapping_add((*m).statuslines) as ::core::ffi::c_int;
+                    sl_mpos.wrapping_add((*m).status_lines) as ::core::ffi::c_int;
             } else {
                 (*c).tty.mouse_slider_mpos = sl_mpos as ::core::ffi::c_int;
             }
         }
     }
-    if key == key_code_special::KEYC_UNKNOWN.0 as key_code {
+    if key == Key::UNKNOWN {
         if b & MOUSE_MASK_BUTTONS as u_int == MOUSE_BUTTON_1 as u_int {
             bn = 1 as u_int;
         } else if b & MOUSE_MASK_BUTTONS as u_int == MOUSE_BUTTON_2 as u_int {
@@ -2159,24 +2028,25 @@ unsafe extern "C" fn server_client_check_mouse(
         } else {
             bn = 0 as u_int;
         }
-        key = ((r#type.0 as ::core::ffi::c_ulonglong) << 32 as ::core::ffi::c_int
-            | (bn as ::core::ffi::c_ulonglong) << KEYC_MOUSE_BUTTON_SHIFT
-            | (loc.0 as ::core::ffi::c_ulonglong) << KEYC_MOUSE_LOCATION_SHIFT)
-            as key_code;
+        key = Key::from(
+            (r#type as u64) << 32 as ::core::ffi::c_int
+                | (bn as u64) << KEYC_MOUSE_BUTTON_SHIFT
+                | (loc as u64) << KEYC_MOUSE_LOCATION_SHIFT,
+        );
     }
     if b & MOUSE_MASK_META as u_int != 0 {
-        key |= KEYC_META;
+        key |= KeyModifiers::META;
     }
     if b & MOUSE_MASK_CTRL as u_int != 0 {
-        key |= KEYC_CTRL;
+        key |= KeyModifiers::CTRL;
     }
     if b & MOUSE_MASK_SHIFT as u_int != 0 {
-        key |= KEYC_SHIFT;
+        key |= KeyModifiers::SHIFT;
     }
     if log_get_level() != 0 as ::core::ffi::c_int {
         log_debug(
             b"mouse key is %s\0".as_ptr() as *const ::core::ffi::c_char,
-            key_string_lookup_key(key, 1 as ::core::ffi::c_int),
+            key_to_cstring(key, true).as_ptr(),
         );
     }
     return key;
@@ -2184,12 +2054,9 @@ unsafe extern "C" fn server_client_check_mouse(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_client_update_theme_colours(mut c: *mut client) {
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut theme: client_theme = client_theme::THEME_UNKNOWN;
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut i: u_int = 0;
-    let mut colour: ::core::ffi::c_int = 0;
     let mut option: ::core::ffi::c_int = 0;
     if c.is_null() {
         return;
@@ -2199,10 +2066,9 @@ pub unsafe extern "C" fn server_client_update_theme_colours(mut c: *mut client) 
         b"theme\0".as_ptr() as *const ::core::ffi::c_char,
     ) as ::core::ffi::c_int;
     if option == 1 as ::core::ffi::c_int {
-        i = 0 as u_int;
-        while i < COLOUR_THEME_COUNT as u_int {
-            (*c).theme_colours[i as usize] = colour_theme_terminal_colour(i);
-            i = i.wrapping_add(1);
+        for theme_colour in ThemeColour::ALL {
+            (*c).theme_colours[theme_colour.index()] =
+                Colour::Basic(theme_colour.terminal_colour());
         }
         return;
     }
@@ -2221,35 +2087,36 @@ pub unsafe extern "C" fn server_client_update_theme_colours(mut c: *mut client) 
     );
     theme = (*c).theme;
     if theme.0 == client_theme::THEME_UNKNOWN.0 {
-        theme = colour_totheme((*c).tty.bg);
+        theme = (*c)
+            .tty
+            .bg
+            .map_or(client_theme::THEME_UNKNOWN, Colour::background_theme);
     }
     if option == 2 as ::core::ffi::c_int {
         theme = client_theme::THEME_LIGHT;
     } else if option == 3 as ::core::ffi::c_int {
         theme = client_theme::THEME_DARK;
     }
-    i = 0 as u_int;
-    while i < COLOUR_THEME_COUNT as u_int {
-        (*c).theme_colours[i as usize] = 8 as ::core::ffi::c_int;
-        name = colour_theme_option(i, theme);
-        if !name.is_null() {
-            value = options_get_string(global_options, name);
-            expanded = format_expand(ft, value);
-            colour = colour_fromstring(expanded);
-            free(expanded as *mut ::core::ffi::c_void);
-            if !(colour == -1 as ::core::ffi::c_int || colour & COLOUR_FLAG_THEME != 0) {
-                (*c).theme_colours[i as usize] = colour;
-            }
+    for theme_colour in ThemeColour::ALL {
+        (*c).theme_colours[theme_colour.index()] = Colour::Default;
+        value = options_get_string(global_options, theme_colour.option_name(theme).as_ptr());
+        expanded = format_expand(ft, value);
+        let colour = Colour::try_from(::core::ffi::CStr::from_ptr(expanded).to_bytes());
+        free(expanded as *mut ::core::ffi::c_void);
+        // A theme colour cannot be defined as another theme colour.
+        if let Ok(colour) = colour
+            && !matches!(colour, Colour::Theme(_))
+        {
+            (*c).theme_colours[theme_colour.index()] = colour;
         }
-        i = i.wrapping_add(1);
     }
     format_free(ft);
 }
 unsafe extern "C" fn server_client_is_bracket_paste(
     mut c: *mut client,
-    mut key: key_code,
+    mut key: Key,
 ) -> ::core::ffi::c_int {
-    if key & KEYC_MASK_KEY == key_code_special::KEYC_PASTE_START.0 as ::core::ffi::c_ulonglong {
+    if key.base() == Key::PASTE_START {
         (*c).flags = ((*c).flags as ::core::ffi::c_ulonglong | CLIENT_BRACKETPASTING) as uint64_t;
         (*c).paste_time = current_time;
         log_debug(
@@ -2258,7 +2125,7 @@ unsafe extern "C" fn server_client_is_bracket_paste(
         );
         return 0 as ::core::ffi::c_int;
     }
-    if key & KEYC_MASK_KEY == key_code_special::KEYC_PASTE_END.0 as ::core::ffi::c_ulonglong {
+    if key.base() == Key::PASTE_END {
         (*c).flags = ((*c).flags as ::core::ffi::c_ulonglong & !CLIENT_BRACKETPASTING) as uint64_t;
         log_debug(
             b"%s: bracket paste off\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2366,29 +2233,10 @@ unsafe extern "C" fn server_client_repeat_time(
 }
 unsafe extern "C" fn server_client_handle_dead_key(
     mut wp: *mut window_pane,
-    mut key: key_code,
+    mut key: Key,
 ) -> ::core::ffi::c_int {
     let mut remain_on_exit: ::core::ffi::c_int = 0;
-    if wp.is_null()
-        || !(*wp).flags & PANE_EXITED != 0
-        || (key & KEYC_MASK_KEY == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-            || key & KEYC_MASK_TYPE
-                >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong)
-                    << 32 as ::core::ffi::c_int
-                && key & KEYC_MASK_TYPE
-                    <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong)
-                        << 32 as ::core::ffi::c_int)
-        || key & KEYC_MASK_TYPE
-            == (key_code_type::KEYC_TYPE_FUNCTION.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong)
-                << 32 as ::core::ffi::c_int
-            && (key & KEYC_MASK_KEY
-                == key_code_special::KEYC_PASTE_START.0 as ::core::ffi::c_ulonglong
-                || key & KEYC_MASK_KEY
-                    == key_code_special::KEYC_PASTE_END.0 as ::core::ffi::c_ulonglong)
-    {
+    if wp.is_null() || !(*wp).flags & PANE_EXITED != 0 || key.is_mouse() || key.is_paste() {
         return 0 as ::core::ffi::c_int;
     }
     remain_on_exit = options_get_number(
@@ -2414,8 +2262,8 @@ unsafe extern "C" fn server_client_key_callback(
     let mut event: *mut key_event = data as *mut key_event;
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
     let mut ec: *mut client = (*event).client;
-    let mut key: key_code = (*event).key;
-    let mut m: *mut mouse_event = &raw mut (*event).m;
+    let mut key: Key = (*event).key;
+    let mut m: *mut MouseEvent = &raw mut (*event).m;
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
@@ -2435,9 +2283,9 @@ unsafe extern "C" fn server_client_key_callback(
         wp: ::core::ptr::null_mut::<window_pane>(),
         idx: 0,
     };
-    let mut key0: key_code = 0;
-    let mut prefix: key_code = 0;
-    let mut prefix2: key_code = 0;
+    let mut key0 = Key::default();
+    let mut prefix = Key::default();
+    let mut prefix2 = Key::default();
     if !ec.is_null() {
         c = ec;
     } else {
@@ -2456,22 +2304,18 @@ unsafe extern "C" fn server_client_key_callback(
                 fatal(b"gettimeofday failed\0".as_ptr() as *const ::core::ffi::c_char);
             }
             session_update_activity(s, &raw mut (*c).activity_time);
-            (*m).valid = 0 as ::core::ffi::c_int;
-            if key == key_code_special::KEYC_MOUSE.0 as key_code
-                || key == key_code_special::KEYC_DOUBLECLICK.0 as key_code
-            {
+            (*m).valid = false;
+            if key == Key::MOUSE || key == Key::DOUBLECLICK {
                 if (*c).flags & CLIENT_READONLY as uint64_t != 0 {
                     break '_out;
                 } else {
                     key = server_client_check_mouse(c, event);
-                    if key == key_code_special::KEYC_UNKNOWN.0 as key_code {
+                    if key == Key::UNKNOWN {
                         break '_out;
                     } else {
-                        (*m).valid = 1 as ::core::ffi::c_int;
+                        (*m).valid = true;
                         (*m).key = key;
-                        if key & KEYC_MASK_KEY
-                            == key_code_special::KEYC_DRAGGING.0 as ::core::ffi::c_ulonglong
-                        {
+                        if key.base() == Key::DRAGGING {
                             (*c).tty
                                 .mouse_drag_update
                                 .expect("non-null function pointer")(
@@ -2484,15 +2328,7 @@ unsafe extern "C" fn server_client_key_callback(
                     }
                 }
             }
-            if !(key & KEYC_MASK_KEY == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-                || key & KEYC_MASK_TYPE
-                    >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong)
-                        << 32 as ::core::ffi::c_int
-                    && key & KEYC_MASK_TYPE
-                        <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                            as ::core::ffi::c_ulonglong)
-                            << 32 as ::core::ffi::c_int)
+            if !key.is_mouse()
                 || cmd_find_from_mouse(&raw mut fs, m, 0 as ::core::ffi::c_int)
                     != 0 as ::core::ffi::c_int
             {
@@ -2500,58 +2336,27 @@ unsafe extern "C" fn server_client_key_callback(
             }
             wp = fs.wp;
             '_forward_key: {
-                if !((key & KEYC_MASK_KEY
-                    == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-                    || key & KEYC_MASK_TYPE
-                        >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                            as ::core::ffi::c_ulonglong)
-                            << 32 as ::core::ffi::c_int
-                        && key & KEYC_MASK_TYPE
-                            <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                                as ::core::ffi::c_ulonglong)
-                                << 32 as ::core::ffi::c_int)
+                if !(key.is_mouse()
                     && options_get_number(
                         (*s).options,
                         b"mouse\0".as_ptr() as *const ::core::ffi::c_char,
                     ) == 0)
                 {
                     if server_client_is_bracket_paste(c, key) == 0 {
-                        if !(!(key & KEYC_MASK_KEY
-                            == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-                            || key & KEYC_MASK_TYPE
-                                >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                                    as ::core::ffi::c_ulonglong)
-                                    << 32 as ::core::ffi::c_int
-                                && key & KEYC_MASK_TYPE
-                                    <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                                        as ::core::ffi::c_ulonglong)
-                                        << 32 as ::core::ffi::c_int)
-                            && key != key_code_special::KEYC_FOCUS_IN.0 as key_code
-                            && key != key_code_special::KEYC_FOCUS_OUT.0 as key_code
-                            && !key & KEYC_SENT != 0
+                        if !(!key.is_mouse()
+                            && key != Key::FOCUS_IN
+                            && key != Key::FOCUS_OUT
+                            && !key.has(KeyModifiers::SENT)
                             && server_client_is_assume_paste(c) != 0)
                         {
                             if !wp.is_null()
                                 && (*wp).flags & PANE_CAPTUREALLKEYS != 0
                                 && !(*wp).flags & PANE_EXITED != 0
-                                && !(key & KEYC_MASK_KEY
-                                    == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-                                    || key & KEYC_MASK_TYPE
-                                        >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0
-                                            as ::core::ffi::c_int
-                                            as ::core::ffi::c_ulonglong)
-                                            << 32 as ::core::ffi::c_int
-                                        && key & KEYC_MASK_TYPE
-                                            <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0
-                                                as ::core::ffi::c_int
-                                                as ::core::ffi::c_ulonglong)
-                                                << 32 as ::core::ffi::c_int)
+                                && !key.is_mouse()
                                 && (*wp).modes.tqh_first.is_null()
                             {
                                 break '_forward_key;
-                            } else if key == key_code_special::KEYC_FOCUS_IN.0 as key_code
-                                || key == key_code_special::KEYC_FOCUS_OUT.0 as key_code
-                            {
+                            } else if key == Key::FOCUS_IN || key == Key::FOCUS_OUT {
                                 break '_forward_key;
                             } else {
                                 if server_client_is_default_key_table(c, (*c).keytable) != 0
@@ -2575,18 +2380,19 @@ unsafe extern "C" fn server_client_key_callback(
                                 }
                                 first = table;
                                 loop {
-                                    prefix = options_get_number(
+                                    prefix = Key::from(options_get_number(
                                         (*s).options,
                                         b"prefix\0".as_ptr() as *const ::core::ffi::c_char,
-                                    ) as key_code;
-                                    prefix2 = options_get_number(
+                                    )
+                                        as u64);
+                                    prefix2 = Key::from(options_get_number(
                                         (*s).options,
                                         b"prefix2\0".as_ptr() as *const ::core::ffi::c_char,
-                                    ) as key_code;
-                                    key0 =
-                                        (key & (KEYC_MASK_KEY | KEYC_MASK_MODIFIERS)) as key_code;
-                                    if (key0 == prefix & (KEYC_MASK_KEY | KEYC_MASK_MODIFIERS)
-                                        || key0 == prefix2 & (KEYC_MASK_KEY | KEYC_MASK_MODIFIERS))
+                                    )
+                                        as u64);
+                                    key0 = key.base_with_modifiers();
+                                    if (key0 == prefix.base_with_modifiers()
+                                        || key0 == prefix2.base_with_modifiers())
                                         && strcmp(
                                             (*table).name,
                                             b"prefix\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2725,29 +2531,18 @@ unsafe extern "C" fn server_client_key_callback(
                                                     key_bindings_unref_table(table);
                                                     break '_out;
                                                 }
-                                            } else if key0
-                                                != key_code_special::KEYC_ANY.0 as key_code
-                                            {
-                                                key0 = key_code_special::KEYC_ANY.0 as key_code;
+                                            } else if key0 != Key::ANY {
+                                                key0 = Key::ANY;
                                             } else {
-                                                if key
-                                                == key_code_special::KEYC_MOUSEMOVE_PANE.0 as key_code
-                                                || key
-                                                    == key_code_special::KEYC_MOUSEMOVE_STATUS.0 as key_code
-                                                || key
-                                                    == key_code_special::KEYC_MOUSEMOVE_STATUS_LEFT.0
-                                                        as key_code
-                                                || key
-                                                    == key_code_special::KEYC_MOUSEMOVE_STATUS_RIGHT.0
-                                                        as key_code
-                                                || key
-                                                    == key_code_special::KEYC_MOUSEMOVE_STATUS_DEFAULT.0
-                                                        as key_code
-                                                || key
-                                                    == key_code_special::KEYC_MOUSEMOVE_BORDER.0 as key_code
-                                            {
-                                                break '_forward_key;
-                                            }
+                                                if key == Key::MOUSEMOVE_PANE
+                                                    || key == Key::MOUSEMOVE_STATUS
+                                                    || key == Key::MOUSEMOVE_STATUS_LEFT
+                                                    || key == Key::MOUSEMOVE_STATUS_RIGHT
+                                                    || key == Key::MOUSEMOVE_STATUS_DEFAULT
+                                                    || key == Key::MOUSEMOVE_BORDER
+                                                {
+                                                    break '_forward_key;
+                                                }
                                                 log_debug(
                                                     b"not found in key table %s\0".as_ptr()
                                                         as *const ::core::ffi::c_char,
@@ -2795,7 +2590,7 @@ unsafe extern "C" fn server_client_key_callback(
                         if !(*event).buf.is_null() {
                             window_pane_paste(wp, key, (*event).buf, (*event).len);
                         }
-                        key = key_code_special::KEYC_NONE.0 as key_code;
+                        key = Key::NONE;
                         break '_out;
                     }
                 }
@@ -2809,7 +2604,7 @@ unsafe extern "C" fn server_client_key_callback(
             }
         }
     }
-    if !s.is_null() && key != key_code_special::KEYC_FOCUS_OUT.0 as key_code {
+    if !s.is_null() && key != Key::FOCUS_OUT {
         server_client_update_latest(c);
     }
     if !ec.is_null() {
@@ -2826,31 +2621,12 @@ unsafe extern "C" fn server_client_handle_menu_key(
     let mut w: *mut window = (*(*(*c).session).curw).window;
     let mut new_event: key_event = key_event {
         client: ::core::ptr::null_mut::<client>(),
-        key: 0,
-        m: mouse_event {
-            valid: 0,
-            ignore: 0,
-            key: 0,
-            statusat: 0,
-            statuslines: 0,
-            x: 0,
-            y: 0,
-            b: 0,
-            lx: 0,
-            ly: 0,
-            lb: 0,
-            ox: 0,
-            oy: 0,
-            s: 0,
-            w: 0,
-            wp: 0,
-            sgr_type: 0,
-            sgr_b: 0,
-        },
+        key: Key::default(),
+        m: MouseEvent::default(),
         buf: ::core::ptr::null_mut::<::core::ffi::c_char>(),
         len: 0,
     };
-    let mut m: *mut mouse_event = ::core::ptr::null_mut::<mouse_event>();
+    let mut m: *mut MouseEvent = ::core::ptr::null_mut::<MouseEvent>();
     let mut ox: u_int = 0;
     let mut oy: u_int = 0;
     let mut sx: u_int = 0;
@@ -2863,19 +2639,10 @@ unsafe extern "C" fn server_client_handle_menu_key(
         event as *const ::core::ffi::c_void,
         ::core::mem::size_of::<key_event>(),
     );
-    if (*event).key & KEYC_MASK_KEY == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-        || (*event).key & KEYC_MASK_TYPE
-            >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong)
-                << 32 as ::core::ffi::c_int
-            && (*event).key & KEYC_MASK_TYPE
-                <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong)
-                    << 32 as ::core::ffi::c_int
-    {
+    if (*event).key.is_mouse() {
         m = &raw mut new_event.m;
-        (*m).statusat = status_at_line(c);
-        (*m).statuslines = status_line_size(c);
+        (*m).status_at = status_at_line(c);
+        (*m).status_lines = status_line_size(c);
         tty_window_offset(
             &raw mut (*c).tty,
             &raw mut ox,
@@ -2884,14 +2651,14 @@ unsafe extern "C" fn server_client_handle_menu_key(
             &raw mut sy,
         );
         (*m).x = (*m).x.wrapping_add(ox);
-        if (*m).statusat == 0 as ::core::ffi::c_int {
-            if (*m).y < (*m).statuslines {
+        if (*m).status_at == 0 as ::core::ffi::c_int {
+            if (*m).y < (*m).status_lines {
                 (*m).y = UINT_MAX as u_int;
                 (*m).x = (*m).y;
             } else {
-                (*m).y = (*m).y.wrapping_sub((*m).statuslines).wrapping_add(oy);
+                (*m).y = (*m).y.wrapping_sub((*m).status_lines).wrapping_add(oy);
             }
-        } else if (*m).statusat > 0 as ::core::ffi::c_int && (*m).y >= (*m).statusat as u_int {
+        } else if (*m).status_at > 0 as ::core::ffi::c_int && (*m).y >= (*m).status_at as u_int {
             (*m).y = UINT_MAX as u_int;
             (*m).x = (*m).y;
         } else {
@@ -2915,11 +2682,11 @@ unsafe extern "C" fn server_client_handle_key0(
     if s.is_null() || (*c).flags & CLIENT_UNATTACHEDFLAGS as uint64_t != 0 {
         return 0 as ::core::ffi::c_int;
     }
-    if (*event).key == key_code_special::KEYC_REPORT_LIGHT_THEME.0 as key_code {
+    if (*event).key == Key::REPORT_LIGHT_THEME {
         server_client_report_theme(c, client_theme::THEME_LIGHT);
         return 0 as ::core::ffi::c_int;
     }
-    if (*event).key == key_code_special::KEYC_REPORT_DARK_THEME.0 as key_code {
+    if (*event).key == Key::REPORT_DARK_THEME {
         server_client_report_theme(c, client_theme::THEME_DARK);
         return 0 as ::core::ffi::c_int;
     }
@@ -2949,8 +2716,8 @@ unsafe extern "C" fn server_client_handle_key0(
         if !wp.is_null()
             && wp == (*(*wp).window).modal
             && (*wp).flags & PANE_CLOSEONCANCEL != 0
-            && ((*event).key == '\u{1b}' as key_code
-                || (*event).key == 'c' as ::core::ffi::c_ulonglong | KEYC_CTRL)
+            && ((*event).key == Key::from_char('\u{1b}')
+                || (*event).key == Key::from_char('c') | KeyModifiers::CTRL)
         {
             server_kill_pane(wp);
             return 0 as ::core::ffi::c_int;
@@ -2958,16 +2725,7 @@ unsafe extern "C" fn server_client_handle_key0(
         if !wp.is_null()
             && (*wp).flags & PANE_CAPTUREALLKEYS != 0
             && (*wp).modes.tqh_first.is_null()
-            && !((*event).key & KEYC_MASK_KEY
-                == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-                || (*event).key & KEYC_MASK_TYPE
-                    >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong)
-                        << 32 as ::core::ffi::c_int
-                    && (*event).key & KEYC_MASK_TYPE
-                        <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                            as ::core::ffi::c_ulonglong)
-                            << 32 as ::core::ffi::c_int)
+            && !(*event).key.is_mouse()
         {
             if !(*wp).flags & PANE_EXITED != 0 {
                 window_pane_key(wp, c, s, (*s).curw, (*event).key, &raw mut (*event).m);
@@ -3003,17 +2761,7 @@ unsafe extern "C" fn server_client_handle_key0(
                 | prompt_key_result::PROMPT_KEY_CLOSE
                 | prompt_key_result::PROMPT_KEY_MOVE => return 0 as ::core::ffi::c_int,
                 prompt_key_result::PROMPT_KEY_NOT_HANDLED => {
-                    if (*event).key & KEYC_MASK_KEY
-                        == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-                        || (*event).key & KEYC_MASK_TYPE
-                            >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                                as ::core::ffi::c_ulonglong)
-                                << 32 as ::core::ffi::c_int
-                            && (*event).key & KEYC_MASK_TYPE
-                                <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                                    as ::core::ffi::c_ulonglong)
-                                    << 32 as ::core::ffi::c_int
-                    {
+                    if (*event).key.is_mouse() {
                         return 0 as ::core::ffi::c_int;
                     }
                 }
@@ -3678,7 +3426,7 @@ unsafe extern "C" fn server_client_reset_state(mut c: *mut client) {
                     cursor = 0 as ::core::ffi::c_int;
                 }
                 if window_pane_scrollbar_overlay_visible(wp) != 0 {
-                    sb_w = (*wp).scrollbar_style.width as u_int;
+                    sb_w = (*wp).scrollbar_style.scrollbar_width() as u_int;
                     if sb_w > (*wp).sx {
                         sb_w = (*wp).sx;
                     }
@@ -3757,12 +3505,8 @@ unsafe fn server_client_click_deadline(mut c: *mut client) {
     log_debug(b"click timer expired\0".as_ptr() as *const ::core::ffi::c_char);
     if (*c).flags & CLIENT_TRIPLECLICK as uint64_t != 0 {
         event = xcalloc(1 as size_t, ::core::mem::size_of::<key_event>()) as *mut key_event;
-        (*event).key = key_code_special::KEYC_DOUBLECLICK.0 as key_code;
-        memcpy(
-            &raw mut (*event).m as *mut ::core::ffi::c_void,
-            &raw mut (*c).click_event as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<mouse_event>(),
-        );
+        (*event).key = Key::DOUBLECLICK;
+        (*event).m = (*c).click_event;
         if server_client_handle_key(c, event) == 0 {
             free((*event).buf as *mut ::core::ffi::c_void);
             free(event as *mut ::core::ffi::c_void);

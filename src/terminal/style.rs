@@ -1,1184 +1,758 @@
 use crate::app::core::CoreHandle;
-pub use crate::app::server_client::client;
-use crate::config::options::{options_get, options_get_string, options_string_to_style};
-use crate::format::{format_create_no_jobs, format_free, format_single};
-pub use crate::mux::session::{options, session};
-pub use crate::mux::window::{window_pane, winlink};
-use crate::platform::libc_bindings::strtonum;
-pub use crate::terminal::grid::{grid_cell, grid_default_cell, utf8_data};
-pub use crate::terminal::screen::hyperlinks;
+use crate::app::log::LogBytes;
+use crate::app::server_client::client;
+use crate::command::cmd_queue::cmdq_item;
+use crate::config::options::{
+    options_get, options_get_string, options_string_to_style, options_table_entry,
+};
+use crate::format::{FORMAT_NOJOBS, format_create_no_jobs, format_free, format_single};
+use crate::mux::session::{options, session};
+use crate::mux::window::{window_pane, winlink};
+use crate::platform::compat::strtonum::strtonum_bytes;
+use crate::platform::libc_bindings::free;
+use crate::terminal::attributes::InvalidAttributes;
+use crate::terminal::colour::{AnsiColour, Colour, InvalidColour};
+use crate::terminal::grid::{Cell, CellAttributes, CellFlags, grid_default_cell};
+use crate::terminal::hyperlinks::{
+    Hyperlink, Hyperlinks, LinkId, hyperlinks_get, hyperlinks_init, hyperlinks_put,
+};
+use crate::terminal::utf8::Utf8Char;
+use core::ffi::{CStr, c_char};
+use std::ffi::CString;
 
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::config::options::options_table_entry;
+pub use crate::format::draw::{style_line_entry, style_range, style_ranges};
 pub use crate::format::format_tree;
 
-pub use crate::config::options::options_entry;
-
-unsafe extern "C" {
-    unsafe fn xsnprintf(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn colour_tostring(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
-    unsafe fn colour_fromstring(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn attributes_tostring(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
-    unsafe fn attributes_fromstring(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn hyperlinks_put(
-        _: *mut hyperlinks,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-    ) -> u_int;
-    unsafe fn hyperlinks_get(
-        _: *mut hyperlinks,
-        _: u_int,
-        _: *mut *const ::core::ffi::c_char,
-        _: *mut *const ::core::ffi::c_char,
-        _: *mut *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn hyperlinks_init() -> *mut hyperlinks;
-}
-use crate::platform::libc_bindings::{
-    free, memcpy, snprintf, strcasecmp, strchr, strcmp, strcspn, strlcpy, strncasecmp, strspn,
-};
-pub use crate::platform::libc_bindings::{size_t, u_char, u_int, u_short};
+/// A parsed style (tmux `struct style`): the cell text is drawn with, plus the
+/// status-line directives `#[...]` can carry (alignment, lists, ranges, fill,
+/// width and padding, default-colour changes, a hyperlink).
+///
+/// [`Default`] is tmux's default style, the starting point of `From<Cell>`.
+/// All-zero memory is also a valid style (each enum starts at 0, the range string
+/// is empty, the counts are `None`), which options entries still allocated with
+/// `xcalloc` rely on.
 #[derive(Copy, Clone)]
-#[repr(C)]
-pub struct style {
-    pub gc: grid_cell,
-    pub ignore: ::core::ffi::c_int,
-    pub dim: ::core::ffi::c_int,
-    pub fill: ::core::ffi::c_int,
-    pub align: style_align,
-    pub list: style_list,
-    pub range_type: style_range_type,
-    pub range_argument: u_int,
-    pub range_string: [::core::ffi::c_char; 16],
-    pub width: ::core::ffi::c_int,
-    pub width_percentage: ::core::ffi::c_int,
-    pub pad: ::core::ffi::c_int,
-    pub default_type: style_default_type,
-    pub link: u_int,
+pub struct Style {
+    pub cell: Cell,
+    /// `ignore`: `#[...]` in the text that follows is drawn literally.
+    pub ignore: bool,
+    /// `dim=N%`: how far to fade the colours towards the background, 0 to 100.
+    pub dim: u32,
+    pub fill: Colour,
+    pub align: Align,
+    pub list: List,
+    pub range_type: RangeType,
+    /// The pane, window or session id, or control number, of the range.
+    pub range_argument: u32,
+    /// The name of a `user|` range.
+    pub range_string: RangeString,
+    /// `width=N` cells, or `N%` of the available width with `width_percentage`;
+    /// `None` leaves the width to whoever draws the style.
+    pub width: Option<u32>,
+    pub width_percentage: bool,
+    /// `pad=N` cells; `None` leaves the padding to whoever draws the style.
+    pub pad: Option<u32>,
+    pub default_type: DefaultType,
+    pub link: Option<LinkId>,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_default_type(pub ::core::ffi::c_uint);
-impl style_default_type {
-    pub const STYLE_DEFAULT_BASE: Self = Self(0);
-    pub const STYLE_DEFAULT_PUSH: Self = Self(1);
-    pub const STYLE_DEFAULT_POP: Self = Self(2);
-    pub const STYLE_DEFAULT_SET: Self = Self(3);
-}
-pub use crate::format::draw::{style_line_entry, style_range, style_range_type, style_ranges};
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_list(pub ::core::ffi::c_uint);
-impl style_list {
-    pub const STYLE_LIST_OFF: Self = Self(0);
-    pub const STYLE_LIST_ON: Self = Self(1);
-    pub const STYLE_LIST_FOCUS: Self = Self(2);
-    pub const STYLE_LIST_LEFT_MARKER: Self = Self(3);
-    pub const STYLE_LIST_RIGHT_MARKER: Self = Self(4);
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct style_align(pub ::core::ffi::c_uint);
-impl style_align {
-    pub const STYLE_ALIGN_DEFAULT: Self = Self(0);
-    pub const STYLE_ALIGN_LEFT: Self = Self(1);
-    pub const STYLE_ALIGN_CENTRE: Self = Self(2);
-    pub const STYLE_ALIGN_RIGHT: Self = Self(3);
-    pub const STYLE_ALIGN_ABSOLUTE_CENTRE: Self = Self(4);
-}
-pub use crate::platform::libc_bindings::UINT_MAX;
-pub const GRID_ATTR_NOATTR: ::core::ffi::c_int = 0x4000 as ::core::ffi::c_int;
-pub const STYLE_WIDTH_DEFAULT: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub const STYLE_PAD_DEFAULT: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub const PANE_SCROLLBARS_DEFAULT_PADDING: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const PANE_SCROLLBARS_DEFAULT_WIDTH: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const PANE_SCROLLBARS_CHARACTER: ::core::ffi::c_int = ' ' as ::core::ffi::c_int;
-pub const FORMAT_NOJOBS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-static mut style_default: style = unsafe {
-    style {
-        gc: grid_cell {
-            data: utf8_data {
-                data: [
-                    ' ' as u_char,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                ],
-                have: 0 as u_char,
-                size: 1 as u_char,
-                width: 1 as u_char,
-            },
-            attr: 0 as u_short,
-            flags: 0 as u_char,
-            fg: 8 as ::core::ffi::c_int,
-            bg: 8 as ::core::ffi::c_int,
-            us: 0 as ::core::ffi::c_int,
-            link: 0 as u_int,
+impl Style {
+    /// tmux's `style_default`. Usable in `static`s, where [`Default`] is not.
+    const DEFAULT: Style = Style {
+        cell: Cell {
+            character: Utf8Char::from_byte(b' '),
+            attributes: CellAttributes::empty(),
+            flags: CellFlags::empty(),
+            foreground: Colour::Default,
+            background: Colour::Default,
+            // As in tmux: the default style's underline colour is 0, not default.
+            underline_colour: Colour::Basic(AnsiColour::Black),
+            link: None,
         },
-        ignore: 0 as ::core::ffi::c_int,
-        dim: 0 as ::core::ffi::c_int,
-        fill: 8 as ::core::ffi::c_int,
-        align: style_align::STYLE_ALIGN_DEFAULT,
-        list: style_list::STYLE_LIST_OFF,
-        range_type: style_range_type::STYLE_RANGE_NONE,
-        range_argument: 0 as u_int,
-        range_string: ::core::mem::transmute::<[u8; 16], [::core::ffi::c_char; 16]>(
-            *b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-        ),
-        width: STYLE_WIDTH_DEFAULT,
-        width_percentage: 0 as ::core::ffi::c_int,
-        pad: STYLE_PAD_DEFAULT,
-        default_type: style_default_type::STYLE_DEFAULT_BASE,
-        link: 0 as u_int,
-    }
-};
-static mut style_hyperlinks: *mut hyperlinks = ::core::ptr::null_mut::<hyperlinks>();
-unsafe extern "C" fn style_set_range_string(mut sy: *mut style, mut s: *const ::core::ffi::c_char) {
-    strlcpy(
-        &raw mut (*sy).range_string as *mut ::core::ffi::c_char,
-        s,
-        ::core::mem::size_of::<[::core::ffi::c_char; 16]>(),
-    );
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_parse(
-    mut sy: *mut style,
-    mut base: *const grid_cell,
-    mut r#in: *const ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
-    let mut saved: style = style {
-        gc: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
-        ignore: 0,
+        ignore: false,
         dim: 0,
-        fill: 0,
-        align: style_align::STYLE_ALIGN_DEFAULT,
-        list: style_list::STYLE_LIST_OFF,
-        range_type: style_range_type::STYLE_RANGE_NONE,
+        fill: Colour::Default,
+        align: Align::Default,
+        list: List::Off,
+        range_type: RangeType::None,
         range_argument: 0,
-        range_string: [0; 16],
-        width: 0,
-        width_percentage: 0,
-        pad: 0,
-        default_type: style_default_type::STYLE_DEFAULT_BASE,
-        link: 0,
+        range_string: RangeString::EMPTY,
+        width: None,
+        width_percentage: false,
+        pad: None,
+        default_type: DefaultType::Base,
+        link: None,
     };
-    let delimiters: [::core::ffi::c_char; 4] =
-        ::core::mem::transmute::<[u8; 4], [::core::ffi::c_char; 4]>(*b" ,\n\0");
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut tmp: [::core::ffi::c_char; 256] = [0; 256];
-    let mut found: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut value: ::core::ffi::c_int = 0;
-    let mut end: size_t = 0;
-    let mut n: u_int = 0;
-    if *r#in as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-        return 0 as ::core::ffi::c_int;
+
+    /// The scrollbar width a pane's resolved scrollbar style gives, as the C `int`
+    /// the layout arithmetic uses. [`pane_scrollbar_style`] always sets it; 0 is
+    /// the width of a style never resolved, as in a zeroed tmux pane.
+    pub fn scrollbar_width(&self) -> ::core::ffi::c_int {
+        self.width.map_or(0, |width| width as ::core::ffi::c_int)
     }
-    style_copy(&raw mut saved, sy);
-    log_debug(
-        b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"style_parse\0".as_ptr() as *const ::core::ffi::c_char,
-        r#in,
-    );
-    '_error: {
-        loop {
-            while *r#in as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
-                && !(strchr(
-                    &raw const delimiters as *const ::core::ffi::c_char,
-                    *r#in as ::core::ffi::c_int,
-                ) as *const ::core::ffi::c_char)
-                    .is_null()
-            {
-                r#in = r#in.offset(1);
-            }
-            if *r#in as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-                break;
-            }
-            end = strcspn(r#in, &raw const delimiters as *const ::core::ffi::c_char) as size_t;
-            if end > ::core::mem::size_of::<[::core::ffi::c_char; 256]>().wrapping_sub(1usize) {
-                break '_error;
-            }
-            memcpy(
-                &raw mut tmp as *mut ::core::ffi::c_char as *mut ::core::ffi::c_void,
-                r#in as *const ::core::ffi::c_void,
-                end,
-            );
-            tmp[end] = '\0' as ::core::ffi::c_char;
-            log_debug(
-                b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                b"style_parse\0".as_ptr() as *const ::core::ffi::c_char,
-                &raw mut tmp as *mut ::core::ffi::c_char,
-            );
-            if strcasecmp(
-                &raw mut tmp as *mut ::core::ffi::c_char,
-                b"default\0".as_ptr() as *const ::core::ffi::c_char,
-            ) == 0 as ::core::ffi::c_int
-            {
-                (*sy).gc.fg = (*base).fg;
-                (*sy).gc.bg = (*base).bg;
-                (*sy).gc.us = (*base).us;
-                (*sy).gc.attr = (*base).attr;
-                (*sy).gc.flags = (*base).flags;
-                (*sy).link = 0 as u_int;
-            } else if strcasecmp(
-                &raw mut tmp as *mut ::core::ffi::c_char,
-                b"ignore\0".as_ptr() as *const ::core::ffi::c_char,
-            ) == 0 as ::core::ffi::c_int
-            {
-                (*sy).ignore = 1 as ::core::ffi::c_int;
-            } else if strcasecmp(
-                &raw mut tmp as *mut ::core::ffi::c_char,
-                b"noignore\0".as_ptr() as *const ::core::ffi::c_char,
-            ) == 0 as ::core::ffi::c_int
-            {
-                (*sy).ignore = 0 as ::core::ffi::c_int;
-            } else if strcasecmp(
-                &raw mut tmp as *mut ::core::ffi::c_char,
-                b"push-default\0".as_ptr() as *const ::core::ffi::c_char,
-            ) == 0 as ::core::ffi::c_int
-            {
-                (*sy).default_type = style_default_type::STYLE_DEFAULT_PUSH;
-            } else if strcasecmp(
-                &raw mut tmp as *mut ::core::ffi::c_char,
-                b"pop-default\0".as_ptr() as *const ::core::ffi::c_char,
-            ) == 0 as ::core::ffi::c_int
-            {
-                (*sy).default_type = style_default_type::STYLE_DEFAULT_POP;
-            } else if strcasecmp(
-                &raw mut tmp as *mut ::core::ffi::c_char,
-                b"set-default\0".as_ptr() as *const ::core::ffi::c_char,
-            ) == 0 as ::core::ffi::c_int
-            {
-                (*sy).default_type = style_default_type::STYLE_DEFAULT_SET;
-            } else if strcasecmp(
-                &raw mut tmp as *mut ::core::ffi::c_char,
-                b"nolist\0".as_ptr() as *const ::core::ffi::c_char,
-            ) == 0 as ::core::ffi::c_int
-            {
-                (*sy).list = style_list::STYLE_LIST_OFF;
-            } else if strncasecmp(
-                &raw mut tmp as *mut ::core::ffi::c_char,
-                b"list=\0".as_ptr() as *const ::core::ffi::c_char,
-                5 as size_t,
-            ) == 0 as ::core::ffi::c_int
-            {
-                if strcasecmp(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(5 as ::core::ffi::c_int as isize),
-                    b"on\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as ::core::ffi::c_int
-                {
-                    (*sy).list = style_list::STYLE_LIST_ON;
-                } else if strcasecmp(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(5 as ::core::ffi::c_int as isize),
-                    b"focus\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as ::core::ffi::c_int
-                {
-                    (*sy).list = style_list::STYLE_LIST_FOCUS;
-                } else if strcasecmp(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(5 as ::core::ffi::c_int as isize),
-                    b"left-marker\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as ::core::ffi::c_int
-                {
-                    (*sy).list = style_list::STYLE_LIST_LEFT_MARKER;
-                } else {
-                    if strcasecmp(
-                        (&raw mut tmp as *mut ::core::ffi::c_char)
-                            .offset(5 as ::core::ffi::c_int as isize),
-                        b"right-marker\0".as_ptr() as *const ::core::ffi::c_char,
-                    ) != 0 as ::core::ffi::c_int
-                    {
-                        break '_error;
-                    }
-                    (*sy).list = style_list::STYLE_LIST_RIGHT_MARKER;
-                }
-            } else if strcasecmp(
-                &raw mut tmp as *mut ::core::ffi::c_char,
-                b"norange\0".as_ptr() as *const ::core::ffi::c_char,
-            ) == 0 as ::core::ffi::c_int
-            {
-                (*sy).range_type = style_default.range_type;
-                (*sy).range_argument = style_default.range_type.0;
-                strlcpy(
-                    &raw mut (*sy).range_string as *mut ::core::ffi::c_char,
-                    &raw mut style_default.range_string as *mut ::core::ffi::c_char,
-                    ::core::mem::size_of::<[::core::ffi::c_char; 16]>(),
-                );
-            } else if end > 6 as size_t
-                && strncasecmp(
-                    &raw mut tmp as *mut ::core::ffi::c_char,
-                    b"range=\0".as_ptr() as *const ::core::ffi::c_char,
-                    6 as size_t,
-                ) == 0 as ::core::ffi::c_int
-            {
-                found = strchr(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(6 as ::core::ffi::c_int as isize),
-                    '|' as ::core::ffi::c_int,
-                );
-                if !found.is_null() {
-                    let c2rust_fresh0 = found;
-                    found = found.offset(1);
-                    *c2rust_fresh0 = '\0' as ::core::ffi::c_char;
-                    if *found as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-                        break '_error;
-                    }
-                }
-                if strcasecmp(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(6 as ::core::ffi::c_int as isize),
-                    b"left\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as ::core::ffi::c_int
-                {
-                    if !found.is_null() {
-                        break '_error;
-                    }
-                    (*sy).range_type = style_range_type::STYLE_RANGE_LEFT;
-                    (*sy).range_argument = 0 as u_int;
-                    style_set_range_string(sy, b"\0".as_ptr() as *const ::core::ffi::c_char);
-                } else if strcasecmp(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(6 as ::core::ffi::c_int as isize),
-                    b"right\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as ::core::ffi::c_int
-                {
-                    if !found.is_null() {
-                        break '_error;
-                    }
-                    (*sy).range_type = style_range_type::STYLE_RANGE_RIGHT;
-                    (*sy).range_argument = 0 as u_int;
-                    style_set_range_string(sy, b"\0".as_ptr() as *const ::core::ffi::c_char);
-                } else if strcasecmp(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(6 as ::core::ffi::c_int as isize),
-                    b"control\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as ::core::ffi::c_int
-                {
-                    if found.is_null() {
-                        break '_error;
-                    }
-                    n = strtonum(
-                        found,
-                        0 as ::core::ffi::c_longlong,
-                        9 as ::core::ffi::c_longlong,
-                        &raw mut errstr,
-                    ) as u_int;
-                    if !errstr.is_null() {
-                        break '_error;
-                    }
-                    (*sy).range_type = style_range_type::STYLE_RANGE_CONTROL;
-                    (*sy).range_argument = n;
-                    style_set_range_string(sy, b"\0".as_ptr() as *const ::core::ffi::c_char);
-                } else if strcasecmp(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(6 as ::core::ffi::c_int as isize),
-                    b"pane\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as ::core::ffi::c_int
-                {
-                    if found.is_null() {
-                        break '_error;
-                    }
-                    if *found as ::core::ffi::c_int != '%' as ::core::ffi::c_int
-                        || *found.offset(1isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-                    {
-                        break '_error;
-                    }
-                    n = strtonum(
-                        found.offset(1 as ::core::ffi::c_int as isize),
-                        0 as ::core::ffi::c_longlong,
-                        UINT_MAX as ::core::ffi::c_longlong,
-                        &raw mut errstr,
-                    ) as u_int;
-                    if !errstr.is_null() {
-                        break '_error;
-                    }
-                    (*sy).range_type = style_range_type::STYLE_RANGE_PANE;
-                    (*sy).range_argument = n;
-                    style_set_range_string(sy, b"\0".as_ptr() as *const ::core::ffi::c_char);
-                } else if strcasecmp(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(6 as ::core::ffi::c_int as isize),
-                    b"window\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as ::core::ffi::c_int
-                {
-                    if found.is_null() {
-                        break '_error;
-                    }
-                    n = strtonum(
-                        found,
-                        0 as ::core::ffi::c_longlong,
-                        UINT_MAX as ::core::ffi::c_longlong,
-                        &raw mut errstr,
-                    ) as u_int;
-                    if !errstr.is_null() {
-                        break '_error;
-                    }
-                    (*sy).range_type = style_range_type::STYLE_RANGE_WINDOW;
-                    (*sy).range_argument = n;
-                    style_set_range_string(sy, b"\0".as_ptr() as *const ::core::ffi::c_char);
-                } else if strcasecmp(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(6 as ::core::ffi::c_int as isize),
-                    b"session\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as ::core::ffi::c_int
-                {
-                    if found.is_null() {
-                        break '_error;
-                    }
-                    if *found as ::core::ffi::c_int != '$' as ::core::ffi::c_int
-                        || *found.offset(1isize) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-                    {
-                        break '_error;
-                    }
-                    n = strtonum(
-                        found.offset(1 as ::core::ffi::c_int as isize),
-                        0 as ::core::ffi::c_longlong,
-                        UINT_MAX as ::core::ffi::c_longlong,
-                        &raw mut errstr,
-                    ) as u_int;
-                    if !errstr.is_null() {
-                        break '_error;
-                    }
-                    (*sy).range_type = style_range_type::STYLE_RANGE_SESSION;
-                    (*sy).range_argument = n;
-                    style_set_range_string(sy, b"\0".as_ptr() as *const ::core::ffi::c_char);
-                } else if strcasecmp(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(6 as ::core::ffi::c_int as isize),
-                    b"user\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as ::core::ffi::c_int
-                {
-                    if found.is_null() {
-                        break '_error;
-                    }
-                    (*sy).range_type = style_range_type::STYLE_RANGE_USER;
-                    (*sy).range_argument = 0 as u_int;
-                    style_set_range_string(sy, found);
-                }
-            } else if strcasecmp(
-                &raw mut tmp as *mut ::core::ffi::c_char,
-                b"noalign\0".as_ptr() as *const ::core::ffi::c_char,
-            ) == 0 as ::core::ffi::c_int
-            {
-                (*sy).align = style_default.align;
-            } else if end > 6 as size_t
-                && strncasecmp(
-                    &raw mut tmp as *mut ::core::ffi::c_char,
-                    b"align=\0".as_ptr() as *const ::core::ffi::c_char,
-                    6 as size_t,
-                ) == 0 as ::core::ffi::c_int
-            {
-                if strcasecmp(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(6 as ::core::ffi::c_int as isize),
-                    b"left\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as ::core::ffi::c_int
-                {
-                    (*sy).align = style_align::STYLE_ALIGN_LEFT;
-                } else if strcasecmp(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(6 as ::core::ffi::c_int as isize),
-                    b"centre\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as ::core::ffi::c_int
-                {
-                    (*sy).align = style_align::STYLE_ALIGN_CENTRE;
-                } else if strcasecmp(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(6 as ::core::ffi::c_int as isize),
-                    b"right\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as ::core::ffi::c_int
-                {
-                    (*sy).align = style_align::STYLE_ALIGN_RIGHT;
-                } else {
-                    if strcasecmp(
-                        (&raw mut tmp as *mut ::core::ffi::c_char)
-                            .offset(6 as ::core::ffi::c_int as isize),
-                        b"absolute-centre\0".as_ptr() as *const ::core::ffi::c_char,
-                    ) != 0 as ::core::ffi::c_int
-                    {
-                        break '_error;
-                    }
-                    (*sy).align = style_align::STYLE_ALIGN_ABSOLUTE_CENTRE;
-                }
-            } else if end > 5 as size_t
-                && strncasecmp(
-                    &raw mut tmp as *mut ::core::ffi::c_char,
-                    b"fill=\0".as_ptr() as *const ::core::ffi::c_char,
-                    5 as size_t,
-                ) == 0 as ::core::ffi::c_int
-            {
-                value = colour_fromstring(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(5 as ::core::ffi::c_int as isize),
-                );
-                if value == -1 as ::core::ffi::c_int {
-                    break '_error;
-                }
-                (*sy).fill = value;
-            } else if end > 4 as size_t
-                && strncasecmp(
-                    &raw mut tmp as *mut ::core::ffi::c_char,
-                    b"dim=\0".as_ptr() as *const ::core::ffi::c_char,
-                    4 as size_t,
-                ) == 0 as ::core::ffi::c_int
-            {
-                if tmp[end.wrapping_sub(1 as size_t)] as ::core::ffi::c_int
-                    == '%' as ::core::ffi::c_int
-                {
-                    tmp[end.wrapping_sub(1 as size_t)] = '\0' as ::core::ffi::c_char;
-                }
-                n = strtonum(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(4 as ::core::ffi::c_int as isize),
-                    0 as ::core::ffi::c_longlong,
-                    100 as ::core::ffi::c_longlong,
-                    &raw mut errstr,
-                ) as u_int;
-                if !errstr.is_null() {
-                    break '_error;
-                }
-                (*sy).dim = n as ::core::ffi::c_int;
-            } else if end > 3 as size_t
-                && strncasecmp(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(1 as ::core::ffi::c_int as isize),
-                    b"g=\0".as_ptr() as *const ::core::ffi::c_char,
-                    2 as size_t,
-                ) == 0 as ::core::ffi::c_int
-            {
-                value = colour_fromstring(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(3 as ::core::ffi::c_int as isize),
-                );
-                if value == -1 as ::core::ffi::c_int {
-                    break '_error;
-                }
-                if *r#in as ::core::ffi::c_int == 'f' as ::core::ffi::c_int
-                    || *r#in as ::core::ffi::c_int == 'F' as ::core::ffi::c_int
-                {
-                    if value != 8 as ::core::ffi::c_int {
-                        (*sy).gc.fg = value;
-                    } else {
-                        (*sy).gc.fg = (*base).fg;
-                    }
-                } else {
-                    if !(*r#in as ::core::ffi::c_int == 'b' as ::core::ffi::c_int
-                        || *r#in as ::core::ffi::c_int == 'B' as ::core::ffi::c_int)
-                    {
-                        break '_error;
-                    }
-                    if value != 8 as ::core::ffi::c_int {
-                        (*sy).gc.bg = value;
-                    } else {
-                        (*sy).gc.bg = (*base).bg;
-                    }
-                }
-            } else if end > 3 as size_t
-                && strncasecmp(
-                    &raw mut tmp as *mut ::core::ffi::c_char,
-                    b"us=\0".as_ptr() as *const ::core::ffi::c_char,
-                    3 as size_t,
-                ) == 0 as ::core::ffi::c_int
-            {
-                value = colour_fromstring(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(3 as ::core::ffi::c_int as isize),
-                );
-                if value == -1 as ::core::ffi::c_int {
-                    break '_error;
-                }
-                if value != 8 as ::core::ffi::c_int {
-                    (*sy).gc.us = value;
-                } else {
-                    (*sy).gc.us = (*base).us;
-                }
-            } else if strcasecmp(
-                &raw mut tmp as *mut ::core::ffi::c_char,
-                b"none\0".as_ptr() as *const ::core::ffi::c_char,
-            ) == 0 as ::core::ffi::c_int
-            {
-                (*sy).gc.attr = 0 as u_short;
-            } else if end > 2 as size_t
-                && strncasecmp(
-                    &raw mut tmp as *mut ::core::ffi::c_char,
-                    b"no\0".as_ptr() as *const ::core::ffi::c_char,
-                    2 as size_t,
-                ) == 0 as ::core::ffi::c_int
-            {
-                if strcmp(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(2 as ::core::ffi::c_int as isize),
-                    b"link\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as ::core::ffi::c_int
-                {
-                    (*sy).link = 0 as u_int;
-                } else if strcmp(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(2 as ::core::ffi::c_int as isize),
-                    b"attr\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as ::core::ffi::c_int
-                {
-                    (*sy).gc.attr =
-                        ((*sy).gc.attr as ::core::ffi::c_int | GRID_ATTR_NOATTR) as u_short;
-                } else {
-                    value = attributes_fromstring(
-                        (&raw mut tmp as *mut ::core::ffi::c_char)
-                            .offset(2 as ::core::ffi::c_int as isize),
-                    );
-                    if value == -1 as ::core::ffi::c_int {
-                        break '_error;
-                    }
-                    (*sy).gc.attr = ((*sy).gc.attr as ::core::ffi::c_int & !value) as u_short;
-                }
-            } else if end > 6 as size_t
-                && strncasecmp(
-                    &raw mut tmp as *mut ::core::ffi::c_char,
-                    b"width=\0".as_ptr() as *const ::core::ffi::c_char,
-                    6 as size_t,
-                ) == 0 as ::core::ffi::c_int
-            {
-                if end > 7 as size_t
-                    && tmp[end.wrapping_sub(1 as size_t)] as ::core::ffi::c_int
-                        == '%' as ::core::ffi::c_int
-                {
-                    tmp[end.wrapping_sub(1 as size_t)] = '\0' as ::core::ffi::c_char;
-                    n = strtonum(
-                        (&raw mut tmp as *mut ::core::ffi::c_char)
-                            .offset(6 as ::core::ffi::c_int as isize),
-                        0 as ::core::ffi::c_longlong,
-                        100 as ::core::ffi::c_longlong,
-                        &raw mut errstr,
-                    ) as u_int;
-                    if !errstr.is_null() {
-                        break '_error;
-                    }
-                    (*sy).width = n as ::core::ffi::c_int;
-                    (*sy).width_percentage = 1 as ::core::ffi::c_int;
-                } else {
-                    n = strtonum(
-                        (&raw mut tmp as *mut ::core::ffi::c_char)
-                            .offset(6 as ::core::ffi::c_int as isize),
-                        0 as ::core::ffi::c_longlong,
-                        UINT_MAX as ::core::ffi::c_longlong,
-                        &raw mut errstr,
-                    ) as u_int;
-                    if !errstr.is_null() {
-                        break '_error;
-                    }
-                    (*sy).width = n as ::core::ffi::c_int;
-                    (*sy).width_percentage = 0 as ::core::ffi::c_int;
-                }
-            } else if end > 4 as size_t
-                && strncasecmp(
-                    &raw mut tmp as *mut ::core::ffi::c_char,
-                    b"pad=\0".as_ptr() as *const ::core::ffi::c_char,
-                    4 as size_t,
-                ) == 0 as ::core::ffi::c_int
-            {
-                n = strtonum(
-                    (&raw mut tmp as *mut ::core::ffi::c_char)
-                        .offset(4 as ::core::ffi::c_int as isize),
-                    0 as ::core::ffi::c_longlong,
-                    UINT_MAX as ::core::ffi::c_longlong,
-                    &raw mut errstr,
-                ) as u_int;
-                if !errstr.is_null() {
-                    break '_error;
-                }
-                (*sy).pad = n as ::core::ffi::c_int;
-            } else if strncasecmp(
-                &raw mut tmp as *mut ::core::ffi::c_char,
-                b"link=\0".as_ptr() as *const ::core::ffi::c_char,
-                5 as size_t,
-            ) == 0 as ::core::ffi::c_int
-            {
-                if tmp[5usize] as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-                    (*sy).link = 0 as u_int;
-                } else {
-                    if style_hyperlinks.is_null() {
-                        style_hyperlinks = hyperlinks_init();
-                    }
-                    (*sy).link = hyperlinks_put(
-                        style_hyperlinks,
-                        (&raw mut tmp as *mut ::core::ffi::c_char)
-                            .offset(5 as ::core::ffi::c_int as isize),
-                        (&raw mut tmp as *mut ::core::ffi::c_char)
-                            .offset(5 as ::core::ffi::c_int as isize),
-                    );
-                }
-            } else {
-                value = attributes_fromstring(&raw mut tmp as *mut ::core::ffi::c_char);
-                if value == -1 as ::core::ffi::c_int {
-                    break '_error;
-                }
-                (*sy).gc.attr = ((*sy).gc.attr as ::core::ffi::c_int | value) as u_short;
-            }
-            r#in = r#in.offset(end.wrapping_add(strspn(
-                r#in.offset(end as isize),
-                &raw const delimiters as *const ::core::ffi::c_char,
-            )) as isize);
-            if *r#in as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-                break;
-            }
-        }
-        return 0 as ::core::ffi::c_int;
+
+    /// The scrollbar padding, as [`Style::scrollbar_width`] gives the width.
+    pub fn scrollbar_pad(&self) -> ::core::ffi::c_int {
+        self.pad.map_or(0, |pad| pad as ::core::ffi::c_int)
     }
-    style_copy(sy, &raw mut saved);
-    return -1 as ::core::ffi::c_int;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_tostring(mut sy: *mut style) -> *const ::core::ffi::c_char {
-    let mut gc: *mut grid_cell = &raw mut (*sy).gc;
-    let mut off: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut comma: *const ::core::ffi::c_char = b"\0".as_ptr() as *const ::core::ffi::c_char;
-    let mut tmp: *const ::core::ffi::c_char = b"\0".as_ptr() as *const ::core::ffi::c_char;
-    let mut uri: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    static mut s: [::core::ffi::c_char; 2048] = [0; 2048];
-    let mut b: [::core::ffi::c_char; 21] = [0; 21];
-    *(&raw mut s as *mut ::core::ffi::c_char) = '\0' as ::core::ffi::c_char;
-    if (*sy).list.0 != style_list::STYLE_LIST_OFF.0 {
-        if (*sy).list.0 == style_list::STYLE_LIST_ON.0 {
-            tmp = b"on\0".as_ptr() as *const ::core::ffi::c_char;
-        } else if (*sy).list.0 == style_list::STYLE_LIST_FOCUS.0 {
-            tmp = b"focus\0".as_ptr() as *const ::core::ffi::c_char;
-        } else if (*sy).list.0 == style_list::STYLE_LIST_LEFT_MARKER.0 {
-            tmp = b"left-marker\0".as_ptr() as *const ::core::ffi::c_char;
-        } else if (*sy).list.0 == style_list::STYLE_LIST_RIGHT_MARKER.0 {
-            tmp = b"right-marker\0".as_ptr() as *const ::core::ffi::c_char;
+impl Default for Style {
+    /// tmux's default style: default colours and no status-line directives.
+    #[inline]
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+impl From<Cell> for Style {
+    /// tmux's `style_set`: the default style, drawn with `cell`.
+    #[inline]
+    fn from(cell: Cell) -> Self {
+        Style {
+            cell,
+            ..Style::DEFAULT
         }
-        off += xsnprintf(
-            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
-            b"%slist=%s\0".as_ptr() as *const ::core::ffi::c_char,
-            comma,
-            tmp,
-        );
-        comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
     }
-    if (*sy).range_type.0 != style_range_type::STYLE_RANGE_NONE.0 {
-        if (*sy).range_type.0 == style_range_type::STYLE_RANGE_LEFT.0 {
-            tmp = b"left\0".as_ptr() as *const ::core::ffi::c_char;
-        } else if (*sy).range_type.0 == style_range_type::STYLE_RANGE_RIGHT.0 {
-            tmp = b"right\0".as_ptr() as *const ::core::ffi::c_char;
-        } else if (*sy).range_type.0 == style_range_type::STYLE_RANGE_PANE.0 {
-            snprintf(
-                &raw mut b as *mut ::core::ffi::c_char,
-                ::core::mem::size_of::<[::core::ffi::c_char; 21]>(),
-                b"pane|%%%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*sy).range_argument,
-            );
-            tmp = &raw mut b as *mut ::core::ffi::c_char;
-        } else if (*sy).range_type.0 == style_range_type::STYLE_RANGE_WINDOW.0 {
-            snprintf(
-                &raw mut b as *mut ::core::ffi::c_char,
-                ::core::mem::size_of::<[::core::ffi::c_char; 21]>(),
-                b"window|%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*sy).range_argument,
-            );
-            tmp = &raw mut b as *mut ::core::ffi::c_char;
-        } else if (*sy).range_type.0 == style_range_type::STYLE_RANGE_SESSION.0 {
-            snprintf(
-                &raw mut b as *mut ::core::ffi::c_char,
-                ::core::mem::size_of::<[::core::ffi::c_char; 21]>(),
-                b"session|$%u\0".as_ptr() as *const ::core::ffi::c_char,
-                (*sy).range_argument,
-            );
-            tmp = &raw mut b as *mut ::core::ffi::c_char;
-        } else if (*sy).range_type.0 == style_range_type::STYLE_RANGE_USER.0 {
-            snprintf(
-                &raw mut b as *mut ::core::ffi::c_char,
-                ::core::mem::size_of::<[::core::ffi::c_char; 21]>(),
-                b"user|%s\0".as_ptr() as *const ::core::ffi::c_char,
-                &raw mut (*sy).range_string as *mut ::core::ffi::c_char,
-            );
-            tmp = &raw mut b as *mut ::core::ffi::c_char;
+}
+// Reading the counts of an all-zero style fails to compile if `None` is not the
+// all-zero `Option<u32>`, which the `xcalloc`'d options entries depend on.
+const _: () = {
+    let zeroed: Style = unsafe { ::core::mem::zeroed() };
+    assert!(zeroed.width.is_none() && zeroed.pad.is_none());
+};
+/// Where a style puts the text that follows in the status line (`align=`).
+///
+/// The discriminants are tmux's `enum style_align`: the format drawing and fuzzy
+/// matching code index per-alignment tables with them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Align {
+    #[default]
+    Default = 0,
+    Left = 1,
+    Centre = 2,
+    Right = 3,
+    AbsoluteCentre = 4,
+}
+/// What the text that follows is to a status-line list (`list=`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum List {
+    /// Not part of a list (`nolist`).
+    #[default]
+    Off = 0,
+    /// A list item.
+    On = 1,
+    /// The list item to keep visible when the list is too long.
+    Focus = 2,
+    /// Drawn at the left when the list is cut off there.
+    LeftMarker = 3,
+    /// Drawn at the right when the list is cut off there.
+    RightMarker = 4,
+}
+/// The kind of mouse range the text that follows makes (`range=`).
+///
+/// The discriminants are tmux's `enum style_range_type`, which the format
+/// drawing log prints.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RangeType {
+    /// Not a range (`norange`).
+    #[default]
+    None = 0,
+    Left = 1,
+    Right = 2,
+    /// `pane|%N`: the argument is the pane id.
+    Pane = 3,
+    /// `window|N`: the argument is the window index.
+    Window = 4,
+    /// `session|$N`: the argument is the session id.
+    Session = 5,
+    /// `user|NAME`: the name is the range string.
+    User = 6,
+    /// `control|N`: the argument is the control number, 0 to 9.
+    Control = 7,
+}
+/// How a style changes the default colours of the text that follows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DefaultType {
+    /// No change.
+    #[default]
+    Base = 0,
+    /// `push-default`: this style's colours become the default.
+    Push = 1,
+    /// `pop-default`: back to the base default.
+    Pop = 2,
+    /// `set-default`: this style's colours become the base and current default.
+    Set = 3,
+}
+/// The name of a `user|` range: at most 15 bytes, as tmux keeps it in a
+/// `char[16]`.
+///
+/// Bytes past the length stay zero, so the derived equality compares names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RangeString {
+    bytes: [u8; RangeString::CAPACITY],
+    len: u8,
+}
+impl RangeString {
+    /// The longest name kept; tmux's `char[16]` less its NUL.
+    pub const CAPACITY: usize = 15;
+    const EMPTY: RangeString = RangeString {
+        bytes: [0; Self::CAPACITY],
+        len: 0,
+    };
+
+    /// The first [`RangeString::CAPACITY`] bytes of `name`: tmux's `strlcpy`
+    /// cuts longer names, even inside a UTF-8 sequence.
+    #[must_use]
+    pub fn truncated(name: &[u8]) -> Self {
+        let kept = &name[..name.len().min(Self::CAPACITY)];
+        let mut range_string = Self::EMPTY;
+        range_string.bytes[..kept.len()].copy_from_slice(kept);
+        range_string.len = kept.len() as u8;
+        range_string
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
+}
+
+/// A style text [`style_parse`] rejects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidStyle;
+
+impl From<InvalidColour> for InvalidStyle {
+    #[inline]
+    fn from(_: InvalidColour) -> Self {
+        InvalidStyle
+    }
+}
+
+impl From<InvalidAttributes> for InvalidStyle {
+    #[inline]
+    fn from(_: InvalidAttributes) -> Self {
+        InvalidStyle
+    }
+}
+
+/// Bytes between the directives of a style text.
+const DIRECTIVE_SEPARATORS: &[u8] = b" ,\n";
+/// The longest directive tmux reads: it copies each into a 256-byte buffer.
+const MAX_DIRECTIVE_LEN: usize = 255;
+
+// Keyword spellings, shared by the parser and `style_tostring`. The values
+// missing from a table (`Off`, `Default`, `Base`) print nothing.
+const LIST_KEYWORDS: [(List, &[u8]); 4] = [
+    (List::On, b"on"),
+    (List::Focus, b"focus"),
+    (List::LeftMarker, b"left-marker"),
+    (List::RightMarker, b"right-marker"),
+];
+const ALIGN_KEYWORDS: [(Align, &[u8]); 4] = [
+    (Align::Left, b"left"),
+    (Align::Centre, b"centre"),
+    (Align::Right, b"right"),
+    (Align::AbsoluteCentre, b"absolute-centre"),
+];
+const DEFAULT_TYPE_KEYWORDS: [(DefaultType, &[u8]); 3] = [
+    (DefaultType::Push, b"push-default"),
+    (DefaultType::Pop, b"pop-default"),
+    (DefaultType::Set, b"set-default"),
+];
+
+const PANE_SCROLLBARS_DEFAULT_PADDING: u32 = 0;
+const PANE_SCROLLBARS_DEFAULT_WIDTH: u32 = 1;
+const PANE_SCROLLBARS_CHARACTER: u8 = b' ';
+
+/// The registry `link=` URIs are stored in, created on first use. Mutable
+/// process-global state, as in tmux; it moves into the server state with the
+/// other globals (plan B10, M8).
+static mut STYLE_HYPERLINKS: *mut Hyperlinks = ::core::ptr::null_mut::<Hyperlinks>();
+
+/// Applies the directives in `text` to `style` (tmux `style_parse`); `default`
+/// colours and attributes come from `base`. Directives are separated by
+/// spaces, commas or newlines and matched ASCII case-insensitively. A rejected
+/// text leaves `style` as it was.
+///
+/// # Safety
+/// Server thread only: `link=` stores its URI in the process-global
+/// `STYLE_HYPERLINKS` registry.
+pub unsafe fn style_parse(style: &mut Style, base: Cell, text: &[u8]) -> Result<(), InvalidStyle> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    let saved = *style;
+    crate::log_debug!("style_parse: {}", LogBytes(text));
+    let parsed = text
+        .split(|byte| DIRECTIVE_SEPARATORS.contains(byte))
+        .filter(|directive| !directive.is_empty())
+        .try_for_each(|directive| unsafe { apply_directive(style, &base, directive) });
+    if parsed.is_err() {
+        *style = saved;
+    }
+    parsed
+}
+
+/// Applies one directive of a style text.
+///
+/// The checks run in tmux's order, which decides between overlapping forms:
+/// the `no` prefix only after the `no...` keywords, attribute names last.
+///
+/// # Safety
+/// As [`style_parse`].
+unsafe fn apply_directive(
+    style: &mut Style,
+    base: &Cell,
+    directive: &[u8],
+) -> Result<(), InvalidStyle> {
+    if directive.len() > MAX_DIRECTIVE_LEN {
+        return Err(InvalidStyle);
+    }
+    crate::log_debug!("style_parse: {}", LogBytes(directive));
+    let is = |keyword: &[u8]| directive.eq_ignore_ascii_case(keyword);
+    // tmux takes `list=` and `link=` with an empty value; every other `key=`
+    // needs one, or the directive is read as something else.
+    let value = |key: &[u8]| strip_prefix_ignore_case(directive, key);
+    let non_empty_value = |key: &[u8]| value(key).filter(|found| !found.is_empty());
+
+    if is(b"default") {
+        let cell = &mut style.cell;
+        cell.foreground = base.foreground;
+        cell.background = base.background;
+        cell.underline_colour = base.underline_colour;
+        cell.attributes = base.attributes;
+        cell.flags = base.flags;
+        style.link = None;
+    } else if is(b"ignore") {
+        style.ignore = true;
+    } else if is(b"noignore") {
+        style.ignore = false;
+    } else if let Some(default_type) = keyword_value(&DEFAULT_TYPE_KEYWORDS, directive) {
+        style.default_type = default_type;
+    } else if is(b"nolist") {
+        style.list = List::Off;
+    } else if let Some(name) = value(b"list=") {
+        style.list = keyword_value(&LIST_KEYWORDS, name).ok_or(InvalidStyle)?;
+    } else if is(b"norange") {
+        (style.range_type, style.range_argument, style.range_string) =
+            (RangeType::None, 0, RangeString::EMPTY);
+    } else if let Some(range) = non_empty_value(b"range=") {
+        if let Some(parsed) = parse_range(range)? {
+            (style.range_type, style.range_argument, style.range_string) = parsed;
         }
-        off += xsnprintf(
-            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
-            b"%srange=%s\0".as_ptr() as *const ::core::ffi::c_char,
-            comma,
-            tmp,
-        );
-        comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if (*sy).align.0 != style_align::STYLE_ALIGN_DEFAULT.0 {
-        if (*sy).align.0 == style_align::STYLE_ALIGN_LEFT.0 {
-            tmp = b"left\0".as_ptr() as *const ::core::ffi::c_char;
-        } else if (*sy).align.0 == style_align::STYLE_ALIGN_CENTRE.0 {
-            tmp = b"centre\0".as_ptr() as *const ::core::ffi::c_char;
-        } else if (*sy).align.0 == style_align::STYLE_ALIGN_RIGHT.0 {
-            tmp = b"right\0".as_ptr() as *const ::core::ffi::c_char;
-        } else if (*sy).align.0 == style_align::STYLE_ALIGN_ABSOLUTE_CENTRE.0 {
-            tmp = b"absolute-centre\0".as_ptr() as *const ::core::ffi::c_char;
+    } else if is(b"noalign") {
+        style.align = Align::Default;
+    } else if let Some(name) = non_empty_value(b"align=") {
+        style.align = keyword_value(&ALIGN_KEYWORDS, name).ok_or(InvalidStyle)?;
+    } else if let Some(colour) = non_empty_value(b"fill=") {
+        style.fill = Colour::try_from(colour)?;
+    } else if let Some(percent) = non_empty_value(b"dim=") {
+        style.dim = parse_count(percent.strip_suffix(b"%").unwrap_or(percent), 100)?;
+    } else if directive.len() > 3 && directive[1..3].eq_ignore_ascii_case(b"g=") {
+        // `fg=` or `bg=`: as in tmux, the colour is read before the key's letter.
+        let colour = Colour::try_from(&directive[3..])?;
+        match directive[0] {
+            b'f' | b'F' => style.cell.foreground = colour_or_base(colour, base.foreground),
+            b'b' | b'B' => style.cell.background = colour_or_base(colour, base.background),
+            _ => return Err(InvalidStyle),
         }
-        off += xsnprintf(
-            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
-            b"%salign=%s\0".as_ptr() as *const ::core::ffi::c_char,
-            comma,
-            tmp,
-        );
-        comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if (*sy).default_type.0 != style_default_type::STYLE_DEFAULT_BASE.0 {
-        if (*sy).default_type.0 == style_default_type::STYLE_DEFAULT_PUSH.0 {
-            tmp = b"push-default\0".as_ptr() as *const ::core::ffi::c_char;
-        } else if (*sy).default_type.0 == style_default_type::STYLE_DEFAULT_POP.0 {
-            tmp = b"pop-default\0".as_ptr() as *const ::core::ffi::c_char;
-        } else if (*sy).default_type.0 == style_default_type::STYLE_DEFAULT_SET.0 {
-            tmp = b"set-default\0".as_ptr() as *const ::core::ffi::c_char;
+    } else if let Some(colour) = non_empty_value(b"us=") {
+        style.cell.underline_colour =
+            colour_or_base(Colour::try_from(colour)?, base.underline_colour);
+    } else if is(b"none") {
+        style.cell.attributes = CellAttributes::empty();
+    } else if let Some(name) = non_empty_value(b"no") {
+        // tmux compares these two names case-sensitively.
+        match name {
+            b"link" => style.link = None,
+            b"attr" => style.cell.attributes.insert(CellAttributes::NO_ATTRIBUTES),
+            attributes => style
+                .cell
+                .attributes
+                .remove(CellAttributes::try_from(attributes)?),
         }
-        off += xsnprintf(
-            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
-            b"%s%s\0".as_ptr() as *const ::core::ffi::c_char,
-            comma,
-            tmp,
-        );
-        comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if (*sy).fill != 8 as ::core::ffi::c_int {
-        off += xsnprintf(
-            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
-            b"%sfill=%s\0".as_ptr() as *const ::core::ffi::c_char,
-            comma,
-            colour_tostring((*sy).fill),
-        );
-        comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if (*sy).dim != 0 as ::core::ffi::c_int {
-        off += xsnprintf(
-            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
-            b"%sdim=%d%%\0".as_ptr() as *const ::core::ffi::c_char,
-            comma,
-            (*sy).dim,
-        );
-        comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if (*gc).fg != 8 as ::core::ffi::c_int {
-        off += xsnprintf(
-            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
-            b"%sfg=%s\0".as_ptr() as *const ::core::ffi::c_char,
-            comma,
-            colour_tostring((*gc).fg),
-        );
-        comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if (*gc).bg != 8 as ::core::ffi::c_int {
-        off += xsnprintf(
-            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
-            b"%sbg=%s\0".as_ptr() as *const ::core::ffi::c_char,
-            comma,
-            colour_tostring((*gc).bg),
-        );
-        comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if (*gc).us != 8 as ::core::ffi::c_int {
-        off += xsnprintf(
-            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
-            b"%sus=%s\0".as_ptr() as *const ::core::ffi::c_char,
-            comma,
-            colour_tostring((*gc).us),
-        );
-        comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if (*gc).attr as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
-        off += xsnprintf(
-            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
-            b"%s%s\0".as_ptr() as *const ::core::ffi::c_char,
-            comma,
-            attributes_tostring((*gc).attr as ::core::ffi::c_int),
-        );
-        comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if (*sy).width >= 0 as ::core::ffi::c_int {
-        if (*sy).width_percentage != 0 {
-            off += xsnprintf(
-                (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-                ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
-                b"%swidth=%u%%\0".as_ptr() as *const ::core::ffi::c_char,
-                comma,
-                (*sy).width,
-            );
+    } else if let Some(width) = non_empty_value(b"width=") {
+        if let Some(percent) = width.strip_suffix(b"%") {
+            style.width = Some(parse_count(percent, 100)?);
+            style.width_percentage = true;
         } else {
-            off += xsnprintf(
-                (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-                ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
-                b"%swidth=%u\0".as_ptr() as *const ::core::ffi::c_char,
-                comma,
-                (*sy).width,
-            );
+            style.width = stored_count(parse_count(width, u32::MAX)?);
+            style.width_percentage = false;
         }
-        comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
+    } else if let Some(pad) = non_empty_value(b"pad=") {
+        style.pad = stored_count(parse_count(pad, u32::MAX)?);
+    } else if let Some(uri) = value(b"link=") {
+        style.link = if uri.is_empty() {
+            None
+        } else {
+            unsafe { style_hyperlink(uri)? }
+        };
+    } else {
+        style
+            .cell
+            .attributes
+            .insert(CellAttributes::try_from(directive)?);
     }
-    if (*sy).pad >= 0 as ::core::ffi::c_int {
-        off += xsnprintf(
-            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
-            b"%spad=%u\0".as_ptr() as *const ::core::ffi::c_char,
-            comma,
-            (*sy).pad,
-        );
-        comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    uri = style_link(sy);
-    if !uri.is_null() {
-        xsnprintf(
-            (&raw mut s as *mut ::core::ffi::c_char).offset(off as isize),
-            ::core::mem::size_of::<[::core::ffi::c_char; 2048]>().wrapping_sub(off as size_t),
-            b"%slink=%s\0".as_ptr() as *const ::core::ffi::c_char,
-            comma,
-            uri,
-        );
-        comma = b",\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if *(&raw mut s as *mut ::core::ffi::c_char) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-    {
-        return b"default\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    return &raw mut s as *mut ::core::ffi::c_char;
+    Ok(())
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_link(mut sy: *mut style) -> *const ::core::ffi::c_char {
-    let mut uri: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    if (*sy).link == 0 as u_int || style_hyperlinks.is_null() {
-        return ::core::ptr::null::<::core::ffi::c_char>();
-    }
-    if hyperlinks_get(
-        style_hyperlinks,
-        (*sy).link,
-        &raw mut uri,
-        ::core::ptr::null_mut::<*const ::core::ffi::c_char>(),
-        ::core::ptr::null_mut::<*const ::core::ffi::c_char>(),
-    ) == 0
-    {
-        return ::core::ptr::null::<::core::ffi::c_char>();
-    }
-    return uri;
+
+/// The type, argument and name a `range=` value sets; `None` for a kind tmux
+/// does not know, which it ignores.
+fn parse_range(value: &[u8]) -> Result<Option<(RangeType, u32, RangeString)>, InvalidStyle> {
+    // Step 1: split `kind|argument`; a `|` must be followed by the argument.
+    let (kind, argument) = match value.iter().position(|&byte| byte == b'|') {
+        Some(bar) if bar + 1 == value.len() => return Err(InvalidStyle),
+        Some(bar) => (&value[..bar], Some(&value[bar + 1..])),
+        None => (value, None),
+    };
+    let is = |name: &[u8]| kind.eq_ignore_ascii_case(name);
+    let no_argument = || argument.is_none().then_some(()).ok_or(InvalidStyle);
+    let required = || argument.ok_or(InvalidStyle);
+    let marked = |marker: &[u8]| required()?.strip_prefix(marker).ok_or(InvalidStyle);
+
+    // Step 2: each kind's argument.
+    let range = if is(b"left") {
+        no_argument()?;
+        (RangeType::Left, 0, RangeString::EMPTY)
+    } else if is(b"right") {
+        no_argument()?;
+        (RangeType::Right, 0, RangeString::EMPTY)
+    } else if is(b"control") {
+        (
+            RangeType::Control,
+            parse_count(required()?, 9)?,
+            RangeString::EMPTY,
+        )
+    } else if is(b"pane") {
+        (
+            RangeType::Pane,
+            parse_count(marked(b"%")?, u32::MAX)?,
+            RangeString::EMPTY,
+        )
+    } else if is(b"window") {
+        (
+            RangeType::Window,
+            parse_count(required()?, u32::MAX)?,
+            RangeString::EMPTY,
+        )
+    } else if is(b"session") {
+        (
+            RangeType::Session,
+            parse_count(marked(b"$")?, u32::MAX)?,
+            RangeString::EMPTY,
+        )
+    } else if is(b"user") {
+        (RangeType::User, 0, RangeString::truncated(required()?))
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(range))
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_add(
-    mut gc: *mut grid_cell,
-    mut oo: *mut options,
-    mut name: *const ::core::ffi::c_char,
-    mut ft: *mut format_tree,
-) -> *mut style {
-    let mut sy: *mut style = ::core::ptr::null_mut::<style>();
-    let mut ft0: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    if ft.is_null() {
-        ft0 = format_create_no_jobs(
+
+/// `text` without `prefix`, which is matched ASCII case-insensitively as by
+/// tmux's `strncasecmp`.
+fn strip_prefix_ignore_case<'a>(text: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    let (head, rest) = text.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(rest)
+}
+
+/// The value `name` spells in `keywords`, matched ASCII case-insensitively.
+fn keyword_value<T: Copy>(keywords: &[(T, &[u8])], name: &[u8]) -> Option<T> {
+    keywords
+        .iter()
+        .find(|(_, keyword)| name.eq_ignore_ascii_case(keyword))
+        .map(|&(value, _)| value)
+}
+
+/// The keyword for `value`, if it has one.
+fn keyword_name<T: PartialEq>(keywords: &[(T, &'static [u8])], value: T) -> Option<&'static [u8]> {
+    keywords
+        .iter()
+        .find(|(known, _)| *known == value)
+        .map(|&(_, keyword)| keyword)
+}
+
+/// A decimal count in `0..=max`, read as tmux's `strtonum` reads it.
+fn parse_count(digits: &[u8], max: u32) -> Result<u32, InvalidStyle> {
+    strtonum_bytes(digits, 0, i64::from(max))
+        .ok()
+        .and_then(|count| u32::try_from(count).ok())
+        .ok_or(InvalidStyle)
+}
+
+/// A `width=` or `pad=` count as tmux stores it: in an `int`, where counts above
+/// `INT_MAX` turn negative and so read as unset.
+fn stored_count(count: u32) -> Option<u32> {
+    i32::try_from(count).is_ok().then_some(count)
+}
+
+/// `colour`, or the base's colour when it is `default`.
+#[inline]
+fn colour_or_base(colour: Colour, base: Colour) -> Colour {
+    if colour == Colour::Default {
+        base
+    } else {
+        colour
+    }
+}
+
+/// Stores `uri` in the style registry, under itself as the link's ID.
+///
+/// # Safety
+/// As [`style_parse`].
+unsafe fn style_hyperlink(uri: &[u8]) -> Result<Option<LinkId>, InvalidStyle> {
+    // Style texts come from C strings, so a NUL cannot occur; refuse it rather
+    // than store a shortened URI.
+    let uri = CString::new(uri).map_err(|_| InvalidStyle)?;
+    unsafe {
+        if STYLE_HYPERLINKS.is_null() {
+            STYLE_HYPERLINKS = hyperlinks_init();
+        }
+        Ok(hyperlinks_put(STYLE_HYPERLINKS, uri.as_ptr(), uri.as_ptr()))
+    }
+}
+
+/// The text [`style_parse`] reads back as `style` (tmux `style_tostring`), or
+/// `default` when there is nothing to print.
+///
+/// # Safety
+/// As [`style_link`].
+pub unsafe fn style_tostring(style: &Style) -> Vec<u8> {
+    let cell = &style.cell;
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+
+    // Step 1: the status-line directives.
+    let list_name = keyword_name(&LIST_KEYWORDS, style.list);
+    if let Some(name) = list_name {
+        parts.push([b"list=", name].concat());
+    }
+    if style.range_type != RangeType::None {
+        let argument = style.range_argument;
+        let range = match style.range_type {
+            RangeType::Left => b"left".to_vec(),
+            RangeType::Right => b"right".to_vec(),
+            RangeType::Pane => format!("pane|%{argument}").into_bytes(),
+            RangeType::Window => format!("window|{argument}").into_bytes(),
+            RangeType::Session => format!("session|${argument}").into_bytes(),
+            RangeType::User => [b"user|", style.range_string.as_bytes()].concat(),
+            // tmux prints a control range with whatever name it last printed,
+            // which can only be the list's.
+            RangeType::Control | RangeType::None => list_name.unwrap_or_default().to_vec(),
+        };
+        parts.push([b"range=".as_slice(), &range].concat());
+    }
+    if let Some(name) = keyword_name(&ALIGN_KEYWORDS, style.align) {
+        parts.push([b"align=", name].concat());
+    }
+    if let Some(name) = keyword_name(&DEFAULT_TYPE_KEYWORDS, style.default_type) {
+        parts.push(name.to_vec());
+    }
+
+    // Step 2: the colours and attributes.
+    if style.fill != Colour::Default {
+        parts.push(format!("fill={}", style.fill).into_bytes());
+    }
+    if style.dim != 0 {
+        parts.push(format!("dim={}%", style.dim).into_bytes());
+    }
+    for (key, colour) in [
+        ("fg", cell.foreground),
+        ("bg", cell.background),
+        ("us", cell.underline_colour),
+    ] {
+        if colour != Colour::Default {
+            parts.push(format!("{key}={colour}").into_bytes());
+        }
+    }
+    if !cell.attributes.is_empty() {
+        parts.push(cell.attributes.to_string().into_bytes());
+    }
+
+    // Step 3: the size and the hyperlink.
+    if let Some(width) = style.width {
+        let unit = if style.width_percentage { "%" } else { "" };
+        parts.push(format!("width={width}{unit}").into_bytes());
+    }
+    if let Some(pad) = style.pad {
+        parts.push(format!("pad={pad}").into_bytes());
+    }
+    if let Some(uri) = unsafe { style_link(style) } {
+        parts.push([b"link=", uri.to_bytes()].concat());
+    }
+
+    if parts.is_empty() {
+        return b"default".to_vec();
+    }
+    parts.join(b",".as_slice())
+}
+
+/// The URI of `style`'s `link=`, while the style registry still holds it.
+///
+/// # Safety
+/// Server thread only; the URI is not used after the next hyperlink put, reset
+/// or free, which can evict it.
+pub unsafe fn style_link<'a>(style: &Style) -> Option<&'a CStr> {
+    let link = style.link?;
+    unsafe {
+        if STYLE_HYPERLINKS.is_null() {
+            return None;
+        }
+        hyperlinks_get(STYLE_HYPERLINKS, link).map(Hyperlink::uri)
+    }
+}
+
+/// Adds the colours and attributes of the style option `name` to `*cell` and
+/// returns the style (tmux's default style when the option is not a valid
+/// style). Without `formats`, the option is expanded without running jobs.
+pub unsafe fn style_add(
+    cell: *mut Cell,
+    options: *mut options,
+    name: *const c_char,
+    mut formats: *mut format_tree,
+) -> Style {
+    let mut own_formats: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
+    if formats.is_null() {
+        own_formats = format_create_no_jobs(
             ::core::ptr::null_mut::<client>(),
             ::core::ptr::null_mut::<cmdq_item>(),
             0 as ::core::ffi::c_int,
             FORMAT_NOJOBS,
         );
-        ft = ft0;
+        formats = own_formats;
     }
-    sy = options_string_to_style(oo, name, ft);
-    if sy.is_null() {
-        sy = &raw mut style_default;
+    let style = options_string_to_style(options, name, formats)
+        .as_ref()
+        .copied()
+        .unwrap_or_default();
+    let cell = &mut *cell;
+    if style.cell.foreground != Colour::Default {
+        cell.foreground = style.cell.foreground;
     }
-    if (*sy).gc.fg != 8 as ::core::ffi::c_int {
-        (*gc).fg = (*sy).gc.fg;
+    if style.cell.background != Colour::Default {
+        cell.background = style.cell.background;
     }
-    if (*sy).gc.bg != 8 as ::core::ffi::c_int {
-        (*gc).bg = (*sy).gc.bg;
+    if style.cell.underline_colour != Colour::Default {
+        cell.underline_colour = style.cell.underline_colour;
     }
-    if (*sy).gc.us != 8 as ::core::ffi::c_int {
-        (*gc).us = (*sy).gc.us;
+    cell.attributes.insert(style.cell.attributes);
+    if !own_formats.is_null() {
+        format_free(own_formats);
     }
-    (*gc).attr =
-        ((*gc).attr as ::core::ffi::c_int | (*sy).gc.attr as ::core::ffi::c_int) as u_short;
-    if !ft0.is_null() {
-        format_free(ft0);
-    }
-    return sy;
+    style
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_apply(
-    mut gc: *mut grid_cell,
-    mut oo: *mut options,
-    mut name: *const ::core::ffi::c_char,
-    mut ft: *mut format_tree,
+/// Sets `*cell` to the default cell with the style option `name` added.
+pub unsafe fn style_apply(
+    cell: *mut Cell,
+    options: *mut options,
+    name: *const c_char,
+    formats: *mut format_tree,
 ) {
-    memcpy(
-        gc as *mut ::core::ffi::c_void,
-        &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
-    );
-    style_add(gc, oo, name, ft);
+    *cell = grid_default_cell;
+    style_add(cell, options, name, formats);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_parse_colour(
-    mut sy: *mut style,
-    mut base: *const grid_cell,
-    mut s: *const ::core::ffi::c_char,
+/// The cursor colour a colour option (`cursor-colour`, `prompt-cursor-colour`, ...)
+/// gives, in the C encoding cursor colours still use: -1 when the option is empty.
+///
+/// # Safety
+/// As for [`style_add`].
+pub unsafe fn style_cursor_colour(
+    oo: *mut options,
+    name: *const ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut c: ::core::ffi::c_int = 0;
-    style_set(sy, base);
-    if *s as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-        (*sy).gc.fg = -1 as ::core::ffi::c_int;
-        return 0 as ::core::ffi::c_int;
-    }
-    c = colour_fromstring(s);
-    if c == -1 as ::core::ffi::c_int {
-        return -1 as ::core::ffi::c_int;
-    }
-    if c == 8 as ::core::ffi::c_int {
-        (*sy).gc.fg = (*base).fg;
-    } else {
-        (*sy).gc.fg = c;
-    }
-    return 0 as ::core::ffi::c_int;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_set(mut sy: *mut style, mut gc: *const grid_cell) {
-    memcpy(
-        sy as *mut ::core::ffi::c_void,
-        &raw mut style_default as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<style>(),
-    );
-    memcpy(
-        &raw mut (*sy).gc as *mut ::core::ffi::c_void,
-        gc as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
-    );
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_copy(mut dst: *mut style, mut src: *mut style) {
-    memcpy(
-        dst as *mut ::core::ffi::c_void,
-        src as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<style>(),
-    );
-}
-pub(crate) unsafe fn style_set_scrollbar_style_from_option(
-    core: CoreHandle,
-    mut sb_style: *mut style,
-    mut oo: *mut options,
-) {
-    let mut oe: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
-    let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
-    let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut style: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    style_set(sb_style, &raw const grid_default_cell);
-    o = options_get(
+    let mut gc = grid_default_cell;
+    style_apply(
+        &raw mut gc,
         oo,
-        b"pane-scrollbars-style\0".as_ptr() as *const ::core::ffi::c_char,
+        name,
+        ::core::ptr::null_mut::<format_tree>(),
     );
-    if o.is_null() {
-        fatalx(b"missing pane-scrollbars-style\0".as_ptr() as *const ::core::ffi::c_char);
+    gc.foreground.into()
+}
+/// Sets `style` to the colour option text `text` over `base` (tmux
+/// `style_parse_colour`): the colour becomes the foreground, `default` meaning
+/// the base's, and an empty text leaves it unset.
+pub fn style_parse_colour(style: &mut Style, base: Cell, text: &[u8]) -> Result<(), InvalidColour> {
+    *style = Style::from(base);
+    if text.is_empty() {
+        style.cell.foreground = Colour::Unset;
+        return Ok(());
     }
-    oe = options_table_entry(o);
-    style = format_single(
+    style.cell.foreground = colour_or_base(Colour::try_from(text)?, base.foreground);
+    Ok(())
+}
+/// The scrollbar style a pane's `options` give (tmux
+/// `style_set_scrollbar_style_from_option`): `pane-scrollbars-style` over its
+/// default, with the width, padding and character a scrollbar needs.
+///
+/// # Safety
+/// `options` is a live options tree that has `pane-scrollbars-style`.
+pub(crate) unsafe fn pane_scrollbar_style(core: CoreHandle, options: *mut options) -> Style {
+    let option_name = c"pane-scrollbars-style".as_ptr();
+
+    // Step 1: the option's default, which must be a valid style.
+    let entry = options_get(options, option_name);
+    if entry.is_null() {
+        crate::fatalx!("missing pane-scrollbars-style");
+    }
+    let default_text = format_single(
         core,
         ::core::ptr::null_mut::<cmdq_item>(),
-        (*oe).default_str,
+        (*options_table_entry(entry)).default_str,
         ::core::ptr::null_mut::<client>(),
         ::core::ptr::null_mut::<session>(),
         ::core::ptr::null_mut::<winlink>(),
         ::core::ptr::null_mut::<window_pane>(),
     );
-    if style_parse(sb_style, &raw const grid_default_cell, style) != 0 as ::core::ffi::c_int {
-        fatalx(b"bad pane-scrollbars-style default\0".as_ptr() as *const ::core::ffi::c_char);
+    let default_style = CStr::from_ptr(default_text).to_bytes();
+    let mut style = Style::from(grid_default_cell);
+    if style_parse(&mut style, grid_default_cell, default_style).is_err() {
+        crate::fatalx!("bad pane-scrollbars-style default");
     }
-    s = options_get_string(
-        oo,
-        b"pane-scrollbars-style\0".as_ptr() as *const ::core::ffi::c_char,
-    );
-    if !s.is_null() {
-        expanded = format_single(
+
+    // Step 2: the option's value over it; tmux reapplies the default over a
+    // value that does not parse, ignoring the result as that parse succeeded.
+    let value = options_get_string(options, option_name);
+    if !value.is_null() {
+        let expanded = format_single(
             core,
             ::core::ptr::null_mut::<cmdq_item>(),
-            s,
+            value,
             ::core::ptr::null_mut::<client>(),
             ::core::ptr::null_mut::<session>(),
             ::core::ptr::null_mut::<winlink>(),
             ::core::ptr::null_mut::<window_pane>(),
         );
-        if style_parse(sb_style, &raw const grid_default_cell, expanded) != 0 as ::core::ffi::c_int
+        if style_parse(
+            &mut style,
+            grid_default_cell,
+            CStr::from_ptr(expanded).to_bytes(),
+        )
+        .is_err()
         {
-            style_parse(sb_style, &raw const grid_default_cell, style);
+            let _ = style_parse(&mut style, grid_default_cell, default_style);
         }
         free(expanded as *mut ::core::ffi::c_void);
     }
-    free(style as *mut ::core::ffi::c_void);
-    if (*sb_style).width < 1 as ::core::ffi::c_int {
-        (*sb_style).width = PANE_SCROLLBARS_DEFAULT_WIDTH;
+    free(default_text as *mut ::core::ffi::c_void);
+
+    // Step 3: what every scrollbar needs, whatever the option says.
+    if style.width.is_none_or(|width| width < 1) {
+        style.width = Some(PANE_SCROLLBARS_DEFAULT_WIDTH);
     }
-    if (*sb_style).pad < 0 as ::core::ffi::c_int {
-        (*sb_style).pad = PANE_SCROLLBARS_DEFAULT_PADDING;
+    if style.pad.is_none() {
+        style.pad = Some(PANE_SCROLLBARS_DEFAULT_PADDING);
     }
-    utf8_set(
-        &raw mut (*sb_style).gc.data,
-        PANE_SCROLLBARS_CHARACTER as u_char,
-    );
+    style.cell.character = Utf8Char::from_byte(PANE_SCROLLBARS_CHARACTER);
+    style
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_ranges_init(mut srs: *mut style_ranges) {
+pub unsafe fn style_ranges_init(mut srs: *mut style_ranges) {
     (*srs).tqh_first = ::core::ptr::null_mut::<style_range>();
     (*srs).tqh_last = &raw mut (*srs).tqh_first;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_ranges_free(mut srs: *mut style_ranges) {
+pub unsafe fn style_ranges_free(mut srs: *mut style_ranges) {
     let mut sr: *mut style_range = ::core::ptr::null_mut::<style_range>();
     let mut sr1: *mut style_range = ::core::ptr::null_mut::<style_range>();
     sr = (*srs).tqh_first;
@@ -1196,11 +770,7 @@ pub unsafe extern "C" fn style_ranges_free(mut srs: *mut style_ranges) {
         sr = sr1;
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_ranges_get_range(
-    mut srs: *mut style_ranges,
-    mut x: u_int,
-) -> *mut style_range {
+pub unsafe fn style_ranges_get_range(mut srs: *mut style_ranges, mut x: u32) -> *mut style_range {
     let mut sr: *mut style_range = ::core::ptr::null_mut::<style_range>();
     if srs.is_null() {
         return ::core::ptr::null_mut::<style_range>();
@@ -1213,4 +783,348 @@ pub unsafe extern "C" fn style_ranges_get_range(
         sr = (*sr).entry.tqe_next;
     }
     return ::core::ptr::null_mut::<style_range>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+
+    fn base_cell() -> Cell {
+        Cell {
+            foreground: Colour::Basic(AnsiColour::Blue),
+            background: Colour::Palette(20),
+            underline_colour: Colour::Default,
+            ..Cell::ZEROED
+        }
+    }
+
+    /// A cell with only default colours, so `style_tostring` prints nothing but
+    /// what the parsed text added.
+    fn plain_cell() -> Cell {
+        Cell {
+            foreground: Colour::Default,
+            background: Colour::Default,
+            underline_colour: Colour::Default,
+            ..Cell::ZEROED
+        }
+    }
+
+    /// `style_parse` over a style set from `base`: whether it was accepted, and
+    /// the style afterwards.
+    fn parse_on(base: Cell, text: &CStr) -> (bool, Style) {
+        let mut sy = Style::from(base);
+        let accepted = unsafe { style_parse(&mut sy, base, text.to_bytes()) }.is_ok();
+        (accepted, sy)
+    }
+
+    fn parse_style(text: &CStr) -> (bool, Style) {
+        parse_on(base_cell(), text)
+    }
+
+    fn parse(text: &CStr) -> Option<Style> {
+        let (accepted, sy) = parse_style(text);
+        accepted.then_some(sy)
+    }
+
+    fn parse_plain(text: &CStr) -> Option<Style> {
+        let (accepted, sy) = parse_on(plain_cell(), text);
+        accepted.then_some(sy)
+    }
+
+    fn to_text(sy: Style) -> CString {
+        CString::new(unsafe { style_tostring(&sy) }).expect("a style prints no NUL")
+    }
+
+    fn parse_colour(text: &CStr) -> Option<Style> {
+        let mut sy = Style::default();
+        style_parse_colour(&mut sy, base_cell(), text.to_bytes())
+            .is_ok()
+            .then_some(sy)
+    }
+
+    #[test]
+    fn parses_cell_and_fill_colours() {
+        let sy = parse(c"fg=red,bg=colour100,us=#123456,fill=brightred").expect("valid style");
+        assert_eq!(sy.cell.foreground, Colour::Basic(AnsiColour::Red));
+        assert_eq!(sy.cell.background, Colour::Palette(100));
+        assert_eq!(sy.cell.underline_colour, Colour::Rgb(0x12, 0x34, 0x56));
+        assert_eq!(sy.fill, Colour::Bright(AnsiColour::Red));
+        assert_eq!(
+            to_text(sy).as_c_str(),
+            c"fill=brightred,fg=red,bg=colour100,us=#123456"
+        );
+    }
+
+    #[test]
+    fn default_means_the_base_colour_and_terminal_does_not() {
+        let sy = parse(c"fg=default,bg=terminal").expect("valid style");
+        assert_eq!(sy.cell.foreground, Colour::Basic(AnsiColour::Blue));
+        assert_eq!(sy.cell.background, Colour::Terminal);
+        let sy = parse(c"fg=red default").expect("valid style");
+        assert_eq!(
+            (sy.cell.foreground, sy.cell.background),
+            (base_cell().foreground, base_cell().background)
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_colours_and_keeps_the_style() {
+        assert!(parse(c"fg=nosuchcolour").is_none());
+        assert!(parse(c"fill=colour256").is_none());
+        let (accepted, sy) = parse_style(c"bg=red,fg=bad");
+        assert!(!accepted);
+        assert_eq!(
+            sy.cell.background,
+            base_cell().background,
+            "a failed parse restores the style"
+        );
+    }
+
+    #[test]
+    fn colour_options_can_be_empty() {
+        let sy = parse_colour(c"").expect("empty is allowed");
+        assert_eq!(sy.cell.foreground, Colour::Unset);
+
+        let sy = parse_colour(c"brightgreen").expect("valid colour");
+        assert_eq!(sy.cell.foreground, Colour::Bright(AnsiColour::Green));
+        assert_eq!(
+            parse_colour(c"default").map(|sy| sy.cell.foreground),
+            Some(base_cell().foreground)
+        );
+        assert_eq!(
+            parse_colour(c"terminal").map(|sy| sy.cell.foreground),
+            Some(Colour::Terminal)
+        );
+        assert!(parse_colour(c"none").is_none());
+    }
+
+    #[test]
+    fn directive_keywords_set_their_fields() {
+        let plain = |text: &CStr| parse_plain(text).unwrap_or_else(|| panic!("{text:?} is valid"));
+        for (text, align) in [
+            (c"align=left", Align::Left),
+            (c"align=centre", Align::Centre),
+            (c"align=right", Align::Right),
+            (c"ALIGN=Absolute-Centre", Align::AbsoluteCentre),
+            (c"align=right noalign", Align::Default),
+        ] {
+            assert_eq!(plain(text).align, align, "{text:?}");
+        }
+        for (text, list) in [
+            (c"list=on", List::On),
+            (c"list=focus", List::Focus),
+            (c"list=left-marker", List::LeftMarker),
+            (c"list=right-marker", List::RightMarker),
+            (c"list=on nolist", List::Off),
+        ] {
+            assert_eq!(plain(text).list, list, "{text:?}");
+        }
+        for (text, range_type, argument) in [
+            (c"range=left", RangeType::Left, 0),
+            (c"range=right", RangeType::Right, 0),
+            (c"range=control|9", RangeType::Control, 9),
+            (c"range=pane|%7", RangeType::Pane, 7),
+            (c"range=window|3", RangeType::Window, 3),
+            (c"range=session|$2", RangeType::Session, 2),
+            (c"range=user|name", RangeType::User, 0),
+            (c"range=window|3 norange", RangeType::None, 0),
+        ] {
+            let sy = plain(text);
+            assert_eq!(
+                (sy.range_type, sy.range_argument),
+                (range_type, argument),
+                "{text:?}"
+            );
+        }
+        for (text, default_type) in [
+            (c"push-default", DefaultType::Push),
+            (c"pop-default", DefaultType::Pop),
+            (c"set-default", DefaultType::Set),
+        ] {
+            assert_eq!(plain(text).default_type, default_type, "{text:?}");
+        }
+        assert!(plain(c"ignore").ignore);
+        assert!(!plain(c"ignore noignore").ignore);
+    }
+
+    #[test]
+    fn directives_print_as_they_parse() {
+        for (text, printed) in [
+            (c"", c"default"),
+            (c"align=left", c"align=left"),
+            (c"align=CENTRE", c"align=centre"),
+            (c"align=right", c"align=right"),
+            (c"align=absolute-centre", c"align=absolute-centre"),
+            (c"list=on", c"list=on"),
+            (c"list=focus", c"list=focus"),
+            (c"list=left-marker", c"list=left-marker"),
+            (c"list=right-marker", c"list=right-marker"),
+            (c"range=left", c"range=left"),
+            (c"range=right", c"range=right"),
+            (c"range=pane|%7", c"range=pane|%7"),
+            (c"range=window|3", c"range=window|3"),
+            (c"range=session|$4294967295", c"range=session|$4294967295"),
+            (c"range=user|name", c"range=user|name"),
+            (c"push-default", c"push-default"),
+            (c"pop-default", c"pop-default"),
+            (c"set-default", c"set-default"),
+            (c"dim=30", c"dim=30%"),
+            (c"dim=100%", c"dim=100%"),
+            (c"width=10", c"width=10"),
+            (c"width=0", c"width=0"),
+            (c"width=50%", c"width=50%"),
+            (c"pad=0", c"pad=0"),
+            (c"pad=3", c"pad=3"),
+            (c"ignore", c"default"),
+            (
+                c"pad=1 width=2 fg=red dim=5 set-default align=right range=left list=on",
+                c"list=on,range=left,align=right,set-default,dim=5%,fg=red,width=2,pad=1",
+            ),
+        ] {
+            let sy = parse_plain(text).unwrap_or_else(|| panic!("{text:?} is valid"));
+            let first = to_text(sy);
+            assert_eq!(first.as_c_str(), printed, "{text:?}");
+            let again = parse_plain(&first).unwrap_or_else(|| panic!("{first:?} parses back"));
+            assert_eq!(to_text(again), first, "{text:?} round trip");
+        }
+    }
+
+    #[test]
+    fn control_ranges_print_the_last_list_name() {
+        // tmux reuses one name variable and a control range does not set it.
+        assert_eq!(
+            to_text(parse_plain(c"range=control|3").unwrap()).as_c_str(),
+            c"range="
+        );
+        assert_eq!(
+            to_text(parse_plain(c"list=focus range=control|3").unwrap()).as_c_str(),
+            c"list=focus,range=focus"
+        );
+    }
+
+    #[test]
+    fn user_range_names_keep_fifteen_bytes() {
+        let sy = parse_plain(c"range=user|abcdefghijklmnopqrstuvwxyz").expect("valid style");
+        assert_eq!(sy.range_string.as_bytes(), b"abcdefghijklmno");
+        assert_eq!(to_text(sy).as_c_str(), c"range=user|abcdefghijklmno");
+        assert_eq!(
+            RangeString::truncated(b"fifteen bytes!!").as_bytes(),
+            b"fifteen bytes!!"
+        );
+        assert_eq!(RangeString::truncated(b""), RangeString::default());
+        // Equality compares names only, whatever was cut to reach them.
+        assert_eq!(
+            RangeString::truncated(b"abcdefghijklmnoXYZ"),
+            sy.range_string
+        );
+    }
+
+    #[test]
+    fn counts_beyond_a_c_int_read_as_unset() {
+        let plain = |text: &CStr| parse_plain(text).unwrap_or_else(|| panic!("{text:?} is valid"));
+        assert_eq!(plain(c"width=2147483647").width, Some(2_147_483_647));
+        assert_eq!(plain(c"width=2147483648").width, None);
+        assert_eq!(plain(c"pad=4294967295").pad, None);
+        assert_eq!(
+            to_text(plain(c"width=4294967295 pad=4294967295")).as_c_str(),
+            c"default"
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_directives_and_keeps_the_style() {
+        for text in [
+            c"align=middle",
+            c"align=",
+            c"list=off",
+            c"range=pane|7",
+            c"range=pane|%",
+            c"range=pane|",
+            c"range=session|2",
+            c"range=control|10",
+            c"range=control",
+            c"range=left|1",
+            c"range=user",
+            c"range=window|x",
+            c"dim=101",
+            c"dim=-1",
+            c"width=101%",
+            c"width=%",
+            c"width=4294967296",
+            c"pad=x",
+            c"nosuchattribute",
+        ] {
+            let (accepted, sy) = parse_on(plain_cell(), text);
+            assert!(!accepted, "{text:?} is rejected");
+            assert_eq!(
+                to_text(sy).as_c_str(),
+                c"default",
+                "{text:?} leaves the style"
+            );
+        }
+        let (accepted, sy) = parse_on(plain_cell(), c"align=left,list=bogus");
+        assert!(!accepted);
+        assert_eq!(
+            sy.align,
+            Align::Default,
+            "a failed parse undoes earlier directives"
+        );
+    }
+
+    #[test]
+    fn style_from_a_cell_is_the_default_style_over_it() {
+        let base = base_cell();
+        let sy = Style::from(base);
+        assert_eq!(sy.align, Align::Default);
+        assert_eq!((sy.width, sy.pad), (None, None));
+        assert_eq!(sy.cell.foreground, base.foreground);
+        assert_eq!(to_text(Style::default()).as_c_str(), c"us=black");
+    }
+
+    // The byte parser replaced the C2Rust translation (`strcasecmp` chains over
+    // a 256-byte copy) after a differential run: every directive of a keyword
+    // corpus alone, upper-cased and around eight separators, directives at the
+    // 255-byte limit, and 200,000 generated texts with random case, each over a
+    // fresh and a busy style (405,802 calls, 89,380 accepted, 6,588 with a link;
+    // identical acceptance and fields). These cases pin the rules that are
+    // easiest to lose.
+    #[test]
+    fn parser_edge_cases() {
+        let parsed = |text: &[u8]| {
+            let mut sy = Style::from(plain_cell());
+            unsafe { style_parse(&mut sy, plain_cell(), text) }
+                .ok()
+                .map(|()| sy)
+        };
+        // After `no`, `link` and `attr` are case-sensitive; everything else is not.
+        assert!(parsed(b"NOlink").is_some_and(|sy| sy.link.is_none()));
+        assert!(parsed(b"noLINK").is_none());
+        assert!(
+            parsed(b"NOattr").is_some_and(|sy| sy.cell.attributes == CellAttributes::NO_ATTRIBUTES)
+        );
+        assert!(parsed(b"nobold").is_some());
+        // `?g=` needs `f` or `b` first, and a valid colour whatever the letter.
+        assert!(parsed(b"xg=red").is_none());
+        assert!(
+            parsed(b"FG=Red")
+                .is_some_and(|sy| sy.cell.foreground == Colour::Basic(AnsiColour::Red))
+        );
+        // An unknown range kind is ignored; a `|` needs something after it.
+        assert!(parsed(b"range=bogus|1").is_some_and(|sy| sy.range_type == RangeType::None));
+        assert!(parsed(b"range=left|").is_none());
+        assert!(parsed(b"range=user||").is_some_and(|sy| sy.range_string.as_bytes() == b"|"));
+        // Only `list=` and `link=` take an empty value.
+        assert!(parsed(b"list=").is_none());
+        assert!(parsed(b"link=").is_some_and(|sy| sy.link.is_none()));
+        assert!(parsed(b"dim=").is_none());
+        assert!(parsed(b"dim=5%%").is_none());
+        // A directive longer than 255 bytes is rejected whole.
+        let user_range = |len: usize| [b"range=user|".as_slice(), &vec![b'u'; len - 11]].concat();
+        assert!(parsed(&user_range(255)).is_some());
+        assert!(parsed(&user_range(256)).is_none());
+        // Spaces, commas and newlines separate directives, in any run; tabs do not.
+        assert!(parsed(b" ,\nfg=red,,\n bg=blue ").is_some());
+        assert!(parsed(b"fg=red\tbg=blue").is_none());
+    }
 }

@@ -4,18 +4,24 @@ pub mod json;
 pub mod regsub;
 
 use crate::app::core::{CoreHandle, FormatStartRequest, StartRequestId};
+use crate::app::log::{fatal, fatalx, log_debug, log_get_level};
 use crate::app::paste::{
     paste_buffer, paste_buffer_created, paste_buffer_data, paste_buffer_name, paste_get_top,
     paste_make_sample,
 };
-use crate::app::server::{clients as server_clients, marked_pane};
-pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::server::{clients as server_clients, marked_pane, server_check_marked};
+pub use crate::app::server_client::{client, key_event};
 use crate::app::server_client::{
     server_client_get_cwd, server_client_get_flags, server_client_get_key_table,
     server_client_unref,
 };
 use crate::app::server_fn::server_status_client;
-use crate::command::cmd::{cmd_mouse_at, cmd_mouse_pane};
+use crate::app::tmux::{
+    get_timer, getversion, global_environ, global_options, global_s_options, global_w_options,
+    sig2name, socket_path, start_time,
+};
+use crate::command::arguments::args_escape;
+use crate::command::cmd::{cmd_free_argv, cmd_mouse_at, cmd_mouse_pane, cmd_stringify_argv};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_queue::{
     cmdq_get_client, cmdq_get_event, cmdq_get_target, cmdq_get_target_client, cmdq_merge_formats,
@@ -34,9 +40,10 @@ use crate::platform::libc_bindings::{
     getuid, localtime_r, memcmp, memcpy, memset, regcomp, regexec, regfree, strcasecmp, strchr,
     strcmp, strcspn, strftime, strlcat, strlen, strstr, strtod, strtonum, time,
 };
-use crate::terminal::colour::colour_toescape;
+use crate::terminal::colour::{Colour, colour_toescape, colour_tostring};
 use crate::terminal::tty::{tty_default_colours, tty_window_offset};
-use crate::terminal::tty_features::tty_feature_present;
+use crate::terminal::tty_features::{tty_feature_present, tty_get_features};
+use crate::terminal::tty_keys::MouseEvent;
 use crate::terminal::tty_term::{tty_term_has_name, tty_term_number};
 use crate::ui::sort::{
     sort_get_clients, sort_get_panes_window, sort_get_sessions, sort_get_winlinks_session,
@@ -52,25 +59,33 @@ use std::ffi::{CStr, CString};
 
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::config::options::options;
-pub use crate::format::draw::{style_range, style_range_type};
+pub use crate::format::draw::style_range;
+use crate::format::draw::{format_trim_left, format_trim_right, format_width};
+use crate::format::fuzzy::fuzzy_match;
+use crate::format::regsub::regsub;
+use crate::mux::names::parse_window_name;
 pub use crate::mux::session::session;
 pub use crate::mux::window::layout_cell;
 pub use crate::mux::window::window_mode_entry;
-pub use crate::mux::window::{window, window_pane, winlink, winlinks};
+pub use crate::mux::window::{window, window_pane, winlink};
 use crate::mux::window::{
     window_count_panes, window_get_pane_status, window_pane_get_pane_status, window_pane_index,
     window_pane_is_floating, window_pane_mode, window_pane_printable_flags,
     window_pane_scrollbar_reserve, window_pane_search, window_pane_zindex, window_printable_flags,
-    winlink_find_by_window, winlinks_first, winlinks_last, winlinks_next,
+    winlink_count, winlink_find_by_window, winlinks_first, winlinks_last, winlinks_next,
 };
-pub use crate::process::proc::tmuxpeer;
+use crate::process::proc::proc_get_peer_uid;
 use crate::terminal::grid::{
-    grid, grid_cell, grid_cell_entry, grid_extd_entry, grid_line, utf8_data,
+    Cell, CellFlags, grid, grid_cell_entry, grid_extd_entry, grid_get_cell, grid_get_line,
+    grid_line, grid_line_length, grid_peek_line,
 };
-pub use crate::terminal::hyperlinks::hyperlinks;
+use crate::terminal::grid_view::grid_view_get_cell;
+use crate::terminal::hyperlinks::hyperlinks_get;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen::{progress_bar_state, screen_cursor_style};
+use crate::terminal::style::RangeType;
 pub use crate::terminal::tty::tty_code_code;
+use crate::terminal::utf8::{Utf8Char, utf8_cstrhas, utf8_padcstr, utf8_rpadcstr, utf8_set};
 pub use crate::ui::sort::{sort_criteria, sort_order};
 
 pub use crate::config::options::options_entry;
@@ -84,8 +99,13 @@ use crate::config::options::{
     options_parse_get, options_to_string,
 };
 
+use crate::config::cfg::{cfg_files, cfg_nfiles};
 use crate::mux::model::{FormatJobKey, FormatJobScope};
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes};
+use crate::platform::osdep_linux::{osdep_get_cwd, osdep_get_name};
+use crate::platform::xmalloc::{
+    xasprintf, xcalloc, xmalloc, xmemdup, xreallocarray, xsnprintf, xstrdup, xstrndup,
+};
 pub use crate::process::job::job;
 use crate::process::job::{
     JobHandle, job_free, job_get_data, job_run, job_take_lines, job_take_output,
@@ -94,105 +114,10 @@ use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use std::time::Duration;
 use tokio::time::Instant;
 
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xstrndup(_: *const ::core::ffi::c_char, _: size_t) -> *mut ::core::ffi::c_char;
-    unsafe fn xmemdup(_: *const ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn xsnprintf(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_options: *mut options;
-    static mut global_s_options: *mut options;
-    static mut global_w_options: *mut options;
-    static mut global_environ: *mut environ;
-    static mut start_time: timeval;
-    static mut socket_path: *const ::core::ffi::c_char;
-    unsafe fn get_timer() -> uint64_t;
-    unsafe fn sig2name(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
-    unsafe fn getversion() -> *const ::core::ffi::c_char;
-    unsafe fn proc_get_peer_uid(_: *mut tmuxpeer) -> uid_t;
-    static mut cfg_files: *mut *mut ::core::ffi::c_char;
-    static mut cfg_nfiles: u_int;
-    unsafe fn format_width(_: *const ::core::ffi::c_char) -> u_int;
-    unsafe fn format_trim_left(_: *const ::core::ffi::c_char, _: u_int)
-    -> *mut ::core::ffi::c_char;
-    unsafe fn format_trim_right(
-        _: *const ::core::ffi::c_char,
-        _: u_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn tty_get_features(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
-    unsafe fn args_escape(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn cmd_free_argv(_: ::core::ffi::c_int, _: *mut *mut ::core::ffi::c_char);
-    unsafe fn cmd_stringify_argv(
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn server_check_marked() -> ::core::ffi::c_int;
-    unsafe fn colour_force_rgb(_: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn colour_tostring(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
-    unsafe fn colour_fromstring(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn fuzzy_match(
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: u_int,
-        _: *mut u_int,
-    ) -> *mut bitstr_t;
-    unsafe fn grid_peek_line(_: *mut grid, _: u_int) -> *const grid_line;
-    unsafe fn grid_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
-    unsafe fn grid_get_line(_: *mut grid, _: u_int) -> *mut grid_line;
-    unsafe fn grid_line_length(_: *mut grid, _: u_int) -> u_int;
-    unsafe fn grid_view_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
-    unsafe fn winlink_count(_: *mut winlinks) -> u_int;
-    unsafe fn parse_window_name(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
-    unsafe fn utf8_padcstr(_: *const ::core::ffi::c_char, _: u_int) -> *mut ::core::ffi::c_char;
-    unsafe fn utf8_rpadcstr(_: *const ::core::ffi::c_char, _: u_int) -> *mut ::core::ffi::c_char;
-    unsafe fn utf8_cstrhas(
-        _: *const ::core::ffi::c_char,
-        _: *const utf8_data,
-    ) -> ::core::ffi::c_int;
-    unsafe fn osdep_get_name(
-        _: ::core::ffi::c_int,
-        _: *mut ::core::ffi::c_char,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn osdep_get_cwd(_: ::core::ffi::c_int) -> *mut ::core::ffi::c_char;
-    unsafe fn log_get_level() -> ::core::ffi::c_int;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn regsub(
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn hyperlinks_get(
-        _: *mut hyperlinks,
-        _: u_int,
-        _: *mut *const ::core::ffi::c_char,
-        _: *mut *const ::core::ffi::c_char,
-        _: *mut *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-}
 pub use crate::platform::libc_bindings::bitstr_t;
 pub use crate::platform::libc_bindings::{
-    CTypeMask as C2Rust_Unnamed, passwd, re_dfa_t, regex_t, regmatch_t, size_t, time_t, timeval,
-    tm, u_char, u_int, uid_t, uint64_t,
+    CTypeMask as C2Rust_Unnamed, passwd, re_dfa_t, regex_t, regmatch_t, size_t, time_t, tm, u_char,
+    u_int, uid_t, uint64_t,
 };
 
 pub struct format_tree {
@@ -208,7 +133,7 @@ pub struct format_tree {
     pub client: *mut client,
     pub flags: ::core::ffi::c_int,
     pub tag: u_int,
-    pub m: mouse_event,
+    pub m: MouseEvent,
     /// Entries added to this tree, ordered by raw key bytes and owned by it.
     /// Private, so every read and write goes through the helpers that keep the
     /// order.
@@ -1757,25 +1682,12 @@ unsafe fn format_cb_pane_tabs(mut ft: *mut format_tree) -> Option<CString> {
 }
 unsafe fn format_cb_pane_fg(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     if wp.is_null() {
         return None;
     }
     tty_default_colours(&raw mut gc, wp, ::core::ptr::null_mut::<u_int>());
-    return Some(copied_value(colour_tostring(gc.fg)));
+    return Some(gc.foreground.into());
 }
 unsafe fn format_cb_pane_flags(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
@@ -1805,25 +1717,12 @@ unsafe fn format_cb_pane_modal_flag(mut ft: *mut format_tree) -> Option<CString>
 }
 unsafe fn format_cb_pane_bg(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     if wp.is_null() {
         return None;
     }
     tty_default_colours(&raw mut gc, wp, ::core::ptr::null_mut::<u_int>());
-    return Some(copied_value(colour_tostring(gc.bg)));
+    return Some(gc.background.into());
 }
 unsafe fn format_cb_session_group_list(mut ft: *mut format_tree) -> Option<CString> {
     let mut s: *mut session = (*ft).s;
@@ -1931,28 +1830,15 @@ unsafe fn format_cb_pane_at_bottom(mut ft: *mut format_tree) -> Option<CString> 
 }
 unsafe fn format_cb_cursor_character(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     if wp.is_null() {
         return None;
     }
     grid_view_get_cell((*wp).base.grid, (*wp).base.cx, (*wp).base.cy, &raw mut gc);
-    if (gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0 {
+    if gc.flags.contains(CellFlags::PADDING) {
         return None;
     }
-    return Some(bounded_value(&gc.data.data, gc.data.size as usize));
+    return Some(bounded_value(gc.character.as_bytes(), gc.character.len()));
 }
 unsafe fn format_cb_cursor_colour(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = (*ft).wp;
@@ -1960,18 +1846,16 @@ unsafe fn format_cb_cursor_colour(mut ft: *mut format_tree) -> Option<CString> {
         return None;
     }
     if (*(*wp).screen).ccolour != -1 as ::core::ffi::c_int {
-        return Some(copied_value(colour_tostring((*(*wp).screen).ccolour)));
+        return Some(colour_tostring((*(*wp).screen).ccolour));
     }
-    return Some(copied_value(colour_tostring(
-        (*(*wp).screen).default_ccolour,
-    )));
+    return Some(colour_tostring((*(*wp).screen).default_ccolour));
 }
 unsafe fn format_cb_mouse_word(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut gd: *mut grid = ::core::ptr::null_mut::<grid>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
-    if (*ft).m.valid == 0 {
+    if !(*ft).m.valid {
         return None;
     }
     wp = cmd_mouse_pane(
@@ -2006,7 +1890,7 @@ unsafe fn format_cb_mouse_hyperlink(mut ft: *mut format_tree) -> Option<CString>
     let mut gd: *mut grid = ::core::ptr::null_mut::<grid>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
-    if (*ft).m.valid == 0 {
+    if !(*ft).m.valid {
         return None;
     }
     wp = cmd_mouse_pane(
@@ -2041,7 +1925,7 @@ unsafe fn format_cb_mouse_line(mut ft: *mut format_tree) -> Option<CString> {
     let mut gd: *mut grid = ::core::ptr::null_mut::<grid>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
-    if (*ft).m.valid == 0 {
+    if !(*ft).m.valid {
         return None;
     }
     wp = cmd_mouse_pane(
@@ -2073,16 +1957,17 @@ unsafe fn format_cb_mouse_line(mut ft: *mut format_tree) -> Option<CString> {
 }
 unsafe fn format_cb_mouse_status_line(mut ft: *mut format_tree) -> Option<CString> {
     let mut y: u_int = 0;
-    if (*ft).m.valid == 0 {
+    if !(*ft).m.valid {
         return None;
     }
     if (*ft).c.is_null() || !(*(*ft).c).tty.flags & TTY_STARTED != 0 {
         return None;
     }
-    if (*ft).m.statusat == 0 as ::core::ffi::c_int && (*ft).m.y < (*ft).m.statuslines {
+    if (*ft).m.status_at == 0 as ::core::ffi::c_int && (*ft).m.y < (*ft).m.status_lines {
         y = (*ft).m.y;
-    } else if (*ft).m.statusat > 0 as ::core::ffi::c_int && (*ft).m.y >= (*ft).m.statusat as u_int {
-        y = (*ft).m.y.wrapping_sub((*ft).m.statusat as u_int);
+    } else if (*ft).m.status_at > 0 as ::core::ffi::c_int && (*ft).m.y >= (*ft).m.status_at as u_int
+    {
+        y = (*ft).m.y.wrapping_sub((*ft).m.status_at as u_int);
     } else {
         return None;
     }
@@ -2092,18 +1977,19 @@ unsafe fn format_cb_mouse_status_range(mut ft: *mut format_tree) -> Option<CStri
     let mut sr: *mut style_range = ::core::ptr::null_mut::<style_range>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
-    if (*ft).m.valid == 0 {
+    if !(*ft).m.valid {
         return None;
     }
     if (*ft).c.is_null() || !(*(*ft).c).tty.flags & TTY_STARTED != 0 {
         return None;
     }
-    if (*ft).m.statusat == 0 as ::core::ffi::c_int && (*ft).m.y < (*ft).m.statuslines {
+    if (*ft).m.status_at == 0 as ::core::ffi::c_int && (*ft).m.y < (*ft).m.status_lines {
         x = (*ft).m.x;
         y = (*ft).m.y;
-    } else if (*ft).m.statusat > 0 as ::core::ffi::c_int && (*ft).m.y >= (*ft).m.statusat as u_int {
+    } else if (*ft).m.status_at > 0 as ::core::ffi::c_int && (*ft).m.y >= (*ft).m.status_at as u_int
+    {
         x = (*ft).m.x;
-        y = (*ft).m.y.wrapping_sub((*ft).m.statusat as u_int);
+        y = (*ft).m.y.wrapping_sub((*ft).m.status_at as u_int);
     } else {
         return None;
     }
@@ -2112,33 +1998,29 @@ unsafe fn format_cb_mouse_status_range(mut ft: *mut format_tree) -> Option<CStri
         return None;
     }
     match (*sr).r#type {
-        style_range_type::STYLE_RANGE_NONE => return None,
-        style_range_type::STYLE_RANGE_LEFT => {
+        RangeType::None => return None,
+        RangeType::Left => {
             return Some(literal_value(b"left"));
         }
-        style_range_type::STYLE_RANGE_RIGHT => {
+        RangeType::Right => {
             return Some(literal_value(b"right"));
         }
-        style_range_type::STYLE_RANGE_PANE => {
+        RangeType::Pane => {
             return Some(literal_value(b"pane"));
         }
-        style_range_type::STYLE_RANGE_WINDOW => {
+        RangeType::Window => {
             return Some(literal_value(b"window"));
         }
-        style_range_type::STYLE_RANGE_SESSION => {
+        RangeType::Session => {
             return Some(literal_value(b"session"));
         }
-        style_range_type::STYLE_RANGE_USER => {
-            return Some(copied_value(
-                &raw const (*sr).string as *const ::core::ffi::c_char,
-            ));
+        RangeType::User => {
+            return Some(literal_value((*sr).string.as_bytes()));
         }
-        style_range_type::STYLE_RANGE_CONTROL => {
+        RangeType::Control => {
             return Some(literal_value(b"control"));
         }
-        _ => {}
     }
-    return None;
 }
 unsafe fn format_cb_alternate_on(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft).wp.is_null() {
@@ -2573,7 +2455,7 @@ unsafe fn format_cb_mouse_button_flag(mut ft: *mut format_tree) -> Option<CStrin
 }
 unsafe fn format_cb_mouse_pane(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    if (*ft).m.valid != 0 {
+    if (*ft).m.valid {
         wp = cmd_mouse_pane(
             &raw mut (*ft).m,
             ::core::ptr::null_mut::<*mut session>(),
@@ -2617,7 +2499,7 @@ unsafe fn format_cb_mouse_x(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
-    if (*ft).m.valid == 0 {
+    if !(*ft).m.valid {
         return None;
     }
     wp = cmd_mouse_pane(
@@ -2637,10 +2519,10 @@ unsafe fn format_cb_mouse_x(mut ft: *mut format_tree) -> Option<CString> {
         return number_value(x);
     }
     if !(*ft).c.is_null() && (*(*ft).c).tty.flags & TTY_STARTED != 0 {
-        if (*ft).m.statusat == 0 as ::core::ffi::c_int && (*ft).m.y < (*ft).m.statuslines {
+        if (*ft).m.status_at == 0 as ::core::ffi::c_int && (*ft).m.y < (*ft).m.status_lines {
             return number_value((*ft).m.x);
         }
-        if (*ft).m.statusat > 0 as ::core::ffi::c_int && (*ft).m.y >= (*ft).m.statusat as u_int {
+        if (*ft).m.status_at > 0 as ::core::ffi::c_int && (*ft).m.y >= (*ft).m.status_at as u_int {
             return number_value((*ft).m.x);
         }
     }
@@ -2650,7 +2532,7 @@ unsafe fn format_cb_mouse_y(mut ft: *mut format_tree) -> Option<CString> {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut x: u_int = 0;
     let mut y: u_int = 0;
-    if (*ft).m.valid == 0 {
+    if !(*ft).m.valid {
         return None;
     }
     wp = cmd_mouse_pane(
@@ -2670,11 +2552,11 @@ unsafe fn format_cb_mouse_y(mut ft: *mut format_tree) -> Option<CString> {
         return number_value(y);
     }
     if !(*ft).c.is_null() && (*(*ft).c).tty.flags & TTY_STARTED != 0 {
-        if (*ft).m.statusat == 0 as ::core::ffi::c_int && (*ft).m.y < (*ft).m.statuslines {
+        if (*ft).m.status_at == 0 as ::core::ffi::c_int && (*ft).m.y < (*ft).m.status_lines {
             return number_value((*ft).m.y);
         }
-        if (*ft).m.statusat > 0 as ::core::ffi::c_int && (*ft).m.y >= (*ft).m.statusat as u_int {
-            return number_value((*ft).m.y.wrapping_sub((*ft).m.statusat as u_int));
+        if (*ft).m.status_at > 0 as ::core::ffi::c_int && (*ft).m.y >= (*ft).m.status_at as u_int {
+            return number_value((*ft).m.y.wrapping_sub((*ft).m.status_at as u_int));
         }
     }
     return None;
@@ -3207,8 +3089,8 @@ unsafe fn format_cb_pane_unzoomed_width(mut ft: *mut format_tree) -> Option<CStr
     if saved != 0 && (*wp).base.saved_grid.is_null() && (*(*wp).window).sb == PANE_SCROLLBARS_ALWAYS
         || saved == 0 && window_pane_scrollbar_reserve(wp) != 0
     {
-        sb_w = (*wp).scrollbar_style.width;
-        sb_pad = (*wp).scrollbar_style.pad;
+        sb_w = (*wp).scrollbar_style.scrollbar_width();
+        sb_pad = (*wp).scrollbar_style.scrollbar_pad();
         if sb_w < 1 as ::core::ffi::c_int {
             sb_w = 1 as ::core::ffi::c_int;
         }
@@ -4622,13 +4504,9 @@ pub unsafe extern "C" fn format_get_pane(mut ft: *mut format_tree) -> *mut windo
 }
 unsafe extern "C" fn format_create_add_item(mut ft: *mut format_tree, mut item: *mut cmdq_item) {
     let mut event: *mut key_event = cmdq_get_event(item);
-    let mut m: *mut mouse_event = &raw mut (*event).m;
+    let mut m: *mut MouseEvent = &raw mut (*event).m;
     cmdq_merge_formats(item, ft);
-    memcpy(
-        &raw mut (*ft).m as *mut ::core::ffi::c_void,
-        m as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<mouse_event>(),
-    );
+    (*ft).m = *m;
 }
 unsafe fn format_create_with_context(
     context: FormatContext,
@@ -7882,35 +7760,26 @@ unsafe extern "C" fn format_replace(
                 {
                     value = xstrdup(b"\x1B[0m\0".as_ptr() as *const ::core::ffi::c_char);
                 } else {
-                    c = colour_fromstring(new);
-                    if c == -1 as ::core::ffi::c_int {
-                        value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-                    } else {
-                        if modifiers & FORMAT_COLOUR_ESC_BG as uint64_t != 0 {
-                            cp = colour_toescape((*ft).c, c, 1 as ::core::ffi::c_int);
-                        } else {
-                            cp = colour_toescape((*ft).c, c, 0 as ::core::ffi::c_int);
-                        }
-                        if cp.is_null() {
-                            value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-                        } else {
-                            value = xstrdup(cp);
-                        }
-                    }
+                    let background = modifiers & FORMAT_COLOUR_ESC_BG as uint64_t != 0;
+                    let escape = Colour::try_from(CStr::from_ptr(new).to_bytes())
+                        .ok()
+                        .and_then(|colour| colour_toescape((*ft).c, colour, background))
+                        .unwrap_or_default();
+                    value = xstrndup(escape.as_ptr().cast(), escape.len());
                 }
             } else {
-                c = colour_fromstring(new);
-                if c == -1 as ::core::ffi::c_int || {
-                    c = colour_force_rgb(c);
-                    c == -1 as ::core::ffi::c_int
-                } {
-                    value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-                } else {
-                    xasprintf(
-                        &raw mut value,
-                        b"%06x\0".as_ptr() as *const ::core::ffi::c_char,
-                        c & 0xffffff as ::core::ffi::c_int,
-                    );
+                let colour = Colour::try_from(CStr::from_ptr(new).to_bytes()).ok();
+                match colour.and_then(Colour::to_rgb) {
+                    None => value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char),
+                    Some((red, green, blue)) => {
+                        xasprintf(
+                            &raw mut value,
+                            b"%02x%02x%02x\0".as_ptr() as *const ::core::ffi::c_char,
+                            ::core::ffi::c_uint::from(red),
+                            ::core::ffi::c_uint::from(green),
+                            ::core::ffi::c_uint::from(blue),
+                        );
+                    }
                 }
             }
             free(new as *mut ::core::ffi::c_void);
@@ -9173,40 +9042,22 @@ pub unsafe extern "C" fn format_defaults_paste_buffer(
 }
 unsafe extern "C" fn format_is_word_separator(
     mut ws: *const ::core::ffi::c_char,
-    mut gc: *const grid_cell,
+    mut gc: *const Cell,
 ) -> ::core::ffi::c_int {
-    if utf8_cstrhas(ws, &raw const (*gc).data) != 0 {
+    if utf8_cstrhas(ws, &raw const (*gc).character) != 0 {
         return 1 as ::core::ffi::c_int;
     }
-    if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
+    if (*gc).flags.contains(CellFlags::TAB) {
         return 1 as ::core::ffi::c_int;
     }
-    return ((*gc).data.size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-        && *(&raw const (*gc).data.data as *const u_char) as ::core::ffi::c_int
-            == ' ' as ::core::ffi::c_int) as ::core::ffi::c_int;
+    return ((*gc).character.len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
+        && (*gc).character.first_byte() as ::core::ffi::c_int == ' ' as ::core::ffi::c_int)
+        as ::core::ffi::c_int;
 }
-/// An empty cell, the `struct grid_cell` the two grid walks below read into.
-fn empty_grid_cell() -> grid_cell {
-    grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    }
-}
-
 /// The scratch array the two grid walks below filled cell by cell, and the walk
 /// `utf8_tocstr` then made over it.
 ///
-/// C kept whole `utf8_data` cells and only turned them into bytes at the end,
+/// C kept whole `Utf8Char` cells and only turned them into bytes at the end,
 /// where that second walk stopped at the first cell whose `size` was 0: the
 /// terminator slot written past the last cell, but equally a collected cell
 /// that carries no bytes of its own. Appending each cell's bytes as it arrives
@@ -9237,17 +9088,17 @@ impl GridCells {
     /// diagnostic rather than aborting inside the allocator. The size reported
     /// is this buffer's: the bytes are owned here now, so neither the cell array
     /// nor `utf8_tocstr`'s second buffer is allocated any more.
-    fn push(&mut self, data: &utf8_data) {
+    fn push(&mut self, data: &Utf8Char) {
         self.collected += 1;
         if self.ended {
             return;
         }
-        if data.size == 0 {
+        if data.is_empty() {
             self.ended = true;
             return;
         }
 
-        let appended = &data.data[..usize::from(data.size)];
+        let appended = data.as_bytes();
         if self.bytes.try_reserve(appended.len()).is_err() {
             // `errno` is the refused allocation's, as it was when `reallocarray`
             // returned NULL under C.
@@ -9280,7 +9131,7 @@ impl GridCells {
 /// The word at given coordinates: the cells around them that no word separator
 /// interrupts, following a wrapped line in either direction.
 pub unsafe fn format_grid_word(gd: *mut grid, mut x: u_int, mut y: u_int) -> Option<CString> {
-    let mut gc = empty_grid_cell();
+    let mut gc = Cell::default();
     let ws = options_get_string(global_s_options, c"word-separators".as_ptr());
     let mut gl: *const grid_line;
 
@@ -9290,8 +9141,7 @@ pub unsafe fn format_grid_word(gd: *mut grid, mut x: u_int, mut y: u_int) -> Opt
     let mut found = false;
     loop {
         grid_get_cell(gd, x, y, &raw mut gc);
-        if gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING == 0
-            && format_is_word_separator(ws, &raw mut gc) != 0
+        if !gc.flags.contains(CellFlags::PADDING) && format_is_word_separator(ws, &raw mut gc) != 0
         {
             found = true;
             break;
@@ -9337,34 +9187,34 @@ pub unsafe fn format_grid_word(gd: *mut grid, mut x: u_int, mut y: u_int) -> Opt
         found = true;
 
         grid_get_cell(gd, x, y, &raw mut gc);
-        if gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0 {
+        if gc.flags.contains(CellFlags::PADDING) {
             continue;
         }
         if format_is_word_separator(ws, &raw mut gc) != 0 {
             break;
         }
-        cells.push(&gc.data);
+        cells.push(&gc.character);
     }
     cells.into_value()
 }
 
 /// The line at the given coordinate, up to its last used cell.
 pub unsafe fn format_grid_line(gd: *mut grid, y: u_int) -> Option<CString> {
-    let mut gc = empty_grid_cell();
+    let mut gc = Cell::default();
     let mut cells = GridCells::new();
 
     let mut x = 0 as u_int;
     while x < grid_line_length(gd, y) {
         grid_get_cell(gd, x, y, &raw mut gc);
-        if gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING == 0 {
-            if gc.flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
+        if !gc.flags.contains(CellFlags::PADDING) {
+            if gc.flags.contains(CellFlags::TAB) {
                 // A tab reads back as the tab itself, not as the spacing the
                 // cell holds.
-                let mut tab = empty_grid_cell().data;
+                let mut tab = Cell::default().character;
                 utf8_set(&raw mut tab, '\t' as u_char);
                 cells.push(&tab);
             } else {
-                cells.push(&gc.data);
+                cells.push(&gc.character);
             }
         }
         x += 1;
@@ -9379,14 +9229,13 @@ pub unsafe fn format_grid_hyperlink(
     y: u_int,
     s: *mut screen,
 ) -> Option<CString> {
-    let mut gc = empty_grid_cell();
-    let mut uri: *const ::core::ffi::c_char = ::core::ptr::null();
+    let mut gc = Cell::default();
 
     // A padding cell continues the character to its left, which is the cell
     // that carries the link.
     loop {
         grid_get_cell(gd, x, y, &raw mut gc);
-        if gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING == 0 {
+        if !gc.flags.contains(CellFlags::PADDING) {
             break;
         }
         if x == 0 as u_int {
@@ -9395,20 +9244,11 @@ pub unsafe fn format_grid_hyperlink(
         x -= 1;
     }
 
-    if (*s).hyperlinks.is_null() || gc.link == 0 as u_int {
+    if (*s).hyperlinks.is_null() {
         return None;
     }
-    if hyperlinks_get(
-        (*s).hyperlinks,
-        gc.link,
-        &raw mut uri,
-        ::core::ptr::null_mut::<*const ::core::ffi::c_char>(),
-        ::core::ptr::null_mut::<*const ::core::ffi::c_char>(),
-    ) == 0
-    {
-        return None;
-    }
-    Some(copied_hyperlink(uri))
+    let hyperlink = hyperlinks_get((*s).hyperlinks, gc.link?)?;
+    Some(copied_hyperlink(hyperlink.uri().as_ptr()))
 }
 
 /// The URI `xstrdup` used to return.
@@ -9452,8 +9292,6 @@ pub const MODE_SYNC: ::core::ffi::c_int = 0x100000 as ::core::ffi::c_int;
 pub const ALL_MOUSE_MODES: ::core::ffi::c_int =
     MODE_MOUSE_STANDARD | MODE_MOUSE_BUTTON | MODE_MOUSE_ALL;
 pub const EXTENDED_KEY_MODES: ::core::ffi::c_int = MODE_KEYS_EXTENDED | MODE_KEYS_EXTENDED_2;
-pub const GRID_FLAG_PADDING: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const GRID_FLAG_TAB: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const GRID_LINE_WRAPPED: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const WINDOW_PANE_NO_MODE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const PANE_ZOOMED: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
@@ -10422,9 +10260,9 @@ mod tests {
             unsafe {
                 screen.hyperlinks = hyperlinks_init();
                 let inner = hyperlinks_put(screen.hyperlinks, uri.as_ptr(), c"id".as_ptr());
-                assert!(inner != 0, "hyperlinks_put rejected the URI");
+                assert!(inner.is_some(), "hyperlinks_put rejected the URI");
                 let mut gc = grid_default_cell;
-                gc.data.data[0] = b'a';
+                gc.character.set_bytes(b"a");
                 gc.link = inner;
                 grid_set_cell(gd, 0, 0, &raw const gc);
             }
@@ -10475,10 +10313,7 @@ mod tests {
         fn put_cell(gd: *mut grid, x: u_int, bytes: &[u8], width: u_char) {
             unsafe {
                 let mut gc = grid_default_cell;
-                gc.data.data[..bytes.len()].copy_from_slice(bytes);
-                gc.data.have = bytes.len() as u_char;
-                gc.data.size = gc.data.have;
-                gc.data.width = width;
+                gc.character = Utf8Char::from_parts(bytes, width);
                 grid_set_cell(gd, x, 0, &raw const gc);
             }
         }
@@ -10547,8 +10382,8 @@ mod tests {
             options_create, options_default, options_free, options_search,
         };
         use crate::terminal::grid::{
-            GRID_LINE_WRAPPED, grid_create, grid_default_cell, grid_destroy, grid_set_cell,
-            grid_set_padding, grid_set_tab,
+            CellFlags, GRID_LINE_WRAPPED, grid_create, grid_default_cell, grid_destroy,
+            grid_set_cell, grid_set_padding, grid_set_tab,
         };
         use crate::terminal::hyperlinks::{hyperlinks_free, hyperlinks_init, hyperlinks_put};
 
@@ -10587,26 +10422,16 @@ mod tests {
             /// characters.
             fn write(&self, x: u_int, y: u_int, text: &[u8]) {
                 for (offset, byte) in text.iter().enumerate() {
-                    self.put(x + offset as u_int, y, &[*byte], 1, 0);
+                    self.put(x + offset as u_int, y, &[*byte], 1, CellFlags::empty());
                 }
             }
 
             /// Writes one cell holding `bytes` as one character of `width` columns.
-            fn put(
-                &self,
-                x: u_int,
-                y: u_int,
-                bytes: &[u8],
-                width: u_char,
-                flags: ::core::ffi::c_int,
-            ) {
+            fn put(&self, x: u_int, y: u_int, bytes: &[u8], width: u_char, flags: CellFlags) {
                 unsafe {
                     let mut gc = grid_default_cell;
-                    gc.data.data[..bytes.len()].copy_from_slice(bytes);
-                    gc.data.have = bytes.len() as u_char;
-                    gc.data.size = gc.data.have;
-                    gc.data.width = width;
-                    gc.flags = (gc.flags as ::core::ffi::c_int | flags) as u_char;
+                    gc.character = Utf8Char::from_parts(bytes, width);
+                    gc.flags.insert(flags);
                     grid_set_cell(self.gd, x, y, &raw const gc);
                 }
             }
@@ -10681,9 +10506,9 @@ mod tests {
         #[test]
         fn a_word_keeps_wide_and_combining_bytes_once() {
             let grid = GridFixture::new(20, 2);
-            grid.put(0, 0, "你".as_bytes(), 2, 0);
-            unsafe { grid_set_padding(grid.gd, 1, 0, 8) };
-            grid.put(2, 0, "e\u{301}".as_bytes(), 1, 0);
+            grid.put(0, 0, "你".as_bytes(), 2, CellFlags::empty());
+            unsafe { grid_set_padding(grid.gd, 1, 0, Colour::Default) };
+            grid.put(2, 0, "e\u{301}".as_bytes(), 1, CellFlags::empty());
 
             assert_eq!(grid.word(0, 0), Some("你e\u{301}".as_bytes().to_vec()));
             assert_eq!(grid.word(1, 0), Some("你e\u{301}".as_bytes().to_vec()));
@@ -10733,9 +10558,9 @@ mod tests {
         #[test]
         fn a_line_skips_padding_cells() {
             let grid = GridFixture::new(20, 2);
-            grid.put(0, 0, "你".as_bytes(), 2, 0);
-            unsafe { grid_set_padding(grid.gd, 1, 0, 8) };
-            grid.put(2, 0, b"x", 1, 0);
+            grid.put(0, 0, "你".as_bytes(), 2, CellFlags::empty());
+            unsafe { grid_set_padding(grid.gd, 1, 0, Colour::Default) };
+            grid.put(2, 0, b"x", 1, CellFlags::empty());
 
             assert_eq!(grid.line(0), Some("你x".as_bytes().to_vec()));
         }
@@ -10752,7 +10577,7 @@ mod tests {
                 grid_set_cell(grid.gd, 1, 0, &raw const gc);
                 // The columns a tab covers are its padding, as they are on a screen.
                 for x in 2..5 {
-                    grid_set_padding(grid.gd, x, 0, 8);
+                    grid_set_padding(grid.gd, x, 0, Colour::Default);
                 }
             }
             grid.write(5, 0, b"b");
@@ -10768,7 +10593,7 @@ mod tests {
         fn a_zero_size_cell_ends_the_value_without_removing_it() {
             let grid = GridFixture::new(20, 2);
             grid.write(0, 0, b"ab");
-            grid.put(2, 0, b"", 2, 0);
+            grid.put(2, 0, b"", 2, CellFlags::empty());
             grid.write(3, 0, b"cd");
 
             assert_eq!(grid.line(0), Some(b"ab".to_vec()));
@@ -10778,7 +10603,7 @@ mod tests {
         #[test]
         fn a_leading_zero_size_cell_leaves_an_empty_value_rather_than_none() {
             let grid = GridFixture::new(20, 2);
-            grid.put(0, 0, b"", 2, 0);
+            grid.put(0, 0, b"", 2, CellFlags::empty());
             grid.write(1, 0, b"cd");
 
             assert_eq!(grid.line(0), Some(Vec::new()));
@@ -10791,7 +10616,7 @@ mod tests {
         fn a_nul_byte_cell_ends_what_a_reader_sees() {
             let grid = GridFixture::new(20, 2);
             grid.write(0, 0, b"ab");
-            grid.put(2, 0, b"\0", 1, 0);
+            grid.put(2, 0, b"\0", 1, CellFlags::empty());
             grid.write(3, 0, b"cd");
 
             assert_eq!(grid.line(0), Some(b"ab".to_vec()));
@@ -10813,7 +10638,7 @@ mod tests {
                     c"id".as_ptr(),
                 );
                 let mut gc = grid_default_cell;
-                gc.data.data[0] = b'a';
+                gc.character.set_bytes(b"a");
                 gc.link = inner;
                 grid_set_cell(grid.gd, 0, 0, &raw const gc);
 
@@ -10834,7 +10659,7 @@ mod tests {
         #[test]
         fn a_hyperlink_is_read_through_padding() {
             with_linked_cell(|grid, s| {
-                unsafe { grid_set_padding(grid.gd, 1, 0, 8) };
+                unsafe { grid_set_padding(grid.gd, 1, 0, Colour::Default) };
                 let uri = unsafe { format_grid_hyperlink(grid.gd, 1, 0, s) };
                 assert_eq!(uri.as_deref(), Some(c"https://example.invalid/"));
             });

@@ -2,15 +2,10 @@ use crate::app::server::clients as server_clients;
 pub use crate::app::server_client::client;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::cmdq_print_fmt;
-pub use crate::process::proc::tmuxpeer;
-
-unsafe extern "C" {
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn proc_get_peer_uid(_: *mut tmuxpeer) -> uid_t;
-    unsafe fn proc_get_peer_gid(_: *mut tmuxpeer) -> gid_t;
-}
 pub use crate::platform::libc_bindings::{__uid_t, gid_t, group, id_t, passwd, uid_t, uint64_t};
 use crate::platform::libc_bindings::{getgrgid, getpwuid, getuid};
+use crate::platform::xmalloc::xstrdup;
+use crate::process::proc::{proc_get_peer_gid, proc_get_peer_uid};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 

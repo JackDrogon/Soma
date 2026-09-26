@@ -1,5 +1,5 @@
 use crate::app::server_client::server_client_remove_pane;
-pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::app::server_client::{client, key_event};
 use crate::app::server_fn::{
     server_redraw_session, server_redraw_window, server_redraw_window_borders,
 };
@@ -8,6 +8,7 @@ use crate::command::cmd_find::{cmd_find_from_pane, cmd_find_from_winlink_pane};
 use crate::environment::{environ, environ_create, environ_free, environ_put};
 use crate::platform::libc_bindings::free;
 use crate::terminal::screen::screen_set_title;
+use crate::terminal::tty_keys::MouseEvent;
 
 pub use crate::command::arguments::args;
 use crate::command::arguments::{
@@ -213,7 +214,7 @@ unsafe extern "C" fn cmd_split_window_exec(
         }
     }
     if args_has(args, 'M' as u_char) != 0 && is_floating != 0 {
-        if event.is_null() || (*event).m.valid == 0 || tc.is_null() {
+        if event.is_null() || !(*event).m.valid || tc.is_null() {
             return cmd_retval::CMD_RETURN_NORMAL;
         }
     }
@@ -472,9 +473,9 @@ unsafe extern "C" fn cmd_split_window_exec(
                 (*tc).tty.mouse_last_pane = (*new_wp).id.get() as ::core::ffi::c_int;
                 (*tc).tty.mouse_drag_update = Some(
                     cmd_split_window_mouse_resize
-                        as unsafe extern "C" fn(*mut client, *mut mouse_event) -> (),
+                        as unsafe extern "C" fn(*mut client, *mut MouseEvent) -> (),
                 )
-                    as Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>;
+                    as Option<unsafe extern "C" fn(*mut client, *mut MouseEvent) -> ()>;
                 cmd_split_window_mouse_resize(tc, &raw mut (*event).m);
             }
             if args_has(args, 'P' as u_char) != 0 {
@@ -520,7 +521,7 @@ unsafe extern "C" fn cmd_split_window_exec(
     environ_free(sc.environ);
     return cmd_retval::CMD_RETURN_ERROR;
 }
-unsafe extern "C" fn cmd_split_window_mouse_resize(mut c: *mut client, mut m: *mut mouse_event) {
+unsafe extern "C" fn cmd_split_window_mouse_resize(mut c: *mut client, mut m: *mut MouseEvent) {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut lc: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
@@ -542,12 +543,12 @@ unsafe extern "C" fn cmd_split_window_mouse_resize(mut c: *mut client, mut m: *m
     }
     w = (*wp).window as *mut window;
     lc = (*wp).layout_cell as *mut layout_cell;
-    x = (*m).x.wrapping_add((*m).ox) as ::core::ffi::c_int;
-    y = (*m).y.wrapping_add((*m).oy) as ::core::ffi::c_int;
-    if (*m).statusat == 0 as ::core::ffi::c_int && y >= (*m).statuslines as ::core::ffi::c_int {
-        y = (y as u_int).wrapping_sub((*m).statuslines) as ::core::ffi::c_int;
-    } else if (*m).statusat > 0 as ::core::ffi::c_int && y >= (*m).statusat {
-        y = (*m).statusat - 1 as ::core::ffi::c_int;
+    x = (*m).x.wrapping_add((*m).offset_x) as ::core::ffi::c_int;
+    y = (*m).y.wrapping_add((*m).offset_y) as ::core::ffi::c_int;
+    if (*m).status_at == 0 as ::core::ffi::c_int && y >= (*m).status_lines as ::core::ffi::c_int {
+        y = (y as u_int).wrapping_sub((*m).status_lines) as ::core::ffi::c_int;
+    } else if (*m).status_at > 0 as ::core::ffi::c_int && y >= (*m).status_at {
+        y = (*m).status_at - 1 as ::core::ffi::c_int;
     }
     lines = window_pane_get_pane_lines(wp);
     border = (lines.0 != pane_lines::PANE_LINES_NONE.0) as ::core::ffi::c_int;

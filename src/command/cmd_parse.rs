@@ -1,16 +1,17 @@
-use crate::app::log::fatal;
+use crate::app::log::{fatal, fatalx, log_debug};
 pub use crate::app::server_client::client;
+use crate::app::tmux::global_environ;
 use crate::command::arguments::{args_free_value, args_type, args_value};
 pub use crate::command::cmd::cmd;
 use crate::command::cmd::{
-    cmd_list, cmd_list_append, cmd_list_append_all, cmd_list_free, cmd_list_move, cmd_list_new,
-    cmd_list_print, cmd_parse,
+    cmd_get_alias, cmd_list, cmd_list_append, cmd_list_append_all, cmd_list_free, cmd_list_move,
+    cmd_list_new, cmd_list_print, cmd_parse,
 };
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_from_client, cmd_find_valid_state};
 pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{cmdq_append, cmdq_get_command, cmdq_print_fmt};
-use crate::environment::{self as environment, EnvironmentValue, environ};
+use crate::command::cmd_queue::{cmdq_append, cmdq_get_command, cmdq_insert_after, cmdq_print_fmt};
+use crate::environment::{self as environment, EnvironmentValue};
 pub use crate::format::format_tree;
 use crate::format::{
     format_create_no_jobs, format_defaults, format_expand, format_free, format_true,
@@ -26,32 +27,10 @@ use crate::platform::libc_bindings::{
 pub use crate::platform::libc_bindings::{
     EOF, FILE, SIZE_MAX, UINT_MAX, passwd, size_t, u_char, u_int, wchar_t,
 };
+use crate::platform::xmalloc::{xasprintf, xcalloc, xmalloc, xrealloc, xrecallocarray, xstrdup};
 use std::collections::TryReserveError;
 
 pub use crate::command::cmd_queue::cmdq_state;
-
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xrecallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_environ: *mut environ;
-    unsafe fn cmd_get_alias(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn cmdq_insert_after(_: *mut cmdq_item, _: *mut cmdq_item) -> *mut cmdq_item;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct cmd_parse_status(pub ::core::ffi::c_uint);

@@ -1,7 +1,7 @@
 use crate::platform::libc_bindings::{free, memcpy};
 
 pub use crate::command::arguments::args;
-use crate::command::arguments::{args_percentage_and_expand, args_strtonum_and_expand};
+use crate::command::arguments::{args_has, args_percentage_and_expand, args_strtonum_and_expand};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::mux::window::layout_cell;
 pub use crate::mux::window::layout_cells;
@@ -14,24 +14,14 @@ use crate::mux::window::{
     window_active_pane_is_over_zoom, window_get_pane_status, window_pane_get_pane_status,
     window_pane_is_floating, window_pane_resize, window_pane_scrollbar_reserve, window_push_zoom,
 };
-pub use crate::terminal::style::style;
+use crate::terminal::style::Style;
 use crate::ui::screen_redraw::redraw_invalidate_scene;
 
 use crate::events::events_fire_window;
 
-unsafe extern "C" {
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
+use crate::app::log::{fatalx, log_debug};
 pub use crate::platform::libc_bindings::{INT_MAX, UINT_MAX, size_t, u_char, u_int};
+use crate::platform::xmalloc::{xasprintf, xcalloc, xstrdup};
 pub const PANE_MINIMUM: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const PANE_MAXIMUM: ::core::ffi::c_int = 10000 as ::core::ffi::c_int;
 pub const PANE_REDRAWSCROLLBAR: ::core::ffi::c_int = 0x8000 as ::core::ffi::c_int;
@@ -445,8 +435,8 @@ pub unsafe extern "C" fn layout_fix_panes(mut w: *mut window, mut skip: *mut win
                 }
             }
             if window_pane_scrollbar_reserve(wp) != 0 {
-                sb_w = (*wp).scrollbar_style.width;
-                sb_pad = (*wp).scrollbar_style.pad;
+                sb_w = (*wp).scrollbar_style.scrollbar_width();
+                sb_pad = (*wp).scrollbar_style.scrollbar_pad();
                 if sb_w < 1 as ::core::ffi::c_int {
                     sb_w = 1 as ::core::ffi::c_int;
                 }
@@ -517,7 +507,7 @@ unsafe extern "C" fn layout_resize_check(
 ) -> u_int {
     let mut lcchild: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
     let mut root: *mut layout_cell = (*w).layout_root;
-    let mut sb_style: *mut style = &raw mut (*(*w).active).scrollbar_style;
+    let mut sb_style: *mut Style = &raw mut (*(*w).active).scrollbar_style;
     let mut available: u_int = 0;
     let mut minimum: u_int = 0;
     let mut status: ::core::ffi::c_int = 0;
@@ -529,7 +519,9 @@ unsafe extern "C" fn layout_resize_check(
         if r#type.0 == layout_type::LAYOUT_LEFTRIGHT.0 {
             available = (*lc).g.sx;
             if (*w).sb == PANE_SCROLLBARS_ALWAYS {
-                minimum = (PANE_MINIMUM + (*sb_style).width + (*sb_style).pad) as u_int;
+                minimum = (PANE_MINIMUM
+                    + (*sb_style).scrollbar_width()
+                    + (*sb_style).scrollbar_pad()) as u_int;
             } else {
                 minimum = PANE_MINIMUM as u_int;
             }
@@ -1370,7 +1362,7 @@ pub unsafe extern "C" fn layout_split_check_space(
     mut r#type: layout_type,
 ) -> ::core::ffi::c_int {
     let mut root: *mut layout_cell = (*(*wp).window).layout_root;
-    let mut sb_style: *mut style = &raw mut (*wp).scrollbar_style;
+    let mut sb_style: *mut Style = &raw mut (*wp).scrollbar_style;
     let mut minimum: u_int = 0;
     let mut sx: u_int = (*lc).g.sx;
     let mut sy: u_int = (*lc).g.sy;
@@ -1383,8 +1375,8 @@ pub unsafe extern "C" fn layout_split_check_space(
         layout_type::LAYOUT_LEFTRIGHT => {
             if (*(*wp).window).sb == PANE_SCROLLBARS_ALWAYS {
                 minimum = (PANE_MINIMUM * 2 as ::core::ffi::c_int
-                    + (*sb_style).width
-                    + (*sb_style).pad) as u_int;
+                    + (*sb_style).scrollbar_width()
+                    + (*sb_style).scrollbar_pad()) as u_int;
             } else {
                 minimum =
                     (PANE_MINIMUM * 2 as ::core::ffi::c_int + 1 as ::core::ffi::c_int) as u_int;

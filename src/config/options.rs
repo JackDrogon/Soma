@@ -1,16 +1,19 @@
-use crate::app::log::fatal;
+use crate::app::log::{fatal, fatalx, log_debug};
+use crate::app::server::{clients as server_clients, current_time};
 pub use crate::app::server_client::client;
 use crate::app::server_client::{server_client_set_key_table, server_client_update_theme_colours};
+use crate::app::tmux::{checkshell, global_options, global_s_options, global_w_options};
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::config::key_string::key_code;
-use crate::config::key_string::key_code_special;
+pub use crate::config::key_string::Key;
+use crate::config::key_string::{key_to_cstring, parse_key};
 use crate::platform::bytes::{build_c_string_or_fatal, try_build_c_string};
 use crate::platform::cstr_key::CStrKey;
 use crate::platform::libc_bindings::strtonum;
+use crate::platform::xmalloc::{xasprintf, xcalloc, xsnprintf, xstrdup, xstrndup, xvasprintf};
 
-use crate::app::server::clients as server_clients;
 use crate::app::server_fn::server_redraw_client;
 pub use crate::command::arguments::args;
+use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::{cmd_list, cmd_list_free, cmd_list_print};
 use crate::command::cmd_parse::{
     cmd_parse_from_string, cmd_parse_input, cmd_parse_result, cmd_parse_status,
@@ -19,86 +22,33 @@ use crate::config::options_table::{options_other_names, options_table};
 use crate::events::hooks::hooks_monitor_free;
 use crate::format::format_expand;
 pub use crate::format::format_tree;
+use crate::mux::alerts::alerts_reset_all;
 use crate::mux::layout::layout_fix_panes;
+use crate::mux::resize::recalculate_sizes;
 pub use crate::mux::session::session;
 use crate::mux::session::{session_update_history, sessions_first, sessions_next};
-pub use crate::mux::window::colour_palette;
 pub use crate::mux::window::{window, window_pane, winlink};
 use crate::mux::window::{
     window_pane_default_cursor, window_pane_scrollbar_hide, window_pane_tree_first,
     window_pane_tree_next, windows_first, windows_next,
 };
-pub use crate::terminal::grid::{grid_cell, utf8_data};
-use crate::terminal::style::style_set_scrollbar_style_from_option;
-pub use crate::terminal::style::{
-    style, style_align, style_default_type, style_list, style_range_type,
-};
-use crate::terminal::tty::tty_invalidate;
-use crate::terminal::tty_keys::tty_keys_build;
-use crate::ui::status::status_update_cache;
-use crate::ui::window_border::window_set_fill_cells;
-
-unsafe extern "C" {
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xstrndup(_: *const ::core::ffi::c_char, _: size_t) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn xvasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::VaList,
-    ) -> ::core::ffi::c_int;
-    unsafe fn xsnprintf(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_options: *mut options;
-    static mut global_s_options: *mut options;
-    static mut global_w_options: *mut options;
-    unsafe fn checkshell(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
-    unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
-    unsafe fn key_string_lookup_string(_: *const ::core::ffi::c_char) -> key_code;
-    unsafe fn key_string_lookup_key(
-        _: key_code,
-        _: ::core::ffi::c_int,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn alerts_reset_all();
-    static mut current_time: time_t;
-    unsafe fn status_timer_start_all();
-    unsafe fn recalculate_sizes();
-    unsafe fn input_set_buffer_size(_: size_t);
-    unsafe fn colour_tostring(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
-    unsafe fn colour_fromstring(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn colour_palette_from_option(_: *mut colour_palette, _: *mut options);
-    static grid_default_cell: grid_cell;
-    unsafe fn redraw_invalidate_all_scenes();
-    unsafe fn utf8_update_width_cache();
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn style_parse(
-        _: *mut style,
-        _: *const grid_cell,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn style_parse_colour(
-        _: *mut style,
-        _: *const grid_cell,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn style_set(_: *mut style, _: *const grid_cell);
-}
 pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 use crate::platform::libc_bindings::{
     __ctype_b_loc, fnmatch, free, strcasecmp, strchr, strcmp, strlen, strncmp, strsep, strstr,
 };
 pub use crate::platform::libc_bindings::{size_t, time_t, u_char, u_int};
+use crate::terminal::colour::{Colour, colour_tostring};
+pub use crate::terminal::grid::Cell;
+use crate::terminal::grid::grid_default_cell;
+use crate::terminal::input::input_set_buffer_size;
+use crate::terminal::style::pane_scrollbar_style;
+use crate::terminal::style::{Style, style_parse, style_parse_colour};
+use crate::terminal::tty::tty_invalidate;
+use crate::terminal::tty_keys::tty_keys_build;
+use crate::terminal::utf8::utf8_update_width_cache;
+use crate::ui::screen_redraw::redraw_invalidate_all_scenes;
+use crate::ui::status::{status_timer_start_all, status_update_cache};
+use crate::ui::window_border::window_set_fill_cells;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, TryReserveError};
 use std::ffi::{CStr, CString};
@@ -124,7 +74,7 @@ pub struct options_entry {
     pub tableentry: *const options_table_entry,
     value: options_value,
     pub cached: ::core::ffi::c_int,
-    pub style: style,
+    pub style: Style,
     pub monitor_data: *mut ::core::ffi::c_void,
     pub fire_count: u_int,
     pub fire_time: time_t,
@@ -135,7 +85,7 @@ pub struct options_entry {
 union options_value {
     pub string: *mut ::core::ffi::c_char,
     pub number: ::core::ffi::c_longlong,
-    pub style: style,
+    pub style: Style,
     pub array: options_array,
     pub cmdlist: *mut cmd_list,
 }
@@ -544,12 +494,11 @@ unsafe fn options_value_to_string(
     {
         return match (*(*o).tableentry).r#type {
             options_table_type::OPTIONS_TABLE_NUMBER => options_number_string((*ov).number),
-            options_table_type::OPTIONS_TABLE_KEY => options_copied_string(key_string_lookup_key(
-                (*ov).number as key_code,
-                0 as ::core::ffi::c_int,
-            )),
+            options_table_type::OPTIONS_TABLE_KEY => options_copied_string(
+                key_to_cstring(Key::from((*ov).number as u64), false).as_ptr(),
+            ),
             options_table_type::OPTIONS_TABLE_COLOUR => {
-                options_copied_string(colour_tostring((*ov).number as ::core::ffi::c_int))
+                options_copied_string(colour_tostring((*ov).number as ::core::ffi::c_int).as_ptr())
             }
             options_table_type::OPTIONS_TABLE_FLAG => {
                 if numeric != 0 {
@@ -628,35 +577,7 @@ pub unsafe extern "C" fn options_get_only(
             string: ::core::ptr::null_mut::<::core::ffi::c_char>(),
         },
         cached: 0,
-        style: style {
-            gc: grid_cell {
-                data: utf8_data {
-                    data: [0; 32],
-                    have: 0,
-                    size: 0,
-                    width: 0,
-                },
-                attr: 0,
-                flags: 0,
-                fg: 0,
-                bg: 0,
-                us: 0,
-                link: 0,
-            },
-            ignore: 0,
-            dim: 0,
-            fill: 0,
-            align: style_align::STYLE_ALIGN_DEFAULT,
-            list: style_list::STYLE_LIST_OFF,
-            range_type: style_range_type::STYLE_RANGE_NONE,
-            range_argument: 0,
-            range_string: [0; 16],
-            width: 0,
-            width_percentage: 0,
-            pad: 0,
-            default_type: style_default_type::STYLE_DEFAULT_BASE,
-            link: 0,
-        },
+        style: Style::default(),
         monitor_data: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         fire_count: 0,
         fire_time: 0,
@@ -773,12 +694,11 @@ pub(crate) unsafe fn options_default_to_string(mut oe: *const options_table_entr
             options_copied_string((*oe).default_str)
         }
         options_table_type::OPTIONS_TABLE_NUMBER => options_number_string((*oe).default_num),
-        options_table_type::OPTIONS_TABLE_KEY => options_copied_string(key_string_lookup_key(
-            (*oe).default_num as key_code,
-            0 as ::core::ffi::c_int,
-        )),
+        options_table_type::OPTIONS_TABLE_KEY => options_copied_string(
+            key_to_cstring(Key::from((*oe).default_num as u64), false).as_ptr(),
+        ),
         options_table_type::OPTIONS_TABLE_COLOUR => {
-            options_copied_string(colour_tostring((*oe).default_num as ::core::ffi::c_int))
+            options_copied_string(colour_tostring((*oe).default_num as ::core::ffi::c_int).as_ptr())
         }
         options_table_type::OPTIONS_TABLE_FLAG => {
             options_copied_string(if (*oe).default_num != 0 {
@@ -1030,7 +950,8 @@ pub unsafe extern "C" fn options_array_set(
         return 0 as ::core::ffi::c_int;
     }
     if (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_COLOUR.0 {
-        number = colour_fromstring(value) as ::core::ffi::c_longlong;
+        number = Colour::try_from(CStr::from_ptr(value).to_bytes())
+            .map_or(-1, |colour| i32::from(colour).into());
         if number == -1 as ::core::ffi::c_longlong {
             xasprintf(
                 cause,
@@ -1787,10 +1708,10 @@ pub unsafe extern "C" fn options_string_to_style(
     mut oo: *mut options,
     mut name: *const ::core::ffi::c_char,
     mut ft: *mut format_tree,
-) -> *mut style {
+) -> *mut Style {
     let mut o: *mut options_entry = ::core::ptr::null_mut::<options_entry>();
     let mut oe: *const options_table_entry = ::core::ptr::null::<options_table_entry>();
-    let mut dgc: *const grid_cell = &raw const grid_default_cell;
+    let mut dgc: *const Cell = &raw const grid_default_cell;
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut failed: ::core::ffi::c_int = 0;
@@ -1799,7 +1720,7 @@ pub unsafe extern "C" fn options_string_to_style(
         || !((*o).tableentry.is_null()
             || (*(*o).tableentry).r#type.0 == options_table_type::OPTIONS_TABLE_STRING.0)
     {
-        return ::core::ptr::null_mut::<style>();
+        return ::core::ptr::null_mut::<Style>();
     }
     if (*o).cached != 0 {
         return &raw mut (*o).style;
@@ -1812,29 +1733,33 @@ pub unsafe extern "C" fn options_string_to_style(
         name,
         s,
     );
-    style_set(&raw mut (*o).style, dgc);
+    (*o).style = Style::from(*dgc);
     (*o).cached = (strstr(s, b"#{\0".as_ptr() as *const ::core::ffi::c_char)
         as *const ::core::ffi::c_char)
         .is_null() as ::core::ffi::c_int;
     if !ft.is_null() && (*o).cached == 0 {
         expanded = format_expand(ft, s);
         if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_COLOUR != 0 {
-            failed = style_parse_colour(&raw mut (*o).style, dgc, expanded);
+            failed = style_parse_colour(&mut (*o).style, *dgc, CStr::from_ptr(expanded).to_bytes())
+                .is_err() as ::core::ffi::c_int;
         } else {
-            failed = style_parse(&raw mut (*o).style, dgc, expanded);
+            failed = style_parse(&mut (*o).style, *dgc, CStr::from_ptr(expanded).to_bytes())
+                .is_err() as ::core::ffi::c_int;
         }
         free(expanded as *mut ::core::ffi::c_void);
         if failed != 0 as ::core::ffi::c_int {
-            return ::core::ptr::null_mut::<style>();
+            return ::core::ptr::null_mut::<Style>();
         }
     } else {
         if !oe.is_null() && (*oe).flags & OPTIONS_TABLE_IS_COLOUR != 0 {
-            failed = style_parse_colour(&raw mut (*o).style, dgc, s);
+            failed = style_parse_colour(&mut (*o).style, *dgc, CStr::from_ptr(s).to_bytes())
+                .is_err() as ::core::ffi::c_int;
         } else {
-            failed = style_parse(&raw mut (*o).style, dgc, s);
+            failed = style_parse(&mut (*o).style, *dgc, CStr::from_ptr(s).to_bytes()).is_err()
+                as ::core::ffi::c_int;
         }
         if failed != 0 as ::core::ffi::c_int {
-            return ::core::ptr::null_mut::<style>();
+            return ::core::ptr::null_mut::<Style>();
         }
     }
     return &raw mut (*o).style;
@@ -1844,35 +1769,7 @@ unsafe extern "C" fn options_from_string_check(
     mut value: *const ::core::ffi::c_char,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut sy: style = style {
-        gc: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
-        ignore: 0,
-        dim: 0,
-        fill: 0,
-        align: style_align::STYLE_ALIGN_DEFAULT,
-        list: style_list::STYLE_LIST_OFF,
-        range_type: style_range_type::STYLE_RANGE_NONE,
-        range_argument: 0,
-        range_string: [0; 16],
-        width: 0,
-        width_percentage: 0,
-        pad: 0,
-        default_type: style_default_type::STYLE_DEFAULT_BASE,
-        link: 0,
-    };
+    let mut sy: Style = Style::default();
     if oe.is_null() {
         return 0 as ::core::ffi::c_int;
     }
@@ -1903,7 +1800,7 @@ unsafe extern "C" fn options_from_string_check(
         && (strstr(value, b"#{\0".as_ptr() as *const ::core::ffi::c_char)
             as *const ::core::ffi::c_char)
             .is_null()
-        && style_parse(&raw mut sy, &raw const grid_default_cell, value) != 0 as ::core::ffi::c_int
+        && style_parse(&mut sy, grid_default_cell, CStr::from_ptr(value).to_bytes()).is_err()
     {
         xasprintf(
             cause,
@@ -1916,8 +1813,7 @@ unsafe extern "C" fn options_from_string_check(
         && (strstr(value, b"#{\0".as_ptr() as *const ::core::ffi::c_char)
             as *const ::core::ffi::c_char)
             .is_null()
-        && style_parse_colour(&raw mut sy, &raw const grid_default_cell, value)
-            != 0 as ::core::ffi::c_int
+        && style_parse_colour(&mut sy, grid_default_cell, CStr::from_ptr(value).to_bytes()).is_err()
     {
         xasprintf(
             cause,
@@ -2028,7 +1924,7 @@ pub unsafe extern "C" fn options_from_string(
     let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut new: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut old: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut key: key_code = 0;
+    let mut key = Key::default();
     let mut pr: *mut cmd_parse_result = ::core::ptr::null_mut::<cmd_parse_result>();
     if !oe.is_null() {
         if value.is_null()
@@ -2097,8 +1993,8 @@ pub unsafe extern "C" fn options_from_string(
             return 0 as ::core::ffi::c_int;
         }
         options_table_type::OPTIONS_TABLE_KEY => {
-            key = key_string_lookup_string(value);
-            if key == key_code_special::KEYC_UNKNOWN.0 as key_code {
+            key = parse_key(::core::ffi::CStr::from_ptr(value).to_bytes()).unwrap_or(Key::UNKNOWN);
+            if key == Key::UNKNOWN {
                 xasprintf(
                     cause,
                     b"bad key: %s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2106,11 +2002,12 @@ pub unsafe extern "C" fn options_from_string(
                 );
                 return -1 as ::core::ffi::c_int;
             }
-            options_set_number(oo, name, key as ::core::ffi::c_longlong);
+            options_set_number(oo, name, u64::from(key) as ::core::ffi::c_longlong);
             return 0 as ::core::ffi::c_int;
         }
         options_table_type::OPTIONS_TABLE_COLOUR => {
-            number = colour_fromstring(value) as ::core::ffi::c_longlong;
+            number = Colour::try_from(CStr::from_ptr(value).to_bytes())
+                .map_or(-1, |colour| i32::from(colour).into());
             if number == -1 as ::core::ffi::c_longlong {
                 xasprintf(
                     cause,
@@ -2327,7 +2224,7 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
     {
         wp = window_pane_tree_first();
         while !wp.is_null() {
-            colour_palette_from_option(&raw mut (*wp).palette, (*wp).options);
+            (*wp).palette.update_from_options((*wp).options);
             wp = window_pane_tree_next(wp);
         }
     }
@@ -2376,11 +2273,10 @@ pub unsafe extern "C" fn options_push_changes(mut name: *const ::core::ffi::c_ch
     {
         wp = window_pane_tree_first();
         while !wp.is_null() {
-            style_set_scrollbar_style_from_option(
+            (*wp).scrollbar_style = pane_scrollbar_style(
                 (*wp)
                     .model
                     .expect("scrollbar style pane missing model handle"),
-                &raw mut (*wp).scrollbar_style,
                 (*wp).options,
             );
             wp = window_pane_tree_next(wp);
@@ -3013,7 +2909,7 @@ mod tests {
                 let text = options_to_string(o, ::core::ptr::null(), 0 as ::core::ffi::c_int);
                 assert_eq!(
                     text.as_bytes(),
-                    CStr::from_ptr(key_string_lookup_key('a' as key_code, 0)).to_bytes(),
+                    key_to_cstring(Key::from_char('a'), false).as_bytes(),
                     "a key renders through the same lookup C used"
                 );
                 options_free(oo);
@@ -3085,7 +2981,7 @@ mod tests {
                 key.default_num = 'a' as ::core::ffi::c_longlong;
                 assert_eq!(
                     options_default_to_string(&raw const key).as_bytes(),
-                    CStr::from_ptr(key_string_lookup_key('a' as key_code, 0)).to_bytes()
+                    key_to_cstring(Key::from_char('a'), false).as_bytes()
                 );
             }
         }

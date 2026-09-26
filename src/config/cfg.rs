@@ -1,6 +1,6 @@
 use std::ffi::{CStr, CString};
 
-use crate::app::log::fatal;
+use crate::app::log::{fatal, log_debug};
 use crate::app::server::clients as server_clients;
 pub use crate::app::server_client::{client, key_event};
 use crate::command::cmd::cmd_list_free;
@@ -10,7 +10,7 @@ use crate::command::cmd_parse::{
 };
 use crate::command::cmd_queue::cmdq_get_callback1;
 use crate::command::cmd_queue::{
-    cmdq_add_format, cmdq_append, cmdq_copy_state, cmdq_free_state, cmdq_get_client,
+    cmdq_add_format, cmdq_append, cmdq_continue, cmdq_copy_state, cmdq_free_state, cmdq_get_client,
     cmdq_get_command, cmdq_get_state, cmdq_insert_after, cmdq_new_state, cmdq_print_data,
 };
 use crate::control::control_notify_fmt;
@@ -31,11 +31,6 @@ pub use crate::mux::window::window_mode_entry;
 pub use crate::mux::window::{window, window_pane, winlink};
 
 pub use crate::command::cmd_queue::cmdq_state;
-
-unsafe extern "C" {
-    unsafe fn cmdq_continue(_: *mut cmdq_item);
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-}
 pub use crate::platform::libc_bindings::ENOENT;
 pub use crate::platform::libc_bindings::{FILE, size_t, u_int, uint64_t};
 pub const CMD_PARSE_QUIET: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;

@@ -1,50 +1,10 @@
 pub use crate::config::options::options;
 use crate::environment::{self as environment, EnvironmentValue, environ as Environment};
 
-unsafe extern "C" {
-    unsafe fn getptmfd() -> ::core::ffi::c_int;
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xstrndup(_: *const ::core::ffi::c_char, _: size_t) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn xsnprintf(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut cfg_files: *mut *mut ::core::ffi::c_char;
-    static mut cfg_nfiles: u_int;
-    static mut cfg_quiet: ::core::ffi::c_int;
-    unsafe fn tty_parse_features(
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: *mut ::core::ffi::c_int,
-        _: *mut ::core::ffi::c_int,
-    );
-    unsafe fn client_main(
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-        _: uint64_t,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn utf8_isvalid(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn utf8_stravis(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> size_t;
-    unsafe fn log_add_level();
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-}
+use crate::app::client::client_main;
+use crate::app::log::{log_add_level, log_debug};
+use crate::config::cfg::{cfg_files, cfg_nfiles, cfg_quiet};
+use crate::platform::compat::fdforkpty::getptmfd;
 pub use crate::platform::libc_bindings::LanginfoItem as C2Rust_Unnamed;
 pub use crate::platform::libc_bindings::{
     __S_IFMT, __mode_t, CLOCK_MONOTONIC, CLOCK_REALTIME, EEXIST, F_GETFL, F_SETFL, LC_CTYPE,
@@ -57,6 +17,9 @@ use crate::platform::libc_bindings::{
     setlocale, stderr, stdout, strcasecmp, strcasestr, strchr, strcmp, strcspn, strerror, strncmp,
     strrchr, strsep, strstr, tzset,
 };
+use crate::platform::xmalloc::{xasprintf, xreallocarray, xsnprintf, xstrdup, xstrndup};
+use crate::terminal::tty_features::tty_parse_features;
+use crate::terminal::utf8::{utf8_isvalid, utf8_stravis};
 
 use crate::platform::compat::getopt_long::GetOpt;
 

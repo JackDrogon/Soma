@@ -1,6 +1,6 @@
 use crate::app::core::CoreHandle;
 use crate::app::server_client::server_client_remove_pane;
-pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::app::server_client::{client, key_event};
 use crate::app::server_fn::{
     server_kill_window, server_redraw_session, server_redraw_window, server_redraw_window_borders,
     server_status_session, server_unzoom_window,
@@ -21,7 +21,7 @@ use crate::mux::window::{
     window_pane_is_floating, window_redraw_active_switch, window_set_active_pane,
 };
 use crate::platform::libc_bindings::strtonum;
-use crate::terminal::colour::colour_palette_from_option;
+use crate::terminal::tty_keys::MouseEvent;
 use crate::ui::screen_redraw::redraw_invalidate_scene;
 
 pub use crate::command::arguments::args;
@@ -559,7 +559,7 @@ unsafe extern "C" fn cmd_join_pane_mouse_update(mut item: *mut cmdq_item) -> cmd
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    if (*event).m.valid == 0 {
+    if !(*event).m.valid {
         return cmd_retval::CMD_RETURN_NORMAL;
     }
     wp = cmd_mouse_pane(&raw mut (*event).m, &raw mut s, &raw mut wl);
@@ -573,12 +573,12 @@ unsafe extern "C" fn cmd_join_pane_mouse_update(mut item: *mut cmdq_item) -> cmd
     window_redraw_active_switch(w, wp);
     window_set_active_pane(w, wp, 1 as ::core::ffi::c_int);
     (*c).tty.mouse_drag_update =
-        Some(cmd_join_pane_mouse_move as unsafe extern "C" fn(*mut client, *mut mouse_event) -> ())
-            as Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>;
+        Some(cmd_join_pane_mouse_move as unsafe extern "C" fn(*mut client, *mut MouseEvent) -> ())
+            as Option<unsafe extern "C" fn(*mut client, *mut MouseEvent) -> ()>;
     cmd_join_pane_mouse_move(c, &raw mut (*event).m);
     return cmd_retval::CMD_RETURN_NORMAL;
 }
-unsafe extern "C" fn cmd_join_pane_mouse_move(mut c: *mut client, mut m: *mut mouse_event) {
+unsafe extern "C" fn cmd_join_pane_mouse_move(mut c: *mut client, mut m: *mut MouseEvent) {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
@@ -594,19 +594,19 @@ unsafe extern "C" fn cmd_join_pane_mouse_move(mut c: *mut client, mut m: *mut mo
     }
     w = (*wl).window;
     lc = (*wp).layout_cell as *mut layout_cell;
-    y = (*m).y.wrapping_add((*m).oy) as ::core::ffi::c_int;
-    x = (*m).x.wrapping_add((*m).ox) as ::core::ffi::c_int;
-    if (*m).statusat == 0 as ::core::ffi::c_int && y >= (*m).statuslines as ::core::ffi::c_int {
-        y = (y as u_int).wrapping_sub((*m).statuslines) as ::core::ffi::c_int;
-    } else if (*m).statusat > 0 as ::core::ffi::c_int && y >= (*m).statusat {
-        y = (*m).statusat - 1 as ::core::ffi::c_int;
+    y = (*m).y.wrapping_add((*m).offset_y) as ::core::ffi::c_int;
+    x = (*m).x.wrapping_add((*m).offset_x) as ::core::ffi::c_int;
+    if (*m).status_at == 0 as ::core::ffi::c_int && y >= (*m).status_lines as ::core::ffi::c_int {
+        y = (y as u_int).wrapping_sub((*m).status_lines) as ::core::ffi::c_int;
+    } else if (*m).status_at > 0 as ::core::ffi::c_int && y >= (*m).status_at {
+        y = (*m).status_at - 1 as ::core::ffi::c_int;
     }
-    ly = (*m).ly.wrapping_add((*m).oy) as ::core::ffi::c_int;
-    lx = (*m).lx.wrapping_add((*m).ox) as ::core::ffi::c_int;
-    if (*m).statusat == 0 as ::core::ffi::c_int && ly >= (*m).statuslines as ::core::ffi::c_int {
-        ly = (ly as u_int).wrapping_sub((*m).statuslines) as ::core::ffi::c_int;
-    } else if (*m).statusat > 0 as ::core::ffi::c_int && ly >= (*m).statusat {
-        ly = (*m).statusat - 1 as ::core::ffi::c_int;
+    ly = (*m).last_y.wrapping_add((*m).offset_y) as ::core::ffi::c_int;
+    lx = (*m).last_x.wrapping_add((*m).offset_x) as ::core::ffi::c_int;
+    if (*m).status_at == 0 as ::core::ffi::c_int && ly >= (*m).status_lines as ::core::ffi::c_int {
+        ly = (ly as u_int).wrapping_sub((*m).status_lines) as ::core::ffi::c_int;
+    } else if (*m).status_at > 0 as ::core::ffi::c_int && ly >= (*m).status_at {
+        ly = (*m).status_at - 1 as ::core::ffi::c_int;
     }
     if x != lx || y != ly {
         (*lc).g.xoff += x - lx;
@@ -863,7 +863,7 @@ unsafe extern "C" fn cmd_join_pane_exec(
         (*src_wp).zentry.tqe_prev = &raw mut (*dst_wp).zentry.tqe_next;
     }
     layout_assign_pane(lc, src_wp, 0 as ::core::ffi::c_int);
-    colour_palette_from_option(&raw mut (*src_wp).palette, (*src_wp).options);
+    (*src_wp).palette.update_from_options((*src_wp).options);
     recalculate_sizes();
     server_redraw_window(src_w);
     server_redraw_window(dst_w);

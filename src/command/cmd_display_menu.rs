@@ -4,7 +4,7 @@ pub use crate::app::server_client::{client, key_event};
 use crate::app::server_client::{server_client_clear_overlay, server_client_get_cwd};
 use crate::app::tmux::checkshell;
 pub use crate::command::cmd_find::cmd_find_state;
-use crate::config::key_string::key_string_lookup_string;
+use crate::config::key_string::{Key, parse_key};
 use crate::environment::{environ, environ_create, environ_free, environ_put};
 use crate::platform::xmalloc::xstrdup;
 pub use crate::terminal::tty::tty;
@@ -25,13 +25,14 @@ pub use crate::config::options::options;
 use crate::config::options::{
     options_find_choice, options_get, options_get_number, options_get_string, options_table_entry,
 };
-pub use crate::format::draw::{style_range, style_range_type, style_ranges};
+pub use crate::format::draw::{style_range, style_ranges};
 pub use crate::format::format_tree;
 use crate::format::{
     format_add, format_create_from_target, format_expand, format_free, format_single_from_target,
 };
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window, window_pane, winlink};
+use crate::terminal::style::RangeType;
 pub use crate::ui::menu::{box_lines, menu, menu_item};
 use crate::ui::menu::{menu_add_item, menu_create, menu_display, menu_free};
 use crate::ui::popup::{popup_display, popup_modify, popup_present};
@@ -179,7 +180,7 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
         return 0 as ::core::ffi::c_int;
     }
     ft = format_create_from_target(core, item);
-    if (*event).m.valid != 0 {
+    if (*event).m.valid {
         format_add(
             ft,
             b"popup_mouse_x\0".as_ptr() as *const ::core::ffi::c_char,
@@ -218,7 +219,7 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
             ranges = &raw mut (*(*tc).status.entries.as_mut_ptr().offset(line as isize)).ranges;
             sr = (*ranges).tqh_first;
             while !sr.is_null() {
-                if (*sr).r#type.0 == style_range_type::STYLE_RANGE_WINDOW.0 {
+                if (*sr).r#type == RangeType::Window {
                     if (*sr).argument == (*wl).idx as u_int {
                         break;
                     }
@@ -315,7 +316,7 @@ unsafe extern "C" fn cmd_display_menu_get_popup_pos(
             |message| write!(message, "{n}"),
         );
     }
-    if (*event).m.valid != 0 {
+    if (*event).m.valid {
         n = (*event).m.x as ::core::ffi::c_long - w.wrapping_div(2 as u_int) as ::core::ffi::c_long;
         if n < 0 as ::core::ffi::c_long {
             format_add(
@@ -564,20 +565,20 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
         &raw mut sy,
     );
     ft = format_create_from_target(core, item);
-    if (*event).m.valid != 0 {
+    if (*event).m.valid {
         mouse_x = (*event).m.x.wrapping_add(ox) as ::core::ffi::c_long;
-        if (*event).m.statusat == 0 as ::core::ffi::c_int {
-            if (*event).m.y >= (*event).m.statuslines {
+        if (*event).m.status_at == 0 as ::core::ffi::c_int {
+            if (*event).m.y >= (*event).m.status_lines {
                 mouse_y = (*event)
                     .m
                     .y
-                    .wrapping_sub((*event).m.statuslines)
+                    .wrapping_sub((*event).m.status_lines)
                     .wrapping_add(oy) as ::core::ffi::c_long;
             } else {
                 mouse_y = oy as ::core::ffi::c_long;
             }
-        } else if (*event).m.statusat > 0 as ::core::ffi::c_int
-            && (*event).m.y >= (*event).m.statusat as u_int
+        } else if (*event).m.status_at > 0 as ::core::ffi::c_int
+            && (*event).m.y >= (*event).m.status_at as u_int
         {
             mouse_y = oy.wrapping_add(sy).wrapping_sub(1 as u_int) as ::core::ffi::c_long;
         } else {
@@ -615,7 +616,7 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
             ranges = &raw mut (*(*tc).status.entries.as_mut_ptr().offset(line as isize)).ranges;
             sr = (*ranges).tqh_first;
             while !sr.is_null() {
-                if (*sr).r#type.0 == style_range_type::STYLE_RANGE_WINDOW.0 {
+                if (*sr).r#type == RangeType::Window {
                     if (*sr).argument == (*wl).idx as u_int {
                         break;
                     }
@@ -701,7 +702,7 @@ unsafe extern "C" fn cmd_display_menu_get_menu_pos(
             |message| write!(message, "{n}"),
         );
     }
-    if (*event).m.valid != 0 {
+    if (*event).m.valid {
         n = mouse_x - w.wrapping_div(2 as u_int) as ::core::ffi::c_long;
         if n < 0 as ::core::ffi::c_long {
             format_add(
@@ -894,7 +895,7 @@ unsafe extern "C" fn cmd_display_menu_exec(
     let mut menu: *mut menu = ::core::ptr::null_mut::<menu>();
     let mut menu_item: menu_item = menu_item {
         name: ::core::ptr::null::<::core::ffi::c_char>(),
-        key: 0,
+        key: Key::default(),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     };
     let mut key: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
@@ -962,7 +963,8 @@ unsafe extern "C" fn cmd_display_menu_exec(
                 i = i.wrapping_add(1);
                 key = args_string(args, c2rust_fresh4);
                 menu_item.name = name;
-                menu_item.key = key_string_lookup_string(key);
+                menu_item.key =
+                    parse_key(::core::ffi::CStr::from_ptr(key).to_bytes()).unwrap_or(Key::UNKNOWN);
                 let c2rust_fresh5 = i;
                 i = i.wrapping_add(1);
                 menu_item.command = args_string(args, c2rust_fresh5);
@@ -1006,7 +1008,7 @@ unsafe extern "C" fn cmd_display_menu_exec(
                     if args_has(args, 'O' as u_char) != 0 {
                         flags |= MENU_STAYOPEN;
                     }
-                    if (*event).m.valid == 0 && args_has(args, 'M' as u_char) == 0 {
+                    if !(*event).m.valid && args_has(args, 'M' as u_char) == 0 {
                         flags |= MENU_NOMOUSE;
                     }
                     if menu_display(

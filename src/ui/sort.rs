@@ -9,16 +9,9 @@ pub use crate::mux::session::session;
 use crate::mux::session::{sessions_first, sessions_next};
 pub use crate::mux::window::{window, window_pane, winlink};
 use crate::mux::window::{window_pane_index, window_pane_zindex, winlinks_first, winlinks_next};
-
-unsafe extern "C" {
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-}
 use crate::platform::libc_bindings::{qsort, strcasecmp, strcmp};
 pub use crate::platform::libc_bindings::{size_t, u_int, uint64_t};
+use crate::platform::xmalloc::xreallocarray;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct sort_order(pub ::core::ffi::c_uint);
@@ -40,8 +33,6 @@ pub struct sort_criteria {
     pub reversed: ::core::ffi::c_int,
     pub order_seq: *mut sort_order,
 }
-pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong =
-    0xff0000000000 as ::core::ffi::c_ulonglong;
 pub const CLIENT_EXIT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CLIENT_SUSPENDED: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
 pub const CLIENT_ATTACHED: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
@@ -391,10 +382,14 @@ unsafe extern "C" fn sort_key_binding_cmp(
     let mut result: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     match (*sort_crit).order {
         sort_order::SORT_INDEX => {
-            result = (*a).key.wrapping_sub((*b).key) as ::core::ffi::c_int;
+            result = u64::from((*a).key).wrapping_sub(u64::from((*b).key)) as ::core::ffi::c_int;
         }
         sort_order::SORT_MODIFIER => {
-            result = ((*a).key & KEYC_MASK_MODIFIERS).wrapping_sub((*b).key & KEYC_MASK_MODIFIERS)
+            result = (*a)
+                .key
+                .modifiers()
+                .bits()
+                .wrapping_sub((*b).key.modifiers().bits())
                 as ::core::ffi::c_int;
         }
         sort_order::SORT_NAME => {

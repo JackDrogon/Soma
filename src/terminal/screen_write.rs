@@ -6,7 +6,6 @@ use crate::format::draw::format_draw;
 use crate::format::draw::style_ranges;
 use crate::mux::layout::layout_fix_panes;
 use crate::mux::session::session_has;
-pub use crate::mux::window::colour_palette;
 pub use crate::mux::window::{
     visible_range, visible_ranges, window, window_pane, window_pane_resize, window_panes,
 };
@@ -19,10 +18,9 @@ use crate::platform::bytes::{
     ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes,
 };
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
-pub use crate::terminal::grid::{
-    grid, grid_cell, grid_cell_entry, grid_line, osc133_data, utf8_data,
-};
-pub use crate::terminal::hyperlinks::hyperlinks;
+use crate::terminal::colour::{AnsiColour, Colour, ColourPalette};
+pub use crate::terminal::grid::{Cell, grid, grid_cell_entry, grid_line, osc133_data};
+pub use crate::terminal::hyperlinks::Hyperlinks;
 pub use crate::terminal::screen::screen;
 use crate::terminal::tty::C2Rust_Unnamed_35 as C2Rust_Unnamed_38;
 pub use crate::terminal::tty::tty;
@@ -35,81 +33,42 @@ use crate::terminal::tty::{
 };
 pub use crate::terminal::tty::{tty_ctx, tty_ctx_redraw_cb, tty_ctx_set_client_cb, tty_style_ctx};
 use crate::terminal::tty::{tty_default_colours, tty_update_window_offset, tty_window_offset};
-use crate::terminal::utf8::{utf8_append, utf8_open, utf8_state};
-use crate::terminal::utf8_combined::{hanguljamo_check_state, hanguljamo_state};
+use crate::terminal::utf8::{
+    Utf8Char, utf8_append, utf8_copy, utf8_fromcstr, utf8_open, utf8_set, utf8_state,
+};
+use crate::terminal::utf8_combined::{
+    hanguljamo_check_state, hanguljamo_state, utf8_has_zwj, utf8_is_hangul_filler, utf8_is_vs,
+    utf8_is_zwj, utf8_should_combine,
+};
 use crate::ui::menu::box_lines;
 pub use crate::ui::menu::menu;
 use crate::ui::status::{status_at_line, status_line_size};
 use std::time::Duration;
 use tokio::time::Instant;
 
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    static mut global_options: *mut options;
-    unsafe fn tty_acs_double_borders(_: ::core::ffi::c_int) -> *const utf8_data;
-    unsafe fn tty_acs_heavy_borders(_: ::core::ffi::c_int) -> *const utf8_data;
-    unsafe fn tty_acs_rounded_borders(_: ::core::ffi::c_int) -> *const utf8_data;
-    static grid_default_cell: grid_cell;
-    unsafe fn grid_cells_equal(_: *const grid_cell, _: *const grid_cell) -> ::core::ffi::c_int;
-    unsafe fn grid_clear_history(_: *mut grid);
-    unsafe fn grid_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
-    unsafe fn grid_get_line(_: *mut grid, _: u_int) -> *mut grid_line;
-    unsafe fn grid_view_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
-    unsafe fn grid_view_set_cell(_: *mut grid, _: u_int, _: u_int, _: *const grid_cell);
-    unsafe fn grid_view_set_padding(_: *mut grid, _: u_int, _: u_int, _: ::core::ffi::c_int);
-    unsafe fn grid_view_set_cells(
-        _: *mut grid,
-        _: u_int,
-        _: u_int,
-        _: *const grid_cell,
-        _: *const ::core::ffi::c_char,
-        _: size_t,
-    );
-    unsafe fn grid_view_clear_history(_: *mut grid, _: u_int);
-    unsafe fn grid_view_clear(_: *mut grid, _: u_int, _: u_int, _: u_int, _: u_int, _: u_int);
-    unsafe fn grid_view_scroll_region_up(_: *mut grid, _: u_int, _: u_int, _: u_int);
-    unsafe fn grid_view_scroll_region_down(_: *mut grid, _: u_int, _: u_int, _: u_int);
-    unsafe fn grid_view_insert_lines(_: *mut grid, _: u_int, _: u_int, _: u_int);
-    unsafe fn grid_view_insert_lines_region(_: *mut grid, _: u_int, _: u_int, _: u_int, _: u_int);
-    unsafe fn grid_view_delete_lines(_: *mut grid, _: u_int, _: u_int, _: u_int);
-    unsafe fn grid_view_delete_lines_region(_: *mut grid, _: u_int, _: u_int, _: u_int, _: u_int);
-    unsafe fn grid_view_insert_cells(_: *mut grid, _: u_int, _: u_int, _: u_int, _: u_int);
-    unsafe fn grid_view_delete_cells(_: *mut grid, _: u_int, _: u_int, _: u_int, _: u_int);
-    unsafe fn screen_reset_tabs(_: *mut screen);
-    unsafe fn screen_check_selection(_: *mut screen, _: u_int, _: u_int) -> ::core::ffi::c_int;
-    unsafe fn screen_select_cell(
-        _: *mut screen,
-        _: *mut grid_cell,
-        _: *const grid_cell,
-    ) -> ::core::ffi::c_int;
-    unsafe fn screen_alternate_on(
-        _: *mut screen,
-        _: *mut grid_cell,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn screen_alternate_off(
-        _: *mut screen,
-        _: *mut grid_cell,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn screen_mode_to_string(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
-    unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
-    unsafe fn utf8_copy(_: *mut utf8_data, _: *const utf8_data);
-    unsafe fn utf8_fromcstr(_: *const ::core::ffi::c_char) -> *mut utf8_data;
-    unsafe fn utf8_has_zwj(_: *const utf8_data) -> ::core::ffi::c_int;
-    unsafe fn utf8_is_zwj(_: *const utf8_data) -> ::core::ffi::c_int;
-    unsafe fn utf8_is_vs(_: *const utf8_data) -> ::core::ffi::c_int;
-    unsafe fn utf8_is_hangul_filler(_: *const utf8_data) -> ::core::ffi::c_int;
-    unsafe fn utf8_should_combine(_: *const utf8_data, _: *const utf8_data) -> ::core::ffi::c_int;
-    unsafe fn log_get_level() -> ::core::ffi::c_int;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
+use crate::app::log::{fatal, fatalx, log_debug, log_get_level};
+use crate::app::tmux::global_options;
 pub use crate::platform::libc_bindings::bitstr_t;
 use crate::platform::libc_bindings::{calloc, free, memcpy, memset};
 pub use crate::platform::libc_bindings::{size_t, ssize_t, u_char, u_int, u_short, uint64_t};
+use crate::platform::xmalloc::{xcalloc, xmalloc};
+use crate::terminal::grid::{
+    CellAttributes, CellFlags, grid_cells_equal, grid_clear_history, grid_default_cell,
+    grid_get_cell, grid_get_line,
+};
+use crate::terminal::grid_view::{
+    grid_view_clear, grid_view_clear_history, grid_view_delete_cells, grid_view_delete_lines,
+    grid_view_delete_lines_region, grid_view_get_cell, grid_view_insert_cells,
+    grid_view_insert_lines, grid_view_insert_lines_region, grid_view_scroll_region_down,
+    grid_view_scroll_region_up, grid_view_set_cell, grid_view_set_cells, grid_view_set_padding,
+};
+use crate::terminal::screen::{
+    screen_alternate_off, screen_alternate_on, screen_check_selection, screen_mode_to_string,
+    screen_reset_tabs, screen_select_cell,
+};
+use crate::terminal::tty_acs::{
+    tty_acs_double_borders, tty_acs_heavy_borders, tty_acs_rounded_borders,
+};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct screen_write_cline {
@@ -129,8 +88,8 @@ pub struct screen_write_citem {
     pub wrapped: ::core::ffi::c_int,
     pub r#type: C2Rust_Unnamed_14,
     pub used: u_int,
-    pub bg: u_int,
-    pub gc: grid_cell,
+    pub bg: Colour,
+    pub gc: Cell,
     pub entry: C2Rust_Unnamed_13,
 }
 #[derive(Copy, Clone)]
@@ -158,7 +117,7 @@ pub struct screen_write_ctx {
     pub arg: *mut ::core::ffi::c_void,
     pub item: *mut screen_write_citem,
     pub scrolled: u_int,
-    pub bg: u_int,
+    pub bg: Colour,
 }
 pub type screen_write_init_ctx_cb =
     Option<unsafe extern "C" fn(*mut screen_write_ctx, *mut tty_ctx) -> ()>;
@@ -177,15 +136,6 @@ pub const MODE_KEYS_EXTENDED: ::core::ffi::c_int = 0x8000 as ::core::ffi::c_int;
 pub const MODE_KEYS_EXTENDED_2: ::core::ffi::c_int = 0x40000 as ::core::ffi::c_int;
 pub const MODE_SYNC: ::core::ffi::c_int = 0x100000 as ::core::ffi::c_int;
 pub const EXTENDED_KEY_MODES: ::core::ffi::c_int = MODE_KEYS_EXTENDED | MODE_KEYS_EXTENDED_2;
-pub const GRID_ATTR_DIM: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const GRID_ATTR_REVERSE: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const GRID_ATTR_CHARSET: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
-pub const GRID_FLAG_PADDING: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const GRID_FLAG_EXTENDED: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const GRID_FLAG_SELECTED: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const GRID_FLAG_NOPALETTE: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const GRID_FLAG_CLEARED: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const GRID_FLAG_TAB: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const GRID_LINE_WRAPPED: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const GRID_LINE_EXTENDED: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const GRID_LINE_START_PROMPT: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
@@ -481,7 +431,7 @@ unsafe extern "C" fn screen_write_initctx(
     mut check_obscured: ::core::ffi::c_int,
 ) {
     let mut s: *mut screen = (*ctx).s;
-    let mut palette: *mut colour_palette = ::core::ptr::null_mut::<colour_palette>();
+    let mut palette: *mut ColourPalette = ::core::ptr::null_mut::<ColourPalette>();
     memset(
         ttyctx as *mut ::core::ffi::c_void,
         0 as ::core::ffi::c_int,
@@ -500,7 +450,7 @@ unsafe extern "C" fn screen_write_initctx(
     memcpy(
         &raw mut (*ttyctx).defaults as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     (*ttyctx).style_ctx.defaults = &raw mut (*ttyctx).defaults;
     (*ttyctx).style_ctx.hyperlinks = (*(*ctx).s).hyperlinks;
@@ -508,11 +458,11 @@ unsafe extern "C" fn screen_write_initctx(
         (*ctx).init_ctx_cb.expect("non-null function pointer")(ctx, ttyctx);
         if !(*ttyctx).style_ctx.palette.is_null() {
             palette = (*ttyctx).style_ctx.palette;
-            if (*ttyctx).defaults.fg == 8 as ::core::ffi::c_int {
-                (*ttyctx).defaults.fg = (*palette).fg;
+            if (*ttyctx).defaults.foreground == Colour::Default {
+                (*ttyctx).defaults.foreground = (*palette).foreground;
             }
-            if (*ttyctx).defaults.bg == 8 as ::core::ffi::c_int {
-                (*ttyctx).defaults.bg = (*palette).bg;
+            if (*ttyctx).defaults.background == Colour::Default {
+                (*ttyctx).defaults.background = (*palette).background;
             }
         }
     } else {
@@ -610,7 +560,7 @@ unsafe extern "C" fn screen_write_init(mut ctx: *mut screen_write_ctx, mut s: *m
     }
     (*ctx).item = screen_write_get_citem() as *mut screen_write_citem;
     (*ctx).scrolled = 0 as u_int;
-    (*ctx).bg = 8 as u_int;
+    (*ctx).bg = Colour::Default;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn screen_write_start_pane(
@@ -689,40 +639,27 @@ pub unsafe extern "C" fn screen_write_reset(mut ctx: *mut screen_write_ctx) {
     {
         (*s).mode = (*s).mode & !EXTENDED_KEY_MODES | MODE_KEYS_EXTENDED;
     }
-    screen_write_clearscreen(ctx, 8 as u_int);
+    screen_write_clearscreen(ctx, Colour::Default);
     screen_write_set_cursor(ctx, 0 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn screen_write_putc(
     mut ctx: *mut screen_write_ctx,
-    mut gcp: *const grid_cell,
+    mut gcp: *const Cell,
     mut ch: u_char,
 ) {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         gcp as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
-    utf8_set(&raw mut gc.data, ch);
+    utf8_set(&raw mut gc.character, ch);
     screen_write_cell(ctx, &raw mut gc);
 }
 /// What a screen writer reads next out of a formatted message.
 enum MessageUnit {
-    /// A complete multi-byte character, now held in the caller's `utf8_data`.
+    /// A complete multi-byte character, now held in the caller's `Utf8Char`.
     Character,
     /// A single byte, which the writers judge on its own value.
     Byte(u8),
@@ -749,7 +686,7 @@ impl<'a> MessageUnits<'a> {
 
     /// # Safety
     /// `character` is handed to the UTF-8 decoder, which writes through it.
-    unsafe fn next(&mut self, character: &mut utf8_data) -> Option<MessageUnit> {
+    unsafe fn next(&mut self, character: &mut Utf8Char) -> Option<MessageUnit> {
         loop {
             let (&leader, continuation) = self.rest.split_first()?;
             if leader <= 0x7f
@@ -760,7 +697,7 @@ impl<'a> MessageUnits<'a> {
             }
 
             // `utf8_open` reported how many bytes the character needs in total.
-            if continuation.len() < usize::from(character.size) - 1 {
+            if continuation.len() < character.len() - 1 {
                 self.rest = &[];
                 return None;
             }
@@ -799,17 +736,12 @@ pub(crate) unsafe fn screen_write_strlen(build: impl FnOnce(&mut ByteWriter)) ->
     let message =
         try_build_bytes(build).unwrap_or_else(|_| unsafe { fatal(c"xvasprintf".as_ptr()) });
 
-    let mut character: utf8_data = utf8_data {
-        data: [0; 32],
-        have: 0,
-        size: 0,
-        width: 0,
-    };
+    let mut character: Utf8Char = Utf8Char::EMPTY;
     let mut units = MessageUnits::new(&message);
     let mut size: size_t = 0 as size_t;
     while let Some(unit) = unsafe { units.next(&mut character) } {
         match unit {
-            MessageUnit::Character => size = size.wrapping_add(character.width as size_t),
+            MessageUnit::Character => size = size.wrapping_add(character.width() as size_t),
             MessageUnit::Byte(byte) if prints_as_one_column(byte) => size = size.wrapping_add(1),
             MessageUnit::Byte(_) => {}
         }
@@ -828,7 +760,7 @@ pub(crate) unsafe fn screen_write_text(
     mut width: u_int,
     mut lines: u_int,
     mut more: ::core::ffi::c_int,
-    mut gcp: *const grid_cell,
+    mut gcp: *const Cell,
     build: impl FnOnce(&mut ByteWriter),
 ) -> ::core::ffi::c_int {
     let mut s: *mut screen = (*ctx).s;
@@ -839,25 +771,12 @@ pub(crate) unsafe fn screen_write_text(
     let mut idx: u_int = 0 as u_int;
     let mut at: u_int = 0;
     let mut left: u_int = 0;
-    let mut text: *mut utf8_data = ::core::ptr::null_mut::<utf8_data>();
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut text: *mut Utf8Char = ::core::ptr::null_mut::<Utf8Char>();
+    let mut gc: Cell = Cell::default();
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         gcp as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     // `utf8_fromcstr` still owns its result through the C allocator, so the
     // message is handed over as a C string and the array is freed below.
@@ -867,36 +786,38 @@ pub(crate) unsafe fn screen_write_text(
     loop {
         at = 0 as u_int;
         end = idx;
-        while (*text.offset(end as isize)).size as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
-            if (*text.offset(end as isize)).size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-                && (*text.offset(end as isize)).data[0usize] as ::core::ffi::c_int
+        while (*text.offset(end as isize)).len() as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
+            if (*text.offset(end as isize)).len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
+                && (*text.offset(end as isize)).first_byte() as ::core::ffi::c_int
                     == '\n' as ::core::ffi::c_int
             {
                 break;
             }
-            if at.wrapping_add((*text.offset(end as isize)).width as u_int) > left {
+            if at.wrapping_add((*text.offset(end as isize)).width() as u_int) > left {
                 break;
             }
-            at = at.wrapping_add((*text.offset(end as isize)).width as u_int);
+            at = at.wrapping_add((*text.offset(end as isize)).width() as u_int);
             end = end.wrapping_add(1);
         }
-        if (*text.offset(end as isize)).size as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
+        if (*text.offset(end as isize)).len() as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
             next = end;
-        } else if (*text.offset(end as isize)).size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-            && (*text.offset(end as isize)).data[0usize] as ::core::ffi::c_int
+        } else if (*text.offset(end as isize)).len() as ::core::ffi::c_int
+            == 1 as ::core::ffi::c_int
+            && (*text.offset(end as isize)).first_byte() as ::core::ffi::c_int
                 == '\n' as ::core::ffi::c_int
         {
             next = end.wrapping_add(1 as u_int);
-        } else if (*text.offset(end as isize)).size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-            && (*text.offset(end as isize)).data[0usize] as ::core::ffi::c_int
+        } else if (*text.offset(end as isize)).len() as ::core::ffi::c_int
+            == 1 as ::core::ffi::c_int
+            && (*text.offset(end as isize)).first_byte() as ::core::ffi::c_int
                 == ' ' as ::core::ffi::c_int
         {
             next = end.wrapping_add(1 as u_int);
         } else {
             i = end;
             while i > idx {
-                if (*text.offset(i as isize)).size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-                    && (*text.offset(i as isize)).data[0usize] as ::core::ffi::c_int
+                if (*text.offset(i as isize)).len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
+                    && (*text.offset(i as isize)).first_byte() as ::core::ffi::c_int
                         == ' ' as ::core::ffi::c_int
                 {
                     break;
@@ -912,13 +833,13 @@ pub(crate) unsafe fn screen_write_text(
         }
         i = idx;
         while i < end {
-            utf8_copy(&raw mut gc.data, text.offset(i as isize));
+            utf8_copy(&raw mut gc.character, text.offset(i as isize));
             screen_write_cell(ctx, &raw mut gc);
             i = i.wrapping_add(1);
         }
         idx = next;
         if (*s).cy == cy.wrapping_add(lines).wrapping_sub(1 as u_int)
-            || (*text.offset(idx as isize)).size as ::core::ffi::c_int == 0 as ::core::ffi::c_int
+            || (*text.offset(idx as isize)).len() as ::core::ffi::c_int == 0 as ::core::ffi::c_int
         {
             break;
         }
@@ -932,7 +853,7 @@ pub(crate) unsafe fn screen_write_text(
     }
     if (*s).cy == cy.wrapping_add(lines).wrapping_sub(1 as u_int)
         && (more == 0 || (*s).cx == cx.wrapping_add(width))
-        || (*text.offset(idx as isize)).size as ::core::ffi::c_int != 0 as ::core::ffi::c_int
+        || (*text.offset(idx as isize)).len() as ::core::ffi::c_int != 0 as ::core::ffi::c_int
     {
         free(text as *mut ::core::ffi::c_void);
         return 0 as ::core::ffi::c_int;
@@ -955,7 +876,7 @@ pub(crate) unsafe fn screen_write_text(
 /// requirements the caller has to meet.
 pub(crate) unsafe fn screen_write_puts(
     ctx: *mut screen_write_ctx,
-    gcp: *const grid_cell,
+    gcp: *const Cell,
     build: impl FnOnce(&mut ByteWriter),
 ) {
     screen_write_nputs(ctx, -1 as ssize_t, gcp, build);
@@ -968,7 +889,7 @@ pub(crate) unsafe fn screen_write_puts(
 pub(crate) unsafe fn screen_write_nputs(
     ctx: *mut screen_write_ctx,
     maxlen: ssize_t,
-    gcp: *const grid_cell,
+    gcp: *const Cell,
     build: impl FnOnce(&mut ByteWriter),
 ) {
     let message =
@@ -994,35 +915,22 @@ fn crosses_column_bound(maxlen: ssize_t, size: size_t, wanted: size_t) -> bool {
 pub(crate) unsafe fn screen_write_nputs_bytes(
     ctx: *mut screen_write_ctx,
     maxlen: ssize_t,
-    gcp: *const grid_cell,
+    gcp: *const Cell,
     message: &[u8],
 ) {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         gcp as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
 
     let mut units = MessageUnits::new(message);
     let mut size: size_t = 0 as size_t;
-    while let Some(unit) = units.next(&mut gc.data) {
+    while let Some(unit) = units.next(&mut gc.character) {
         match unit {
             MessageUnit::Character => {
-                let width = gc.data.width as size_t;
+                let width = gc.character.width() as size_t;
                 if crosses_column_bound(maxlen, size, width) {
                     while size < maxlen as size_t {
                         screen_write_putc(ctx, &raw mut gc, ' ' as u_char);
@@ -1038,9 +946,9 @@ pub(crate) unsafe fn screen_write_nputs_bytes(
                     break;
                 }
                 if byte == 0x01 {
-                    gc.attr = (gc.attr as ::core::ffi::c_int ^ GRID_ATTR_CHARSET) as u_short;
+                    gc.attributes.toggle(CellAttributes::CHARSET);
                 } else if byte == b'\n' {
-                    screen_write_linefeed(ctx, 0 as ::core::ffi::c_int, 8 as u_int);
+                    screen_write_linefeed(ctx, 0 as ::core::ffi::c_int, Colour::Default);
                     screen_write_carriagereturn(ctx);
                 } else if prints_as_one_column(byte) {
                     size = size.wrapping_add(1);
@@ -1066,7 +974,7 @@ pub unsafe extern "C" fn screen_write_fast_copy(
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -1079,26 +987,13 @@ pub unsafe extern "C" fn screen_write_fast_copy(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -1108,20 +1003,7 @@ pub unsafe extern "C" fn screen_write_fast_copy(
     let mut gd: *mut grid = (*src).grid;
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut sgl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut xx: u_int = 0;
     let mut yy: u_int = 0;
     let mut cx: u_int = (*s).cx;
@@ -1163,7 +1045,7 @@ pub unsafe extern "C" fn screen_write_fast_copy(
                 break;
             }
             grid_get_cell(gd, xx, yy, &raw mut gc);
-            if xx.wrapping_add(gc.data.width as u_int) > px.wrapping_add(nx) {
+            if xx.wrapping_add(gc.character.width() as u_int) > px.wrapping_add(nx) {
                 break;
             }
             grid_view_set_cell((*s).grid, (*s).cx, (*s).cy, &raw mut gc);
@@ -1189,39 +1071,39 @@ pub unsafe extern "C" fn screen_write_fast_copy(
 unsafe extern "C" fn screen_write_box_border_set(
     mut lines: box_lines,
     mut cell_type: ::core::ffi::c_int,
-    mut gc: *mut grid_cell,
+    mut gc: *mut Cell,
 ) {
     match lines {
         box_lines::BOX_LINES_DOUBLE => {
-            (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
-            utf8_copy(&raw mut (*gc).data, tty_acs_double_borders(cell_type));
+            (*gc).attributes.remove(CellAttributes::CHARSET);
+            utf8_copy(&raw mut (*gc).character, tty_acs_double_borders(cell_type));
         }
         box_lines::BOX_LINES_HEAVY => {
-            (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
-            utf8_copy(&raw mut (*gc).data, tty_acs_heavy_borders(cell_type));
+            (*gc).attributes.remove(CellAttributes::CHARSET);
+            utf8_copy(&raw mut (*gc).character, tty_acs_heavy_borders(cell_type));
         }
         box_lines::BOX_LINES_ROUNDED => {
-            (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
-            utf8_copy(&raw mut (*gc).data, tty_acs_rounded_borders(cell_type));
+            (*gc).attributes.remove(CellAttributes::CHARSET);
+            utf8_copy(&raw mut (*gc).character, tty_acs_rounded_borders(cell_type));
         }
         box_lines::BOX_LINES_SIMPLE => {
-            (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
+            (*gc).attributes.remove(CellAttributes::CHARSET);
             utf8_set(
-                &raw mut (*gc).data,
+                &raw mut (*gc).character,
                 SIMPLE_BORDERS[cell_type as usize] as u_char,
             );
         }
         box_lines::BOX_LINES_PADDED => {
-            (*gc).attr = ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
+            (*gc).attributes.remove(CellAttributes::CHARSET);
             utf8_set(
-                &raw mut (*gc).data,
+                &raw mut (*gc).character,
                 PADDED_BORDERS[cell_type as usize] as u_char,
             );
         }
         box_lines::BOX_LINES_SINGLE | box_lines::BOX_LINES_DEFAULT => {
-            (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_CHARSET) as u_short;
+            (*gc).attributes.insert(CellAttributes::CHARSET);
             utf8_set(
-                &raw mut (*gc).data,
+                &raw mut (*gc).character,
                 CELL_BORDERS[cell_type as usize] as u_char,
             );
         }
@@ -1235,23 +1117,10 @@ pub unsafe extern "C" fn screen_write_hline(
     mut left: ::core::ffi::c_int,
     mut right: ::core::ffi::c_int,
     mut lines: box_lines,
-    mut border_gc: *const grid_cell,
+    mut border_gc: *const Cell,
 ) {
     let mut s: *mut screen = (*ctx).s;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut cx: u_int = 0;
     let mut cy: u_int = 0;
     let mut i: u_int = 0;
@@ -1261,16 +1130,16 @@ pub unsafe extern "C" fn screen_write_hline(
         memcpy(
             &raw mut gc as *mut ::core::ffi::c_void,
             border_gc as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
     } else {
         memcpy(
             &raw mut gc as *mut ::core::ffi::c_void,
             &raw const grid_default_cell as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
     }
-    gc.attr = (gc.attr as ::core::ffi::c_int | GRID_ATTR_CHARSET) as u_short;
+    gc.attributes.insert(CellAttributes::CHARSET);
     if left != 0 {
         screen_write_box_border_set(lines, CELL_URD, &raw mut gc);
     } else {
@@ -1297,23 +1166,10 @@ pub unsafe extern "C" fn screen_write_vline(
     mut ny: u_int,
     mut top: ::core::ffi::c_int,
     mut bottom: ::core::ffi::c_int,
-    mut gcp: *const grid_cell,
+    mut gcp: *const Cell,
 ) {
     let mut s: *mut screen = (*ctx).s;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut cx: u_int = 0;
     let mut cy: u_int = 0;
     let mut i: u_int = 0;
@@ -1323,16 +1179,16 @@ pub unsafe extern "C" fn screen_write_vline(
         memcpy(
             &raw mut gc as *mut ::core::ffi::c_void,
             gcp as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
     } else {
         memcpy(
             &raw mut gc as *mut ::core::ffi::c_void,
             &raw const grid_default_cell as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
     }
-    gc.attr = (gc.attr as ::core::ffi::c_int | GRID_ATTR_CHARSET) as u_short;
+    gc.attributes.insert(CellAttributes::CHARSET);
     screen_write_putc(
         ctx,
         &raw mut gc,
@@ -1374,26 +1230,13 @@ pub unsafe extern "C" fn screen_write_menu(
     mut menu: *mut menu,
     mut choice: ::core::ffi::c_int,
     mut lines: box_lines,
-    mut menu_gc: *const grid_cell,
-    mut border_gc: *const grid_cell,
-    mut choice_gc: *const grid_cell,
+    mut menu_gc: *const Cell,
+    mut border_gc: *const Cell,
+    mut choice_gc: *const Cell,
 ) {
     let mut s: *mut screen = (*ctx).s;
-    let mut default_gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut gc: *const grid_cell = &raw mut default_gc;
+    let mut default_gc: Cell = Cell::default();
+    let mut gc: *const Cell = &raw mut default_gc;
     let mut cx: u_int = 0;
     let mut cy: u_int = 0;
     let mut i: u_int = 0;
@@ -1405,7 +1248,7 @@ pub unsafe extern "C" fn screen_write_menu(
     memcpy(
         &raw mut default_gc as *mut ::core::ffi::c_void,
         menu_gc as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     screen_write_box(
         ctx,
@@ -1458,8 +1301,7 @@ pub unsafe extern "C" fn screen_write_menu(
                 0 as ::core::ffi::c_int,
             );
             if *name as ::core::ffi::c_int == '-' as ::core::ffi::c_int {
-                default_gc.attr =
-                    (default_gc.attr as ::core::ffi::c_int | GRID_ATTR_DIM) as u_short;
+                default_gc.attributes.insert(CellAttributes::DIM);
                 format_draw(
                     ctx,
                     gc,
@@ -1468,8 +1310,7 @@ pub unsafe extern "C" fn screen_write_menu(
                     ::core::ptr::null_mut::<style_ranges>(),
                     0 as ::core::ffi::c_int,
                 );
-                default_gc.attr =
-                    (default_gc.attr as ::core::ffi::c_int & !GRID_ATTR_DIM) as u_short;
+                default_gc.attributes.remove(CellAttributes::DIM);
             } else {
                 format_draw(
                     ctx,
@@ -1492,24 +1333,11 @@ pub unsafe extern "C" fn screen_write_box(
     mut nx: u_int,
     mut ny: u_int,
     mut lines: box_lines,
-    mut gcp: *const grid_cell,
+    mut gcp: *const Cell,
     mut title: *const ::core::ffi::c_char,
 ) {
     let mut s: *mut screen = (*ctx).s;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut cx: u_int = 0;
     let mut cy: u_int = 0;
     let mut i: u_int = 0;
@@ -1519,17 +1347,17 @@ pub unsafe extern "C" fn screen_write_box(
         memcpy(
             &raw mut gc as *mut ::core::ffi::c_void,
             gcp as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
     } else {
         memcpy(
             &raw mut gc as *mut ::core::ffi::c_void,
             &raw const grid_default_cell as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
     }
-    gc.attr = (gc.attr as ::core::ffi::c_int | GRID_ATTR_CHARSET) as u_short;
-    gc.flags = (gc.flags as ::core::ffi::c_int | GRID_FLAG_NOPALETTE) as u_char;
+    gc.attributes.insert(CellAttributes::CHARSET);
+    gc.flags.insert(CellFlags::NO_PALETTE);
     screen_write_box_border_set(lines, CELL_RD, &raw mut gc);
     screen_write_cell(ctx, &raw mut gc);
     screen_write_box_border_set(lines, CELL_LR, &raw mut gc);
@@ -1573,7 +1401,7 @@ pub unsafe extern "C" fn screen_write_box(
         i = i.wrapping_add(1);
     }
     if !title.is_null() {
-        gc.attr = (gc.attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
+        gc.attributes.remove(CellAttributes::CHARSET);
         screen_write_cursormove(
             ctx,
             cx.wrapping_add(2 as u_int) as ::core::ffi::c_int,
@@ -1599,20 +1427,7 @@ pub unsafe extern "C" fn screen_write_preview(
     mut ny: u_int,
 ) {
     let mut s: *mut screen = (*ctx).s;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut cx: u_int = 0;
     let mut cy: u_int = 0;
     let mut px: u_int = 0;
@@ -1653,7 +1468,7 @@ pub unsafe extern "C" fn screen_write_preview(
     screen_write_fast_copy(ctx, src, px, (*(*src).grid).hsize.wrapping_add(py), nx, ny);
     if (*src).mode & MODE_CURSOR != 0 {
         grid_view_get_cell((*src).grid, (*src).cx, (*src).cy, &raw mut gc);
-        gc.attr = (gc.attr as ::core::ffi::c_int | GRID_ATTR_REVERSE) as u_short;
+        gc.attributes.insert(CellAttributes::REVERSE);
         screen_write_set_cursor(
             ctx,
             cx.wrapping_add((*src).cx.wrapping_sub(px)) as ::core::ffi::c_int,
@@ -1872,27 +1687,25 @@ pub unsafe extern "C" fn screen_write_backspace(mut ctx: *mut screen_write_ctx) 
     }
     screen_write_set_cursor(ctx, cx as ::core::ffi::c_int, cy as ::core::ffi::c_int);
 }
-unsafe extern "C" fn screen_write_cell_is_single(mut gc: *const grid_cell) -> ::core::ffi::c_int {
-    if (*gc).data.width as ::core::ffi::c_int != 1 as ::core::ffi::c_int {
+unsafe extern "C" fn screen_write_cell_is_single(mut gc: *const Cell) -> ::core::ffi::c_int {
+    if (*gc).character.width() as ::core::ffi::c_int != 1 as ::core::ffi::c_int {
         return 0 as ::core::ffi::c_int;
     }
-    if (*gc).data.size as ::core::ffi::c_int != 1 as ::core::ffi::c_int {
+    if (*gc).character.len() as ::core::ffi::c_int != 1 as ::core::ffi::c_int {
         return 0 as ::core::ffi::c_int;
     }
-    if (*(&raw const (*gc).data.data as *const u_char) as ::core::ffi::c_int)
-        < 0x20 as ::core::ffi::c_int
-        || *(&raw const (*gc).data.data as *const u_char) as ::core::ffi::c_int
-            == 0x7f as ::core::ffi::c_int
+    if ((*gc).character.first_byte() as ::core::ffi::c_int) < 0x20 as ::core::ffi::c_int
+        || (*gc).character.first_byte() as ::core::ffi::c_int == 0x7f as ::core::ffi::c_int
     {
         return 0 as ::core::ffi::c_int;
     }
-    if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_CLEARED != 0 {
+    if (*gc).flags.contains(CellFlags::CLEARED) {
         return 0 as ::core::ffi::c_int;
     }
-    if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0 {
+    if (*gc).flags.contains(CellFlags::PADDING) {
         return 0 as ::core::ffi::c_int;
     }
-    if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
+    if (*gc).flags.contains(CellFlags::TAB) {
         return 0 as ::core::ffi::c_int;
     }
     return 1 as ::core::ffi::c_int;
@@ -1904,34 +1717,8 @@ unsafe extern "C" fn screen_write_redraw_line(
 ) {
     let mut wp: *mut window_pane = (*ctx).wp;
     let mut s: *mut screen = (*ctx).s;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut ngc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
+    let mut ngc: Cell = Cell::default();
     let mut sx: u_int = (*(*s).grid).sx;
     let mut cx: u_int = 0;
     let mut i: u_int = 0;
@@ -1979,7 +1766,7 @@ unsafe extern "C" fn screen_write_redraw_line(
                                 ttyctx,
                             );
                         } else {
-                            if !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_SELECTED != 0 {
+                            if !gc.flags.contains(CellFlags::SELECTED) {
                                 (*ttyctx).cell = &raw mut gc;
                             } else {
                                 screen_select_cell(s, &raw mut ngc, &raw mut gc);
@@ -2009,14 +1796,14 @@ unsafe extern "C" fn screen_write_flush_dirty(mut wp: *mut window_pane) {
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut ttyctx: tty_ctx = tty_ctx {
         s: ::core::ptr::null_mut::<screen>(),
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -2029,26 +1816,13 @@ unsafe extern "C" fn screen_write_flush_dirty(mut wp: *mut window_pane) {
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -2119,7 +1893,7 @@ pub unsafe extern "C" fn screen_write_alignmenttest(mut ctx: *mut screen_write_c
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -2132,54 +1906,28 @@ pub unsafe extern "C" fn screen_write_alignmenttest(mut ctx: *mut screen_write_c
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
         wsx: 0,
         wsy: 0,
     };
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut xx: u_int = 0;
     let mut yy: u_int = 0;
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
-    utf8_set(&raw mut gc.data, 'E' as u_char);
+    utf8_set(&raw mut gc.character, 'E' as u_char);
     yy = 0 as u_int;
     while yy < (*(*s).grid).sy {
         xx = 0 as u_int;
@@ -2215,7 +1963,7 @@ pub unsafe extern "C" fn screen_write_alignmenttest(mut ctx: *mut screen_write_c
 pub unsafe extern "C" fn screen_write_insertcharacter(
     mut ctx: *mut screen_write_ctx,
     mut nx: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut s: *mut screen = (*ctx).s;
     let mut ttyctx: tty_ctx = tty_ctx {
@@ -2223,7 +1971,7 @@ pub unsafe extern "C" fn screen_write_insertcharacter(
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -2236,26 +1984,13 @@ pub unsafe extern "C" fn screen_write_insertcharacter(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -2304,7 +2039,7 @@ pub unsafe extern "C" fn screen_write_insertcharacter(
 pub unsafe extern "C" fn screen_write_deletecharacter(
     mut ctx: *mut screen_write_ctx,
     mut nx: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut s: *mut screen = (*ctx).s;
     let mut ttyctx: tty_ctx = tty_ctx {
@@ -2312,7 +2047,7 @@ pub unsafe extern "C" fn screen_write_deletecharacter(
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -2325,26 +2060,13 @@ pub unsafe extern "C" fn screen_write_deletecharacter(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -2393,7 +2115,7 @@ pub unsafe extern "C" fn screen_write_deletecharacter(
 pub unsafe extern "C" fn screen_write_clearcharacter(
     mut ctx: *mut screen_write_ctx,
     mut nx: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut s: *mut screen = (*ctx).s;
     let mut ttyctx: tty_ctx = tty_ctx {
@@ -2401,7 +2123,7 @@ pub unsafe extern "C" fn screen_write_clearcharacter(
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -2414,26 +2136,13 @@ pub unsafe extern "C" fn screen_write_clearcharacter(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -2482,7 +2191,7 @@ pub unsafe extern "C" fn screen_write_clearcharacter(
 pub unsafe extern "C" fn screen_write_insertline(
     mut ctx: *mut screen_write_ctx,
     mut ny: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut s: *mut screen = (*ctx).s;
     let mut gd: *mut grid = (*s).grid;
@@ -2491,7 +2200,7 @@ pub unsafe extern "C" fn screen_write_insertline(
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -2504,26 +2213,13 @@ pub unsafe extern "C" fn screen_write_insertline(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -2613,7 +2309,7 @@ pub unsafe extern "C" fn screen_write_insertline(
 pub unsafe extern "C" fn screen_write_deleteline(
     mut ctx: *mut screen_write_ctx,
     mut ny: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut s: *mut screen = (*ctx).s;
     let mut gd: *mut grid = (*s).grid;
@@ -2622,7 +2318,7 @@ pub unsafe extern "C" fn screen_write_deleteline(
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -2635,26 +2331,13 @@ pub unsafe extern "C" fn screen_write_deleteline(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -2742,7 +2425,7 @@ pub unsafe extern "C" fn screen_write_deleteline(
     screen_write_redraw_pane(ctx, &raw mut ttyctx);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_clearline(mut ctx: *mut screen_write_ctx, mut bg: u_int) {
+pub unsafe extern "C" fn screen_write_clearline(mut ctx: *mut screen_write_ctx, mut bg: Colour) {
     let mut s: *mut screen = (*ctx).s;
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut sx: u_int = (*(*s).grid).sx;
@@ -2757,7 +2440,7 @@ pub unsafe extern "C" fn screen_write_clearline(mut ctx: *mut screen_write_ctx, 
     let mut flags: u_int = 0;
     gl = grid_get_line((*s).grid, (*(*s).grid).hsize.wrapping_add((*s).cy));
     if (*gl).cellsize as ::core::ffi::c_int == 0 as ::core::ffi::c_int
-        && (bg == 8 as u_int || bg == 9 as u_int)
+        && bg.is_default_or_terminal()
     {
         return;
     }
@@ -2795,7 +2478,7 @@ pub unsafe extern "C" fn screen_write_clearline(mut ctx: *mut screen_write_ctx, 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn screen_write_clearendofline(
     mut ctx: *mut screen_write_ctx,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut s: *mut screen = (*ctx).s;
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
@@ -2807,7 +2490,7 @@ pub unsafe extern "C" fn screen_write_clearendofline(
     }
     gl = grid_get_line((*s).grid, (*(*s).grid).hsize.wrapping_add((*s).cy));
     if (*s).cx > sx.wrapping_sub(1 as u_int)
-        || (*s).cx >= (*gl).cellsize as u_int && (bg == 8 as u_int || bg == 9 as u_int)
+        || (*s).cx >= (*gl).cellsize as u_int && bg.is_default_or_terminal()
     {
         return;
     }
@@ -2828,7 +2511,7 @@ pub unsafe extern "C" fn screen_write_clearendofline(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn screen_write_clearstartofline(
     mut ctx: *mut screen_write_ctx,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut s: *mut screen = (*ctx).s;
     let mut sx: u_int = (*(*s).grid).sx;
@@ -2887,14 +2570,14 @@ pub unsafe extern "C" fn screen_write_cursormove(
     screen_write_set_cursor(ctx, px, py);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_reverseindex(mut ctx: *mut screen_write_ctx, mut bg: u_int) {
+pub unsafe extern "C" fn screen_write_reverseindex(mut ctx: *mut screen_write_ctx, mut bg: Colour) {
     let mut s: *mut screen = (*ctx).s;
     let mut ttyctx: tty_ctx = tty_ctx {
         s: ::core::ptr::null_mut::<screen>(),
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -2907,26 +2590,13 @@ pub unsafe extern "C" fn screen_write_reverseindex(mut ctx: *mut screen_write_ct
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -3002,7 +2672,7 @@ pub unsafe extern "C" fn screen_write_scrollregion(
 pub unsafe extern "C" fn screen_write_linefeed(
     mut ctx: *mut screen_write_ctx,
     mut wrapped: ::core::ffi::c_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut s: *mut screen = (*ctx).s;
     let mut gd: *mut grid = (*s).grid;
@@ -3047,7 +2717,7 @@ pub unsafe extern "C" fn screen_write_linefeed(
 pub unsafe extern "C" fn screen_write_scrollup(
     mut ctx: *mut screen_write_ctx,
     mut lines: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut s: *mut screen = (*ctx).s;
     let mut gd: *mut grid = (*s).grid;
@@ -3085,7 +2755,7 @@ pub unsafe extern "C" fn screen_write_scrollup(
 pub unsafe extern "C" fn screen_write_scrolldown(
     mut ctx: *mut screen_write_ctx,
     mut lines: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut s: *mut screen = (*ctx).s;
     let mut gd: *mut grid = (*s).grid;
@@ -3094,7 +2764,7 @@ pub unsafe extern "C" fn screen_write_scrolldown(
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -3107,26 +2777,13 @@ pub unsafe extern "C" fn screen_write_scrolldown(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -3189,7 +2846,7 @@ pub unsafe extern "C" fn screen_write_carriagereturn(mut ctx: *mut screen_write_
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn screen_write_clearendofscreen(
     mut ctx: *mut screen_write_ctx,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut s: *mut screen = (*ctx).s;
     let mut gd: *mut grid = (*s).grid;
@@ -3198,7 +2855,7 @@ pub unsafe extern "C" fn screen_write_clearendofscreen(
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -3211,26 +2868,13 @@ pub unsafe extern "C" fn screen_write_clearendofscreen(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -3355,7 +2999,7 @@ pub unsafe extern "C" fn screen_write_clearendofscreen(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn screen_write_clearstartofscreen(
     mut ctx: *mut screen_write_ctx,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut s: *mut screen = (*ctx).s;
     let mut ttyctx: tty_ctx = tty_ctx {
@@ -3363,7 +3007,7 @@ pub unsafe extern "C" fn screen_write_clearstartofscreen(
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -3376,26 +3020,13 @@ pub unsafe extern "C" fn screen_write_clearstartofscreen(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -3499,14 +3130,14 @@ pub unsafe extern "C" fn screen_write_clearstartofscreen(
     screen_write_set_cursor(ctx, ocx as ::core::ffi::c_int, ocy as ::core::ffi::c_int);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_clearscreen(mut ctx: *mut screen_write_ctx, mut bg: u_int) {
+pub unsafe extern "C" fn screen_write_clearscreen(mut ctx: *mut screen_write_ctx, mut bg: Colour) {
     let mut s: *mut screen = (*ctx).s;
     let mut ttyctx: tty_ctx = tty_ctx {
         s: ::core::ptr::null_mut::<screen>(),
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -3519,26 +3150,13 @@ pub unsafe extern "C" fn screen_write_clearscreen(mut ctx: *mut screen_write_ctx
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -3626,7 +3244,7 @@ pub unsafe extern "C" fn screen_write_fullredraw(mut ctx: *mut screen_write_ctx)
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -3639,26 +3257,13 @@ pub unsafe extern "C" fn screen_write_fullredraw(mut ctx: *mut screen_write_ctx)
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -3803,7 +3408,7 @@ unsafe extern "C" fn screen_write_collect_trim(
             memcpy(
                 &raw mut (*ci2).gc as *mut ::core::ffi::c_void,
                 &raw mut (*ci).gc as *const ::core::ffi::c_void,
-                ::core::mem::size_of::<grid_cell>(),
+                ::core::mem::size_of::<Cell>(),
             );
             (*ci2).entry.tqe_next = (*ci).entry.tqe_next;
             if !(*ci2).entry.tqe_next.is_null() {
@@ -3854,7 +3459,7 @@ unsafe extern "C" fn screen_write_collect_clear(
         i = i.wrapping_add(1);
     }
 }
-unsafe extern "C" fn screen_write_collect_scroll(mut ctx: *mut screen_write_ctx, mut bg: u_int) {
+unsafe extern "C" fn screen_write_collect_scroll(mut ctx: *mut screen_write_ctx, mut bg: Colour) {
     let mut s: *mut screen = (*ctx).s;
     let mut cl: *mut screen_write_cline = ::core::ptr::null_mut::<screen_write_cline>();
     let mut y: u_int = 0;
@@ -3913,7 +3518,7 @@ unsafe extern "C" fn screen_write_collect_flush_scrolled(
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -3926,26 +3531,13 @@ unsafe extern "C" fn screen_write_collect_flush_scrolled(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -4031,7 +3623,7 @@ unsafe extern "C" fn screen_write_collect_flush_line(
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -4044,26 +3636,13 @@ unsafe extern "C" fn screen_write_collect_flush_line(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -4239,7 +3818,7 @@ unsafe extern "C" fn screen_write_collect_flush(
                         (*ctx).scrolled = 0 as u_int;
                     }
                 }
-                (*ctx).bg = 8 as u_int;
+                (*ctx).bg = Colour::Default;
                 if scroll_only != 0 {
                     return;
                 }
@@ -4282,7 +3861,7 @@ unsafe extern "C" fn screen_write_collect_flush(
         y = y.wrapping_add(1);
     }
     (*ctx).scrolled = 0 as u_int;
-    (*ctx).bg = 8 as u_int;
+    (*ctx).bg = Colour::Default;
 }
 unsafe extern "C" fn screen_write_collect_insert(
     mut ctx: *mut screen_write_ctx,
@@ -4310,7 +3889,7 @@ unsafe extern "C" fn screen_write_collect_insert_clear(
     mut ctx: *mut screen_write_ctx,
     mut px: u_int,
     mut nx: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut ci: *mut screen_write_citem = (*ctx).item;
     if nx != 0 as u_int {
@@ -4322,29 +3901,16 @@ unsafe extern "C" fn screen_write_collect_insert_clear(
     }
 }
 unsafe extern "C" fn screen_write_clear_cell(mut gd: *mut grid, mut px: u_int, mut py: u_int) {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut bg: ::core::ffi::c_int = 0;
+    let mut gc: Cell = Cell::default();
+    let mut bg: Colour = Colour::Basic(AnsiColour::Black);
     grid_view_get_cell(gd, px, py, &raw mut gc);
-    bg = gc.bg;
+    bg = gc.background;
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
-    gc.bg = bg;
+    gc.background = bg;
     grid_view_set_cell(gd, px, py, &raw mut gc);
 }
 unsafe extern "C" fn screen_write_insert_clears(
@@ -4353,30 +3919,17 @@ unsafe extern "C" fn screen_write_insert_clears(
     mut nx: u_int,
 ) {
     let mut s: *mut screen = (*ctx).s;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut xx: u_int = 0;
     let mut start: u_int = px;
     let mut n: u_int = 0;
-    let mut bg: ::core::ffi::c_int = 8 as ::core::ffi::c_int;
+    let mut bg: Colour = Colour::Default;
     xx = px;
     while xx < px.wrapping_add(nx) {
         grid_view_get_cell((*s).grid, xx, (*s).cy, &raw mut gc);
         if xx == start {
-            bg = gc.bg;
-        } else if gc.bg != bg {
+            bg = gc.background;
+        } else if gc.background != bg {
             n = xx.wrapping_sub(start);
             log_debug(
                 b"%s: from %u, size %u\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4384,9 +3937,9 @@ unsafe extern "C" fn screen_write_insert_clears(
                 start,
                 n,
             );
-            screen_write_collect_insert_clear(ctx, start, n, bg as u_int);
+            screen_write_collect_insert_clear(ctx, start, n, bg);
             start = xx;
-            bg = gc.bg;
+            bg = gc.background;
         }
         xx = xx.wrapping_add(1);
     }
@@ -4396,27 +3949,14 @@ unsafe extern "C" fn screen_write_insert_clears(
         start,
         xx.wrapping_sub(start),
     );
-    screen_write_collect_insert_clear(ctx, start, xx.wrapping_sub(start), bg as u_int);
+    screen_write_collect_insert_clear(ctx, start, xx.wrapping_sub(start), bg);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn screen_write_collect_end(mut ctx: *mut screen_write_ctx) {
     let mut s: *mut screen = (*ctx).s;
     let mut ci: *mut screen_write_citem = (*ctx).item;
     let mut cl: *mut screen_write_cline = (*s).write_list.offset((*s).cy as isize);
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut xx: u_int = 0;
     let mut bx: u_int = 0 as u_int;
     let mut bnx: u_int = 0 as u_int;
@@ -4438,7 +3978,7 @@ pub unsafe extern "C" fn screen_write_collect_end(mut ctx: *mut screen_write_ctx
         xx = (*s).cx;
         while xx > 0 as u_int {
             grid_view_get_cell((*s).grid, xx, (*s).cy, &raw mut gc);
-            if !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0 {
+            if !gc.flags.contains(CellFlags::PADDING) {
                 break;
             }
             screen_write_clear_cell((*s).grid, xx, (*s).cy);
@@ -4455,8 +3995,8 @@ pub unsafe extern "C" fn screen_write_collect_end(mut ctx: *mut screen_write_ctx
             if xx == 0 as u_int {
                 grid_view_get_cell((*s).grid, 0 as u_int, (*s).cy, &raw mut gc);
             }
-            if gc.data.width as ::core::ffi::c_int > 1 as ::core::ffi::c_int
-                || gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0
+            if gc.character.width() as ::core::ffi::c_int > 1 as ::core::ffi::c_int
+                || gc.flags.contains(CellFlags::PADDING)
             {
                 screen_write_clear_cell((*s).grid, xx, (*s).cy);
                 log_debug(
@@ -4490,7 +4030,7 @@ pub unsafe extern "C" fn screen_write_collect_end(mut ctx: *mut screen_write_ctx
     xx = (*s).cx;
     while xx < (*(*s).grid).sx {
         grid_view_get_cell((*s).grid, xx, (*s).cy, &raw mut gc);
-        if !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0 {
+        if !gc.flags.contains(CellFlags::PADDING) {
             break;
         }
         screen_write_clear_cell((*s).grid, xx, (*s).cy);
@@ -4509,22 +4049,21 @@ pub unsafe extern "C" fn screen_write_collect_end(mut ctx: *mut screen_write_ctx
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn screen_write_collect_add(
     mut ctx: *mut screen_write_ctx,
-    mut gc: *const grid_cell,
+    mut gc: *const Cell,
 ) {
     let mut s: *mut screen = (*ctx).s;
     let mut ci: *mut screen_write_citem = ::core::ptr::null_mut::<screen_write_citem>();
     let mut sx: u_int = (*(*s).grid).sx;
     let mut collect: ::core::ffi::c_int = 0;
     collect = 1 as ::core::ffi::c_int;
-    if (*gc).data.width as ::core::ffi::c_int != 1 as ::core::ffi::c_int
-        || (*gc).data.size as ::core::ffi::c_int != 1 as ::core::ffi::c_int
-        || *(&raw const (*gc).data.data as *const u_char) as ::core::ffi::c_int
-            >= 0x7f as ::core::ffi::c_int
+    if (*gc).character.width() as ::core::ffi::c_int != 1 as ::core::ffi::c_int
+        || (*gc).character.len() as ::core::ffi::c_int != 1 as ::core::ffi::c_int
+        || (*gc).character.first_byte() as ::core::ffi::c_int >= 0x7f as ::core::ffi::c_int
     {
         collect = 0 as ::core::ffi::c_int;
-    } else if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
+    } else if (*gc).flags.contains(CellFlags::TAB) {
         collect = 0 as ::core::ffi::c_int;
-    } else if (*gc).attr as ::core::ffi::c_int & GRID_ATTR_CHARSET != 0 {
+    } else if (*gc).attributes.contains(CellAttributes::CHARSET) {
         collect = 0 as ::core::ffi::c_int;
     } else if !(*s).mode & MODE_WRAP != 0 {
         collect = 0 as ::core::ffi::c_int;
@@ -4557,14 +4096,14 @@ pub unsafe extern "C" fn screen_write_collect_add(
             (*s).cy,
         );
         (*ci).wrapped = 1 as ::core::ffi::c_int;
-        screen_write_linefeed(ctx, 1 as ::core::ffi::c_int, 8 as u_int);
+        screen_write_linefeed(ctx, 1 as ::core::ffi::c_int, Colour::Default);
         screen_write_set_cursor(ctx, 0 as ::core::ffi::c_int, -1 as ::core::ffi::c_int);
     }
     if (*ci).used == 0 as u_int {
         memcpy(
             &raw mut (*ci).gc as *mut ::core::ffi::c_void,
             gc as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
     }
     if (*(*(*ctx).s).write_list.offset((*s).cy as isize))
@@ -4579,53 +4118,24 @@ pub unsafe extern "C" fn screen_write_collect_add(
     *(*(*(*ctx).s).write_list.offset((*s).cy as isize))
         .data
         .offset((*s).cx.wrapping_add(c2rust_fresh0) as isize) =
-        (*gc).data.data[0usize] as ::core::ffi::c_char;
+        (*gc).character.first_byte() as ::core::ffi::c_char;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn screen_write_cell(
-    mut ctx: *mut screen_write_ctx,
-    mut gc: *const grid_cell,
-) {
+pub unsafe extern "C" fn screen_write_cell(mut ctx: *mut screen_write_ctx, mut gc: *const Cell) {
     let mut s: *mut screen = (*ctx).s;
     let mut wp: *mut window_pane = (*ctx).wp;
     let mut gd: *mut grid = (*s).grid;
-    let mut ud: *const utf8_data = &raw const (*gc).data;
+    let mut ud: *const Utf8Char = &raw const (*gc).character;
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut gce: *mut grid_cell_entry = ::core::ptr::null_mut::<grid_cell_entry>();
-    let mut tmp_gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut now_gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut tmp_gc: Cell = Cell::default();
+    let mut now_gc: Cell = Cell::default();
     let mut ttyctx: tty_ctx = tty_ctx {
         s: ::core::ptr::null_mut::<screen>(),
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -4638,26 +4148,13 @@ pub unsafe extern "C" fn screen_write_cell(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -4666,7 +4163,7 @@ pub unsafe extern "C" fn screen_write_cell(
     };
     let mut sx: u_int = (*(*s).grid).sx;
     let mut sy: u_int = (*(*s).grid).sy;
-    let mut width: u_int = (*ud).width as u_int;
+    let mut width: u_int = (*ud).width() as u_int;
     let mut xx: u_int = 0;
     let mut not_wrap: u_int = 0;
     let mut i: u_int = 0;
@@ -4679,7 +4176,7 @@ pub unsafe extern "C" fn screen_write_cell(
     let mut xoff: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut r: *mut visible_ranges = ::core::ptr::null_mut::<visible_ranges>();
     let mut ri: *mut visible_range = ::core::ptr::null_mut::<visible_range>();
-    if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0 {
+    if (*gc).flags.contains(CellFlags::PADDING) {
         return;
     }
     if screen_write_combine(ctx, gc) != 0 as ::core::ffi::c_int {
@@ -4697,7 +4194,7 @@ pub unsafe extern "C" fn screen_write_cell(
         return;
     }
     if (*s).mode & MODE_INSERT != 0 {
-        grid_view_insert_cells((*s).grid, (*s).cx, (*s).cy, width, 8 as u_int);
+        grid_view_insert_cells((*s).grid, (*s).cx, (*s).cy, width, Colour::Default);
         skip = 0 as ::core::ffi::c_int;
     }
     if (*s).mode & MODE_WRAP != 0 && (*s).cx > sx.wrapping_sub(width) {
@@ -4707,7 +4204,7 @@ pub unsafe extern "C" fn screen_write_cell(
             (*s).cx,
             (*s).cy,
         );
-        screen_write_linefeed(ctx, 1 as ::core::ffi::c_int, 8 as u_int);
+        screen_write_linefeed(ctx, 1 as ::core::ffi::c_int, Colour::Default);
         screen_write_set_cursor(ctx, 0 as ::core::ffi::c_int, -1 as ::core::ffi::c_int);
         screen_write_collect_flush(
             ctx,
@@ -4740,7 +4237,7 @@ pub unsafe extern "C" fn screen_write_cell(
             xx,
             (*s).cy,
         );
-        grid_view_set_padding(gd, xx, (*s).cy, (*gc).bg);
+        grid_view_set_padding(gd, xx, (*s).cy, (*gc).background);
         skip = 0 as ::core::ffi::c_int;
         xx = xx.wrapping_add(1);
     }
@@ -4749,45 +4246,48 @@ pub unsafe extern "C" fn screen_write_cell(
             skip = grid_cells_equal(gc, &raw const grid_default_cell);
         } else {
             gce = (*gl).celldata.offset((*s).cx as isize);
-            if (*gce).flags as ::core::ffi::c_int & GRID_FLAG_EXTENDED != 0 {
+            if (*gce).flags & CellFlags::EXTENDED.bits() != 0 {
                 skip = 0 as ::core::ffi::c_int;
-            } else if (*gc).flags as ::core::ffi::c_int != (*gce).flags as ::core::ffi::c_int {
+            } else if (*gc).flags.bits() != (*gce).flags {
                 skip = 0 as ::core::ffi::c_int;
-            } else if (*gc).attr as ::core::ffi::c_int
-                != (*gce).c2rust_unnamed.data.attr as ::core::ffi::c_int
+            } else if (*gc).attributes.bits() != (*gce).c2rust_unnamed.data.attr as u16 {
+                skip = 0 as ::core::ffi::c_int;
+            } else if i32::from((*gc).foreground)
+                != (*gce).c2rust_unnamed.data.fg as ::core::ffi::c_int
+            {
+                // The packed entry holds the low byte of the C encoding.
+                skip = 0 as ::core::ffi::c_int;
+            } else if i32::from((*gc).background)
+                != (*gce).c2rust_unnamed.data.bg as ::core::ffi::c_int
             {
                 skip = 0 as ::core::ffi::c_int;
-            } else if (*gc).fg != (*gce).c2rust_unnamed.data.fg as ::core::ffi::c_int {
+            } else if (*gc).character.width() as ::core::ffi::c_int != 1 as ::core::ffi::c_int {
                 skip = 0 as ::core::ffi::c_int;
-            } else if (*gc).bg != (*gce).c2rust_unnamed.data.bg as ::core::ffi::c_int {
-                skip = 0 as ::core::ffi::c_int;
-            } else if (*gc).data.width as ::core::ffi::c_int != 1 as ::core::ffi::c_int {
-                skip = 0 as ::core::ffi::c_int;
-            } else if (*gc).data.size as ::core::ffi::c_int != 1 as ::core::ffi::c_int {
+            } else if (*gc).character.len() as ::core::ffi::c_int != 1 as ::core::ffi::c_int {
                 skip = 0 as ::core::ffi::c_int;
             } else if (*gce).c2rust_unnamed.data.data as ::core::ffi::c_int
-                != (*gc).data.data[0usize] as ::core::ffi::c_int
+                != (*gc).character.first_byte() as ::core::ffi::c_int
             {
                 skip = 0 as ::core::ffi::c_int;
             }
         }
     }
     selected = screen_check_selection(s, (*s).cx, (*s).cy);
-    if selected != 0 && !((*gc).flags as ::core::ffi::c_int) & GRID_FLAG_SELECTED != 0 {
+    if selected != 0 && !(*gc).flags.contains(CellFlags::SELECTED) {
         memcpy(
             &raw mut tmp_gc as *mut ::core::ffi::c_void,
             gc as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
-        tmp_gc.flags = (tmp_gc.flags as ::core::ffi::c_int | GRID_FLAG_SELECTED) as u_char;
+        tmp_gc.flags.insert(CellFlags::SELECTED);
         grid_view_set_cell(gd, (*s).cx, (*s).cy, &raw mut tmp_gc);
-    } else if selected == 0 && (*gc).flags as ::core::ffi::c_int & GRID_FLAG_SELECTED != 0 {
+    } else if selected == 0 && (*gc).flags.contains(CellFlags::SELECTED) {
         memcpy(
             &raw mut tmp_gc as *mut ::core::ffi::c_void,
             gc as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
-        tmp_gc.flags = (tmp_gc.flags as ::core::ffi::c_int & !GRID_FLAG_SELECTED) as u_char;
+        tmp_gc.flags.remove(CellFlags::SELECTED);
         grid_view_set_cell(gd, (*s).cx, (*s).cy, &raw mut tmp_gc);
     } else if skip == 0 {
         grid_view_set_cell(gd, (*s).cx, (*s).cy, gc);
@@ -4849,7 +4349,7 @@ pub unsafe extern "C" fn screen_write_cell(
         memcpy(
             &raw mut tmp_gc as *mut ::core::ffi::c_void,
             gc as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
     }
     ttyctx.cell = &raw mut tmp_gc;
@@ -4868,7 +4368,7 @@ pub unsafe extern "C" fn screen_write_cell(
         }
         return;
     }
-    utf8_set(&raw mut tmp_gc.data, ' ' as u_char);
+    utf8_set(&raw mut tmp_gc.character, ' ' as u_char);
     if screen_write_should_draw_line(ctx, (*s).cy) == 0 {
         return;
     }
@@ -4892,38 +4392,25 @@ pub unsafe extern "C" fn screen_write_cell(
 }
 unsafe extern "C" fn screen_write_combine(
     mut ctx: *mut screen_write_ctx,
-    mut gc: *const grid_cell,
+    mut gc: *const Cell,
 ) -> ::core::ffi::c_int {
     let mut s: *mut screen = (*ctx).s;
     let mut wp: *mut window_pane = (*ctx).wp;
     let mut gd: *mut grid = (*s).grid;
-    let mut ud: *const utf8_data = &raw const (*gc).data;
+    let mut ud: *const Utf8Char = &raw const (*gc).character;
     let mut oo: *mut options = global_options;
     let mut i: u_int = 0;
     let mut n: u_int = 0;
     let mut cx: u_int = (*s).cx;
     let mut cy: u_int = (*s).cy;
     let mut vis: u_int = 0;
-    let mut last: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut last: Cell = Cell::default();
     let mut ttyctx: tty_ctx = tty_ctx {
         s: ::core::ptr::null_mut::<screen>(),
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -4936,26 +4423,13 @@ unsafe extern "C" fn screen_write_combine(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -4981,49 +4455,49 @@ unsafe extern "C" fn screen_write_combine(
         {
             force_wide = 1 as ::core::ffi::c_int;
         }
-    } else if (*ud).width as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
+    } else if (*ud).width() as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
         zero_width = 1 as ::core::ffi::c_int;
     }
-    if ((*ud).size as ::core::ffi::c_int) < 2 as ::core::ffi::c_int || cx == 0 as u_int {
+    if ((*ud).len() as ::core::ffi::c_int) < 2 as ::core::ffi::c_int || cx == 0 as u_int {
         return zero_width;
     }
     log_debug(
         b"%s: character %.*s at %u,%u (width %u)\0".as_ptr() as *const ::core::ffi::c_char,
         b"screen_write_combine\0".as_ptr() as *const ::core::ffi::c_char,
-        (*ud).size as ::core::ffi::c_int,
-        &raw const (*ud).data as *const u_char,
+        (*ud).len() as ::core::ffi::c_int,
+        (*ud).as_ptr(),
         cx,
         cy,
-        (*ud).width as ::core::ffi::c_int,
+        (*ud).width() as ::core::ffi::c_int,
     );
     n = 1 as u_int;
     grid_view_get_cell(gd, cx.wrapping_sub(n), cy, &raw mut last);
-    if cx != 1 as u_int && last.flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0 {
+    if cx != 1 as u_int && last.flags.contains(CellFlags::PADDING) {
         n = 2 as u_int;
         grid_view_get_cell(gd, cx.wrapping_sub(n), cy, &raw mut last);
     }
-    if n != last.data.width as u_int || last.flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0 {
+    if n != last.character.width() as u_int || last.flags.contains(CellFlags::PADDING) {
         return zero_width;
     }
     if zero_width == 0 {
-        match hanguljamo_check_state(&raw mut last.data, ud) {
+        match hanguljamo_check_state(&raw mut last.character, ud) {
             hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE => {
                 return 1 as ::core::ffi::c_int;
             }
             hanguljamo_state::HANGULJAMO_STATE_CHOSEONG => return 0 as ::core::ffi::c_int,
             hanguljamo_state::HANGULJAMO_STATE_NOT_HANGULJAMO => {
-                if utf8_should_combine(&raw mut last.data, ud) != 0 {
+                if utf8_should_combine(&raw mut last.character, ud) != 0 {
                     force_wide = 1 as ::core::ffi::c_int;
-                } else if utf8_should_combine(ud, &raw mut last.data) != 0 {
+                } else if utf8_should_combine(ud, &raw mut last.character) != 0 {
                     force_wide = 1 as ::core::ffi::c_int;
-                } else if utf8_has_zwj(&raw mut last.data) == 0 {
+                } else if utf8_has_zwj(&raw mut last.character) == 0 {
                     return 0 as ::core::ffi::c_int;
                 }
             }
             hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE | _ => {}
         }
     }
-    if (last.data.size as ::core::ffi::c_int + (*ud).size as ::core::ffi::c_int) as usize
+    if (last.character.len() as ::core::ffi::c_int + (*ud).len() as ::core::ffi::c_int) as usize
         > ::core::mem::size_of::<[u_char; 32]>()
     {
         return zero_width;
@@ -5036,26 +4510,18 @@ unsafe extern "C" fn screen_write_combine(
     log_debug(
         b"%s: %.*s -> %.*s at %u,%u (offset %u, width %u)\0".as_ptr() as *const ::core::ffi::c_char,
         b"screen_write_combine\0".as_ptr() as *const ::core::ffi::c_char,
-        (*ud).size as ::core::ffi::c_int,
-        &raw const (*ud).data as *const u_char,
-        last.data.size as ::core::ffi::c_int,
-        &raw mut last.data.data as *mut u_char,
+        (*ud).len() as ::core::ffi::c_int,
+        (*ud).as_ptr(),
+        last.character.len() as ::core::ffi::c_int,
+        last.character.as_ptr(),
         cx.wrapping_sub(n),
         cy,
         n,
-        last.data.width as ::core::ffi::c_int,
+        last.character.width() as ::core::ffi::c_int,
     );
-    memcpy(
-        (&raw mut last.data.data as *mut u_char)
-            .offset(last.data.size as ::core::ffi::c_int as isize)
-            as *mut ::core::ffi::c_void,
-        &raw const (*ud).data as *const u_char as *const ::core::ffi::c_void,
-        (*ud).size as size_t,
-    );
-    last.data.size =
-        (last.data.size as ::core::ffi::c_int + (*ud).size as ::core::ffi::c_int) as u_char;
-    if last.data.width as ::core::ffi::c_int == 1 as ::core::ffi::c_int && force_wide != 0 {
-        last.data.width = 2 as u_char;
+    last.character.push_bytes((*ud).as_bytes());
+    if last.character.width() as ::core::ffi::c_int == 1 as ::core::ffi::c_int && force_wide != 0 {
+        last.character.set_width(2 as u_char);
         n = 2 as u_int;
         cx = cx.wrapping_add(1);
     } else {
@@ -5063,7 +4529,7 @@ unsafe extern "C" fn screen_write_combine(
     }
     grid_view_set_cell(gd, cx.wrapping_sub(n), cy, &raw mut last);
     if force_wide != 0 {
-        grid_view_set_padding(gd, cx.wrapping_sub(1 as u_int), cy, last.bg);
+        grid_view_set_padding(gd, cx.wrapping_sub(1 as u_int), cy, last.background);
     }
     if !wp.is_null() {
         xoff = (*wp).xoff;
@@ -5111,28 +4577,15 @@ unsafe extern "C" fn screen_write_combine(
 }
 unsafe extern "C" fn screen_write_overwrite(
     mut ctx: *mut screen_write_ctx,
-    mut gc: *mut grid_cell,
+    mut gc: *mut Cell,
     mut width: u_int,
 ) -> ::core::ffi::c_int {
     let mut s: *mut screen = (*ctx).s;
     let mut gd: *mut grid = (*s).grid;
-    let mut tmp_gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut tmp_gc: Cell = Cell::default();
     let mut xx: u_int = 0;
     let mut done: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0 {
+    if (*gc).flags.contains(CellFlags::PADDING) {
         xx = (*s).cx.wrapping_add(1 as u_int);
         loop {
             xx = xx.wrapping_sub(1);
@@ -5140,7 +4593,7 @@ unsafe extern "C" fn screen_write_overwrite(
                 break;
             }
             grid_view_get_cell(gd, xx, (*s).cy, &raw mut tmp_gc);
-            if !(tmp_gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0 {
+            if !tmp_gc.flags.contains(CellFlags::PADDING) {
                 break;
             }
             log_debug(
@@ -5161,8 +4614,8 @@ unsafe extern "C" fn screen_write_overwrite(
         done = 1 as ::core::ffi::c_int;
     }
     if width != 1 as u_int
-        || (*gc).data.width as ::core::ffi::c_int != 1 as ::core::ffi::c_int
-        || (*gc).flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0
+        || (*gc).character.width() as ::core::ffi::c_int != 1 as ::core::ffi::c_int
+        || (*gc).flags.contains(CellFlags::PADDING)
     {
         xx = (*s).cx.wrapping_add(width).wrapping_sub(1 as u_int);
         loop {
@@ -5171,7 +4624,7 @@ unsafe extern "C" fn screen_write_overwrite(
                 break;
             }
             grid_view_get_cell(gd, xx, (*s).cy, &raw mut tmp_gc);
-            if !(tmp_gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0 {
+            if !tmp_gc.flags.contains(CellFlags::PADDING) {
                 break;
             }
             log_debug(
@@ -5198,7 +4651,7 @@ pub unsafe extern "C" fn screen_write_setselection(
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -5211,26 +4664,13 @@ pub unsafe extern "C" fn screen_write_setselection(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -5263,7 +4703,7 @@ pub unsafe extern "C" fn screen_write_rawstring(
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -5276,26 +4716,13 @@ pub unsafe extern "C" fn screen_write_rawstring(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -5321,7 +4748,7 @@ pub unsafe extern "C" fn screen_write_rawstring(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn screen_write_alternateon(
     mut ctx: *mut screen_write_ctx,
-    mut gc: *mut grid_cell,
+    mut gc: *mut Cell,
     mut cursor: ::core::ffi::c_int,
 ) {
     let mut ttyctx: tty_ctx = tty_ctx {
@@ -5329,7 +4756,7 @@ pub unsafe extern "C" fn screen_write_alternateon(
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -5342,26 +4769,13 @@ pub unsafe extern "C" fn screen_write_alternateon(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -5410,7 +4824,7 @@ pub unsafe extern "C" fn screen_write_alternateon(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn screen_write_alternateoff(
     mut ctx: *mut screen_write_ctx,
-    mut gc: *mut grid_cell,
+    mut gc: *mut Cell,
     mut cursor: ::core::ffi::c_int,
 ) {
     let mut ttyctx: tty_ctx = tty_ctx {
@@ -5418,7 +4832,7 @@ pub unsafe extern "C" fn screen_write_alternateoff(
         redraw_cb: None,
         set_client_cb: None,
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
-        cell: ::core::ptr::null::<grid_cell>(),
+        cell: ::core::ptr::null::<Cell>(),
         flags: 0,
         c2rust_unnamed: C2Rust_Unnamed_38 { n: 0 },
         ocx: 0,
@@ -5431,26 +4845,13 @@ pub unsafe extern "C" fn screen_write_alternateoff(
         ryoff: 0,
         sx: 0,
         sy: 0,
-        bg: 0,
-        defaults: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        bg: Colour::Basic(AnsiColour::Black),
+        defaults: Cell::ZEROED,
         style_ctx: tty_style_ctx {
-            defaults: ::core::ptr::null::<grid_cell>(),
-            palette: ::core::ptr::null_mut::<colour_palette>(),
+            defaults: ::core::ptr::null::<Cell>(),
+            palette: ::core::ptr::null_mut::<ColourPalette>(),
             dim: 0,
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         },
         wox: 0,
         woy: 0,
@@ -5520,12 +4921,13 @@ mod tests {
         use crate::app::tmux::global_options;
         use crate::config::options::{options_default, options_search};
         use crate::platform::libc_bindings::{LC_CTYPE, setlocale};
-        use crate::terminal::grid::{GRID_FLAG_PADDING, grid_cell};
+        use crate::terminal::colour::{AnsiColour, Colour};
+        use crate::terminal::grid::{Cell, CellAttributes, CellFlags};
         use crate::terminal::grid_view::grid_view_get_cell;
         use crate::terminal::screen::{screen, screen_free, screen_init};
 
         use super::super::{
-            GRID_ATTR_CHARSET, screen_write_ctx, screen_write_cursormove, screen_write_nputs,
+            screen_write_ctx, screen_write_cursormove, screen_write_nputs,
             screen_write_nputs_bytes, screen_write_puts, screen_write_start, screen_write_stop,
             screen_write_strlen, screen_write_text,
         };
@@ -5537,7 +4939,7 @@ mod tests {
 
         /// The default cell every caller of these writers starts from. This is the C
         /// static itself, so the writers see exactly what production hands them.
-        fn default_cell() -> *const grid_cell {
+        fn default_cell() -> *const Cell {
             &raw const super::super::grid_default_cell
         }
 
@@ -5585,7 +4987,7 @@ mod tests {
             sx: u32,
             sy: u32,
             write: impl FnOnce(*mut screen_write_ctx),
-        ) -> Vec<Vec<grid_cell>> {
+        ) -> Vec<Vec<Cell>> {
             let _options = unsafe { ScreenOptions::install() };
 
             let mut screen: screen = unsafe { core::mem::zeroed() };
@@ -5600,7 +5002,7 @@ mod tests {
                 .map(|y| {
                     (0..sx)
                         .map(|x| {
-                            let mut cell: grid_cell = unsafe { core::mem::zeroed() };
+                            let mut cell = Cell::default();
                             unsafe { grid_view_get_cell(screen.grid, x, y, &mut cell) };
                             cell
                         })
@@ -5615,11 +5017,11 @@ mod tests {
         /// The bytes one row holds, with the trailing blanks a fresh screen starts with
         /// removed. Padding cells behind a wide character contribute nothing, which is
         /// how the row reads back as the text that was written.
-        fn row_bytes(row: &[grid_cell]) -> Vec<u8> {
+        fn row_bytes(row: &[Cell]) -> Vec<u8> {
             let mut text: Vec<u8> = row
                 .iter()
-                .filter(|cell| cell.flags as i32 & GRID_FLAG_PADDING == 0)
-                .flat_map(|cell| cell.data.data[..usize::from(cell.data.size)].to_vec())
+                .filter(|cell| !cell.flags.contains(CellFlags::PADDING))
+                .flat_map(|cell| cell.character.as_bytes().to_vec())
                 .collect();
             while text.last() == Some(&b' ') {
                 text.pop();
@@ -5628,11 +5030,10 @@ mod tests {
         }
 
         /// The cells of one row that actually hold a character.
-        fn occupied(row: &[grid_cell]) -> Vec<&grid_cell> {
+        fn occupied(row: &[Cell]) -> Vec<&Cell> {
             row.iter()
                 .filter(|cell| {
-                    cell.flags as i32 & GRID_FLAG_PADDING == 0
-                        && cell.data.data[..usize::from(cell.data.size)] != *b" "
+                    !cell.flags.contains(CellFlags::PADDING) && cell.character.as_bytes() != b" "
                 })
                 .collect()
         }
@@ -5685,8 +5086,8 @@ mod tests {
         #[test]
         fn nputs_writes_the_message_through_the_cell_it_was_given() {
             let mut base = unsafe { super::super::grid_default_cell };
-            base.fg = 2;
-            base.attr = 0x10;
+            base.foreground = Colour::Basic(AnsiColour::Green);
+            base.attributes = CellAttributes::REVERSE;
 
             let rows = unsafe {
                 render(10, 2, |ctx| {
@@ -5697,10 +5098,15 @@ mod tests {
             assert_eq!(row_bytes(&rows[0]), b"hi");
             for cell in occupied(&rows[0]) {
                 assert_eq!(
-                    cell.fg, 2,
+                    cell.foreground,
+                    Colour::Basic(AnsiColour::Green),
                     "the base cell's colour did not reach the screen"
                 );
-                assert_eq!(cell.attr, 0x10, "the base cell's attributes were dropped");
+                assert_eq!(
+                    cell.attributes,
+                    CellAttributes::REVERSE,
+                    "the base cell's attributes were dropped"
+                );
             }
         }
 
@@ -5744,8 +5150,8 @@ mod tests {
 
             assert_eq!(row_bytes(&rows[0]), b"ab");
             assert_eq!(
-                rows[0][2].data.data[..usize::from(rows[0][2].data.size)],
-                *b" ",
+                rows[0][2].character.as_bytes(),
+                b" ",
                 "the refused character left something other than a blank",
             );
         }
@@ -5778,7 +5184,7 @@ mod tests {
             );
             let charset: Vec<bool> = occupied(&rows[0])
                 .iter()
-                .map(|cell| cell.attr as i32 & GRID_ATTR_CHARSET != 0)
+                .map(|cell| cell.attributes.contains(CellAttributes::CHARSET))
                 .collect();
             assert_eq!(charset, [false, true, false]);
         }
@@ -5796,10 +5202,7 @@ mod tests {
 
             let written = occupied(&rows[0]);
             assert_eq!(written.len(), 1, "the accent took a cell of its own");
-            assert_eq!(
-                written[0].data.data[..usize::from(written[0].data.size)],
-                *b"e\xcc\x81",
-            );
+            assert_eq!(written[0].character.as_bytes(), b"e\xcc\x81");
         }
 
         #[test]

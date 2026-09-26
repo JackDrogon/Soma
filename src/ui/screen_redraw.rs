@@ -1,3 +1,4 @@
+use crate::app::log::{fatalx, log_debug, log_get_level};
 use crate::app::server::{marked_pane, server_is_marked};
 pub use crate::app::server_client::client;
 pub use crate::command::cmd_queue::cmdq_item;
@@ -6,7 +7,6 @@ use crate::config::options::options_get_number;
 pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free};
 pub use crate::mux::session::session;
-pub use crate::mux::window::colour_palette;
 pub use crate::mux::window::{
     layout_type, pane_lines, visible_range, visible_ranges, window, window_pane,
     window_panes_zindex,
@@ -16,18 +16,20 @@ use crate::mux::window::{
     window_pane_is_visible, window_pane_mode, window_pane_scrollbar_overlay,
     window_pane_scrollbar_visible, windows_first, windows_next,
 };
-use crate::terminal::grid::{grid, grid_cell, utf8_data};
-pub use crate::terminal::hyperlinks::hyperlinks;
+use crate::platform::xmalloc::{xcalloc, xreallocarray};
+use crate::terminal::colour::{AnsiColour, Colour, ColourPalette};
+use crate::terminal::grid::{Cell, CellAttributes, grid, grid_default_cell};
+pub use crate::terminal::hyperlinks::Hyperlinks;
 pub use crate::terminal::screen::screen_sel;
 pub use crate::terminal::screen::screen_titles;
 pub use crate::terminal::screen::{progress_bar, progress_bar_state, screen, screen_cursor_style};
+use crate::terminal::screen::{screen_free, screen_init};
 pub use crate::terminal::screen_write::screen_write_cline;
 pub use crate::terminal::screen_write::screen_write_ctx;
 use crate::terminal::screen_write::{
     screen_write_clear_dirty, screen_write_start, screen_write_stop, screen_write_stop_sync,
 };
-pub use crate::terminal::style::style;
-use crate::terminal::style::style_add;
+use crate::terminal::style::{Style, style_add};
 pub use crate::terminal::tty::{tty, tty_style_ctx};
 use crate::terminal::tty::{
     tty_cell, tty_check_overlay_range, tty_cursor, tty_default_colours, tty_puts, tty_reset,
@@ -35,6 +37,7 @@ use crate::terminal::tty::{
 };
 use crate::terminal::tty_draw::tty_draw_line;
 use crate::terminal::tty_term::tty_term_has;
+use crate::terminal::utf8::utf8_set;
 pub use crate::ui::menu::menu_data;
 use crate::ui::menu::{menu_height, menu_screen, menu_update, menu_width, menu_x, menu_y};
 use crate::ui::prompt::prompt_draw;
@@ -50,24 +53,9 @@ use crate::ui::window_copy::window_copy_get_current_offset;
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
-unsafe extern "C" {
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    static grid_default_cell: grid_cell;
-    unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
-    unsafe fn screen_free(_: *mut screen);
-    unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
-    unsafe fn log_get_level() -> ::core::ffi::c_int;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
 pub use crate::platform::libc_bindings::bitstr_t;
 use crate::platform::libc_bindings::{free, memcpy, memset, strlcat, strlen};
-pub use crate::platform::libc_bindings::{size_t, u_char, u_int, u_short, uint64_t};
+pub use crate::platform::libc_bindings::{size_t, u_char, u_int, uint64_t};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct redraw_scene {
@@ -186,7 +174,7 @@ pub struct redraw_draw_ctx {
     pub marked: *mut window_pane,
     pub status_lines: u_int,
     pub pane_lines: pane_lines,
-    pub default_gc: grid_cell,
+    pub default_gc: Cell,
     pub flags: ::core::ffi::c_int,
 }
 #[derive(Copy, Clone)]
@@ -213,8 +201,6 @@ pub const MODE_CURSOR_VERY_VISIBLE: ::core::ffi::c_int = 0x10000 as ::core::ffi:
 pub const MODE_SYNC: ::core::ffi::c_int = 0x100000 as ::core::ffi::c_int;
 pub const CURSOR_MODES: ::core::ffi::c_int =
     MODE_CURSOR | MODE_CURSOR_BLINKING | MODE_CURSOR_VERY_VISIBLE;
-pub const GRID_ATTR_REVERSE: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const GRID_ATTR_CHARSET: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const CELL_UD: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const CELL_LR: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
 pub const CELL_RD: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
@@ -955,15 +941,15 @@ unsafe extern "C" fn redraw_mark_pane(mut bctx: *mut redraw_build_ctx, mut wp: *
     if window_pane_scrollbar_visible(wp) != 0 {
         overlay = window_pane_scrollbar_overlay(wp);
         if overlay != 0 {
-            sb_w = (*wp).scrollbar_style.width + (*wp).scrollbar_style.pad;
+            sb_w = (*wp).scrollbar_style.scrollbar_width() + (*wp).scrollbar_style.scrollbar_pad();
             if sb_w > (*wp).sx as ::core::ffi::c_int {
-                sb_w = (*wp).scrollbar_style.width;
+                sb_w = (*wp).scrollbar_style.scrollbar_width();
                 if sb_w > (*wp).sx as ::core::ffi::c_int {
                     sb_w = (*wp).sx as ::core::ffi::c_int;
                 }
             }
         } else {
-            sb_w = (*wp).scrollbar_style.width + (*wp).scrollbar_style.pad;
+            sb_w = (*wp).scrollbar_style.scrollbar_width() + (*wp).scrollbar_style.scrollbar_pad();
         }
     }
     if sb_w != 0 as ::core::ffi::c_int && (*(*bctx).w).sb_pos == PANE_SCROLLBARS_LEFT {
@@ -1377,25 +1363,12 @@ unsafe extern "C" fn redraw_draw_pane_span(
     let mut tty: *mut tty = &raw mut (*c).tty;
     let mut wp: *mut window_pane = (*span).data.c2rust_unnamed.p.wp;
     let mut s: *mut screen = (*wp).screen;
-    let mut defaults: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut defaults: Cell = Cell::default();
     let mut style_ctx: tty_style_ctx = tty_style_ctx {
-        defaults: ::core::ptr::null::<grid_cell>(),
-        palette: ::core::ptr::null_mut::<colour_palette>(),
+        defaults: ::core::ptr::null::<Cell>(),
+        palette: ::core::ptr::null_mut::<ColourPalette>(),
         dim: 0,
-        hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+        hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
     };
     let mut px: u_int = 0;
     let mut py: u_int = 0;
@@ -1414,7 +1387,7 @@ unsafe extern "C" fn redraw_draw_pane_span(
 }
 unsafe extern "C" fn redraw_get_default_border_style(
     mut dctx: *mut redraw_draw_ctx,
-    mut gc: *mut grid_cell,
+    mut gc: *mut Cell,
     mut pane_lines_0: *mut pane_lines,
 ) {
     let mut scene: *mut redraw_scene = (*dctx).scene;
@@ -1422,7 +1395,7 @@ unsafe extern "C" fn redraw_get_default_border_style(
     let mut s: *mut session = (*c).session;
     let mut oo: *mut options = (*(*scene).w).options;
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut dgc: *mut grid_cell = &raw mut (*dctx).default_gc;
+    let mut dgc: *mut Cell = &raw mut (*dctx).default_gc;
     if !(*dctx).flags & REDRAW_DEFAULT_SET != 0 {
         ft = format_create_defaults(
             (*c).core_handle.expect("client missing core handle"),
@@ -1435,7 +1408,7 @@ unsafe extern "C" fn redraw_get_default_border_style(
         memcpy(
             dgc as *mut ::core::ffi::c_void,
             &raw const grid_default_cell as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
         style_add(
             dgc,
@@ -1453,7 +1426,7 @@ unsafe extern "C" fn redraw_get_default_border_style(
     memcpy(
         gc as *mut ::core::ffi::c_void,
         dgc as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     *pane_lines_0 = (*dctx).pane_lines;
 }
@@ -1488,7 +1461,7 @@ unsafe extern "C" fn redraw_get_pane_for_border_style(
 unsafe extern "C" fn redraw_draw_border_arrow(
     mut dctx: *mut redraw_draw_ctx,
     mut span: *mut redraw_span,
-    mut gc: *mut grid_cell,
+    mut gc: *mut Cell,
 ) {
     let mut active: *mut window_pane = (*dctx).active;
     let mut ch: ::core::ffi::c_char = 0;
@@ -1509,8 +1482,8 @@ unsafe extern "C" fn redraw_draw_border_arrow(
     } else {
         return;
     }
-    utf8_set(&raw mut (*gc).data, ch as u_char);
-    (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_CHARSET) as u_short;
+    utf8_set(&raw mut (*gc).character, ch as u_char);
+    (*gc).attributes.insert(CellAttributes::CHARSET);
 }
 unsafe extern "C" fn redraw_draw_border_span(
     mut dctx: *mut redraw_draw_ctx,
@@ -1524,20 +1497,7 @@ unsafe extern "C" fn redraw_draw_border_span(
     let mut tty: *mut tty = &raw mut (*c).tty;
     let mut w: *mut window = (*scene).w;
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut pane_lines_0: pane_lines = pane_lines::PANE_LINES_SINGLE;
     let mut i: u_int = 0;
     let mut cell_type: u_int = 0;
@@ -1573,7 +1533,7 @@ unsafe extern "C" fn redraw_draw_border_span(
         && !(*dctx).marked.is_null()
         && redraw_data_has_pane(&raw mut (*span).data, (*dctx).marked) != 0
     {
-        gc.attr = (gc.attr as ::core::ffi::c_int ^ GRID_ATTR_REVERSE) as u_short;
+        gc.attributes.toggle(CellAttributes::REVERSE);
     }
     redraw_draw_border_arrow(dctx, span, &raw mut gc);
     if cell_type == CELL_UD as u_int && (*dctx).flags & REDRAW_ISOLATES != 0 {
@@ -1639,50 +1599,11 @@ unsafe extern "C" fn redraw_draw_scrollbar_span(
     let mut wp: *mut window_pane = (*span).data.c2rust_unnamed.sb.wp;
     let mut s: *mut screen = (*wp).screen;
     let mut tty: *mut tty = &raw mut (*(*scene).c).tty;
-    let mut sb_style: *mut style = &raw mut (*wp).scrollbar_style;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut slgc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut pad_gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut gcp: *mut grid_cell = ::core::ptr::null_mut::<grid_cell>();
+    let mut sb_style: *mut Style = &raw mut (*wp).scrollbar_style;
+    let mut gc: Cell = Cell::default();
+    let mut slgc: Cell = Cell::default();
+    let mut pad_gc: Cell = Cell::default();
+    let mut gcp: *mut Cell = ::core::ptr::null_mut::<Cell>();
     let mut pct_view: ::core::ffi::c_double = 0.;
     let mut total_height: u_int = 0;
     let mut slider_h: u_int = 0;
@@ -1733,17 +1654,17 @@ unsafe extern "C" fn redraw_draw_scrollbar_span(
     }
     (*wp).sb_slider_y = slider_y;
     (*wp).sb_slider_h = slider_h;
-    gc = (*sb_style).gc;
+    gc = (*sb_style).cell;
     memcpy(
         &raw mut slgc as *mut ::core::ffi::c_void,
         &raw mut gc as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
-    slgc.fg = gc.bg;
-    slgc.bg = gc.fg;
+    slgc.foreground = gc.background;
+    slgc.background = gc.foreground;
     tty_default_colours(&raw mut pad_gc, wp, ::core::ptr::null_mut::<u_int>());
-    sb_w = (*sb_style).width as u_int;
-    sb_pad = (*sb_style).pad as u_int;
+    sb_w = (*sb_style).scrollbar_width() as u_int;
+    sb_pad = (*sb_style).scrollbar_pad() as u_int;
     off = x.wrapping_sub((*span).x);
     tty_cursor(tty, x, y);
     i = 0 as u_int;
@@ -2125,25 +2046,12 @@ unsafe extern "C" fn redraw_draw_pane_prompt(
         saved_cx: 0,
         saved_cy: 0,
         saved_grid: ::core::ptr::null_mut::<grid>(),
-        saved_cell: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        saved_cell: Cell::ZEROED,
         saved_flags: 0,
         tabs: ::core::ptr::null_mut::<bitstr_t>(),
         sel: ::core::ptr::null_mut::<screen_sel>(),
         write_list: ::core::ptr::null_mut::<screen_write_cline>(),
-        hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+        hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         progress_bar: progress_bar {
             state: progress_bar_state::PROGRESS_BAR_HIDDEN,
             progress: 0,
@@ -2157,7 +2065,7 @@ unsafe extern "C" fn redraw_draw_pane_prompt(
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut pdd: prompt_draw_data = prompt_draw_data {
         ctx: ::core::ptr::null_mut::<screen_write_ctx>(),
@@ -2239,20 +2147,7 @@ unsafe extern "C" fn redraw_draw(
         marked: ::core::ptr::null_mut::<window_pane>(),
         status_lines: 0,
         pane_lines: pane_lines::PANE_LINES_SINGLE,
-        default_gc: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        default_gc: Cell::ZEROED,
         flags: 0,
     };
     let mut s: *mut session = (*c).session;

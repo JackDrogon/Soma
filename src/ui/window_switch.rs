@@ -1,7 +1,8 @@
-pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::app::server_client::{client, key_event};
 use crate::app::server_fn::{server_redraw_window, server_unzoom_window};
 pub use crate::command::arguments::args;
-use crate::command::cmd::cmd_mouse_at;
+use crate::command::arguments::{args_count, args_get, args_has, args_string};
+use crate::command::cmd::{cmd_mouse_at, cmd_template_replace};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{
     cmd_find_clear_state, cmd_find_from_session, cmd_find_from_winlink,
@@ -14,20 +15,24 @@ pub use crate::config::options::options;
 use crate::format::draw::format_draw;
 use crate::format::draw::style_ranges;
 pub use crate::format::format_tree;
+use crate::format::fuzzy::fuzzy_match;
 use crate::format::{format_create, format_defaults, format_expand, format_free};
 use crate::mux::SessionId;
 pub use crate::mux::session::session;
 use crate::mux::session::session_find_by_id;
 pub use crate::mux::window::{window, window_mode, window_mode_entry, window_pane, winlink};
 use crate::mux::window::{window_pane_reset_mode, window_zoom, winlink_find_by_index};
-use crate::terminal::grid::{grid_cell, utf8_data};
+use crate::terminal::colour::{AnsiColour, Colour};
+use crate::terminal::grid::{Cell, grid_default_cell, grid_get_cell};
 pub use crate::terminal::screen::{screen, screen_cursor_style};
+use crate::terminal::screen::{screen_free, screen_init, screen_resize};
 pub use crate::terminal::screen_write::screen_write_ctx;
 use crate::terminal::screen_write::{
     screen_write_cell, screen_write_clearendofline, screen_write_clearscreen,
     screen_write_cursormove, screen_write_start, screen_write_stop,
 };
 use crate::terminal::style::style_apply;
+use crate::terminal::tty_keys::MouseEvent;
 pub use crate::ui::prompt::prompt;
 use crate::ui::prompt::{
     prompt_create, prompt_draw, prompt_free, prompt_incremental_start, prompt_key, prompt_mouse,
@@ -41,49 +46,10 @@ pub use crate::ui::sort::{sort_criteria, sort_order};
 use crate::ui::sort::{sort_get_sessions, sort_get_winlinks};
 use crate::ui::status::status_message_set;
 
+use crate::platform::xmalloc::{xasprintf, xcalloc, xreallocarray, xstrdup};
 pub use crate::terminal::screen_write::screen_write_citem;
 
-unsafe extern "C" {
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
-    unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
-    unsafe fn args_count(_: *mut args) -> u_int;
-    unsafe fn args_string(_: *mut args, _: u_int) -> *const ::core::ffi::c_char;
-    unsafe fn cmd_template_replace(
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn fuzzy_match(
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: u_int,
-        _: *mut u_int,
-    ) -> *mut bitstr_t;
-    static grid_default_cell: grid_cell;
-    unsafe fn grid_get_cell(
-        _: *mut crate::terminal::grid::grid,
-        _: u_int,
-        _: u_int,
-        _: *mut grid_cell,
-    );
-    unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
-    unsafe fn screen_free(_: *mut screen);
-    unsafe fn screen_resize(_: *mut screen, _: u_int, _: u_int, _: ::core::ffi::c_int);
-}
-use crate::config::key_string::key_code_special;
-pub use crate::config::key_string::{key_code, key_code_type};
+pub use crate::config::key_string::Key;
 pub use crate::platform::libc_bindings::bitstr_t;
 use crate::platform::libc_bindings::{free, memset, qsort, toupper};
 pub use crate::platform::libc_bindings::{size_t, u_char, u_int, uint64_t};
@@ -125,9 +91,6 @@ impl window_switch_type {
     pub const WINDOW_SWITCH_TYPE_SESSION: Self = Self(0);
     pub const WINDOW_SWITCH_TYPE_WINDOW: Self = Self(1);
 }
-pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const WINDOW_ZOOMED: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
@@ -177,8 +140,8 @@ pub static mut window_switch_mode: window_mode = window_mode {
                 *mut client,
                 *mut session,
                 *mut winlink,
-                key_code,
-                *mut mouse_event,
+                Key,
+                *mut MouseEvent,
             ) -> (),
     ),
     key_table: None,
@@ -432,7 +395,7 @@ unsafe extern "C" fn window_switch_draw_screen(mut wme: *mut window_mode_entry) 
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut s: *mut screen = &raw mut (*data).screen;
     let mut sx: u_int = (*(*s).grid).sx;
@@ -442,49 +405,10 @@ unsafe extern "C" fn window_switch_draw_screen(mut wme: *mut window_mode_entry) 
     let mut visible: u_int = 0;
     let mut idx: u_int = 0;
     let mut item: *mut window_switch_itemdata = ::core::ptr::null_mut::<window_switch_itemdata>();
-    let mut mgc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut sgc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut dgc: *const grid_cell = &raw const grid_default_cell;
+    let mut mgc: Cell = Cell::default();
+    let mut sgc: Cell = Cell::default();
+    let mut gc: Cell = Cell::default();
+    let mut dgc: *const Cell = &raw const grid_default_cell;
     let mut pdd: prompt_draw_data = prompt_draw_data {
         ctx: ::core::ptr::null_mut::<screen_write_ctx>(),
         cursor_x: ::core::ptr::null_mut::<u_int>(),
@@ -493,7 +417,7 @@ unsafe extern "C" fn window_switch_draw_screen(mut wme: *mut window_mode_entry) 
         prompt_line: 0,
     };
     screen_write_start(&raw mut ctx, s);
-    screen_write_clearscreen(&raw mut ctx, 8 as u_int);
+    screen_write_clearscreen(&raw mut ctx, Colour::Default);
     if sy <= 1 as u_int {
         screen_write_stop(&raw mut ctx);
         return;
@@ -534,7 +458,7 @@ unsafe extern "C" fn window_switch_draw_screen(mut wme: *mut window_mode_entry) 
                 0 as ::core::ffi::c_int,
             );
         } else {
-            screen_write_clearendofline(&raw mut ctx, sgc.bg as u_int);
+            screen_write_clearendofline(&raw mut ctx, sgc.background);
             format_draw(
                 &raw mut ctx,
                 &raw mut sgc,
@@ -555,9 +479,9 @@ unsafe extern "C" fn window_switch_draw_screen(mut wme: *mut window_mode_entry) 
                     != 0
                 {
                     grid_get_cell((*s).grid, j, i, &raw mut gc);
-                    gc.attr = mgc.attr;
-                    gc.fg = mgc.fg;
-                    gc.bg = mgc.bg;
+                    gc.attributes = mgc.attributes;
+                    gc.foreground = mgc.foreground;
+                    gc.background = mgc.background;
                     screen_write_cursormove(
                         &raw mut ctx,
                         j as ::core::ffi::c_int,
@@ -604,34 +528,8 @@ unsafe extern "C" fn window_switch_init(
         input: ::core::ptr::null::<::core::ffi::c_char>(),
         r#type: prompt_type::PROMPT_TYPE_COMMAND,
         flags: 0,
-        style: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
-        command_style: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        style: Cell::ZEROED,
+        command_style: Cell::ZEROED,
         style_str: ::core::ptr::null::<::core::ffi::c_char>(),
         command_style_str: ::core::ptr::null::<::core::ffi::c_char>(),
         cstyle: screen_cursor_style::SCREEN_CURSOR_DEFAULT,
@@ -860,8 +758,8 @@ unsafe extern "C" fn window_switch_key(
     mut c: *mut client,
     _s: *mut session,
     _wl: *mut winlink,
-    mut key: key_code,
-    mut m: *mut mouse_event,
+    mut key: Key,
+    mut m: *mut MouseEvent,
 ) {
     let mut wp: *mut window_pane = (*wme).wp;
     let mut data: *mut window_switch_modedata = (*wme).data as *mut window_switch_modedata;
@@ -872,16 +770,7 @@ unsafe extern "C" fn window_switch_key(
     let mut size: u_int = (*data).matches_size;
     let mut result: prompt_key_result = prompt_key_result::PROMPT_KEY_NOT_HANDLED;
     let mut redraw: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    if key & KEYC_MASK_KEY == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-        || key & KEYC_MASK_TYPE
-            >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong)
-                << 32 as ::core::ffi::c_int
-            && key & KEYC_MASK_TYPE
-                <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong)
-                    << 32 as ::core::ffi::c_int
-    {
+    if key.is_mouse() {
         if m.is_null()
             || cmd_mouse_at(wp, m, &raw mut x, &raw mut y, 0 as ::core::ffi::c_int)
                 != 0 as ::core::ffi::c_int
@@ -891,9 +780,9 @@ unsafe extern "C" fn window_switch_key(
         if !(*data).prompt.is_null()
             && (*(*data).screen.grid).sy != 0 as u_int
             && y == (*(*data).screen.grid).sy.wrapping_sub(1 as u_int)
-            && (*m).b & MOUSE_MASK_BUTTONS as u_int == MOUSE_BUTTON_1 as u_int
-            && (*m).b & MOUSE_MASK_DRAG as u_int == 0
-            && !((*m).b & MOUSE_MASK_BUTTONS as u_int == 3 as u_int)
+            && (*m).button & MOUSE_MASK_BUTTONS as u_int == MOUSE_BUTTON_1 as u_int
+            && (*m).button & MOUSE_MASK_DRAG as u_int == 0
+            && !((*m).button & MOUSE_MASK_BUTTONS as u_int == 3 as u_int)
         {
             result = prompt_mouse(
                 (*data).prompt,
@@ -908,7 +797,7 @@ unsafe extern "C" fn window_switch_key(
             }
             return;
         }
-        match key {
+        match u64::from(key) {
             38654705664 => {
                 if size != 0 as u_int && current != 0 as u_int {
                     window_switch_set_current(data, current.wrapping_sub(1 as u_int));
@@ -924,7 +813,7 @@ unsafe extern "C" fn window_switch_key(
                     return;
                 }
                 window_switch_set_current(data, (*data).offset.wrapping_add(y));
-                if key == key_code_special::KEYC_DOUBLECLICK1_PANE.0 as key_code {
+                if key == Key::DOUBLECLICK1_PANE {
                     if window_switch_run_command(data, c) != 0 {
                         window_pane_reset_mode(wp);
                     }
@@ -934,16 +823,16 @@ unsafe extern "C" fn window_switch_key(
             _ => return,
         }
     } else {
-        match key {
+        match u64::from(key) {
             35184372088944 | 35184372088939 => {
-                key = key_code_special::KEYC_UP.0 as key_code;
+                key = Key::UP;
             }
             35184372088942 | 35184372088938 => {
-                key = key_code_special::KEYC_DOWN.0 as key_code;
+                key = Key::DOWN;
             }
             _ => {}
         }
-        match key {
+        match u64::from(key) {
             13 => {
                 if window_switch_run_command(data, c) != 0 {
                     window_pane_reset_mode(wp);
@@ -970,7 +859,7 @@ unsafe extern "C" fn window_switch_key(
             current = (*data).current;
             size = (*data).matches_size;
         }
-        match key {
+        match u64::from(key) {
             8589934619 => {
                 if size != 0 as u_int {
                     if current == 0 as u_int {

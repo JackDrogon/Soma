@@ -2,7 +2,6 @@ pub use crate::app::server_client::client;
 use crate::app::server_fn::server_redraw_window;
 use crate::command::cmd_find::cmd_find_from_window;
 pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::config::options::options;
 use crate::config::options::{options_get_number, options_get_string};
 use crate::mux::layout::layout_resize;
 pub use crate::mux::session::session;
@@ -24,10 +23,8 @@ use crate::events::payload::{
 use crate::events::{events_fire, events_fire_window};
 use crate::ui::status::{status_line_size, status_update_cache};
 
-unsafe extern "C" {
-    static mut global_w_options: *mut options;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-}
+use crate::app::log::log_debug;
+use crate::app::tmux::global_w_options;
 pub use crate::platform::libc_bindings::UINT_MAX;
 use crate::platform::libc_bindings::sscanf;
 pub use crate::platform::libc_bindings::{u_int, uint64_t};

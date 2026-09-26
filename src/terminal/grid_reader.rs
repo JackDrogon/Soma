@@ -1,19 +1,10 @@
 use crate::platform::libc_bindings::memcmp;
-use crate::terminal::grid::{grid, grid_cell, grid_line, utf8_data};
-
-unsafe extern "C" {
-    unsafe fn grid_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
-    unsafe fn grid_get_line(_: *mut grid, _: u_int) -> *mut grid_line;
-    unsafe fn grid_line_length(_: *mut grid, _: u_int) -> u_int;
-    unsafe fn grid_line_limit(_: *mut grid, _: u_int) -> u_int;
-    unsafe fn grid_in_set(
-        _: *mut grid,
-        _: u_int,
-        _: u_int,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-}
-pub use crate::platform::libc_bindings::{size_t, u_char, u_int};
+pub use crate::platform::libc_bindings::{size_t, u_int};
+use crate::terminal::grid::{
+    Cell, CellFlags, grid, grid_get_cell, grid_get_line, grid_in_set, grid_line_length,
+    grid_line_limit,
+};
+use crate::terminal::utf8::Utf8Char;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct grid_reader {
@@ -23,8 +14,6 @@ pub struct grid_reader {
 }
 pub const WHITESPACE: [::core::ffi::c_char; 3] =
     unsafe { ::core::mem::transmute::<[u8; 3], [::core::ffi::c_char; 3]>(*b"\t \0") };
-pub const GRID_FLAG_PADDING: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const GRID_FLAG_TAB: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const GRID_LINE_WRAPPED: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_reader_start(
@@ -58,20 +47,7 @@ pub unsafe extern "C" fn grid_reader_cursor_right(
     mut onemore: ::core::ffi::c_int,
 ) {
     let mut px: u_int = 0;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     if all != 0 {
         px = (*(*gr).gd).sx;
     } else if onemore != 0 {
@@ -93,7 +69,7 @@ pub unsafe extern "C" fn grid_reader_cursor_right(
         (*gr).cx = (*gr).cx.wrapping_add(1);
         while (*gr).cx < px {
             grid_get_cell((*gr).gd, (*gr).cx, (*gr).cy, &raw mut gc);
-            if !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0 {
+            if !gc.flags.contains(CellFlags::PADDING) {
                 break;
             }
             (*gr).cx = (*gr).cx.wrapping_add(1);
@@ -105,23 +81,10 @@ pub unsafe extern "C" fn grid_reader_cursor_left(
     mut gr: *mut grid_reader,
     mut wrap: ::core::ffi::c_int,
 ) {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     while (*gr).cx > 0 as u_int {
         grid_get_cell((*gr).gd, (*gr).cx, (*gr).cy, &raw mut gc);
-        if !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0 {
+        if !gc.flags.contains(CellFlags::PADDING) {
             break;
         }
         (*gr).cx = (*gr).cx.wrapping_sub(1);
@@ -142,20 +105,7 @@ pub unsafe extern "C" fn grid_reader_cursor_left(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_reader_cursor_down(mut gr: *mut grid_reader) {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     if (*gr).cy
         < (*(*gr).gd)
             .hsize
@@ -166,7 +116,7 @@ pub unsafe extern "C" fn grid_reader_cursor_down(mut gr: *mut grid_reader) {
     }
     while (*gr).cx > 0 as u_int {
         grid_get_cell((*gr).gd, (*gr).cx, (*gr).cy, &raw mut gc);
-        if !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0 {
+        if !gc.flags.contains(CellFlags::PADDING) {
             break;
         }
         (*gr).cx = (*gr).cx.wrapping_sub(1);
@@ -174,26 +124,13 @@ pub unsafe extern "C" fn grid_reader_cursor_down(mut gr: *mut grid_reader) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_reader_cursor_up(mut gr: *mut grid_reader) {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     if (*gr).cy > 0 as u_int {
         (*gr).cy = (*gr).cy.wrapping_sub(1);
     }
     while (*gr).cx > 0 as u_int {
         grid_get_cell((*gr).gd, (*gr).cx, (*gr).cy, &raw mut gc);
-        if !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0 {
+        if !gc.flags.contains(CellFlags::PADDING) {
             break;
         }
         (*gr).cx = (*gr).cx.wrapping_sub(1);
@@ -437,47 +374,33 @@ pub unsafe extern "C" fn grid_reader_cursor_previous_word(
     (*gr).cy = oldy as u_int;
 }
 unsafe extern "C" fn grid_reader_cell_equals_data(
-    mut gc: *const grid_cell,
-    mut ud: *const utf8_data,
+    mut gc: *const Cell,
+    mut ud: *const Utf8Char,
 ) -> ::core::ffi::c_int {
-    if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0 {
+    if (*gc).flags.contains(CellFlags::PADDING) {
         return 0 as ::core::ffi::c_int;
     }
-    if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0
-        && (*ud).size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-        && *(&raw const (*ud).data as *const u_char) as ::core::ffi::c_int
-            == '\t' as ::core::ffi::c_int
+    if (*gc).flags.contains(CellFlags::TAB)
+        && (*ud).len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
+        && (*ud).first_byte() as ::core::ffi::c_int == '\t' as ::core::ffi::c_int
     {
         return 1 as ::core::ffi::c_int;
     }
-    if (*gc).data.size as ::core::ffi::c_int != (*ud).size as ::core::ffi::c_int {
+    if (*gc).character.len() as ::core::ffi::c_int != (*ud).len() as ::core::ffi::c_int {
         return 0 as ::core::ffi::c_int;
     }
     return (memcmp(
-        &raw const (*gc).data.data as *const u_char as *const ::core::ffi::c_void,
-        &raw const (*ud).data as *const u_char as *const ::core::ffi::c_void,
-        (*gc).data.size as size_t,
+        (*gc).character.as_ptr() as *const ::core::ffi::c_void,
+        (*ud).as_ptr() as *const ::core::ffi::c_void,
+        (*gc).character.len() as size_t,
     ) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_reader_cursor_jump(
     mut gr: *mut grid_reader,
-    mut jc: *const utf8_data,
+    mut jc: *const Utf8Char,
 ) -> ::core::ffi::c_int {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut px: u_int = 0;
     let mut py: u_int = 0;
     let mut xx: u_int = 0;
@@ -512,22 +435,9 @@ pub unsafe extern "C" fn grid_reader_cursor_jump(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_reader_cursor_jump_back(
     mut gr: *mut grid_reader,
-    mut jc: *const utf8_data,
+    mut jc: *const Utf8Char,
 ) -> ::core::ffi::c_int {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut px: u_int = 0;
     let mut py: u_int = 0;
     let mut xx: u_int = 0;
@@ -563,20 +473,7 @@ pub unsafe extern "C" fn grid_reader_cursor_jump_back(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_reader_cursor_back_to_indentation(mut gr: *mut grid_reader) {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut px: u_int = 0;
     let mut py: u_int = 0;
     let mut xx: u_int = 0;
@@ -596,11 +493,10 @@ pub unsafe extern "C" fn grid_reader_cursor_back_to_indentation(mut gr: *mut gri
         px = 0 as u_int;
         while px < xx {
             grid_get_cell((*gr).gd, px, py, &raw mut gc);
-            if (gc.data.size as ::core::ffi::c_int != 1 as ::core::ffi::c_int
-                || *(&raw mut gc.data.data as *mut u_char) as ::core::ffi::c_int
-                    != ' ' as ::core::ffi::c_int)
-                && !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_TAB != 0
-                && !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0
+            if (gc.character.len() as ::core::ffi::c_int != 1 as ::core::ffi::c_int
+                || gc.character.first_byte() as ::core::ffi::c_int != ' ' as ::core::ffi::c_int)
+                && !gc.flags.contains(CellFlags::TAB)
+                && !gc.flags.contains(CellFlags::PADDING)
             {
                 (*gr).cx = px;
                 (*gr).cy = py;

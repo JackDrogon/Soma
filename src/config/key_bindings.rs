@@ -1,3 +1,4 @@
+use crate::app::log::{fatalx, log_debug};
 use crate::app::server::clients as server_clients;
 use crate::app::server_client::server_client_set_key_table;
 pub use crate::app::server_client::{client, key_event};
@@ -11,27 +12,17 @@ use crate::command::cmd_queue::{
     cmdq_append, cmdq_error_fmt, cmdq_free_state, cmdq_get_command, cmdq_insert_after,
     cmdq_new_state,
 };
-pub use crate::config::key_string::key_code;
+pub use crate::config::key_string::Key;
+use crate::config::key_string::key_to_cstring;
 use crate::platform::cstr_key::CStrKey;
 use crate::platform::libc_bindings::free;
+use crate::platform::xmalloc::{xcalloc, xmalloc, xstrdup};
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
 pub use crate::command::cmd_queue::cmdq_item;
 
 pub use crate::command::cmd_queue::cmdq_state;
-
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn key_string_lookup_key(
-        _: key_code,
-        _: ::core::ffi::c_int,
-    ) -> *const ::core::ffi::c_char;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
 pub use crate::platform::libc_bindings::{size_t, timeval, u_int, uint64_t};
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -52,13 +43,12 @@ pub struct key_bindings {
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct key_binding {
-    pub key: key_code,
+    pub key: Key,
     pub cmdlist: *mut cmd_list,
     pub note: *const ::core::ffi::c_char,
     pub tablename: *const ::core::ffi::c_char,
     pub flags: ::core::ffi::c_int,
 }
-pub const KEYC_MASK_FLAGS: ::core::ffi::c_ulonglong = 0xff000000000000 as ::core::ffi::c_ulonglong;
 pub const CMDQ_STATE_REPEAT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CMD_READONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const CLIENT_READONLY: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
@@ -161,8 +151,7 @@ unsafe extern "C" fn key_tables_first() -> *mut key_table {
 }
 
 static mut KEY_TABLES: BTreeMap<CStrKey, *mut key_table> = BTreeMap::new();
-static mut KEY_BINDING_TREES: BTreeMap<usize, BTreeMap<key_code, *mut key_binding>> =
-    BTreeMap::new();
+static mut KEY_BINDING_TREES: BTreeMap<usize, BTreeMap<Key, *mut key_binding>> = BTreeMap::new();
 static mut KEY_BINDING_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
 
 unsafe fn key_bindings_tree_empty(head: *mut key_bindings) -> bool {
@@ -245,10 +234,10 @@ pub unsafe extern "C" fn key_bindings_unref_table(mut table: *mut key_table) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn key_bindings_get(
     mut table: *mut key_table,
-    mut key: key_code,
+    mut key: Key,
 ) -> *mut key_binding {
     let mut bd: key_binding = key_binding {
-        key: 0,
+        key: Key::default(),
         cmdlist: ::core::ptr::null_mut::<cmd_list>(),
         note: ::core::ptr::null::<::core::ffi::c_char>(),
         tablename: ::core::ptr::null::<::core::ffi::c_char>(),
@@ -260,10 +249,10 @@ pub unsafe extern "C" fn key_bindings_get(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn key_bindings_get_default(
     mut table: *mut key_table,
-    mut key: key_code,
+    mut key: Key,
 ) -> *mut key_binding {
     let mut bd: key_binding = key_binding {
-        key: 0,
+        key: Key::default(),
         cmdlist: ::core::ptr::null_mut::<cmd_list>(),
         note: ::core::ptr::null::<::core::ffi::c_char>(),
         tablename: ::core::ptr::null::<::core::ffi::c_char>(),
@@ -286,7 +275,7 @@ pub unsafe extern "C" fn key_bindings_next(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn key_bindings_add(
     mut name: *const ::core::ffi::c_char,
-    mut key: key_code,
+    mut key: Key,
     mut note: *const ::core::ffi::c_char,
     mut repeat: ::core::ffi::c_int,
     mut cmdlist: *mut cmd_list,
@@ -295,7 +284,7 @@ pub unsafe extern "C" fn key_bindings_add(
     let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
     let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     table = key_bindings_get_table(name, 1 as ::core::ffi::c_int);
-    bd = key_bindings_get(table, key & !KEYC_MASK_FLAGS);
+    bd = key_bindings_get(table, key.without_flags());
     if cmdlist.is_null() {
         if !bd.is_null() {
             if !note.is_null() {
@@ -313,7 +302,7 @@ pub unsafe extern "C" fn key_bindings_add(
         key_bindings_free(bd);
     }
     bd = xcalloc(1 as size_t, ::core::mem::size_of::<key_binding>()) as *mut key_binding;
-    (*bd).key = (key & !KEYC_MASK_FLAGS) as key_code;
+    (*bd).key = key.without_flags();
     (*bd).tablename = (*table).name;
     if !note.is_null() {
         (*bd).note = xstrdup(note);
@@ -327,32 +316,29 @@ pub unsafe extern "C" fn key_bindings_add(
     log_debug(
         b"%s: %#llx %s = %s\0".as_ptr() as *const ::core::ffi::c_char,
         b"key_bindings_add\0".as_ptr() as *const ::core::ffi::c_char,
-        (*bd).key,
-        key_string_lookup_key((*bd).key, 1 as ::core::ffi::c_int),
+        u64::from((*bd).key),
+        key_to_cstring((*bd).key, true).as_ptr(),
         s,
     );
     free(s as *mut ::core::ffi::c_void);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn key_bindings_remove(
-    mut name: *const ::core::ffi::c_char,
-    mut key: key_code,
-) {
+pub unsafe extern "C" fn key_bindings_remove(mut name: *const ::core::ffi::c_char, mut key: Key) {
     let mut table: *mut key_table = ::core::ptr::null_mut::<key_table>();
     let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
     table = key_bindings_get_table(name, 0 as ::core::ffi::c_int);
     if table.is_null() {
         return;
     }
-    bd = key_bindings_get(table, key & !KEYC_MASK_FLAGS);
+    bd = key_bindings_get(table, key.without_flags());
     if bd.is_null() {
         return;
     }
     log_debug(
         b"%s: %#llx %s\0".as_ptr() as *const ::core::ffi::c_char,
         b"key_bindings_remove\0".as_ptr() as *const ::core::ffi::c_char,
-        (*bd).key,
-        key_string_lookup_key((*bd).key, 1 as ::core::ffi::c_int),
+        u64::from((*bd).key),
+        key_to_cstring((*bd).key, true).as_ptr(),
     );
     key_bindings_tree_remove(&raw mut (*table).key_bindings, bd);
     key_bindings_free(bd);
@@ -364,10 +350,7 @@ pub unsafe extern "C" fn key_bindings_remove(
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn key_bindings_reset(
-    mut name: *const ::core::ffi::c_char,
-    mut key: key_code,
-) {
+pub unsafe extern "C" fn key_bindings_reset(mut name: *const ::core::ffi::c_char, mut key: Key) {
     let mut table: *mut key_table = ::core::ptr::null_mut::<key_table>();
     let mut bd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
     let mut dd: *mut key_binding = ::core::ptr::null_mut::<key_binding>();
@@ -375,7 +358,7 @@ pub unsafe extern "C" fn key_bindings_reset(
     if table.is_null() {
         return;
     }
-    bd = key_bindings_get(table, key & !KEYC_MASK_FLAGS);
+    bd = key_bindings_get(table, key.without_flags());
     if bd.is_null() {
         return;
     }

@@ -1,43 +1,18 @@
-use crate::terminal::grid::{grid, grid_cell, grid_line};
-use crate::terminal::screen::screen;
-
-unsafe extern "C" {
-    unsafe fn grid_collect_history(_: *mut grid, _: ::core::ffi::c_int);
-    unsafe fn grid_scroll_history(_: *mut grid, _: u_int);
-    unsafe fn grid_scroll_history_region(_: *mut grid, _: u_int, _: u_int, _: u_int);
-    unsafe fn grid_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
-    unsafe fn grid_set_cell(_: *mut grid, _: u_int, _: u_int, _: *const grid_cell);
-    unsafe fn grid_set_padding(_: *mut grid, _: u_int, _: u_int, _: ::core::ffi::c_int);
-    unsafe fn grid_set_cells(
-        _: *mut grid,
-        _: u_int,
-        _: u_int,
-        _: *const grid_cell,
-        _: *const ::core::ffi::c_char,
-        _: size_t,
-    );
-    unsafe fn grid_get_line(_: *mut grid, _: u_int) -> *mut grid_line;
-    unsafe fn grid_clear(_: *mut grid, _: u_int, _: u_int, _: u_int, _: u_int, _: u_int);
-    unsafe fn grid_move_lines(_: *mut grid, _: u_int, _: u_int, _: u_int, _: u_int);
-    unsafe fn grid_move_cells(_: *mut grid, _: u_int, _: u_int, _: u_int, _: u_int, _: u_int);
-    unsafe fn grid_string_cells(
-        _: *mut grid,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: *mut *mut grid_cell,
-        _: ::core::ffi::c_int,
-        _: *mut screen,
-    ) -> *mut ::core::ffi::c_char;
-}
 pub use crate::platform::libc_bindings::{size_t, u_int};
+use crate::terminal::colour::Colour;
+use crate::terminal::grid::{
+    Cell, grid, grid_clear, grid_collect_history, grid_get_cell, grid_get_line, grid_line,
+    grid_move_cells, grid_move_lines, grid_scroll_history, grid_scroll_history_region,
+    grid_set_cell, grid_set_cells, grid_set_padding, grid_string_cells,
+};
+use crate::terminal::screen::screen;
 pub const GRID_HISTORY: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_view_get_cell(
     mut gd: *mut grid,
     mut px: u_int,
     mut py: u_int,
-    mut gc: *mut grid_cell,
+    mut gc: *mut Cell,
 ) {
     grid_get_cell(gd, px, (*gd).hsize.wrapping_add(py), gc);
 }
@@ -46,7 +21,7 @@ pub unsafe extern "C" fn grid_view_set_cell(
     mut gd: *mut grid,
     mut px: u_int,
     mut py: u_int,
-    mut gc: *const grid_cell,
+    mut gc: *const Cell,
 ) {
     grid_set_cell(gd, px, (*gd).hsize.wrapping_add(py), gc);
 }
@@ -55,7 +30,7 @@ pub unsafe extern "C" fn grid_view_set_padding(
     mut gd: *mut grid,
     mut px: u_int,
     mut py: u_int,
-    mut bg: ::core::ffi::c_int,
+    mut bg: Colour,
 ) {
     grid_set_padding(gd, px, (*gd).hsize.wrapping_add(py), bg);
 }
@@ -64,14 +39,14 @@ pub unsafe extern "C" fn grid_view_set_cells(
     mut gd: *mut grid,
     mut px: u_int,
     mut py: u_int,
-    mut gc: *const grid_cell,
+    mut gc: *const Cell,
     mut s: *const ::core::ffi::c_char,
     mut slen: size_t,
 ) {
     grid_set_cells(gd, px, (*gd).hsize.wrapping_add(py), gc, s, slen);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn grid_view_clear_history(mut gd: *mut grid, mut bg: u_int) {
+pub unsafe extern "C" fn grid_view_clear_history(mut gd: *mut grid, mut bg: Colour) {
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut yy: u_int = 0;
     let mut last: u_int = 0;
@@ -113,7 +88,7 @@ pub unsafe extern "C" fn grid_view_clear(
     mut py: u_int,
     mut nx: u_int,
     mut ny: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     px = px;
     py = (*gd).hsize.wrapping_add(py);
@@ -124,7 +99,7 @@ pub unsafe extern "C" fn grid_view_scroll_region_up(
     mut gd: *mut grid,
     mut rupper: u_int,
     mut rlower: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     if (*gd).flags & GRID_HISTORY != 0 {
         grid_collect_history(gd, 0 as ::core::ffi::c_int);
@@ -152,7 +127,7 @@ pub unsafe extern "C" fn grid_view_scroll_region_down(
     mut gd: *mut grid,
     mut rupper: u_int,
     mut rlower: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     rupper = (*gd).hsize.wrapping_add(rupper);
     rlower = (*gd).hsize.wrapping_add(rlower);
@@ -169,7 +144,7 @@ pub unsafe extern "C" fn grid_view_insert_lines(
     mut gd: *mut grid,
     mut py: u_int,
     mut ny: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut sy: u_int = 0;
     py = (*gd).hsize.wrapping_add(py);
@@ -188,7 +163,7 @@ pub unsafe extern "C" fn grid_view_insert_lines_region(
     mut rlower: u_int,
     mut py: u_int,
     mut ny: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut ny2: u_int = 0;
     rlower = (*gd).hsize.wrapping_add(rlower);
@@ -218,7 +193,7 @@ pub unsafe extern "C" fn grid_view_delete_lines(
     mut gd: *mut grid,
     mut py: u_int,
     mut ny: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut sy: u_int = 0;
     py = (*gd).hsize.wrapping_add(py);
@@ -238,7 +213,7 @@ pub unsafe extern "C" fn grid_view_delete_lines_region(
     mut rlower: u_int,
     mut py: u_int,
     mut ny: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut ny2: u_int = 0;
     rlower = (*gd).hsize.wrapping_add(rlower);
@@ -263,7 +238,7 @@ pub unsafe extern "C" fn grid_view_insert_cells(
     mut px: u_int,
     mut py: u_int,
     mut nx: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut sx: u_int = 0;
     px = px;
@@ -288,7 +263,7 @@ pub unsafe extern "C" fn grid_view_delete_cells(
     mut px: u_int,
     mut py: u_int,
     mut nx: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut sx: u_int = 0;
     px = px;
@@ -318,7 +293,7 @@ pub unsafe extern "C" fn grid_view_string_cells(
         px,
         py,
         nx,
-        ::core::ptr::null_mut::<*mut grid_cell>(),
+        ::core::ptr::null_mut::<*mut Cell>(),
         0 as ::core::ffi::c_int,
         ::core::ptr::null_mut::<screen>(),
     );

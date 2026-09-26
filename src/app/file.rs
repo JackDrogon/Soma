@@ -15,7 +15,7 @@ use crate::app::driver::IoContext;
 use crate::app::file_driver::{
     FileDriverEvent, FileOutputSender, FileTaskMode, FileTransport, file_output_channel,
 };
-use crate::app::log::fatal;
+use crate::app::log::{fatal, fatalx, log_debug};
 use crate::mux::model::{ClientFileKey, FileScope};
 use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
 use crate::runtime::buffer::Buffer;
@@ -31,21 +31,9 @@ pub use crate::mux::session::session;
 use crate::process::proc::proc_send;
 pub use crate::process::proc::{msgtype, tmuxpeer};
 
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn find_home() -> *const ::core::ffi::c_char;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
+use crate::app::tmux::find_home;
 pub use crate::platform::libc_bindings::{FILE, size_t, uint64_t};
+use crate::platform::xmalloc::{xasprintf, xmalloc, xrealloc, xstrdup};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct msg_read_open {

@@ -1,8 +1,9 @@
 use crate::app::core::CoreHandle;
-use crate::app::log::fatal;
+use crate::app::log::{fatal, fatalx, log_debug};
 pub use crate::app::paste::paste_buffer;
-use crate::app::paste::{paste_buffer_data, paste_get_top};
-pub use crate::app::server_client::{client, mouse_event};
+use crate::app::paste::{paste_add, paste_buffer_data, paste_get_top, paste_set};
+pub use crate::app::server_client::client;
+use crate::app::tmux::{get_timer, global_options, global_w_options};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::bytes::{
     ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes,
@@ -20,6 +21,7 @@ use crate::terminal::style::style_apply;
 use crate::terminal::tty::tty_window_offset;
 pub use crate::terminal::tty::{tty, tty_ctx};
 use crate::terminal::tty_acs::tty_acs_get;
+use crate::terminal::tty_keys::MouseEvent;
 use crate::ui::status::status_message_set;
 use std::ffi::{CStr, CString};
 use std::time::Duration;
@@ -40,14 +42,18 @@ use crate::format::{
     format_grid_hyperlink, format_grid_line, format_grid_word, format_single,
 };
 pub use crate::mux::session::session;
-pub use crate::mux::window::{
-    colour_palette, window, window_mode, window_mode_entry, window_pane, winlink,
-};
+pub use crate::mux::window::{window, window_mode, window_mode_entry, window_pane, winlink};
 use crate::mux::window::{
     window_pane_reset_mode, window_pane_scrollbar_overlay_visible, window_pane_scrollbar_redraw,
     window_pane_scrollbar_show, window_set_active_pane,
 };
-use crate::terminal::grid::{grid, grid_cell, grid_cell_entry, grid_line, utf8_char, utf8_data};
+use crate::terminal::colour::{AnsiColour, Colour, ColourPalette};
+use crate::terminal::grid::{
+    Cell, CellAttributes, CellFlags, grid, grid_cell_entry, grid_default_cell,
+    grid_duplicate_lines, grid_free_lines, grid_get_cell, grid_get_line, grid_in_set, grid_line,
+    grid_line_length, grid_line_limit, grid_line_time, grid_peek_line, grid_unwrap_position,
+    grid_wrap_position,
+};
 pub use crate::terminal::grid_reader::grid_reader;
 use crate::terminal::grid_reader::{
     grid_reader_cursor_back_to_indentation, grid_reader_cursor_end_of_line,
@@ -56,100 +62,35 @@ use crate::terminal::grid_reader::{
     grid_reader_cursor_previous_word, grid_reader_cursor_right, grid_reader_cursor_start_of_line,
     grid_reader_get_cursor, grid_reader_in_set, grid_reader_start,
 };
-pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::terminal::hyperlinks::Hyperlinks;
+use crate::terminal::hyperlinks::{hyperlinks_copy, hyperlinks_free};
 pub use crate::terminal::input::input_ctx;
 use crate::terminal::input::{input_free, input_init, input_parse_screen};
 pub use crate::terminal::screen::screen_sel;
 pub use crate::terminal::screen::screen_titles;
 pub use crate::terminal::screen::{progress_bar, progress_bar_state, screen, screen_cursor_style};
+use crate::terminal::screen::{
+    screen_check_selection, screen_clear_selection, screen_free, screen_hide_selection,
+    screen_init, screen_resize, screen_resize_cursor, screen_set_default_cursor,
+    screen_set_selection,
+};
 pub use crate::terminal::screen_write::screen_write_cline;
+use crate::terminal::utf8::{Utf8Char, utf8_copy, utf8_fromcstr, utf8_set, utf8_to_data};
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
 use crate::process::job::{job_run, job_write};
 
 use crate::events::events_fire_pane;
+use crate::platform::xmalloc::{xcalloc, xmalloc, xrealloc, xreallocarray, xstrdup};
 
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    static mut global_options: *mut options;
-    static mut global_w_options: *mut options;
-    unsafe fn get_timer() -> uint64_t;
-
-    unsafe fn paste_add(_: *const ::core::ffi::c_char, _: *mut ::core::ffi::c_char, _: size_t);
-    unsafe fn paste_set(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    static grid_default_cell: grid_cell;
-    unsafe fn grid_free_lines(_: *mut grid, _: u_int, _: u_int);
-    unsafe fn grid_line_time(_: *const grid_line) -> time_t;
-    unsafe fn grid_peek_line(_: *mut grid, _: u_int) -> *const grid_line;
-    unsafe fn grid_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
-    unsafe fn grid_get_line(_: *mut grid, _: u_int) -> *mut grid_line;
-    unsafe fn grid_duplicate_lines(_: *mut grid, _: u_int, _: *mut grid, _: u_int, _: u_int);
-    unsafe fn grid_wrap_position(_: *mut grid, _: u_int, _: u_int, _: *mut u_int, _: *mut u_int);
-    unsafe fn grid_unwrap_position(_: *mut grid, _: *mut u_int, _: *mut u_int, _: u_int, _: u_int);
-    unsafe fn grid_line_length(_: *mut grid, _: u_int) -> u_int;
-    unsafe fn grid_line_limit(_: *mut grid, _: u_int) -> u_int;
-    unsafe fn grid_in_set(
-        _: *mut grid,
-        _: u_int,
-        _: u_int,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
-    unsafe fn screen_free(_: *mut screen);
-    unsafe fn screen_set_default_cursor(_: *mut screen, _: *mut options);
-    unsafe fn screen_resize(_: *mut screen, _: u_int, _: u_int, _: ::core::ffi::c_int);
-    unsafe fn screen_resize_cursor(
-        _: *mut screen,
-        _: u_int,
-        _: u_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    );
-    unsafe fn screen_set_selection(
-        _: *mut screen,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-        _: ::core::ffi::c_int,
-        _: *mut grid_cell,
-    );
-    unsafe fn screen_clear_selection(_: *mut screen);
-    unsafe fn screen_hide_selection(_: *mut screen);
-    unsafe fn screen_check_selection(_: *mut screen, _: u_int, _: u_int) -> ::core::ffi::c_int;
-    unsafe fn utf8_to_data(_: utf8_char, _: *mut utf8_data);
-    unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
-    unsafe fn utf8_copy(_: *mut utf8_data, _: *const utf8_data);
-    unsafe fn utf8_fromcstr(_: *const ::core::ffi::c_char) -> *mut utf8_data;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn hyperlinks_copy(_: *mut hyperlinks) -> *mut hyperlinks;
-    unsafe fn hyperlinks_free(_: *mut hyperlinks);
-}
 pub use crate::platform::libc_bindings::bitstr_t;
 use crate::platform::libc_bindings::{
     free, memcmp, memcpy, memmove, memset, regcomp, regexec, regfree, strcasecmp, strchr, strcmp,
     strcspn, strlen, strncmp, tolower,
 };
 pub use crate::platform::libc_bindings::{
-    re_dfa_t, regex_t, regmatch_t, size_t, ssize_t, time_t, u_char, u_int, u_short, uint64_t,
+    re_dfa_t, regex_t, regmatch_t, size_t, ssize_t, time_t, u_char, u_int, uint64_t,
 };
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -205,7 +146,7 @@ pub struct window_copy_mode_data {
     pub searchgen: u_char,
     pub timeout: ::core::ffi::c_int,
     pub jumptype: ::core::ffi::c_int,
-    pub jumpchar: *mut utf8_data,
+    pub jumpchar: *mut Utf8Char,
     pub drag_deadline_order: Option<DeadlineDispatchOrder>,
     pub refresh_deadline_order: Option<DeadlineDispatchOrder>,
     pub refresh_active: ::core::ffi::c_int,
@@ -265,7 +206,7 @@ pub struct window_copy_cmd_state {
     pub wme: *mut window_mode_entry,
     pub args: *mut args,
     pub wargs: *mut args,
-    pub m: *mut mouse_event,
+    pub m: *mut MouseEvent,
     pub c: *mut client,
     pub s: *mut session,
     pub wl: *mut winlink,
@@ -333,11 +274,6 @@ pub const WHITESPACE: [::core::ffi::c_char; 3] =
     unsafe { ::core::mem::transmute::<[u8; 3], [::core::ffi::c_char; 3]>(*b"\t \0") };
 pub const MODEKEY_EMACS: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const MODEKEY_VI: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const GRID_ATTR_CHARSET: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
-pub const GRID_FLAG_PADDING: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const GRID_FLAG_EXTENDED: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const GRID_FLAG_NOPALETTE: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const GRID_FLAG_TAB: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const GRID_LINE_WRAPPED: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const GRID_LINE_START_PROMPT: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const GRID_LINE_START_OUTPUT: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
@@ -385,7 +321,7 @@ pub static mut window_copy_mode: window_mode = window_mode {
                 *mut session,
                 *mut winlink,
                 *mut args,
-                *mut mouse_event,
+                *mut MouseEvent,
             ) -> (),
     ),
     formats: Some(
@@ -430,7 +366,7 @@ pub static mut window_view_mode: window_mode = window_mode {
                 *mut session,
                 *mut winlink,
                 *mut args,
-                *mut mouse_event,
+                *mut MouseEvent,
             ) -> (),
     ),
     formats: Some(
@@ -702,7 +638,7 @@ unsafe extern "C" fn window_copy_common_init(
     (*data).searchx = (*data).searchy;
     (*data).searchall = 1 as ::core::ffi::c_int;
     (*data).jumptype = C2Rust_Unnamed_49::WINDOW_COPY_OFF.0 as ::core::ffi::c_int;
-    (*data).jumpchar = ::core::ptr::null_mut::<utf8_data>();
+    (*data).jumpchar = ::core::ptr::null_mut::<Utf8Char>();
     (*data).line_numbers = 1 as ::core::ffi::c_int;
     screen_init(
         &raw mut (*data).screen,
@@ -734,7 +670,7 @@ unsafe extern "C" fn window_copy_init(
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut i: u_int = 0;
     let mut cx: u_int = 0;
@@ -805,7 +741,7 @@ unsafe extern "C" fn window_copy_view_init(
     (*data).ictx = input_init(
         (*wp).model.expect("copy mode pane has no core owner"),
         ::core::ptr::null_mut::<window_pane>(),
-        ::core::ptr::null_mut::<colour_palette>(),
+        ::core::ptr::null_mut::<ColourPalette>(),
         ::core::ptr::null_mut::<client>(),
     );
     (*data).mx = (*data).cx;
@@ -860,7 +796,7 @@ pub(crate) unsafe fn window_copy_add(
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut ctx: screen_write_ctx = screen_write_ctx {
         wp: ::core::ptr::null_mut::<window_pane>(),
@@ -870,29 +806,20 @@ pub(crate) unsafe fn window_copy_add(
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut old_hsize: u_int = 0;
     let mut old_cy: u_int = 0;
     old_hsize = (*(*(*data).backing).grid).hsize;
     screen_write_start(&raw mut backing_ctx, backing);
     if (*data).backing_written != 0 {
         screen_write_carriagereturn(&raw mut backing_ctx);
-        screen_write_linefeed(&raw mut backing_ctx, 0 as ::core::ffi::c_int, 8 as u_int);
+        screen_write_linefeed(
+            &raw mut backing_ctx,
+            0 as ::core::ffi::c_int,
+            Colour::Default,
+        );
     } else {
         (*data).backing_written = 1 as ::core::ffi::c_int;
     }
@@ -921,7 +848,7 @@ pub(crate) unsafe fn window_copy_add(
         memcpy(
             &raw mut gc as *mut ::core::ffi::c_void,
             &raw const grid_default_cell as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
         screen_write_nputs_bytes(&raw mut backing_ctx, 0 as ssize_t, &raw mut gc, message);
     }
@@ -1519,7 +1446,7 @@ unsafe extern "C" fn window_copy_size_changed(mut wme: *mut window_mode_entry) {
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut search: ::core::ffi::c_int = !(*data).searchmark.is_null() as ::core::ffi::c_int;
     window_copy_clear_selection(wme);
@@ -1668,7 +1595,7 @@ unsafe extern "C" fn window_copy_cmd_begin_selection(
 ) -> window_copy_cmd_action {
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut c: *mut client = (*cs).c;
-    let mut m: *mut mouse_event = (*cs).m;
+    let mut m: *mut MouseEvent = (*cs).m;
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
     if !m.is_null() {
         window_copy_start_drag(c, m);
@@ -2081,7 +2008,7 @@ unsafe extern "C" fn window_copy_cmd_scroll_to_mouse(
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut wp: *mut window_pane = (*wme).wp;
     let mut c: *mut client = (*cs).c;
-    let mut m: *mut mouse_event = (*cs).m;
+    let mut m: *mut MouseEvent = (*cs).m;
     let mut scroll_exit: ::core::ffi::c_int = args_has((*cs).wargs, 'e' as u_char);
     let mut tty_ox: u_int = 0;
     let mut tty_oy: u_int = 0;
@@ -2353,20 +2280,7 @@ unsafe extern "C" fn window_copy_cmd_previous_matching_bracket(
     let mut py: u_int = 0;
     let mut xx: u_int = 0;
     let mut n: u_int = 0;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut failed: ::core::ffi::c_int = 0;
     while np != 0 as u_int {
         px = (*data).cx;
@@ -2381,12 +2295,12 @@ unsafe extern "C" fn window_copy_cmd_previous_matching_bracket(
         tried = 0 as ::core::ffi::c_char;
         loop {
             grid_get_cell((*s).grid, px, py, &raw mut gc);
-            if gc.data.size as ::core::ffi::c_int != 1 as ::core::ffi::c_int
-                || gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0
+            if gc.character.len() as ::core::ffi::c_int != 1 as ::core::ffi::c_int
+                || gc.flags.contains(CellFlags::PADDING)
             {
                 cp = ::core::ptr::null_mut::<::core::ffi::c_char>();
             } else {
-                found = *(&raw mut gc.data.data as *mut u_char) as ::core::ffi::c_char;
+                found = gc.character.first_byte() as ::core::ffi::c_char;
                 cp = strchr(
                     &raw mut close as *mut ::core::ffi::c_char,
                     found as ::core::ffi::c_int,
@@ -2435,14 +2349,14 @@ unsafe extern "C" fn window_copy_cmd_previous_matching_bracket(
                         px = px.wrapping_sub(1);
                     }
                     grid_get_cell((*s).grid, px, py, &raw mut gc);
-                    if gc.data.size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-                        && !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0
+                    if gc.character.len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
+                        && !gc.flags.contains(CellFlags::PADDING)
                     {
-                        if *(&raw mut gc.data.data as *mut u_char) as ::core::ffi::c_int
+                        if gc.character.first_byte() as ::core::ffi::c_int
                             == found as ::core::ffi::c_int
                         {
                             n = n.wrapping_add(1);
-                        } else if *(&raw mut gc.data.data as *mut u_char) as ::core::ffi::c_int
+                        } else if gc.character.first_byte() as ::core::ffi::c_int
                             == start as ::core::ffi::c_int
                         {
                             n = n.wrapping_sub(1);
@@ -2484,20 +2398,7 @@ unsafe extern "C" fn window_copy_cmd_next_matching_bracket(
     let mut sx: u_int = 0;
     let mut sy: u_int = 0;
     let mut n: u_int = 0;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut failed: ::core::ffi::c_int = 0;
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     's_264: while np != 0 as u_int {
@@ -2517,12 +2418,12 @@ unsafe extern "C" fn window_copy_cmd_next_matching_bracket(
         tried = 0 as ::core::ffi::c_char;
         loop {
             grid_get_cell((*s).grid, px, py, &raw mut gc);
-            if gc.data.size as ::core::ffi::c_int != 1 as ::core::ffi::c_int
-                || gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0
+            if gc.character.len() as ::core::ffi::c_int != 1 as ::core::ffi::c_int
+                || gc.flags.contains(CellFlags::PADDING)
             {
                 cp = ::core::ptr::null_mut::<::core::ffi::c_char>();
             } else {
-                found = *(&raw mut gc.data.data as *mut u_char) as ::core::ffi::c_char;
+                found = gc.character.first_byte() as ::core::ffi::c_char;
                 cp = strchr(
                     &raw mut close as *mut ::core::ffi::c_char,
                     found as ::core::ffi::c_int,
@@ -2541,11 +2442,11 @@ unsafe extern "C" fn window_copy_cmd_next_matching_bracket(
                         .wrapping_add((*data).cy)
                         .wrapping_sub((*data).oy);
                     grid_get_cell((*s).grid, px, py, &raw mut gc);
-                    if gc.data.size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-                        && !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0
+                    if gc.character.len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
+                        && !gc.flags.contains(CellFlags::PADDING)
                         && !strchr(
                             &raw mut close as *mut ::core::ffi::c_char,
-                            *(&raw mut gc.data.data as *mut u_char) as ::core::ffi::c_int,
+                            gc.character.first_byte() as ::core::ffi::c_int,
                         )
                         .is_null()
                     {
@@ -2607,14 +2508,14 @@ unsafe extern "C" fn window_copy_cmd_next_matching_bracket(
                         px = px.wrapping_add(1);
                     }
                     grid_get_cell((*s).grid, px, py, &raw mut gc);
-                    if gc.data.size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-                        && !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0
+                    if gc.character.len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
+                        && !gc.flags.contains(CellFlags::PADDING)
                     {
-                        if *(&raw mut gc.data.data as *mut u_char) as ::core::ffi::c_int
+                        if gc.character.first_byte() as ::core::ffi::c_int
                             == found as ::core::ffi::c_int
                         {
                             n = n.wrapping_add(1);
-                        } else if *(&raw mut gc.data.data as *mut u_char) as ::core::ffi::c_int
+                        } else if gc.character.first_byte() as ::core::ffi::c_int
                             == end as ::core::ffi::c_int
                         {
                             n = n.wrapping_sub(1);
@@ -5536,7 +5437,7 @@ unsafe extern "C" fn window_copy_command(
     mut s: *mut session,
     mut wl: *mut winlink,
     mut args: *mut args,
-    mut m: *mut mouse_event,
+    mut m: *mut MouseEvent,
 ) {
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
     let mut wp: *mut window_pane = (*wme).wp;
@@ -5544,7 +5445,7 @@ unsafe extern "C" fn window_copy_command(
         wme: ::core::ptr::null_mut::<window_mode_entry>(),
         args: ::core::ptr::null_mut::<args>(),
         wargs: ::core::ptr::null_mut::<args>(),
-        m: ::core::ptr::null_mut::<mouse_event>(),
+        m: ::core::ptr::null_mut::<MouseEvent>(),
         c: ::core::ptr::null_mut::<client>(),
         s: ::core::ptr::null_mut::<session>(),
         wl: ::core::ptr::null_mut::<winlink>(),
@@ -5562,9 +5463,9 @@ unsafe extern "C" fn window_copy_command(
     }
     command = args_string(args, 0 as u_int);
     if !m.is_null()
-        && (*m).valid != 0
-        && !((*m).b & MOUSE_MASK_BUTTONS as u_int == MOUSE_WHEEL_UP as u_int
-            || (*m).b & MOUSE_MASK_BUTTONS as u_int == MOUSE_WHEEL_DOWN as u_int)
+        && (*m).valid
+        && !((*m).button & MOUSE_MASK_BUTTONS as u_int == MOUSE_WHEEL_UP as u_int
+            || (*m).button & MOUSE_MASK_BUTTONS as u_int == MOUSE_WHEEL_DOWN as u_int)
     {
         window_copy_move_mouse(m);
     }
@@ -5711,60 +5612,33 @@ unsafe extern "C" fn window_copy_search_compare(
     mut spx: u_int,
     mut cis: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut sgc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut ud: *const utf8_data = ::core::ptr::null::<utf8_data>();
-    let mut sud: *const utf8_data = ::core::ptr::null::<utf8_data>();
+    let mut gc: Cell = Cell::default();
+    let mut sgc: Cell = Cell::default();
+    let mut ud: *const Utf8Char = ::core::ptr::null::<Utf8Char>();
+    let mut sud: *const Utf8Char = ::core::ptr::null::<Utf8Char>();
     grid_get_cell(gd, px, py, &raw mut gc);
-    ud = &raw mut gc.data;
+    ud = &raw mut gc.character;
     grid_get_cell(sgd, spx, 0 as u_int, &raw mut sgc);
-    sud = &raw mut sgc.data;
-    if *(&raw const (*sud).data as *const u_char) as ::core::ffi::c_int
-        == '\t' as ::core::ffi::c_int
-        && (*sud).size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-        && gc.flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0
+    sud = &raw mut sgc.character;
+    if (*sud).first_byte() as ::core::ffi::c_int == '\t' as ::core::ffi::c_int
+        && (*sud).len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
+        && gc.flags.contains(CellFlags::TAB)
     {
         return 1 as ::core::ffi::c_int;
     }
-    if (*ud).size as ::core::ffi::c_int != (*sud).size as ::core::ffi::c_int
-        || (*ud).width as ::core::ffi::c_int != (*sud).width as ::core::ffi::c_int
+    if (*ud).len() as ::core::ffi::c_int != (*sud).len() as ::core::ffi::c_int
+        || (*ud).width() as ::core::ffi::c_int != (*sud).width() as ::core::ffi::c_int
     {
         return 0 as ::core::ffi::c_int;
     }
-    if cis != 0 && (*ud).size as ::core::ffi::c_int == 1 as ::core::ffi::c_int {
-        return (tolower((*ud).data[0usize] as ::core::ffi::c_int)
-            == (*sud).data[0usize] as ::core::ffi::c_int) as ::core::ffi::c_int;
+    if cis != 0 && (*ud).len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int {
+        return (tolower((*ud).first_byte() as ::core::ffi::c_int)
+            == (*sud).first_byte() as ::core::ffi::c_int) as ::core::ffi::c_int;
     }
     return (memcmp(
-        &raw const (*ud).data as *const u_char as *const ::core::ffi::c_void,
-        &raw const (*sud).data as *const u_char as *const ::core::ffi::c_void,
-        (*ud).size as size_t,
+        (*ud).as_ptr() as *const ::core::ffi::c_void,
+        (*sud).as_ptr() as *const ::core::ffi::c_void,
+        (*ud).len() as size_t,
     ) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
 }
 unsafe extern "C" fn window_copy_search_lr(
@@ -5784,20 +5658,7 @@ unsafe extern "C" fn window_copy_search_lr(
     let mut padding: u_int = 0;
     let mut matched: ::core::ffi::c_int = 0;
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     endline = (*gd).hsize.wrapping_add((*gd).sy).wrapping_sub(1 as u_int);
     ax = first;
     while ax < last {
@@ -5818,9 +5679,9 @@ unsafe extern "C" fn window_copy_search_lr(
                 break;
             }
             grid_get_cell(gd, px, pywrap, &raw mut gc);
-            if gc.flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
+            if gc.flags.contains(CellFlags::TAB) {
                 padding = padding.wrapping_add(
-                    (gc.data.width as ::core::ffi::c_int - 1 as ::core::ffi::c_int) as u_int,
+                    (gc.character.width() as ::core::ffi::c_int - 1 as ::core::ffi::c_int) as u_int,
                 );
             }
             matched = window_copy_search_compare(gd, px, pywrap, sgd, bx, cis);
@@ -5854,20 +5715,7 @@ unsafe extern "C" fn window_copy_search_rl(
     let mut padding: u_int = 0;
     let mut matched: ::core::ffi::c_int = 0;
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     endline = (*gd).hsize.wrapping_add((*gd).sy).wrapping_sub(1 as u_int);
     ax = last;
     while ax > first {
@@ -5891,9 +5739,9 @@ unsafe extern "C" fn window_copy_search_rl(
                 break;
             }
             grid_get_cell(gd, px, pywrap, &raw mut gc);
-            if gc.flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
+            if gc.flags.contains(CellFlags::TAB) {
                 padding = padding.wrapping_add(
-                    (gc.data.width as ::core::ffi::c_int - 1 as ::core::ffi::c_int) as u_int,
+                    (gc.character.width() as ::core::ffi::c_int - 1 as ::core::ffi::c_int) as u_int,
                 );
             }
             matched = window_copy_search_compare(gd, px, pywrap, sgd, bx, cis);
@@ -6036,12 +5884,7 @@ unsafe extern "C" fn window_copy_cellstring(
     mut size: *mut size_t,
     mut allocated: *mut ::core::ffi::c_int,
 ) -> *const ::core::ffi::c_char {
-    static mut ud: utf8_data = utf8_data {
-        data: [0; 32],
-        have: 0,
-        size: 0,
-        width: 0,
-    };
+    static mut ud: Utf8Char = Utf8Char::EMPTY;
     let mut gce: *mut grid_cell_entry = ::core::ptr::null_mut::<grid_cell_entry>();
     let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     if px >= (*gl).cellsize as u_int {
@@ -6050,17 +5893,17 @@ unsafe extern "C" fn window_copy_cellstring(
         return b" \0".as_ptr() as *const ::core::ffi::c_char;
     }
     gce = (*gl).celldata.offset(px as isize);
-    if (*gce).flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0 {
+    if (*gce).flags & CellFlags::PADDING.bits() != 0 {
         *size = 0 as size_t;
         *allocated = 0 as ::core::ffi::c_int;
         return ::core::ptr::null::<::core::ffi::c_char>();
     }
-    if !((*gce).flags as ::core::ffi::c_int) & GRID_FLAG_EXTENDED != 0 {
+    if (*gce).flags & CellFlags::EXTENDED.bits() == 0 {
         *size = 1 as size_t;
         *allocated = 0 as ::core::ffi::c_int;
         return &raw mut (*gce).c2rust_unnamed.data.data as *const ::core::ffi::c_char;
     }
-    if (*gce).flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
+    if (*gce).flags & CellFlags::TAB.bits() != 0 {
         *size = 1 as size_t;
         *allocated = 0 as ::core::ffi::c_int;
         return b"\t\0".as_ptr() as *const ::core::ffi::c_char;
@@ -6069,18 +5912,19 @@ unsafe extern "C" fn window_copy_cellstring(
         (*(*gl).extddata.offset((*gce).c2rust_unnamed.offset as isize)).data,
         &raw mut ud,
     );
-    if ud.size as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
+    let decoded = &*(&raw const ud);
+    if decoded.len() as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
         *size = 0 as size_t;
         *allocated = 0 as ::core::ffi::c_int;
         return ::core::ptr::null::<::core::ffi::c_char>();
     }
-    *size = ud.size as size_t;
+    *size = decoded.len() as size_t;
     *allocated = 1 as ::core::ffi::c_int;
-    copy = xmalloc(ud.size as size_t) as *mut ::core::ffi::c_char;
+    copy = xmalloc(decoded.len() as size_t) as *mut ::core::ffi::c_char;
     memcpy(
         copy as *mut ::core::ffi::c_void,
-        &raw mut ud.data as *mut u_char as *const ::core::ffi::c_void,
-        ud.size as size_t,
+        decoded.as_ptr() as *const ::core::ffi::c_void,
+        decoded.len() as size_t,
     );
     return copy;
 }
@@ -6646,25 +6490,12 @@ unsafe extern "C" fn window_copy_search(
         saved_cx: 0,
         saved_cy: 0,
         saved_grid: ::core::ptr::null_mut::<grid>(),
-        saved_cell: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        saved_cell: Cell::ZEROED,
         saved_flags: 0,
         tabs: ::core::ptr::null_mut::<bitstr_t>(),
         sel: ::core::ptr::null_mut::<screen_sel>(),
         write_list: ::core::ptr::null_mut::<screen_write_cline>(),
-        hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+        hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         progress_bar: progress_bar {
             state: progress_bar_state::PROGRESS_BAR_HIDDEN,
             progress: 0,
@@ -6678,7 +6509,7 @@ unsafe extern "C" fn window_copy_search(
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut gd: *mut grid = (*s).grid;
     let mut str: *const ::core::ffi::c_char = (*data).searchstr;
@@ -6883,20 +6714,7 @@ unsafe extern "C" fn window_copy_search_mark_match(
     mut regex: ::core::ffi::c_int,
 ) -> u_int {
     let mut gd: *mut grid = (*(*data).backing).grid;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut i: u_int = 0;
     let mut b: u_int = 0;
     let mut w: u_int = width;
@@ -6909,9 +6727,10 @@ unsafe extern "C" fn window_copy_search_mark_match(
         while i < b.wrapping_add(w) {
             if regex == 0 {
                 grid_get_cell(gd, px.wrapping_add(i.wrapping_sub(b)), py, &raw mut gc);
-                if gc.flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
+                if gc.flags.contains(CellFlags::TAB) {
                     w = w.wrapping_add(
-                        (gc.data.width as ::core::ffi::c_int - 1 as ::core::ffi::c_int) as u_int,
+                        (gc.character.width() as ::core::ffi::c_int - 1 as ::core::ffi::c_int)
+                            as u_int,
                     );
                 }
                 w = window_copy_clip_width(w, b, sx, sy);
@@ -6958,25 +6777,12 @@ unsafe extern "C" fn window_copy_search_marks(
         saved_cx: 0,
         saved_cy: 0,
         saved_grid: ::core::ptr::null_mut::<grid>(),
-        saved_cell: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        saved_cell: Cell::ZEROED,
         saved_flags: 0,
         tabs: ::core::ptr::null_mut::<bitstr_t>(),
         sel: ::core::ptr::null_mut::<screen_sel>(),
         write_list: ::core::ptr::null_mut::<screen_write_cline>(),
-        hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+        hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         progress_bar: progress_bar {
             state: progress_bar_state::PROGRESS_BAR_HIDDEN,
             progress: 0,
@@ -6990,23 +6796,10 @@ unsafe extern "C" fn window_copy_search_marks(
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut gd: *mut grid = (*s).grid;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut found: ::core::ffi::c_int = 0;
     let mut cis: ::core::ffi::c_int = 0;
     let mut stopped: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -7105,9 +6898,9 @@ unsafe extern "C" fn window_copy_search_marks(
                         py,
                         &raw mut gc,
                     );
-                    if gc.data.width as ::core::ffi::c_int > 2 as ::core::ffi::c_int {
+                    if gc.character.width() as ::core::ffi::c_int > 2 as ::core::ffi::c_int {
                         width = width.wrapping_add(
-                            (gc.data.width as ::core::ffi::c_int - 1 as ::core::ffi::c_int)
+                            (gc.character.width() as ::core::ffi::c_int - 1 as ::core::ffi::c_int)
                                 as u_int,
                         );
                     }
@@ -7261,20 +7054,7 @@ unsafe extern "C" fn window_copy_match_at_cursor(
     mut data: *mut window_copy_mode_data,
 ) -> *mut ::core::ffi::c_char {
     let mut gd: *mut grid = (*(*data).backing).grid;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut at: u_int = 0;
     let mut start: u_int = 0;
     let mut end: u_int = 0;
@@ -7313,25 +7093,25 @@ unsafe extern "C" fn window_copy_match_at_cursor(
             (*gd).hsize.wrapping_add(py).wrapping_sub((*data).oy),
             &raw mut gc,
         );
-        if gc.flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
+        if gc.flags.contains(CellFlags::TAB) {
             buf = xrealloc(
                 buf as *mut ::core::ffi::c_void,
                 len.wrapping_add(2 as size_t),
             ) as *mut ::core::ffi::c_char;
             *buf.offset(len as isize) = '\t' as ::core::ffi::c_char;
             len = len.wrapping_add(1);
-        } else if gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING == 0 {
+        } else if !gc.flags.contains(CellFlags::PADDING) {
             buf = xrealloc(
                 buf as *mut ::core::ffi::c_void,
-                len.wrapping_add(gc.data.size as size_t)
+                len.wrapping_add(gc.character.len() as size_t)
                     .wrapping_add(1 as size_t),
             ) as *mut ::core::ffi::c_char;
             memcpy(
                 buf.offset(len as isize) as *mut ::core::ffi::c_void,
-                &raw mut gc.data.data as *mut u_char as *const ::core::ffi::c_void,
-                gc.data.size as size_t,
+                gc.character.as_ptr() as *const ::core::ffi::c_void,
+                gc.character.len() as size_t,
             );
-            len = len.wrapping_add(gc.data.size as size_t);
+            len = len.wrapping_add(gc.character.len() as size_t);
         }
         at = at.wrapping_add(1);
     }
@@ -7344,11 +7124,11 @@ unsafe extern "C" fn window_copy_update_style(
     mut wme: *mut window_mode_entry,
     mut fx: u_int,
     mut fy: u_int,
-    mut gc: *mut grid_cell,
-    mut mgc: *const grid_cell,
-    mut cgc: *const grid_cell,
-    mut mkgc: *const grid_cell,
-    mut clgc: *const grid_cell,
+    mut gc: *mut Cell,
+    mut mgc: *const Cell,
+    mut cgc: *const Cell,
+    mut mkgc: *const Cell,
+    mut clgc: *const Cell,
 ) {
     let mut wp: *mut window_pane = (*wme).wp;
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
@@ -7366,26 +7146,25 @@ unsafe extern "C" fn window_copy_update_style(
         .wrapping_sub((*data).oy)
         .wrapping_add((*data).cy);
     if fy == cy {
-        if (*clgc).fg != 8 as ::core::ffi::c_int {
-            (*gc).fg = (*clgc).fg;
+        if (*clgc).foreground != Colour::Default {
+            (*gc).foreground = (*clgc).foreground;
         }
-        if (*clgc).bg != 8 as ::core::ffi::c_int {
-            (*gc).bg = (*clgc).bg;
+        if (*clgc).background != Colour::Default {
+            (*gc).background = (*clgc).background;
         }
-        (*gc).attr =
-            ((*gc).attr as ::core::ffi::c_int | (*clgc).attr as ::core::ffi::c_int) as u_short;
+        (*gc).attributes.insert((*clgc).attributes);
     }
     if (*data).showmark != 0 && fy == (*data).my {
-        (*gc).attr = (*mkgc).attr;
+        (*gc).attributes = (*mkgc).attributes;
         if fx == (*data).mx {
             inv = 1 as ::core::ffi::c_int;
         }
         if inv != 0 {
-            (*gc).fg = (*mkgc).bg;
-            (*gc).bg = (*mkgc).fg;
+            (*gc).foreground = (*mkgc).background;
+            (*gc).background = (*mkgc).foreground;
         } else {
-            (*gc).fg = (*mkgc).fg;
-            (*gc).bg = (*mkgc).bg;
+            (*gc).foreground = (*mkgc).foreground;
+            (*gc).background = (*mkgc).background;
         }
     }
     if (*data).searchmark.is_null() {
@@ -7419,25 +7198,25 @@ unsafe extern "C" fn window_copy_update_style(
         if found != 0 {
             window_copy_match_start_end(data, cursor, &raw mut start, &raw mut end);
             if current >= start && current <= end {
-                (*gc).attr = (*cgc).attr;
+                (*gc).attributes = (*cgc).attributes;
                 if inv != 0 {
-                    (*gc).fg = (*cgc).bg;
-                    (*gc).bg = (*cgc).fg;
+                    (*gc).foreground = (*cgc).background;
+                    (*gc).background = (*cgc).foreground;
                 } else {
-                    (*gc).fg = (*cgc).fg;
-                    (*gc).bg = (*cgc).bg;
+                    (*gc).foreground = (*cgc).foreground;
+                    (*gc).background = (*cgc).background;
                 }
                 return;
             }
         }
     }
-    (*gc).attr = (*mgc).attr;
+    (*gc).attributes = (*mgc).attributes;
     if inv != 0 {
-        (*gc).fg = (*mgc).bg;
-        (*gc).bg = (*mgc).fg;
+        (*gc).foreground = (*mgc).background;
+        (*gc).background = (*mgc).foreground;
     } else {
-        (*gc).fg = (*mgc).fg;
-        (*gc).bg = (*mgc).bg;
+        (*gc).foreground = (*mgc).foreground;
+        (*gc).background = (*mgc).background;
     };
 }
 unsafe extern "C" fn window_copy_write_one(
@@ -7447,27 +7226,14 @@ unsafe extern "C" fn window_copy_write_one(
     mut py: u_int,
     mut fy: u_int,
     mut nx: u_int,
-    mut mgc: *const grid_cell,
-    mut cgc: *const grid_cell,
-    mut mkgc: *const grid_cell,
-    mut clgc: *const grid_cell,
+    mut mgc: *const Cell,
+    mut cgc: *const Cell,
+    mut mkgc: *const Cell,
+    mut clgc: *const Cell,
 ) {
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
     let mut gd: *mut grid = (*(*data).backing).grid;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut fx: u_int = 0;
     let mut i: u_int = 0;
     let mut width: u_int = 0;
@@ -7480,11 +7246,11 @@ unsafe extern "C" fn window_copy_write_one(
     fx = 0 as u_int;
     while fx < nx {
         grid_get_cell(gd, fx, fy, &raw mut gc);
-        if fx.wrapping_add(gc.data.width as u_int) <= nx {
+        if fx.wrapping_add(gc.character.width() as u_int) <= nx {
             window_copy_update_style(wme, fx, fy, &raw mut gc, mgc, cgc, mkgc, clgc);
-            if gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0 {
+            if gc.flags.contains(CellFlags::PADDING) {
                 if (*(*ctx).s).cy == py && (*(*ctx).s).cx <= px.wrapping_add(fx) {
-                    gc.flags = (gc.flags as ::core::ffi::c_int & !GRID_FLAG_PADDING) as u_char;
+                    gc.flags.remove(CellFlags::PADDING);
                     screen_write_cursormove(
                         ctx,
                         px.wrapping_add(fx) as ::core::ffi::c_int,
@@ -7493,9 +7259,9 @@ unsafe extern "C" fn window_copy_write_one(
                     );
                     screen_write_putc(ctx, &raw mut gc, ' ' as u_char);
                 }
-            } else if gc.flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
-                width = gc.data.width as u_int;
-                gc.flags = (gc.flags as ::core::ffi::c_int & !GRID_FLAG_TAB) as u_char;
+            } else if gc.flags.contains(CellFlags::TAB) {
+                width = gc.character.width() as u_int;
+                gc.flags.remove(CellFlags::TAB);
                 i = 0 as u_int;
                 while i < width {
                     screen_write_putc(ctx, &raw mut gc, ' ' as u_char);
@@ -7696,104 +7462,13 @@ unsafe extern "C" fn window_copy_write_line(
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
     let mut s: *mut screen = &raw mut (*data).screen;
     let mut oo: *mut options = (*(*wp).window).options;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut mgc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut cgc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut mkgc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut clgc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut ln_gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut cur_ln_gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
+    let mut mgc: Cell = Cell::default();
+    let mut cgc: Cell = Cell::default();
+    let mut mkgc: Cell = Cell::default();
+    let mut clgc: Cell = Cell::default();
+    let mut ln_gc: Cell = Cell::default();
+    let mut cur_ln_gc: Cell = Cell::default();
     let mut sx: u_int = (*(*s).grid).sx;
     let mut hsize: u_int = (*(*(*data).backing).grid).hsize;
     let mut width: u_int = 0;
@@ -7833,35 +7508,35 @@ unsafe extern "C" fn window_copy_write_line(
         b"copy-mode-position-style\0".as_ptr() as *const ::core::ffi::c_char,
         ft,
     );
-    gc.flags = (gc.flags as ::core::ffi::c_int | GRID_FLAG_NOPALETTE) as u_char;
+    gc.flags.insert(CellFlags::NO_PALETTE);
     style_apply(
         &raw mut mgc,
         oo,
         b"copy-mode-match-style\0".as_ptr() as *const ::core::ffi::c_char,
         ft,
     );
-    mgc.flags = (mgc.flags as ::core::ffi::c_int | GRID_FLAG_NOPALETTE) as u_char;
+    mgc.flags.insert(CellFlags::NO_PALETTE);
     style_apply(
         &raw mut cgc,
         oo,
         b"copy-mode-current-match-style\0".as_ptr() as *const ::core::ffi::c_char,
         ft,
     );
-    cgc.flags = (cgc.flags as ::core::ffi::c_int | GRID_FLAG_NOPALETTE) as u_char;
+    cgc.flags.insert(CellFlags::NO_PALETTE);
     style_apply(
         &raw mut mkgc,
         oo,
         b"copy-mode-mark-style\0".as_ptr() as *const ::core::ffi::c_char,
         ft,
     );
-    mkgc.flags = (mkgc.flags as ::core::ffi::c_int | GRID_FLAG_NOPALETTE) as u_char;
+    mkgc.flags.insert(CellFlags::NO_PALETTE);
     style_apply(
         &raw mut clgc,
         oo,
         b"copy-mode-current-line-style\0".as_ptr() as *const ::core::ffi::c_char,
         ft,
     );
-    clgc.flags = (clgc.flags as ::core::ffi::c_int | GRID_FLAG_NOPALETTE) as u_char;
+    clgc.flags.insert(CellFlags::NO_PALETTE);
     if width != 0 as u_int {
         style_apply(
             &raw mut ln_gc,
@@ -7869,14 +7544,14 @@ unsafe extern "C" fn window_copy_write_line(
             b"copy-mode-line-number-style\0".as_ptr() as *const ::core::ffi::c_char,
             ft,
         );
-        ln_gc.flags = (ln_gc.flags as ::core::ffi::c_int | GRID_FLAG_NOPALETTE) as u_char;
+        ln_gc.flags.insert(CellFlags::NO_PALETTE);
         style_apply(
             &raw mut cur_ln_gc,
             oo,
             b"copy-mode-current-line-number-style\0".as_ptr() as *const ::core::ffi::c_char,
             ft,
         );
-        cur_ln_gc.flags = (cur_ln_gc.flags as ::core::ffi::c_int | GRID_FLAG_NOPALETTE) as u_char;
+        cur_ln_gc.flags.insert(CellFlags::NO_PALETTE);
         current = (py == (*data).cy) as ::core::ffi::c_int;
         absolute = hsize
             .wrapping_sub((*data).oy)
@@ -8026,7 +7701,7 @@ unsafe extern "C" fn window_copy_redraw_lines(
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut i: u_int = 0;
     if window_copy_line_number_width(wme) != 0 as u_int {
@@ -8183,7 +7858,7 @@ unsafe extern "C" fn window_copy_update_cursor(
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut old_cx: u_int = 0;
     let mut old_cy: u_int = 0;
@@ -8432,20 +8107,7 @@ unsafe extern "C" fn window_copy_set_selection(
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
     let mut s: *mut screen = &raw mut (*data).screen;
     let mut oo: *mut options = (*(*wp).window).options;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut sx: u_int = 0;
     let mut sy: u_int = 0;
     let mut cy: u_int = 0;
@@ -8482,7 +8144,7 @@ unsafe extern "C" fn window_copy_set_selection(
         b"copy-mode-selection-style\0".as_ptr() as *const ::core::ffi::c_char,
         ft,
     );
-    gc.flags = (gc.flags as ::core::ffi::c_int | GRID_FLAG_NOPALETTE) as u_char;
+    gc.flags.insert(CellFlags::NO_PALETTE);
     format_free(ft);
     clipx = window_copy_line_number_width(wme);
     if clipx >= (*(*s).grid).sx {
@@ -8654,7 +8316,7 @@ unsafe extern "C" fn window_copy_copy_buffer(
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut redraw: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     if set_clip != 0
@@ -8818,7 +8480,7 @@ unsafe extern "C" fn window_copy_append_selection(mut wme: *mut window_mode_entr
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     buf = window_copy_get_selection(wme, &raw mut len) as *mut ::core::ffi::c_char;
     if buf.is_null() {
@@ -8880,27 +8542,9 @@ unsafe extern "C" fn window_copy_copy_line(
 ) {
     let mut data: *mut window_copy_mode_data = (*wme).data as *mut window_copy_mode_data;
     let mut gd: *mut grid = (*(*data).backing).grid;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
-    let mut ud: utf8_data = utf8_data {
-        data: [0; 32],
-        have: 0,
-        size: 0,
-        width: 0,
-    };
+    let mut ud: Utf8Char = Utf8Char::EMPTY;
     let mut i: u_int = 0;
     let mut xx: u_int = 0;
     let mut wrapped: u_int = 0 as u_int;
@@ -8929,35 +8573,30 @@ unsafe extern "C" fn window_copy_copy_line(
         i = sx;
         while i < ex {
             grid_get_cell(gd, i, sy, &raw mut gc);
-            if gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING == 0 {
-                if gc.flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
+            if !gc.flags.contains(CellFlags::PADDING) {
+                if gc.flags.contains(CellFlags::TAB) {
                     utf8_set(&raw mut ud, '\t' as u_char);
                 } else {
-                    utf8_copy(&raw mut ud, &raw mut gc.data);
+                    utf8_copy(&raw mut ud, &raw mut gc.character);
                 }
-                if ud.size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-                    && gc.attr as ::core::ffi::c_int & GRID_ATTR_CHARSET != 0
+                if ud.len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
+                    && gc.attributes.contains(CellAttributes::CHARSET)
                 {
-                    s = tty_acs_get(::core::ptr::null_mut::<tty>(), ud.data[0usize]);
+                    s = tty_acs_get(::core::ptr::null_mut::<tty>(), ud.first_byte());
                     if !s.is_null() && strlen(s) <= ::core::mem::size_of::<[u_char; 32]>() {
-                        ud.size = strlen(s) as u_char;
-                        memcpy(
-                            &raw mut ud.data as *mut u_char as *mut ::core::ffi::c_void,
-                            s as *const ::core::ffi::c_void,
-                            ud.size as size_t,
-                        );
+                        ud.set_bytes(::core::ffi::CStr::from_ptr(s).to_bytes());
                     }
                 }
                 *buf = xrealloc(
                     *buf as *mut ::core::ffi::c_void,
-                    (*off).wrapping_add(ud.size as size_t),
+                    (*off).wrapping_add(ud.len() as size_t),
                 ) as *mut ::core::ffi::c_char;
                 memcpy(
                     (*buf).offset(*off as isize) as *mut ::core::ffi::c_void,
-                    &raw mut ud.data as *mut u_char as *const ::core::ffi::c_void,
-                    ud.size as size_t,
+                    ud.as_ptr() as *const ::core::ffi::c_void,
+                    ud.len() as size_t,
                 );
-                *off = (*off).wrapping_add(ud.size as size_t);
+                *off = (*off).wrapping_add(ud.len() as size_t);
             }
             i = i.wrapping_add(1);
         }
@@ -9789,7 +9428,7 @@ unsafe extern "C" fn window_copy_scroll_up(mut wme: *mut window_mode_entry, mut 
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     if (*data).oy < ny {
         ny = (*data).oy;
@@ -9826,7 +9465,7 @@ unsafe extern "C" fn window_copy_scroll_up(mut wme: *mut window_mode_entry, mut 
             0 as ::core::ffi::c_int,
             0 as ::core::ffi::c_int,
         );
-        screen_write_deleteline(&raw mut ctx, ny, 8 as u_int);
+        screen_write_deleteline(&raw mut ctx, ny, Colour::Default);
         window_copy_write_lines(wme, &raw mut ctx, (*(*s).grid).sy.wrapping_sub(ny), ny);
         window_copy_write_line(wme, &raw mut ctx, 0 as u_int);
         if (*(*s).grid).sy > 1 as u_int {
@@ -9863,7 +9502,7 @@ unsafe extern "C" fn window_copy_scroll_up(mut wme: *mut window_mode_entry, mut 
         0 as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
-    screen_write_deleteline(&raw mut ctx, ny, 8 as u_int);
+    screen_write_deleteline(&raw mut ctx, ny, Colour::Default);
     window_copy_write_lines(wme, &raw mut ctx, (*(*s).grid).sy.wrapping_sub(ny), ny);
     window_copy_write_line(wme, &raw mut ctx, 0 as u_int);
     if (*(*s).grid).sy > 1 as u_int {
@@ -9900,7 +9539,7 @@ unsafe extern "C" fn window_copy_scroll_down(mut wme: *mut window_mode_entry, mu
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     if ny > (*(*(*data).backing).grid).hsize {
         return;
@@ -9940,7 +9579,7 @@ unsafe extern "C" fn window_copy_scroll_down(mut wme: *mut window_mode_entry, mu
             0 as ::core::ffi::c_int,
             0 as ::core::ffi::c_int,
         );
-        screen_write_insertline(&raw mut ctx, ny, 8 as u_int);
+        screen_write_insertline(&raw mut ctx, ny, Colour::Default);
         window_copy_write_lines(wme, &raw mut ctx, 0 as u_int, ny);
         if !(*s).sel.is_null() && (*(*s).grid).sy > ny {
             window_copy_write_line(wme, &raw mut ctx, ny);
@@ -9968,7 +9607,7 @@ unsafe extern "C" fn window_copy_scroll_down(mut wme: *mut window_mode_entry, mu
         0 as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
-    screen_write_insertline(&raw mut ctx, ny, 8 as u_int);
+    screen_write_insertline(&raw mut ctx, ny, Colour::Default);
     window_copy_write_lines(wme, &raw mut ctx, 0 as u_int, ny);
     if !(*s).sel.is_null() && (*(*s).grid).sy > ny {
         window_copy_write_line(wme, &raw mut ctx, ny);
@@ -10003,7 +9642,7 @@ unsafe extern "C" fn window_copy_rectangle_set(
     window_copy_update_selection(wme, 1 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
     window_copy_redraw_screen(wme);
 }
-unsafe extern "C" fn window_copy_move_mouse(mut m: *mut mouse_event) {
+unsafe extern "C" fn window_copy_move_mouse(mut m: *mut MouseEvent) {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
     let mut x: u_int = 0;
@@ -10036,7 +9675,7 @@ unsafe extern "C" fn window_copy_move_mouse(mut m: *mut mouse_event) {
     window_copy_update_cursor(wme, x, y);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_copy_start_drag(mut c: *mut client, mut m: *mut mouse_event) {
+pub unsafe extern "C" fn window_copy_start_drag(mut c: *mut client, mut m: *mut MouseEvent) {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
     let mut data: *mut window_copy_mode_data = ::core::ptr::null_mut::<window_copy_mode_data>();
@@ -10072,11 +9711,11 @@ pub unsafe extern "C" fn window_copy_start_drag(mut c: *mut client, mut m: *mut 
         return;
     }
     (*c).tty.mouse_drag_update =
-        Some(window_copy_drag_update as unsafe extern "C" fn(*mut client, *mut mouse_event) -> ())
-            as Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>;
+        Some(window_copy_drag_update as unsafe extern "C" fn(*mut client, *mut MouseEvent) -> ())
+            as Option<unsafe extern "C" fn(*mut client, *mut MouseEvent) -> ()>;
     (*c).tty.mouse_drag_release =
-        Some(window_copy_drag_release as unsafe extern "C" fn(*mut client, *mut mouse_event) -> ())
-            as Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>;
+        Some(window_copy_drag_release as unsafe extern "C" fn(*mut client, *mut MouseEvent) -> ())
+            as Option<unsafe extern "C" fn(*mut client, *mut MouseEvent) -> ()>;
     data = (*wme).data as *mut window_copy_mode_data;
     on_end = 0 as ::core::ffi::c_int;
     on_start = on_end;
@@ -10132,7 +9771,7 @@ pub unsafe extern "C" fn window_copy_start_drag(mut c: *mut client, mut m: *mut 
     window_copy_redraw_screen(wme);
     window_copy_drag_update(c, m);
 }
-unsafe extern "C" fn window_copy_drag_update(mut c: *mut client, mut m: *mut mouse_event) {
+unsafe extern "C" fn window_copy_drag_update(mut c: *mut client, mut m: *mut MouseEvent) {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
     let mut data: *mut window_copy_mode_data = ::core::ptr::null_mut::<window_copy_mode_data>();
@@ -10185,7 +9824,7 @@ unsafe extern "C" fn window_copy_drag_update(mut c: *mut client, mut m: *mut mou
         }
     }
 }
-unsafe extern "C" fn window_copy_drag_release(mut c: *mut client, mut m: *mut mouse_event) {
+unsafe extern "C" fn window_copy_drag_release(mut c: *mut client, mut m: *mut MouseEvent) {
     let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
     let mut data: *mut window_copy_mode_data = ::core::ptr::null_mut::<window_copy_mode_data>();

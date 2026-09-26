@@ -1,7 +1,7 @@
-pub use crate::terminal::grid::utf8_data;
 pub use crate::terminal::tty::tty;
 pub use crate::terminal::tty::tty_code_code;
 use crate::terminal::tty_term::{tty_term_has, tty_term_number};
+use crate::terminal::utf8::Utf8Char;
 
 use crate::platform::libc_bindings::{bsearch, strcmp};
 pub use crate::platform::libc_bindings::{size_t, u_char, u_int, uint64_t};
@@ -298,348 +298,68 @@ static mut tty_acs_reverse3: [tty_acs_reverse_entry; 32] = [
         key: 'n' as u_char,
     },
 ];
-static mut tty_acs_double_borders_list: [utf8_data; 13] = unsafe {
-    [
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 0 as u_char,
-            width: 0 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\x91\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\x90\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\x94\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\x97\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\x9A\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\x9D\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\xA6\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\xA9\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\xA0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\xA3\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\xAC\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xC2\xB7\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 2 as u_char,
-            width: 1 as u_char,
-        },
-    ]
-};
-static mut tty_acs_heavy_borders_list: [utf8_data; 13] = unsafe {
-    [
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 0 as u_char,
-            width: 0 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x94\x83\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x94\x81\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x94\x8F\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x94\x93\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x94\x97\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x94\x9B\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x94\xB3\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x94\xBB\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x94\xA3\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x94\xAB\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\x8B\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xC2\xB7\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 2 as u_char,
-            width: 1 as u_char,
-        },
-    ]
-};
-static mut tty_acs_rounded_borders_list: [utf8_data; 13] = unsafe {
-    [
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 0 as u_char,
-            width: 0 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x94\x82\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x94\x80\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\xAD\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\xAE\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\xB0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\xAF\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x94\xB3\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x94\xBB\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x94\x9C\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x94\xA4\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xE2\x95\x8B\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        },
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xC2\xB7\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 0 as u_char,
-            size: 2 as u_char,
-            width: 1 as u_char,
-        },
-    ]
-};
+static mut tty_acs_double_borders_list: [Utf8Char; 13] = [
+    Utf8Char::EMPTY,
+    Utf8Char::from_parts(b"\xE2\x95\x91", 1),
+    Utf8Char::from_parts(b"\xE2\x95\x90", 1),
+    Utf8Char::from_parts(b"\xE2\x95\x94", 1),
+    Utf8Char::from_parts(b"\xE2\x95\x97", 1),
+    Utf8Char::from_parts(b"\xE2\x95\x9A", 1),
+    Utf8Char::from_parts(b"\xE2\x95\x9D", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xA6", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xA9", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xA0", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xA3", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xAC", 1),
+    Utf8Char::from_parts(b"\xC2\xB7", 1),
+];
+static mut tty_acs_heavy_borders_list: [Utf8Char; 13] = [
+    Utf8Char::EMPTY,
+    Utf8Char::from_parts(b"\xE2\x94\x83", 1),
+    Utf8Char::from_parts(b"\xE2\x94\x81", 1),
+    Utf8Char::from_parts(b"\xE2\x94\x8F", 1),
+    Utf8Char::from_parts(b"\xE2\x94\x93", 1),
+    Utf8Char::from_parts(b"\xE2\x94\x97", 1),
+    Utf8Char::from_parts(b"\xE2\x94\x9B", 1),
+    Utf8Char::from_parts(b"\xE2\x94\xB3", 1),
+    Utf8Char::from_parts(b"\xE2\x94\xBB", 1),
+    Utf8Char::from_parts(b"\xE2\x94\xA3", 1),
+    Utf8Char::from_parts(b"\xE2\x94\xAB", 1),
+    Utf8Char::from_parts(b"\xE2\x95\x8B", 1),
+    Utf8Char::from_parts(b"\xC2\xB7", 1),
+];
+static mut tty_acs_rounded_borders_list: [Utf8Char; 13] = [
+    Utf8Char::EMPTY,
+    Utf8Char::from_parts(b"\xE2\x94\x82", 1),
+    Utf8Char::from_parts(b"\xE2\x94\x80", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xAD", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xAE", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xB0", 1),
+    Utf8Char::from_parts(b"\xE2\x95\xAF", 1),
+    Utf8Char::from_parts(b"\xE2\x94\xB3", 1),
+    Utf8Char::from_parts(b"\xE2\x94\xBB", 1),
+    Utf8Char::from_parts(b"\xE2\x94\x9C", 1),
+    Utf8Char::from_parts(b"\xE2\x94\xA4", 1),
+    Utf8Char::from_parts(b"\xE2\x95\x8B", 1),
+    Utf8Char::from_parts(b"\xC2\xB7", 1),
+];
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_acs_double_borders(
     mut cell_type: ::core::ffi::c_int,
-) -> *const utf8_data {
-    return (&raw const tty_acs_double_borders_list as *const utf8_data).offset(cell_type as isize);
+) -> *const Utf8Char {
+    return (&raw const tty_acs_double_borders_list as *const Utf8Char).offset(cell_type as isize);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_acs_heavy_borders(
     mut cell_type: ::core::ffi::c_int,
-) -> *const utf8_data {
-    return (&raw const tty_acs_heavy_borders_list as *const utf8_data).offset(cell_type as isize);
+) -> *const Utf8Char {
+    return (&raw const tty_acs_heavy_borders_list as *const Utf8Char).offset(cell_type as isize);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tty_acs_rounded_borders(
     mut cell_type: ::core::ffi::c_int,
-) -> *const utf8_data {
-    return (&raw const tty_acs_rounded_borders_list as *const utf8_data)
-        .offset(cell_type as isize);
+) -> *const Utf8Char {
+    return (&raw const tty_acs_rounded_borders_list as *const Utf8Char).offset(cell_type as isize);
 }
 unsafe extern "C" fn tty_acs_cmp(
     mut key: *const ::core::ffi::c_void,

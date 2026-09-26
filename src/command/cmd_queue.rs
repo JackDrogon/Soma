@@ -7,8 +7,8 @@ use crate::command::cmd_find::{
     cmd_find_clear_state, cmd_find_client, cmd_find_copy_state, cmd_find_from_client,
     cmd_find_valid_state,
 };
-use crate::config::cfg::cfg_add_cause;
-use crate::config::key_string::{key_code, key_code_special, key_string_lookup_key};
+use crate::config::cfg::{cfg_add_cause, cfg_finished};
+use crate::config::key_string::{Key, key_to_string};
 use crate::control::{control_write_fmt, control_write_guard};
 use crate::events::events_fire;
 use crate::events::payload::{
@@ -17,16 +17,25 @@ use crate::events::payload::{
 };
 use std::ffi::CStr;
 
-use crate::app::log::fatal;
+use crate::app::log::{fatal, fatalx, log_debug, log_get_level};
 use crate::platform::bytes::{
     ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes, try_build_c_string,
 };
 use crate::platform::libc_bindings::{free, getpwuid, getuid, memcpy, time, toupper};
+use crate::platform::xmalloc::{xasprintf, xcalloc, xsnprintf, xstrdup};
+use crate::process::proc::proc_get_peer_uid;
+use crate::terminal::utf8::utf8_sanitize;
 
-pub use crate::command::arguments::args;
-use crate::command::arguments::{args_first_value, args_next_value, args_value};
+pub use crate::command::arguments::{args, args_entry};
+use crate::command::arguments::{
+    args_count, args_first, args_first_value, args_get, args_next, args_next_value, args_print,
+    args_string, args_value,
+};
 pub use crate::command::cmd::{cmd, cmd_list, cmd_retval};
-use crate::command::cmd::{cmd_list_first, cmd_list_free};
+use crate::command::cmd::{
+    cmd_get_args, cmd_get_entry, cmd_get_group, cmd_get_source, cmd_list_first, cmd_list_free,
+    cmd_list_next, cmd_print,
+};
 use crate::command::cmd_find::cmd_find_target;
 pub use crate::format::format_tree;
 use crate::format::{
@@ -34,48 +43,12 @@ use crate::format::{
 };
 pub use crate::mux::session::session;
 pub use crate::mux::window::{window, window_pane, winlink};
-pub use crate::process::proc::tmuxpeer;
 use crate::ui::status::status_message_set;
 
 pub use crate::events::payload::event_payload;
 
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::cmd_entry_flag;
-
-unsafe extern "C" {
-    pub type args_entry;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn xsnprintf(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn proc_get_peer_uid(_: *mut tmuxpeer) -> uid_t;
-    static mut cfg_finished: ::core::ffi::c_int;
-    unsafe fn args_print(_: *mut args) -> *mut ::core::ffi::c_char;
-    unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
-    unsafe fn args_first(_: *mut args, _: *mut *mut args_entry) -> u_char;
-    unsafe fn args_next(_: *mut *mut args_entry) -> u_char;
-    unsafe fn args_count(_: *mut args) -> u_int;
-    unsafe fn args_string(_: *mut args, _: u_int) -> *const ::core::ffi::c_char;
-    unsafe fn cmd_get_entry(_: *mut cmd) -> *const cmd_entry;
-    unsafe fn cmd_get_args(_: *mut cmd) -> *mut args;
-    unsafe fn cmd_get_group(_: *mut cmd) -> u_int;
-    unsafe fn cmd_get_source(_: *mut cmd, _: *mut *const ::core::ffi::c_char, _: *mut u_int);
-    unsafe fn cmd_print(_: *mut cmd) -> *mut ::core::ffi::c_char;
-    unsafe fn cmd_list_next(_: *mut cmd) -> *mut cmd;
-    unsafe fn utf8_sanitize(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn log_get_level() -> ::core::ffi::c_int;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
 pub use crate::platform::libc_bindings::{passwd, size_t, time_t, u_char, u_int, uid_t, uint64_t};
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -257,7 +230,7 @@ pub unsafe extern "C" fn cmdq_new_state(
             ::core::mem::size_of::<key_event>(),
         );
     } else {
-        (*state).event.key = key_code_special::KEYC_NONE.0 as key_code;
+        (*state).event.key = Key::NONE;
     }
     if !current.is_null() && cmd_find_valid_state(current) != 0 {
         cmd_find_copy_state(&raw mut (*state).current, current);
@@ -670,7 +643,6 @@ unsafe extern "C" fn cmdq_find_flag(
 unsafe extern "C" fn cmdq_add_message(mut item: *mut cmdq_item) {
     let mut c: *mut client = (*item).client;
     let mut state: *mut cmdq_state = (*item).state;
-    let mut key: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut tmp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut uid: uid_t = 0;
     let mut pw: *mut passwd = ::core::ptr::null_mut::<passwd>();
@@ -692,15 +664,13 @@ unsafe extern "C" fn cmdq_add_message(mut item: *mut cmdq_item) {
         } else {
             user = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
         }
-        if !(*c).session.is_null()
-            && (*state).event.key != key_code_special::KEYC_NONE.0 as key_code
-        {
-            key = key_string_lookup_key((*state).event.key, 0 as ::core::ffi::c_int);
+        if !(*c).session.is_null() && (*state).event.key != Key::NONE {
+            let key = key_to_string((*state).event.key, false);
             server_add_message(|message| {
                 message.c_str((*c).name);
                 message.c_str(user);
                 message.bytes(b" key ");
-                message.c_str(key);
+                message.bytes(&key);
                 message.bytes(b": ");
                 message.c_str(tmp);
             });

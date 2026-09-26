@@ -1,5 +1,5 @@
 pub use crate::app::server_client::client;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::ptr::NonNull;
 
 use tokio::time::{Duration, Instant};
@@ -38,6 +38,7 @@ use crate::terminal::screen_write::{
 pub use crate::terminal::tty::tty_code_code;
 pub use crate::terminal::tty::tty_ctx;
 use crate::terminal::tty::{tty_default_colours, tty_putcode_ss, tty_puts, tty_set_selection};
+use core::ffi::CStr;
 
 pub use crate::app::paste::paste_buffer;
 use crate::app::paste::{paste_add, paste_buffer_data, paste_get_top};
@@ -47,17 +48,22 @@ pub use crate::config::options::options;
 use crate::mux::alerts::alerts_queue;
 pub use crate::mux::session::session;
 use crate::mux::session::session_has;
-pub use crate::mux::window::{colour_palette, window, window_pane, winlink};
+pub use crate::mux::window::{window, window_pane, winlink};
 use crate::mux::window::{
     window_pane_get_bg, window_pane_get_fg, window_pane_get_fg_control_client,
     window_pane_get_new_data, window_pane_get_theme, window_pane_update_used_data, window_set_name,
     window_update_activity,
 };
-pub use crate::terminal::grid::{grid, grid_cell, grid_line, osc133_data, utf8_data};
-pub use crate::terminal::hyperlinks::hyperlinks;
-use crate::terminal::screen::screen_set_progress_bar;
+pub use crate::terminal::grid::{Cell, grid, grid_line, osc133_data};
+pub use crate::terminal::hyperlinks::Hyperlinks;
 pub use crate::terminal::screen::{progress_bar_state, screen, screen_cursor_style};
-use crate::terminal::utf8::utf8_state;
+use crate::terminal::screen::{
+    screen_pop_title, screen_push_title, screen_set_cursor_colour, screen_set_cursor_style,
+    screen_set_path, screen_set_progress_bar, screen_set_title,
+};
+use crate::terminal::utf8::{
+    Utf8Char, utf8_append, utf8_copy, utf8_isvalid, utf8_open, utf8_set, utf8_state,
+};
 
 pub use crate::config::options::options_entry;
 
@@ -73,104 +79,26 @@ use crate::events::payload::{
 };
 use crate::events::{events_fire, events_fire_pane};
 
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xstrndup(_: *const ::core::ffi::c_char, _: size_t) -> *mut ::core::ffi::c_char;
-    unsafe fn xsnprintf(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_options: *mut options;
-    static mut global_w_options: *mut options;
-    unsafe fn get_timer() -> uint64_t;
-    unsafe fn getversion() -> *const ::core::ffi::c_char;
-    unsafe fn options_get_only(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut options_entry;
-    unsafe fn options_get_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_longlong;
-    unsafe fn options_set_number(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_longlong,
-    ) -> *mut options_entry;
-    unsafe fn options_remove_or_default(
-        _: *mut options_entry,
-        _: *const ::core::ffi::c_char,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn colour_join_rgb(_: u_char, _: u_char, _: u_char) -> ::core::ffi::c_int;
-    unsafe fn colour_split_rgb(
-        _: ::core::ffi::c_int,
-        _: *mut u_char,
-        _: *mut u_char,
-        _: *mut u_char,
-    );
-    unsafe fn colour_force_rgb(_: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    unsafe fn colour_parseX11(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn colour_palette_clear(_: *mut colour_palette);
-    unsafe fn colour_palette_get(
-        _: *mut colour_palette,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn colour_palette_set(
-        _: *mut colour_palette,
-        _: ::core::ffi::c_int,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    static grid_default_cell: grid_cell;
-    unsafe fn grid_set_tab(_: *mut grid_cell, _: u_int);
-    unsafe fn grid_cells_look_equal(_: *const grid_cell, _: *const grid_cell)
-    -> ::core::ffi::c_int;
-    unsafe fn grid_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
-    unsafe fn grid_get_line(_: *mut grid, _: u_int) -> *mut grid_line;
-    unsafe fn screen_set_cursor_style(
-        _: u_int,
-        _: *mut screen_cursor_style,
-        _: *mut ::core::ffi::c_int,
-    );
-    unsafe fn screen_set_cursor_colour(_: *mut screen, _: ::core::ffi::c_int);
-    unsafe fn screen_set_title(
-        _: *mut screen,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn screen_set_path(
-        _: *mut screen,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn screen_push_title(_: *mut screen);
-    unsafe fn screen_pop_title(_: *mut screen);
-    unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
-    unsafe fn utf8_copy(_: *mut utf8_data, _: *const utf8_data);
-    unsafe fn utf8_open(_: *mut utf8_data, _: u_char) -> utf8_state;
-    unsafe fn utf8_append(_: *mut utf8_data, _: u_char) -> utf8_state;
-    unsafe fn utf8_isvalid(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn hyperlinks_put(
-        _: *mut hyperlinks,
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-    ) -> u_int;
-}
+use crate::app::log::{fatal, fatalx, log_debug};
+use crate::app::tmux::{get_timer, getversion, global_options, global_w_options};
+use crate::config::options::{
+    options_get_number, options_get_only, options_remove_or_default, options_set_number,
+};
 pub use crate::platform::libc_bindings::bitstr_t;
 pub use crate::platform::libc_bindings::{size_t, time_t, u_char, u_int, u_short, uint64_t};
+use crate::platform::xmalloc::{xmalloc, xrealloc, xsnprintf, xstrdup, xstrndup};
+use crate::terminal::colour::{AnsiColour, Colour, ColourPalette};
+use crate::terminal::grid::{
+    CellAttributes, grid_cells_look_equal, grid_default_cell, grid_get_cell, grid_get_line,
+    grid_set_tab,
+};
+use crate::terminal::hyperlinks::{LinkId, hyperlinks_put};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct input_ctx {
     pub wp: *mut window_pane,
     pub ctx: screen_write_ctx,
-    pub palette: *mut colour_palette,
+    pub palette: *mut ColourPalette,
     pub c: *mut client,
     pub cell: input_cell,
     pub old_cell: input_cell,
@@ -187,10 +115,10 @@ pub struct input_ctx {
     pub input_end: input_end_type,
     pub param_list: [input_param; 24],
     pub param_list_len: u_int,
-    pub utf8data: utf8_data,
+    pub utf8data: Utf8Char,
     pub utf8started: ::core::ffi::c_int,
     pub ch: ::core::ffi::c_int,
-    pub last: utf8_data,
+    pub last: Utf8Char,
     pub state: *const input_state,
     pub flags: ::core::ffi::c_int,
     pub requests: input_requests,
@@ -284,7 +212,7 @@ impl C2Rust_Unnamed_33 {
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct input_cell {
-    pub cell: grid_cell,
+    pub cell: Cell,
     pub set: ::core::ffi::c_int,
     pub g0set: ::core::ffi::c_int,
     pub g1set: ::core::ffi::c_int,
@@ -402,26 +330,6 @@ pub const MODE_SYNC: ::core::ffi::c_int = 0x100000 as ::core::ffi::c_int;
 pub const ALL_MOUSE_MODES: ::core::ffi::c_int =
     MODE_MOUSE_STANDARD | MODE_MOUSE_BUTTON | MODE_MOUSE_ALL;
 pub const EXTENDED_KEY_MODES: ::core::ffi::c_int = MODE_KEYS_EXTENDED | MODE_KEYS_EXTENDED_2;
-pub const COLOUR_FLAG_256: ::core::ffi::c_int = 0x1000000 as ::core::ffi::c_int;
-pub const GRID_ATTR_BRIGHT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const GRID_ATTR_DIM: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const GRID_ATTR_BLINK: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const GRID_ATTR_REVERSE: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const GRID_ATTR_HIDDEN: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const GRID_ATTR_ITALICS: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const GRID_ATTR_CHARSET: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
-pub const GRID_ATTR_STRIKETHROUGH: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE_2: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE_3: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE_4: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE_5: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
-pub const GRID_ATTR_OVERLINE: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-pub const GRID_ATTR_ALL_UNDERSCORE: ::core::ffi::c_int = GRID_ATTR_UNDERSCORE
-    | GRID_ATTR_UNDERSCORE_2
-    | GRID_ATTR_UNDERSCORE_3
-    | GRID_ATTR_UNDERSCORE_4
-    | GRID_ATTR_UNDERSCORE_5;
 pub const GRID_LINE_START_PROMPT: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const GRID_LINE_SECOND_PROMPT: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
 pub const GRID_LINE_START_COMMAND: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
@@ -2133,11 +2041,11 @@ static mut input_buffer_size: size_t = INPUT_BUF_DEFAULT_SIZE as size_t;
 struct InputDeadlineState {
     core: CoreHandle,
     owner: InputDeadlineOwner,
-    registered: Cell<bool>,
+    registered: std::cell::Cell<bool>,
     ground_order: DeadlineDispatchOrder,
-    ground_revision: Cell<Option<DeadlineRevision>>,
+    ground_revision: std::cell::Cell<Option<DeadlineRevision>>,
     request_order: DeadlineDispatchOrder,
-    request_revision: Cell<Option<DeadlineRevision>>,
+    request_revision: std::cell::Cell<Option<DeadlineRevision>>,
 }
 
 #[repr(C, align(64))]
@@ -2171,11 +2079,11 @@ impl InputDeadlineState {
         Self {
             core,
             owner,
-            registered: Cell::new(true),
+            registered: std::cell::Cell::new(true),
             ground_order: orders[0],
-            ground_revision: Cell::new(None),
+            ground_revision: std::cell::Cell::new(None),
             request_order: orders[1],
-            request_revision: Cell::new(None),
+            request_revision: std::cell::Cell::new(None),
         }
     }
 }
@@ -2314,18 +2222,9 @@ unsafe extern "C" fn input_table_compare(
 }
 unsafe extern "C" fn input_stop_utf8(mut ictx: *mut input_ctx) {
     let mut sctx: *mut screen_write_ctx = &raw mut (*ictx).ctx;
-    static mut rc: utf8_data = unsafe {
-        utf8_data {
-            data: ::core::mem::transmute::<[u8; 32], [u_char; 32]>(
-                *b"\xEF\xBF\xBD\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
-            ),
-            have: 3 as u_char,
-            size: 3 as u_char,
-            width: 1 as u_char,
-        }
-    };
+    static mut rc: Utf8Char = Utf8Char::from_parts(b"\xEF\xBF\xBD", 1);
     if (*ictx).utf8started != 0 {
-        utf8_copy(&raw mut (*ictx).cell.cell.data, &raw mut rc);
+        utf8_copy(&raw mut (*ictx).cell.cell.character, &raw mut rc);
         screen_write_collect_add(sctx, &raw mut (*ictx).cell.cell);
     }
     (*ictx).utf8started = 0 as ::core::ffi::c_int;
@@ -2383,7 +2282,7 @@ unsafe extern "C" fn input_reset_cell(mut ictx: *mut input_ctx) {
     memcpy(
         &raw mut (*ictx).cell.cell as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     (*ictx).cell.set = 0 as ::core::ffi::c_int;
     (*ictx).cell.g1set = 0 as ::core::ffi::c_int;
@@ -2443,7 +2342,7 @@ fn input_unregister_deadlines(state: &InputDeadlineState) {
 pub(crate) unsafe fn input_init(
     core: CoreHandle,
     mut wp: *mut window_pane,
-    mut palette: *mut colour_palette,
+    mut palette: *mut ColourPalette,
     mut c: *mut client,
 ) -> *mut input_ctx {
     let mut allocation = InputContextAllocation::new(core);
@@ -2463,7 +2362,7 @@ pub(crate) unsafe fn input_init(
 pub unsafe fn input_init_bytes(
     core: CoreHandle,
     wp: *mut window_pane,
-    palette: *mut colour_palette,
+    palette: *mut ColourPalette,
     c: *mut client,
 ) -> *mut input_ctx {
     let ictx = input_init(core, wp, palette, c);
@@ -2844,19 +2743,16 @@ unsafe extern "C" fn input_print(mut ictx: *mut input_ctx) -> ::core::ffi::c_int
     } else {
         (*ictx).cell.g1set
     };
-    if set == 1 as ::core::ffi::c_int {
-        (*ictx).cell.cell.attr =
-            ((*ictx).cell.cell.attr as ::core::ffi::c_int | GRID_ATTR_CHARSET) as u_short;
-    } else {
-        (*ictx).cell.cell.attr =
-            ((*ictx).cell.cell.attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
-    }
-    utf8_set(&raw mut (*ictx).cell.cell.data, (*ictx).ch as u_char);
+    (*ictx)
+        .cell
+        .cell
+        .attributes
+        .set(CellAttributes::CHARSET, set == 1 as ::core::ffi::c_int);
+    utf8_set(&raw mut (*ictx).cell.cell.character, (*ictx).ch as u_char);
     screen_write_collect_add(sctx, &raw mut (*ictx).cell.cell);
-    utf8_copy(&raw mut (*ictx).last, &raw mut (*ictx).cell.cell.data);
+    utf8_copy(&raw mut (*ictx).last, &raw mut (*ictx).cell.cell.character);
     (*ictx).flags |= INPUT_LAST;
-    (*ictx).cell.cell.attr =
-        ((*ictx).cell.cell.attr as ::core::ffi::c_int & !GRID_ATTR_CHARSET) as u_short;
+    (*ictx).cell.cell.attributes.remove(CellAttributes::CHARSET);
     return 0 as ::core::ffi::c_int;
 }
 unsafe extern "C" fn input_intermediate(mut ictx: *mut input_ctx) -> ::core::ffi::c_int {
@@ -2904,34 +2800,8 @@ unsafe extern "C" fn input_c0_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi:
     let mut sctx: *mut screen_write_ctx = &raw mut (*ictx).ctx;
     let mut wp: *mut window_pane = (*ictx).wp;
     let mut s: *mut screen = (*sctx).s;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut first_gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
+    let mut first_gc: Cell = Cell::default();
     let mut cx: u_int = 0;
     let mut line: u_int = 0;
     let mut width: u_int = 0;
@@ -2961,8 +2831,8 @@ unsafe extern "C" fn input_c0_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi:
                 loop {
                     if has_content == 0 {
                         grid_get_cell((*s).grid, cx, line, &raw mut gc);
-                        if gc.data.size as ::core::ffi::c_int != 1 as ::core::ffi::c_int
-                            || *(&raw mut gc.data.data as *mut u_char) as ::core::ffi::c_int
+                        if gc.character.len() as ::core::ffi::c_int != 1 as ::core::ffi::c_int
+                            || gc.character.first_byte() as ::core::ffi::c_int
                                 != ' ' as ::core::ffi::c_int
                             || grid_cells_look_equal(&raw mut gc, &raw mut first_gc) == 0
                         {
@@ -2992,7 +2862,7 @@ unsafe extern "C" fn input_c0_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi:
             }
         }
         10 | 11 | 12 => {
-            screen_write_linefeed(sctx, 0 as ::core::ffi::c_int, (*ictx).cell.cell.bg as u_int);
+            screen_write_linefeed(sctx, 0 as ::core::ffi::c_int, (*ictx).cell.cell.background);
             if (*s).mode & MODE_CRLF != 0 {
                 screen_write_carriagereturn(sctx);
             }
@@ -3054,17 +2924,19 @@ unsafe extern "C" fn input_esc_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
     }
     match (*entry).r#type {
         9 => {
-            colour_palette_clear((*ictx).palette);
+            if let Some(palette) = (*ictx).palette.as_mut() {
+                palette.reset();
+            }
             input_reset_cell(ictx);
             screen_write_reset(sctx);
             screen_write_fullredraw(sctx);
         }
         6 => {
-            screen_write_linefeed(sctx, 0 as ::core::ffi::c_int, (*ictx).cell.cell.bg as u_int);
+            screen_write_linefeed(sctx, 0 as ::core::ffi::c_int, (*ictx).cell.cell.background);
         }
         7 => {
             screen_write_carriagereturn(sctx);
-            screen_write_linefeed(sctx, 0 as ::core::ffi::c_int, (*ictx).cell.cell.bg as u_int);
+            screen_write_linefeed(sctx, 0 as ::core::ffi::c_int, (*ictx).cell.cell.background);
         }
         5 => {
             if (*s).cx < (*(*s).grid).sx {
@@ -3079,7 +2951,7 @@ unsafe extern "C" fn input_esc_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
             }
         }
         8 => {
-            screen_write_reverseindex(sctx, (*ictx).cell.cell.bg as u_int);
+            screen_write_reverseindex(sctx, (*ictx).cell.cell.background);
         }
         1 => {
             screen_write_mode_set(sctx, MODE_KKEYPAD);
@@ -3125,7 +2997,7 @@ unsafe extern "C" fn input_csi_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
     let mut set: ::core::ffi::c_int = 0;
     let mut p: ::core::ffi::c_int = 0;
     let mut cx: u_int = 0;
-    let mut bg: u_int = (*ictx).cell.cell.bg as u_int;
+    let mut bg: Colour = (*ictx).cell.cell.background;
     if (*ictx).flags & INPUT_DISCARD != 0 {
         return 0 as ::core::ffi::c_int;
     }
@@ -3755,16 +3627,12 @@ unsafe extern "C" fn input_csi_dispatch(mut ictx: *mut input_ctx) -> ::core::ffi
                     } else {
                         (*ictx).cell.g1set
                     };
-                    if set == 1 as ::core::ffi::c_int {
-                        (*ictx).cell.cell.attr = ((*ictx).cell.cell.attr as ::core::ffi::c_int
-                            | GRID_ATTR_CHARSET)
-                            as u_short;
-                    } else {
-                        (*ictx).cell.cell.attr = ((*ictx).cell.cell.attr as ::core::ffi::c_int
-                            & !GRID_ATTR_CHARSET)
-                            as u_short;
-                    }
-                    utf8_copy(&raw mut (*ictx).cell.cell.data, &raw mut (*ictx).last);
+                    (*ictx)
+                        .cell
+                        .cell
+                        .attributes
+                        .set(CellAttributes::CHARSET, set == 1 as ::core::ffi::c_int);
+                    utf8_copy(&raw mut (*ictx).cell.cell.character, &raw mut (*ictx).last);
                     i = 0 as ::core::ffi::c_int;
                     while i < n {
                         screen_write_collect_add(sctx, &raw mut (*ictx).cell.cell);
@@ -3938,7 +3806,7 @@ unsafe extern "C" fn input_csi_dispatch_rm(mut ictx: *mut input_ctx) {
 }
 unsafe extern "C" fn input_csi_dispatch_rm_private(mut ictx: *mut input_ctx) {
     let mut sctx: *mut screen_write_ctx = &raw mut (*ictx).ctx;
-    let mut gc: *mut grid_cell = &raw mut (*ictx).cell.cell;
+    let mut gc: *mut Cell = &raw mut (*ictx).cell.cell;
     let mut i: u_int = 0;
     i = 0 as u_int;
     while i < (*ictx).param_list_len {
@@ -3954,7 +3822,7 @@ unsafe extern "C" fn input_csi_dispatch_rm_private(mut ictx: *mut input_ctx) {
                     0 as ::core::ffi::c_int,
                     1 as ::core::ffi::c_int,
                 );
-                screen_write_clearscreen(sctx, (*gc).bg as u_int);
+                screen_write_clearscreen(sctx, (*gc).background);
             }
             6 => {
                 screen_write_mode_clear(sctx, MODE_ORIGIN);
@@ -4042,7 +3910,7 @@ unsafe extern "C" fn input_csi_dispatch_sm(mut ictx: *mut input_ctx) {
 }
 unsafe extern "C" fn input_csi_dispatch_sm_private(mut ictx: *mut input_ctx) {
     let mut sctx: *mut screen_write_ctx = &raw mut (*ictx).ctx;
-    let mut gc: *mut grid_cell = &raw mut (*ictx).cell.cell;
+    let mut gc: *mut Cell = &raw mut (*ictx).cell.cell;
     let mut i: u_int = 0;
     i = 0 as u_int;
     while i < (*ictx).param_list_len {
@@ -4058,7 +3926,7 @@ unsafe extern "C" fn input_csi_dispatch_sm_private(mut ictx: *mut input_ctx) {
                     0 as ::core::ffi::c_int,
                     1 as ::core::ffi::c_int,
                 );
-                screen_write_clearscreen(sctx, (*ictx).cell.cell.bg as u_int);
+                screen_write_clearscreen(sctx, (*ictx).cell.cell.background);
             }
             6 => {
                 screen_write_mode_set(sctx, MODE_ORIGIN);
@@ -4280,19 +4148,19 @@ unsafe extern "C" fn input_csi_dispatch_sgr_256_do(
     mut fgbg: ::core::ffi::c_int,
     mut c: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
-    let mut gc: *mut grid_cell = &raw mut (*ictx).cell.cell;
+    let mut gc: *mut Cell = &raw mut (*ictx).cell.cell;
     if c == -1 as ::core::ffi::c_int || c > 255 as ::core::ffi::c_int {
         if fgbg == 38 as ::core::ffi::c_int {
-            (*gc).fg = 8 as ::core::ffi::c_int;
+            (*gc).foreground = Colour::Default;
         } else if fgbg == 48 as ::core::ffi::c_int {
-            (*gc).bg = 8 as ::core::ffi::c_int;
+            (*gc).background = Colour::Default;
         }
     } else if fgbg == 38 as ::core::ffi::c_int {
-        (*gc).fg = c | COLOUR_FLAG_256;
+        (*gc).foreground = Colour::Palette(c as u8);
     } else if fgbg == 48 as ::core::ffi::c_int {
-        (*gc).bg = c | COLOUR_FLAG_256;
+        (*gc).background = Colour::Palette(c as u8);
     } else if fgbg == 58 as ::core::ffi::c_int {
-        (*gc).us = c | COLOUR_FLAG_256;
+        (*gc).underline_colour = Colour::Palette(c as u8);
     }
     return 1 as ::core::ffi::c_int;
 }
@@ -4319,7 +4187,7 @@ unsafe extern "C" fn input_csi_dispatch_sgr_rgb_do(
     mut g: ::core::ffi::c_int,
     mut b: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
-    let mut gc: *mut grid_cell = &raw mut (*ictx).cell.cell;
+    let mut gc: *mut Cell = &raw mut (*ictx).cell.cell;
     if r == -1 as ::core::ffi::c_int || r > 255 as ::core::ffi::c_int {
         return 0 as ::core::ffi::c_int;
     }
@@ -4330,11 +4198,11 @@ unsafe extern "C" fn input_csi_dispatch_sgr_rgb_do(
         return 0 as ::core::ffi::c_int;
     }
     if fgbg == 38 as ::core::ffi::c_int {
-        (*gc).fg = colour_join_rgb(r as u_char, g as u_char, b as u_char);
+        (*gc).foreground = Colour::Rgb(r as u8, g as u8, b as u8);
     } else if fgbg == 48 as ::core::ffi::c_int {
-        (*gc).bg = colour_join_rgb(r as u_char, g as u_char, b as u_char);
+        (*gc).background = Colour::Rgb(r as u8, g as u8, b as u8);
     } else if fgbg == 58 as ::core::ffi::c_int {
-        (*gc).us = colour_join_rgb(r as u_char, g as u_char, b as u_char);
+        (*gc).underline_colour = Colour::Rgb(r as u8, g as u8, b as u8);
     }
     return 1 as ::core::ffi::c_int;
 }
@@ -4369,7 +4237,7 @@ unsafe extern "C" fn input_csi_dispatch_sgr_rgb(
     }
 }
 unsafe extern "C" fn input_csi_dispatch_sgr_colon(mut ictx: *mut input_ctx, mut i: u_int) {
-    let mut gc: *mut grid_cell = &raw mut (*ictx).cell.cell;
+    let mut gc: *mut Cell = &raw mut (*ictx).cell.cell;
     let mut s: *mut ::core::ffi::c_char = (*ictx).param_list[i as usize].c2rust_unnamed.str;
     let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut ptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -4437,33 +4305,27 @@ unsafe extern "C" fn input_csi_dispatch_sgr_colon(mut ictx: *mut input_ctx, mut 
         }
         match p[1usize] {
             0 => {
-                (*gc).attr =
-                    ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
+                (*gc).attributes.remove(CellAttributes::ALL_UNDERSCORES);
             }
             1 => {
-                (*gc).attr =
-                    ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE) as u_short;
+                (*gc).attributes.remove(CellAttributes::ALL_UNDERSCORES);
+                (*gc).attributes.insert(CellAttributes::UNDERSCORE);
             }
             2 => {
-                (*gc).attr =
-                    ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE_2) as u_short;
+                (*gc).attributes.remove(CellAttributes::ALL_UNDERSCORES);
+                (*gc).attributes.insert(CellAttributes::DOUBLE_UNDERSCORE);
             }
             3 => {
-                (*gc).attr =
-                    ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE_3) as u_short;
+                (*gc).attributes.remove(CellAttributes::ALL_UNDERSCORES);
+                (*gc).attributes.insert(CellAttributes::CURLY_UNDERSCORE);
             }
             4 => {
-                (*gc).attr =
-                    ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE_4) as u_short;
+                (*gc).attributes.remove(CellAttributes::ALL_UNDERSCORES);
+                (*gc).attributes.insert(CellAttributes::DOTTED_UNDERSCORE);
             }
             5 => {
-                (*gc).attr =
-                    ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_ALL_UNDERSCORE) as u_short;
-                (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE_5) as u_short;
+                (*gc).attributes.remove(CellAttributes::ALL_UNDERSCORES);
+                (*gc).attributes.insert(CellAttributes::DASHED_UNDERSCORE);
             }
             _ => {}
         }
@@ -4504,15 +4366,15 @@ unsafe extern "C" fn input_csi_dispatch_sgr_colon(mut ictx: *mut input_ctx, mut 
     };
 }
 unsafe extern "C" fn input_csi_dispatch_sgr(mut ictx: *mut input_ctx) {
-    let mut gc: *mut grid_cell = &raw mut (*ictx).cell.cell;
+    let mut gc: *mut Cell = &raw mut (*ictx).cell.cell;
     let mut i: u_int = 0;
-    let mut link: u_int = 0;
+    let mut link: Option<LinkId> = None;
     let mut n: ::core::ffi::c_int = 0;
     if (*ictx).param_list_len == 0 as u_int {
         memcpy(
             gc as *mut ::core::ffi::c_void,
             &raw const grid_default_cell as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
         return;
     }
@@ -4544,112 +4406,88 @@ unsafe extern "C" fn input_csi_dispatch_sgr(mut ictx: *mut input_ctx) {
                             memcpy(
                                 gc as *mut ::core::ffi::c_void,
                                 &raw const grid_default_cell as *const ::core::ffi::c_void,
-                                ::core::mem::size_of::<grid_cell>(),
+                                ::core::mem::size_of::<Cell>(),
                             );
                             (*gc).link = link;
                         }
                         1 => {
-                            (*gc).attr =
-                                ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_BRIGHT) as u_short;
+                            (*gc).attributes.insert(CellAttributes::BRIGHT);
                         }
                         2 => {
-                            (*gc).attr =
-                                ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_DIM) as u_short;
+                            (*gc).attributes.insert(CellAttributes::DIM);
                         }
                         3 => {
-                            (*gc).attr =
-                                ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_ITALICS) as u_short;
+                            (*gc).attributes.insert(CellAttributes::ITALICS);
                         }
                         4 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                & !GRID_ATTR_ALL_UNDERSCORE)
-                                as u_short;
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE)
-                                as u_short;
+                            (*gc).attributes.remove(CellAttributes::ALL_UNDERSCORES);
+                            (*gc).attributes.insert(CellAttributes::UNDERSCORE);
                         }
                         5 | 6 => {
-                            (*gc).attr =
-                                ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_BLINK) as u_short;
+                            (*gc).attributes.insert(CellAttributes::BLINK);
                         }
                         7 => {
-                            (*gc).attr =
-                                ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_REVERSE) as u_short;
+                            (*gc).attributes.insert(CellAttributes::REVERSE);
                         }
                         8 => {
-                            (*gc).attr =
-                                ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_HIDDEN) as u_short;
+                            (*gc).attributes.insert(CellAttributes::HIDDEN);
                         }
                         9 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                | GRID_ATTR_STRIKETHROUGH)
-                                as u_short;
+                            (*gc).attributes.insert(CellAttributes::STRIKETHROUGH);
                         }
                         21 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                & !GRID_ATTR_ALL_UNDERSCORE)
-                                as u_short;
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_UNDERSCORE_2)
-                                as u_short;
+                            (*gc).attributes.remove(CellAttributes::ALL_UNDERSCORES);
+                            (*gc).attributes.insert(CellAttributes::DOUBLE_UNDERSCORE);
                         }
                         22 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                & !(GRID_ATTR_BRIGHT | GRID_ATTR_DIM))
-                                as u_short;
+                            (*gc)
+                                .attributes
+                                .remove(CellAttributes::BRIGHT | CellAttributes::DIM);
                         }
                         23 => {
-                            (*gc).attr =
-                                ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_ITALICS) as u_short;
+                            (*gc).attributes.remove(CellAttributes::ITALICS);
                         }
                         24 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                & !GRID_ATTR_ALL_UNDERSCORE)
-                                as u_short;
+                            (*gc).attributes.remove(CellAttributes::ALL_UNDERSCORES);
                         }
                         25 => {
-                            (*gc).attr =
-                                ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_BLINK) as u_short;
+                            (*gc).attributes.remove(CellAttributes::BLINK);
                         }
                         27 => {
-                            (*gc).attr =
-                                ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_REVERSE) as u_short;
+                            (*gc).attributes.remove(CellAttributes::REVERSE);
                         }
                         28 => {
-                            (*gc).attr =
-                                ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_HIDDEN) as u_short;
+                            (*gc).attributes.remove(CellAttributes::HIDDEN);
                         }
                         29 => {
-                            (*gc).attr = ((*gc).attr as ::core::ffi::c_int
-                                & !GRID_ATTR_STRIKETHROUGH)
-                                as u_short;
+                            (*gc).attributes.remove(CellAttributes::STRIKETHROUGH);
                         }
                         30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 => {
-                            (*gc).fg = n - 30 as ::core::ffi::c_int;
+                            (*gc).foreground = Colour::Basic(AnsiColour::ALL[(n - 30) as usize]);
                         }
                         39 => {
-                            (*gc).fg = 8 as ::core::ffi::c_int;
+                            (*gc).foreground = Colour::Default;
                         }
                         40 | 41 | 42 | 43 | 44 | 45 | 46 | 47 => {
-                            (*gc).bg = n - 40 as ::core::ffi::c_int;
+                            (*gc).background = Colour::Basic(AnsiColour::ALL[(n - 40) as usize]);
                         }
                         49 => {
-                            (*gc).bg = 8 as ::core::ffi::c_int;
+                            (*gc).background = Colour::Default;
                         }
                         53 => {
-                            (*gc).attr =
-                                ((*gc).attr as ::core::ffi::c_int | GRID_ATTR_OVERLINE) as u_short;
+                            (*gc).attributes.insert(CellAttributes::OVERLINE);
                         }
                         55 => {
-                            (*gc).attr =
-                                ((*gc).attr as ::core::ffi::c_int & !GRID_ATTR_OVERLINE) as u_short;
+                            (*gc).attributes.remove(CellAttributes::OVERLINE);
                         }
                         59 => {
-                            (*gc).us = 8 as ::core::ffi::c_int;
+                            (*gc).underline_colour = Colour::Default;
                         }
                         90 | 91 | 92 | 93 | 94 | 95 | 96 | 97 => {
-                            (*gc).fg = n;
+                            (*gc).foreground = Colour::Bright(AnsiColour::ALL[(n - 90) as usize]);
                         }
                         100 | 101 | 102 | 103 | 104 | 105 | 106 | 107 => {
-                            (*gc).bg = n - 10 as ::core::ffi::c_int;
+                            (*gc).background = Colour::Bright(AnsiColour::ALL[(n - 100) as usize]);
                         }
                         _ => {}
                     }
@@ -5050,7 +4888,7 @@ unsafe extern "C" fn input_exit_rename(mut ictx: *mut input_ctx) {
 }
 unsafe extern "C" fn input_top_bit_set(mut ictx: *mut input_ctx) -> ::core::ffi::c_int {
     let mut sctx: *mut screen_write_ctx = &raw mut (*ictx).ctx;
-    let mut ud: *mut utf8_data = &raw mut (*ictx).utf8data;
+    let mut ud: *mut Utf8Char = &raw mut (*ictx).utf8data;
     (*ictx).flags &= !INPUT_LAST;
     if (*ictx).utf8started == 0 {
         (*ictx).utf8started = 1 as ::core::ffi::c_int;
@@ -5071,14 +4909,14 @@ unsafe extern "C" fn input_top_bit_set(mut ictx: *mut input_ctx) -> ::core::ffi:
     log_debug(
         b"%s %hhu '%*s' (width %hhu)\0".as_ptr() as *const ::core::ffi::c_char,
         b"input_top_bit_set\0".as_ptr() as *const ::core::ffi::c_char,
-        (*ud).size as ::core::ffi::c_int,
-        (*ud).size as ::core::ffi::c_int,
-        &raw mut (*ud).data as *mut u_char,
-        (*ud).width as ::core::ffi::c_int,
+        (*ud).len() as ::core::ffi::c_int,
+        (*ud).len() as ::core::ffi::c_int,
+        (*ud).as_ptr(),
+        (*ud).width() as ::core::ffi::c_int,
     );
-    utf8_copy(&raw mut (*ictx).cell.cell.data, ud);
+    utf8_copy(&raw mut (*ictx).cell.cell.character, ud);
     screen_write_collect_add(sctx, &raw mut (*ictx).cell.cell);
-    utf8_copy(&raw mut (*ictx).last, &raw mut (*ictx).cell.cell.data);
+    utf8_copy(&raw mut (*ictx).last, &raw mut (*ictx).cell.cell.character);
     (*ictx).flags |= INPUT_LAST;
     return 0 as ::core::ffi::c_int;
 }
@@ -5090,17 +4928,10 @@ unsafe extern "C" fn input_osc_colour_reply(
     mut c: ::core::ffi::c_int,
     mut end_type: input_end_type,
 ) {
-    let mut r: u_char = 0;
-    let mut g: u_char = 0;
-    let mut b: u_char = 0;
     let mut end: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    if c != -1 as ::core::ffi::c_int {
-        c = colour_force_rgb(c);
-    }
-    if c == -1 as ::core::ffi::c_int {
+    let Some((r, g, b)) = Colour::try_from(c).ok().and_then(Colour::to_rgb) else {
         return;
-    }
-    colour_split_rgb(c, &raw mut r, &raw mut g, &raw mut b);
+    };
     if end_type.0 == input_end_type::INPUT_END_BEL.0 {
         end = b"\x07\0".as_ptr() as *const ::core::ffi::c_char;
     } else {
@@ -5124,7 +4955,7 @@ unsafe extern "C" fn input_osc_4(mut ictx: *mut input_ctx, mut p: *const ::core:
     let mut c: ::core::ffi::c_int = 0;
     let mut bad: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut redraw: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut palette: *mut colour_palette = (*ictx).palette;
+    let mut palette: *mut ColourPalette = (*ictx).palette;
     s = xstrdup(p);
     copy = s;
     while !s.is_null() && *s as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
@@ -5140,10 +4971,10 @@ unsafe extern "C" fn input_osc_4(mut ictx: *mut input_ctx, mut p: *const ::core:
         } else {
             s = strsep(&raw mut next, b";\0".as_ptr() as *const ::core::ffi::c_char);
             if strcmp(s, b"?\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
-                c = colour_palette_get(
-                    palette,
-                    (idx | COLOUR_FLAG_256 as ::core::ffi::c_long) as ::core::ffi::c_int,
-                );
+                c = palette
+                    .as_ref()
+                    .and_then(|palette| palette.get(Colour::Palette(idx as u8)))
+                    .map_or(-1, i32::from);
                 if c != -1 as ::core::ffi::c_int {
                     input_osc_colour_reply(
                         ictx,
@@ -5163,14 +4994,17 @@ unsafe extern "C" fn input_osc_4(mut ictx: *mut input_ctx, mut p: *const ::core:
                     s = next;
                 }
             } else {
-                c = colour_parseX11(s);
-                if c == -1 as ::core::ffi::c_int {
-                    s = next;
-                } else {
-                    if colour_palette_set(palette, idx as ::core::ffi::c_int, c) != 0 {
-                        redraw = 1 as ::core::ffi::c_int;
+                match Colour::parse_x11(CStr::from_ptr(s).to_bytes()) {
+                    Err(_) => s = next,
+                    Ok(colour) => {
+                        if palette
+                            .as_mut()
+                            .is_some_and(|palette| palette.set(idx as u8, Some(colour)))
+                        {
+                            redraw = 1 as ::core::ffi::c_int;
+                        }
+                        s = next;
                     }
-                    s = next;
                 }
             }
         }
@@ -5184,8 +5018,8 @@ unsafe extern "C" fn input_osc_4(mut ictx: *mut input_ctx, mut p: *const ::core:
     free(copy as *mut ::core::ffi::c_void);
 }
 unsafe extern "C" fn input_osc_8(mut ictx: *mut input_ctx, mut p: *const ::core::ffi::c_char) {
-    let mut hl: *mut hyperlinks = (*(*ictx).ctx.s).hyperlinks;
-    let mut gc: *mut grid_cell = &raw mut (*ictx).cell.cell;
+    let mut hl: *mut Hyperlinks = (*(*ictx).ctx.s).hyperlinks;
+    let mut gc: *mut Cell = &raw mut (*ictx).cell.cell;
     let mut start: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut end: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut uri: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
@@ -5221,23 +5055,25 @@ unsafe extern "C" fn input_osc_8(mut ictx: *mut input_ctx, mut p: *const ::core:
         if !(end.is_null() || *end as ::core::ffi::c_int != ';' as ::core::ffi::c_int) {
             uri = end.offset(1 as ::core::ffi::c_int as isize);
             if *uri as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-                (*gc).link = 0 as u_int;
+                (*gc).link = None;
                 free(id as *mut ::core::ffi::c_void);
                 return;
             }
             (*gc).link = hyperlinks_put(hl, uri, id);
+            // tmux logs "no link" as 0.
+            let logged_link: u_int = (*gc).link.map_or(0, u32::from);
             if id.is_null() {
                 log_debug(
                     b"hyperlink (anonymous) %s = %u\0".as_ptr() as *const ::core::ffi::c_char,
                     uri,
-                    (*gc).link,
+                    logged_link,
                 );
             } else {
                 log_debug(
                     b"hyperlink (id=%s) %s = %u\0".as_ptr() as *const ::core::ffi::c_char,
                     id,
                     uri,
-                    (*gc).link,
+                    logged_link,
                 );
             }
             free(id as *mut ::core::ffi::c_void);
@@ -5327,20 +5163,7 @@ unsafe extern "C" fn input_osc_9(mut ictx: *mut input_ctx, mut p: *const ::core:
 }
 unsafe extern "C" fn input_osc_10(mut ictx: *mut input_ctx, mut p: *const ::core::ffi::c_char) {
     let mut wp: *mut window_pane = (*ictx).wp;
-    let mut defaults: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut defaults: Cell = Cell::default();
     let mut c: ::core::ffi::c_int = 0;
     if strcmp(p, b"?\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
         if wp.is_null() {
@@ -5349,10 +5172,10 @@ unsafe extern "C" fn input_osc_10(mut ictx: *mut input_ctx, mut p: *const ::core
         c = window_pane_get_fg_control_client(wp);
         if c == -1 as ::core::ffi::c_int {
             tty_default_colours(&raw mut defaults, wp, ::core::ptr::null_mut::<u_int>());
-            if defaults.fg == 8 as ::core::ffi::c_int || defaults.fg == 9 as ::core::ffi::c_int {
+            if defaults.foreground.is_default_or_terminal() {
                 c = window_pane_get_fg(wp);
             } else {
-                c = defaults.fg;
+                c = defaults.foreground.into();
             }
         }
         input_osc_colour_reply(
@@ -5365,16 +5188,15 @@ unsafe extern "C" fn input_osc_10(mut ictx: *mut input_ctx, mut p: *const ::core
         );
         return;
     }
-    c = colour_parseX11(p);
-    if c == -1 as ::core::ffi::c_int {
+    let Ok(colour) = Colour::parse_x11(CStr::from_ptr(p).to_bytes()) else {
         log_debug(
             b"bad OSC 10: %s\0".as_ptr() as *const ::core::ffi::c_char,
             p,
         );
         return;
-    }
+    };
     if !(*ictx).palette.is_null() {
-        (*(*ictx).palette).fg = c;
+        (*(*ictx).palette).foreground = colour;
         if !wp.is_null() {
             (*wp).flags |= PANE_STYLECHANGED;
         }
@@ -5387,7 +5209,7 @@ unsafe extern "C" fn input_osc_110(mut ictx: *mut input_ctx, mut p: *const ::cor
         return;
     }
     if !(*ictx).palette.is_null() {
-        (*(*ictx).palette).fg = 8 as ::core::ffi::c_int;
+        (*(*ictx).palette).foreground = Colour::Default;
         if !wp.is_null() {
             (*wp).flags |= PANE_STYLECHANGED;
         }
@@ -5412,16 +5234,15 @@ unsafe extern "C" fn input_osc_11(mut ictx: *mut input_ctx, mut p: *const ::core
         );
         return;
     }
-    c = colour_parseX11(p);
-    if c == -1 as ::core::ffi::c_int {
+    let Ok(colour) = Colour::parse_x11(CStr::from_ptr(p).to_bytes()) else {
         log_debug(
             b"bad OSC 11: %s\0".as_ptr() as *const ::core::ffi::c_char,
             p,
         );
         return;
-    }
+    };
     if !(*ictx).palette.is_null() {
-        (*(*ictx).palette).bg = c;
+        (*(*ictx).palette).background = colour;
         if !wp.is_null() {
             (*wp).flags |= PANE_STYLECHANGED | PANE_THEMECHANGED;
         }
@@ -5434,7 +5255,7 @@ unsafe extern "C" fn input_osc_111(mut ictx: *mut input_ctx, mut p: *const ::cor
         return;
     }
     if !(*ictx).palette.is_null() {
-        (*(*ictx).palette).bg = 8 as ::core::ffi::c_int;
+        (*(*ictx).palette).background = Colour::Default;
         if !wp.is_null() {
             (*wp).flags |= PANE_STYLECHANGED | PANE_THEMECHANGED;
         }
@@ -5461,15 +5282,14 @@ unsafe extern "C" fn input_osc_12(mut ictx: *mut input_ctx, mut p: *const ::core
         }
         return;
     }
-    c = colour_parseX11(p);
-    if c == -1 as ::core::ffi::c_int {
+    let Ok(colour) = Colour::parse_x11(CStr::from_ptr(p).to_bytes()) else {
         log_debug(
             b"bad OSC 12: %s\0".as_ptr() as *const ::core::ffi::c_char,
             p,
         );
         return;
-    }
-    screen_set_cursor_colour((*ictx).ctx.s, c);
+    };
+    screen_set_cursor_colour((*ictx).ctx.s, colour.into());
 }
 unsafe extern "C" fn input_osc_112(mut ictx: *mut input_ctx, mut p: *const ::core::ffi::c_char) {
     if *p as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
@@ -5827,7 +5647,7 @@ unsafe extern "C" fn input_osc_52(mut ictx: *mut input_ctx, mut p: *const ::core
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut out: *mut u_char = ::core::ptr::null_mut::<u_char>();
     let mut outlen: ::core::ffi::c_int = 0;
@@ -5888,7 +5708,9 @@ unsafe extern "C" fn input_osc_104(mut ictx: *mut input_ctx, mut p: *const ::cor
     let mut bad: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     let mut redraw: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
     if *p as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-        colour_palette_clear((*ictx).palette);
+        if let Some(palette) = (*ictx).palette.as_mut() {
+            palette.reset();
+        }
         screen_write_fullredraw(&raw mut (*ictx).ctx);
         return;
     }
@@ -5905,11 +5727,10 @@ unsafe extern "C" fn input_osc_104(mut ictx: *mut input_ctx, mut p: *const ::cor
             bad = 1 as ::core::ffi::c_int;
             break;
         } else {
-            if colour_palette_set(
-                (*ictx).palette,
-                idx as ::core::ffi::c_int,
-                -1 as ::core::ffi::c_int,
-            ) != 0
+            if (*ictx)
+                .palette
+                .as_mut()
+                .is_some_and(|palette| palette.set(idx as u8, None))
             {
                 redraw = 1 as ::core::ffi::c_int;
             }
@@ -6663,7 +6484,7 @@ mod tests {
         use crate::terminal::screen::{screen, screen_free, screen_init};
 
         use super::super::{
-            colour_join_rgb, getversion, input_ctx, input_end_type, input_free, input_init_bytes,
+            Colour, getversion, input_ctx, input_end_type, input_free, input_init_bytes,
             input_make_request, input_osc_colour_reply, input_parse_screen, input_reply,
             input_request_timer_callback, input_request_type, input_take_replies,
         };
@@ -6783,7 +6604,7 @@ mod tests {
                 crate::runtime::build_current_thread().expect("failed to build test runtime");
             let _entered = runtime.enter();
             let mut fixture = unsafe { ReplyFixture::new() };
-            let colour = unsafe { colour_join_rgb(0x0a, 0xb0, 0xff) };
+            let colour = i32::from(Colour::Rgb(0x0a, 0xb0, 0xff));
 
             unsafe {
                 input_osc_colour_reply(

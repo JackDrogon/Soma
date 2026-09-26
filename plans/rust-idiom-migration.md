@@ -134,6 +134,14 @@ v1 的验证分层（V0–V6）、验证纪律、证据路径约定和提交策�
     libc 调用之后，用 `Errno::last()`/`io::Error::last_os_error()` 读一次并转为值。`fatal!` 显式接收错误值。
     尚未迁移的 C 形态调用点（`*__errno_location()` 读写、C 变参 `fatal`）随所在文件的切片改掉；
     若 C 形态适配器仍需向未迁移消费者写 `errno`，先确认确有消费者，没有就直接不写。
+12. **转换走标准 trait**：新旧表示之间、原始整数/字节与领域类型之间的转换优先实现 `From`/`TryFrom`
+    （调用处用 `.into()`/`try_into()`/`?`），默认值与零初始化用 `Default`（能 `#[derive]` 就 derive），
+    解析与打印分别考虑 `FromStr`/`TryFrom<&[u8]>` 与 `Display`；不为每个方向手写 `xxx_to_yyy`/`xxx_init`
+    函数。有损或可失败的转换只能用 `TryFrom` 或具名方法，不得藏进 `From`。
+13. **命名可读**：重构或重写时，新的或改写的类型、字段、函数、变量、参数用完整的领域词，不用 C 风格缩写
+    （`wp`/`wl`/`gc`/`ud`/`ctx`/`p`/`cp`/`n` 之类改为 `pane`/`winlink`/`cell`/`character`/`writer`…）；
+    惯用的极短作用域名（闭包参数、`i` 这类循环下标）与业界通用缩写（`fd`、`utf8`、`rgb`、`tty`）除外。
+    只改本切片触及的代码，不为改名扩大范围；保留的 C 函数名随 M13 改名。
 
 ### 3.2 两种切片
 
@@ -366,6 +374,9 @@ B1–B3（`Cell`、`Grid`、`InputParser`、tty 输出）和 B9 的 pane 数据�
 这些切片按 [docs/perf.md](../docs/perf.md) 用 `tests/perf/` 做同工作量 A/B 比较，要求不比基线慢；
 超过噪声范围的退化须在同批次内解决或回退该切片。不据此宣称性能提升。
 
+> 2026-09-26 用户决定：本次改造暂不做任何性能相关处理（不建性能基线、不跑 A/B）。
+> 各批次“验证”中的“热路径 A/B”暂停执行，恢复时间由用户另定；不据此宣称性能无退化。
+
 ### 5.5 纪律
 
 - 所有前台命令设显式 timeout 且不超过 240 秒；更长的构建或测试拆成多个前台步骤，
@@ -449,25 +460,36 @@ B1–B3（`Cell`、`Grid`、`InputParser`、tty 输出）和 B9 的 pane 数据�
 
 类型切片（按顺序）：
 
-- [ ] **B1.T1 `utf8_data` → `Utf8Char`**（定义于 `terminal/grid.rs`）：M3 封装 `size/width/data` 访问，
-  再换成固定容量字节数组加长度和宽度的结构；非法状态不可表示。
-- [ ] **B1.T2 颜色 → `enum Colour`**（`terminal/colour.rs`）：`Default`、`Terminal`、`Palette(u8)`、`Rgb(u8,u8,u8)` 等，
+- [x] **B1.P 自引用 foreign 声明改 `use`**（2026-09-26 补入）：模块内 `extern "C" {}` 重新声明本 crate
+  已定义的函数/静态，会让 `improper_ctypes` 经指针追到值类型，使其无法去掉 `repr(C)`。全仓除
+  `libc_bindings.rs`、`environment` 的不透明类型（B4.T5）与 base64 测试参照外全部改为 `use`（foreign_decls 1160→197）。
+- [x] **B1.T1 `utf8_data` → `Utf8Char`**（定义于 `terminal/grid.rs`）：M3 封装 `size/width/data` 访问，
+  再换成固定容量字节数组加长度和宽度的结构；非法状态不可表示。（实际定义在 `terminal/utf8.rs`；解码进度 `decoded`
+  仍在同一值内；无 `repr(C)`；`Default`/`From<u8>`。）
+- [x] **B1.T2 颜色 → `enum Colour`**（`terminal/colour.rs`）（2026-09-26：`Colour`/`AnsiColour`/`ThemeColour`，
+  tmux 的 -1 为 `Colour::Unset`（B1.T3d，按用户决定；tty 映射为 Default、capture 输出 39/49/59，与 C 逐字节一致）；`ColourPalette` 移入 `colour.rs`；`grid_cell`/`style` 颜色字段因需重写 tty 颜色算法移到 B1.T3b）：`Default`、`Terminal`、`Palette(u8)`、`Rgb(u8,u8,u8)` 等，
   覆盖原整数编码的所有标志位；M3 先封装 `COLOUR_FLAG_*` 判断，再 M4 换表示。
   `colour_palette`（定义于 `mux/window.rs`）一并改为拥有型结构。
-- [ ] **B1.T3 属性与单元格**：`attr: u_short` → `Attrs` bitflags；`flags: u_char` → `CellFlags` bitflags；
+- [x] **B1.T3 属性与单元格**（2026-09-26，拆 T3a bitflags / T3b 颜色字段与 tty 颜色选择重写（差分测试）/
+  T3c 改名 `Cell` 去 `repr(C)`；T3b 修复了 T2 漏掉的 pane 调色板初始化）：`attr: u_short` → `Attrs` bitflags；`flags: u_char` → `CellFlags` bitflags；
   `grid_cell` → `Cell { ch: Utf8Char, attrs, flags, fg, bg, us: Colour, link }`，M13 改名。
   热路径切片，按 §5.4 做 A/B。
-- [ ] **B1.T4 样式**（`terminal/style.rs`）：`style` → `Style`，对齐、列表、范围类型等整数字段改 enum。
-- [ ] **B1.T5 超链接**（`terminal/hyperlinks.rs`）：注册表改拥有型存储，`link` 字段为 `Option<LinkId>`。
-- [ ] **B1.T6 按键**：`key_code` → `Key` newtype（修饰位用 bitflags）；
+- [x] **B1.T4 样式**（`terminal/style.rs`）（2026-09-26：`Style` + `Align/List/RangeType/DefaultType`，
+  `RangeString`，width/pad 用 `Option<u32>`；零内存仍合法由编译期断言锁定）：`style` → `Style`，对齐、列表、范围类型等整数字段改 enum。
+- [x] **B1.T5 超链接**（`terminal/hyperlinks.rs`）：注册表改拥有型存储，`link` 字段为 `Option<LinkId>`。
+  （全局 `HyperlinkStore` 保留 C 的全进程 LRU；screen 仍 calloc，保留 init/copy/reset/free 与引用计数，M7 待 screen M1。）
+- [x] **B1.T6 按键**（拆 T6a `MouseEvent` 移入 `tty_keys.rs` / T6b `Key` + `KeyModifiers`，特殊键为 `Key::*` 关联常量）：`key_code` → `Key` newtype（修饰位用 bitflags）；
   `mouse_event` 从 `app/server_client.rs` 移到终端按键模块并改为 Rust 结构。
 
 文件切片：
 
-- [ ] **B1.F1** `terminal/utf8.rs`、`utf8_combined.rs`：`static mut` 表改 `static`；宽度查询仍经 libc wcwidth（D4 于 B13 处理）。
-- [ ] **B1.F2** `terminal/colour.rs`：名称表改 `static` 数组；解析/格式化函数改 `&[u8] -> Result`。
-- [ ] **B1.F3** `terminal/attributes.rs`、`style.rs`、`hyperlinks.rs` 的本地清理。
-- [ ] **B1.F4** `config/key_string.rs`：键名表改 `static` 数组；解析与打印改 safe 函数，差分测试覆盖全部键名往返。
+- [x] **B1.F1** `terminal/utf8.rs`、`utf8_combined.rs`：`static mut` 表改 `static`；宽度查询仍经 libc wcwidth（D4 于 B13 处理）。
+- [x] **B1.F2** `terminal/colour.rs`：名称表改 `static` 数组；解析/格式化函数改 `&[u8] -> Result`。（`parse_x11` 去 `sscanf`）
+- [x] **B1.F3** `terminal/attributes.rs`、`style.rs`、`hyperlinks.rs` 的本地清理。
+- [x] **B1.F4** `config/key_string.rs`：键名表改 `static` 数组；解析与打印改 safe 函数，差分测试覆盖全部键名往返。
+
+B1 于 2026-09-26 出口：V5 `verify --full` PASS（上游 151/151），证据 `_ref/progress/rust-idiom-migration/evidence/b1-exit/20260926/`；
+热路径 A/B 按用户决定暂停。
 
 出口：上述类型在全仓只有一份 Rust 定义；这些文件第一遍完成；`grid.rs` 中值类型部分无 `repr(C)`。
 验证：V0–V2；上游 `utf8-test combine-test capture-pane-sgr0 capture-pane-hyperlink style-trim tab-cell-background`；

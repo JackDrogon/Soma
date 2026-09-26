@@ -24,7 +24,7 @@ pub mod hooks;
 pub mod monitor;
 pub mod payload;
 
-use crate::app::log::fatal;
+use crate::app::log::{fatal, log_get_level};
 use crate::app::server_client::client;
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::mux::session::session;
@@ -46,9 +46,6 @@ use crate::events::payload::{
 };
 use crate::mux::session::session_alive;
 
-unsafe extern "C" {
-    unsafe fn log_get_level() -> ::core::ffi::c_int;
-}
 pub use crate::platform::libc_bindings::u_int;
 
 /// Refusing one of this domain's own allocations keeps `xcalloc`'s contract:

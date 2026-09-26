@@ -24,18 +24,13 @@ use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_print_c_str};
 use crate::config::key_bindings::{
     key_binding, key_bindings_get_table, key_bindings_has_repeat, key_table,
 };
-pub use crate::config::key_string::key_code;
-use crate::config::key_string::{
-    key_code_special, key_string_lookup_key, key_string_lookup_string,
-};
+pub use crate::config::key_string::Key;
+use crate::config::key_string::{key_to_cstring, parse_key};
 use crate::config::options::options_get_number;
 use crate::platform::libc_bindings::{free, memcpy};
 pub use crate::platform::libc_bindings::{size_t, u_char, u_int, uint64_t};
 use crate::platform::xmalloc::{xreallocarray, xstrdup};
 use crate::terminal::utf8::utf8_cstrwidth;
-pub const KEYC_MASK_MODIFIERS: ::core::ffi::c_ulonglong =
-    0xff0000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const CMD_STARTSERVER: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
@@ -84,18 +79,18 @@ pub static mut cmd_list_keys_entry: cmd_entry = cmd_entry {
     ),
 };
 unsafe extern "C" fn cmd_list_keys_get_prefix(mut args: *mut args) -> *mut ::core::ffi::c_char {
-    let mut prefix: key_code = 0;
+    let mut prefix = Key::default();
     if args_has(args, 'P' as u_char) != 0 {
         return xstrdup(args_get(args, 'P' as u_char));
     }
-    prefix = options_get_number(
+    prefix = Key::from(options_get_number(
         global_s_options,
         b"prefix\0".as_ptr() as *const ::core::ffi::c_char,
-    ) as key_code;
-    if prefix == key_code_special::KEYC_NONE.0 as key_code {
+    ) as u64);
+    if prefix == Key::NONE {
         return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
     }
-    return xstrdup(key_string_lookup_key(prefix, 0 as ::core::ffi::c_int));
+    return xstrdup(key_to_cstring(prefix, false).as_ptr());
 }
 unsafe extern "C" fn cmd_list_keys_get_width(mut l: *mut *mut key_binding, mut n: u_int) -> u_int {
     let mut i: u_int = 0;
@@ -103,10 +98,7 @@ unsafe extern "C" fn cmd_list_keys_get_width(mut l: *mut *mut key_binding, mut n
     let mut keywidth: u_int = 0 as u_int;
     i = 0 as u_int;
     while i < n {
-        width = utf8_cstrwidth(key_string_lookup_key(
-            (**l.offset(i as isize)).key,
-            0 as ::core::ffi::c_int,
-        ));
+        width = utf8_cstrwidth(key_to_cstring((**l.offset(i as isize)).key, false).as_ptr());
         if width > keywidth {
             keywidth = width;
         }
@@ -177,16 +169,16 @@ unsafe extern "C" fn cmd_list_keys_get_root_and_prefix(
 unsafe extern "C" fn cmd_list_keys_filter_key_list(
     mut filter_notes: ::core::ffi::c_int,
     mut filter_key: ::core::ffi::c_int,
-    mut only: key_code,
+    mut only: Key,
     mut l: *mut *mut key_binding,
     mut n: *mut u_int,
 ) {
-    let mut key: key_code = 0;
+    let mut key = Key::default();
     let mut i: u_int = 0;
     let mut j: u_int = 0 as u_int;
     i = 0 as u_int;
     while i < *n {
-        key = ((**l.offset(i as isize)).key & (KEYC_MASK_KEY | KEYC_MASK_MODIFIERS)) as key_code;
+        key = (**l.offset(i as isize)).key.base_with_modifiers();
         if !(filter_key != 0 && only != key) {
             if !(filter_notes != 0 && (**l.offset(i as isize)).note.is_null()) {
                 let c2rust_fresh0 = j;
@@ -221,7 +213,7 @@ unsafe extern "C" fn cmd_list_keys_format_add_key_binding(
         value.c_str((*bd).tablename)
     });
     format_add(ft, c"key_string".as_ptr(), |value| {
-        value.c_str(key_string_lookup_key((*bd).key, 0 as ::core::ffi::c_int))
+        value.c_str(key_to_cstring((*bd).key, false).as_ptr())
     });
     s = cmd_list_print(
         (*bd).cmdlist,
@@ -240,7 +232,7 @@ unsafe extern "C" fn cmd_list_keys_exec(
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut table: *mut key_table = ::core::ptr::null_mut::<key_table>();
     let mut l: *mut *mut key_binding = ::core::ptr::null_mut::<*mut key_binding>();
-    let mut only: key_code = key_code_special::KEYC_UNKNOWN.0 as key_code;
+    let mut only: Key = Key::UNKNOWN;
     let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut tablename: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut keystr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
@@ -259,15 +251,15 @@ unsafe extern "C" fn cmd_list_keys_exec(
     };
     keystr = args_string(args, 0 as u_int);
     if !keystr.is_null() {
-        only = key_string_lookup_string(keystr);
-        if only == key_code_special::KEYC_UNKNOWN.0 as key_code {
+        only = parse_key(::core::ffi::CStr::from_ptr(keystr).to_bytes()).unwrap_or(Key::UNKNOWN);
+        if only == Key::UNKNOWN {
             cmdq_error_fmt(item, |message| {
                 message.bytes(b"invalid key: ");
                 message.c_str(keystr);
             });
             return cmd_retval::CMD_RETURN_ERROR;
         }
-        only &= KEYC_MASK_KEY | KEYC_MASK_MODIFIERS;
+        only = only.base_with_modifiers();
     }
     sort_crit.order = sort_order_from_string(args_get(args, 'O' as u_char));
     if sort_crit.order.0 == sort_order::SORT_END.0 && args_has(args, 'O' as u_char) != 0 {
@@ -302,7 +294,7 @@ unsafe extern "C" fn cmd_list_keys_exec(
         l = sort_get_key_bindings(&raw mut n, &raw mut sort_crit);
     }
     filter_notes = (notes_only != 0 && args_has(args, 'a' as u_char) == 0) as ::core::ffi::c_int;
-    filter_key = (only != key_code_special::KEYC_UNKNOWN.0 as key_code) as ::core::ffi::c_int;
+    filter_key = (only != Key::UNKNOWN) as ::core::ffi::c_int;
     if filter_notes != 0 || filter_key != 0 {
         cmd_list_keys_filter_key_list(filter_notes, filter_key, only, l, &raw mut n);
     }

@@ -24,12 +24,8 @@ const _: [*const window_mode; 2] = [&raw const window_clock_mode, &raw const win
 use crate::command::arguments::args_has;
 use crate::command::cmd::{cmd_get_args, cmd_get_entry, cmd_mouse_pane};
 use crate::command::cmd_queue::{cmdq_get_source, cmdq_get_target};
-use crate::config::key_string::key_code_special;
-pub use crate::config::key_string::key_code_type;
 use crate::mux::window::window_pane_reset_mode_all;
 pub use crate::platform::libc_bindings::{u_char, u_int};
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const CMD_READONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 pub const CMD_TARGET_PANE_USAGE: [::core::ffi::c_char; 17] = unsafe {
@@ -149,18 +145,7 @@ unsafe extern "C" fn cmd_copy_mode_exec(
         swp = wp;
     }
     line_numbers = 1 as ::core::ffi::c_int;
-    if !event.is_null()
-        && ((*event).key & KEYC_MASK_KEY
-            == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-            || (*event).key & KEYC_MASK_TYPE
-                >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong)
-                    << 32 as ::core::ffi::c_int
-                && (*event).key & KEYC_MASK_TYPE
-                    <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong)
-                        << 32 as ::core::ffi::c_int)
-    {
+    if !event.is_null() && (*event).key.is_mouse() {
         line_numbers = 0 as ::core::ffi::c_int;
     }
     if window_pane_set_mode(

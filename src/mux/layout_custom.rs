@@ -22,65 +22,17 @@ use crate::mux::window::{
     window_set_active_pane,
 };
 
-unsafe extern "C" {
-    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xmemdup(_: *const ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_char;
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn recalculate_sizes();
-    unsafe fn json_parse(
-        _: *const ::core::ffi::c_char,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> *mut json_node;
-    unsafe fn json_destroy_node(_: *mut json_node);
-    unsafe fn json_find(_: *mut json_node, _: *const ::core::ffi::c_char) -> *mut json_node;
-    unsafe fn json_array_first(_: *mut json_node) -> *mut json_node;
-    unsafe fn json_array_next(_: *mut json_node) -> *mut json_node;
-    unsafe fn json_get_object(_: *mut json_node, _: *mut *mut json_node) -> ::core::ffi::c_int;
-    unsafe fn json_find_string(
-        _: *mut json_node,
-        _: *const ::core::ffi::c_char,
-        _: *mut *const ::core::ffi::c_char,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn json_find_number(
-        _: *mut json_node,
-        _: *const ::core::ffi::c_char,
-        _: *mut int64_t,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn json_find_boolean(
-        _: *mut json_node,
-        _: *const ::core::ffi::c_char,
-        _: *mut ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn json_find_object(
-        _: *mut json_node,
-        _: *const ::core::ffi::c_char,
-        _: *mut *mut json_node,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn json_find_array(
-        _: *mut json_node,
-        _: *const ::core::ffi::c_char,
-        _: *mut *mut json_node,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-}
+use crate::app::log::fatal;
+use crate::format::json::{
+    json_array_first, json_array_next, json_destroy_node, json_find, json_find_array,
+    json_find_boolean, json_find_number, json_find_object, json_find_string, json_get_object,
+    json_parse,
+};
+use crate::mux::resize::recalculate_sizes;
 pub use crate::platform::libc_bindings::{
     CTypeMask as C2Rust_Unnamed, int64_t, size_t, u_char, u_int, u_short,
 };
+use crate::platform::xmalloc::{xasprintf, xcalloc, xmemdup, xreallocarray, xstrdup};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct layout_parse_ctx {

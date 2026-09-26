@@ -16,10 +16,7 @@ use tokio::time::Instant;
 
 use crate::events::events_fire_winlink;
 
-unsafe extern "C" {
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
+use crate::app::log::{fatalx, log_debug};
 pub use crate::platform::libc_bindings::{u_int, uint64_t};
 #[derive(Copy, Clone)]
 #[repr(C)]

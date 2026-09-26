@@ -1,8 +1,11 @@
-pub use crate::app::server_client::{client, key_event, mouse_event};
+use crate::app::log::log_debug;
+pub use crate::app::server_client::{client, key_event};
 use crate::app::server_fn::{server_redraw_window, server_unzoom_window};
+use crate::app::tmux::global_s_options;
 pub use crate::command::arguments::args;
-use crate::command::cmd::cmd_mouse_at;
+use crate::command::arguments::{args_get, args_has};
 pub use crate::command::cmd::cmd_retval;
+use crate::command::cmd::{cmd_mouse_at, cmd_template_replace};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_parse::cmd_parse_and_append;
 pub use crate::command::cmd_parse::{cmd_parse_input, cmd_parse_status};
@@ -11,16 +14,18 @@ use crate::command::cmd_queue::{cmdq_append, cmdq_free_state, cmdq_get_client, c
 pub use crate::command::cmd_queue::{cmdq_item, cmdq_state};
 pub use crate::config::options::options;
 use crate::config::options::options_get_number;
-use crate::format::draw::format_draw;
 use crate::format::draw::style_ranges;
+use crate::format::draw::{format_draw, format_width};
 pub use crate::format::format_tree;
 use crate::format::{format_add, format_create_defaults, format_expand, format_free};
 pub use crate::mux::session::session;
 use crate::mux::window::window_zoom;
 pub use crate::mux::window::{window_pane, winlink};
-pub use crate::terminal::colour::colour_theme;
-use crate::terminal::grid::{grid_cell, utf8_data};
+use crate::platform::xmalloc::{xasprintf, xcalloc, xmalloc, xreallocarray, xstrdup};
+use crate::terminal::colour::{AnsiColour, Colour, ThemeColour};
+use crate::terminal::grid::{Cell, grid_default_cell};
 pub use crate::terminal::screen::{screen, screen_cursor_style};
+use crate::terminal::screen::{screen_free, screen_init, screen_resize};
 pub use crate::terminal::screen_write::screen_write_ctx;
 use crate::terminal::screen_write::{
     screen_write_box, screen_write_clearcharacter, screen_write_clearendofline,
@@ -28,6 +33,7 @@ use crate::terminal::screen_write::{
     screen_write_stop,
 };
 use crate::terminal::style::style_apply;
+use crate::terminal::tty_keys::MouseEvent;
 pub use crate::ui::menu::{box_lines, menu, menu_item};
 use crate::ui::menu::{menu_add_items, menu_create, menu_display, menu_free};
 pub use crate::ui::prompt::prompt;
@@ -45,41 +51,8 @@ use crate::ui::status::status_message_set;
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_s_options: *mut options;
-    unsafe fn format_width(_: *const ::core::ffi::c_char) -> u_int;
-    unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
-    unsafe fn args_get(_: *mut args, _: u_char) -> *const ::core::ffi::c_char;
-    unsafe fn cmd_template_replace(
-        _: *const ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn key_string_lookup_key(
-        _: key_code,
-        _: ::core::ffi::c_int,
-    ) -> *const ::core::ffi::c_char;
-    static grid_default_cell: grid_cell;
-    unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
-    unsafe fn screen_free(_: *mut screen);
-    unsafe fn screen_resize(_: *mut screen, _: u_int, _: u_int, _: ::core::ffi::c_int);
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-}
-use crate::config::key_string::key_code_special;
-pub use crate::config::key_string::{key_code, key_code_type};
+pub use crate::config::key_string::Key;
+use crate::config::key_string::{KeyModifiers, key_to_cstring};
 use crate::platform::libc_bindings::{
     free, memcpy, memset, strcasestr, strlen, strstr, tolower, toupper,
 };
@@ -165,7 +138,7 @@ pub struct mode_tree_item {
     pub parent: *mut mode_tree_item,
     pub itemdata: *mut ::core::ffi::c_void,
     pub line: u_int,
-    pub key: key_code,
+    pub key: Key,
     pub keystr: *const ::core::ffi::c_char,
     pub keylen: size_t,
     pub tag: uint64_t,
@@ -205,13 +178,12 @@ pub type mode_tree_swap_cb = Option<
         *mut sort_criteria,
     ) -> ::core::ffi::c_int,
 >;
-pub type mode_tree_key_cb = Option<
-    unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut ::core::ffi::c_void, u_int) -> key_code,
->;
+pub type mode_tree_key_cb =
+    Option<unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut ::core::ffi::c_void, u_int) -> Key>;
 pub type mode_tree_height_cb =
     Option<unsafe extern "C" fn(*mut ::core::ffi::c_void, u_int) -> u_int>;
 pub type mode_tree_menu_cb =
-    Option<unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut client, key_code) -> ()>;
+    Option<unsafe extern "C" fn(*mut ::core::ffi::c_void, *mut client, Key) -> ()>;
 pub type mode_tree_search_cb = Option<
     unsafe extern "C" fn(
         *mut ::core::ffi::c_void,
@@ -239,13 +211,13 @@ pub type mode_tree_build_cb = Option<
 >;
 
 pub type menu_choice_cb =
-    Option<unsafe extern "C" fn(*mut menu, u_int, key_code, *mut ::core::ffi::c_void) -> ()>;
+    Option<unsafe extern "C" fn(*mut menu, u_int, Key, *mut ::core::ffi::c_void) -> ()>;
 pub type mode_tree_each_cb = Option<
     unsafe extern "C" fn(
         *mut ::core::ffi::c_void,
         *mut ::core::ffi::c_void,
         *mut client,
-        key_code,
+        Key,
     ) -> (),
 >;
 #[derive(Copy, Clone)]
@@ -265,13 +237,7 @@ impl mode_tree_preview {
 }
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::UINT64_MAX;
-pub const KEYC_META: ::core::ffi::c_ulonglong = 0x100000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_SHIFT: ::core::ffi::c_ulonglong = 0x400000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const COLOUR_FLAG_THEME: ::core::ffi::c_int = 0x4000000 as ::core::ffi::c_int;
 pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const WINDOW_ZOOMED: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
 pub const MOUSE_MASK_BUTTONS: ::core::ffi::c_int = 195 as ::core::ffi::c_int;
@@ -292,27 +258,27 @@ pub const MODE_TREE_PREFIX_FORMAT: [::core::ffi::c_char; 509] = unsafe {
 static mut mode_tree_menu_items: [menu_item; 5] = [
     menu_item {
         name: b"Scroll Left\0".as_ptr() as *const ::core::ffi::c_char,
-        key: '<' as key_code,
+        key: Key::from_char('<'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"Scroll Right\0".as_ptr() as *const ::core::ffi::c_char,
-        key: '>' as key_code,
+        key: Key::from_char('>'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"\0".as_ptr() as *const ::core::ffi::c_char,
-        key: key_code_special::KEYC_NONE.0 as key_code,
+        key: Key::NONE,
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: b"Cancel\0".as_ptr() as *const ::core::ffi::c_char,
-        key: 'q' as key_code,
+        key: Key::from_char('q'),
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
     menu_item {
         name: ::core::ptr::null::<::core::ffi::c_char>(),
-        key: key_code_special::KEYC_NONE.0 as key_code,
+        key: Key::NONE,
         command: ::core::ptr::null::<::core::ffi::c_char>(),
     },
 ];
@@ -477,22 +443,22 @@ unsafe extern "C" fn mode_tree_build_lines(
                 (*mti).itemdata,
                 (*mti).line,
             );
-            if (*mti).key == key_code_special::KEYC_UNKNOWN.0 as key_code {
-                (*mti).key = key_code_special::KEYC_NONE.0 as key_code;
+            if (*mti).key == Key::UNKNOWN {
+                (*mti).key = Key::NONE;
             }
         } else if (*mti).line < 10 as u_int {
-            (*mti).key = ('0' as u_int).wrapping_add((*mti).line) as key_code;
+            (*mti).key = Key::from(('0' as u_int).wrapping_add((*mti).line) as u64);
         } else if (*mti).line < 36 as u_int {
-            (*mti).key = (KEYC_META
-                | ('a' as u_int)
+            (*mti).key = Key::from(
+                ('a' as u_int)
                     .wrapping_add((*mti).line)
-                    .wrapping_sub(10 as u_int) as ::core::ffi::c_ulonglong)
-                as key_code;
+                    .wrapping_sub(10 as u_int) as u64,
+            ) | KeyModifiers::META;
         } else {
-            (*mti).key = key_code_special::KEYC_NONE.0 as key_code;
+            (*mti).key = Key::NONE;
         }
-        if (*mti).key != key_code_special::KEYC_NONE.0 as key_code {
-            (*mti).keystr = xstrdup(key_string_lookup_key((*mti).key, 0 as ::core::ffi::c_int));
+        if (*mti).key != Key::NONE {
+            (*mti).keystr = xstrdup(key_to_cstring((*mti).key, false).as_ptr());
             (*mti).keylen = strlen((*mti).keystr);
         } else {
             (*mti).keystr = ::core::ptr::null::<::core::ffi::c_char>();
@@ -729,7 +695,7 @@ pub unsafe extern "C" fn mode_tree_each_tagged(
     mut mtd: *mut mode_tree_data,
     mut cb: mode_tree_each_cb,
     mut c: *mut client,
-    mut key: key_code,
+    mut key: Key,
     mut current: ::core::ffi::c_int,
 ) {
     let mut mti: *mut mode_tree_item = ::core::ptr::null_mut::<mode_tree_item>();
@@ -1060,51 +1026,12 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut gc0: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut box_gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc0: Cell = Cell::default();
+    let mut gc: Cell = Cell::default();
+    let mut box_gc: Cell = Cell::default();
     let mut w: u_int = 0;
     let mut h: u_int = 0;
     let mut i: u_int = 0;
@@ -1123,8 +1050,8 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
     let mut keylen: ::core::ffi::c_int = 0;
     let vla = (*mtd).maxdepth.wrapping_add(1 as u_int) as usize;
     let mut alignlen: Vec<::core::ffi::c_int> = ::std::vec::from_elem(0, vla);
-    let mut dfg: ::core::ffi::c_int = 0;
-    let mut dfg0: ::core::ffi::c_int = 0;
+    let mut dfg: Colour = Colour::Basic(AnsiColour::Black);
+    let mut dfg0: Colour = Colour::Basic(AnsiColour::Black);
     if (*mtd).line_size == 0 as u_int {
         return;
     }
@@ -1136,12 +1063,12 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
     memcpy(
         &raw mut gc0 as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     style_apply(
         &raw mut gc,
@@ -1152,7 +1079,7 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
     memcpy(
         &raw mut box_gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     style_apply(
         &raw mut box_gc,
@@ -1160,10 +1087,10 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
         b"tree-mode-border-style\0".as_ptr() as *const ::core::ffi::c_char,
         ::core::ptr::null_mut::<format_tree>(),
     );
-    dfg = gc.fg;
-    dfg0 = gc0.fg;
+    dfg = gc.foreground;
+    dfg0 = gc0.foreground;
     screen_write_start(&raw mut ctx, s);
-    screen_write_clearscreen(&raw mut ctx, 8 as u_int);
+    screen_write_clearscreen(&raw mut ctx, Colour::Default);
     ft = format_create_defaults(
         (*wp).model.expect("mode tree pane has no core owner"),
         ::core::ptr::null_mut::<cmdq_item>(),
@@ -1176,7 +1103,7 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
     i = 0 as u_int;
     while i < (*mtd).line_size {
         mti = (*(*mtd).line_list.offset(i as isize)).item;
-        if (*mti).key != key_code_special::KEYC_NONE.0 as key_code {
+        if (*mti).key != Key::NONE {
             if (*mti).keylen as ::core::ffi::c_int + 3 as ::core::ffi::c_int > keylen {
                 keylen = (*mti).keylen.wrapping_add(3 as size_t) as ::core::ffi::c_int;
             }
@@ -1215,7 +1142,7 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
                 i.wrapping_sub((*mtd).offset) as ::core::ffi::c_int,
                 0 as ::core::ffi::c_int,
             );
-            if (*mti).key != key_code_special::KEYC_NONE.0 as key_code {
+            if (*mti).key != Key::NONE {
                 format_add(
                     ft,
                     b"mode_tree_key\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1344,12 +1271,11 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
             }
             width = prefix_width.wrapping_add(text_width);
             if (*mti).tagged != 0 {
-                gc.fg = colour_theme::COLOUR_THEME_CYAN.0 as ::core::ffi::c_int | COLOUR_FLAG_THEME;
-                gc0.fg =
-                    colour_theme::COLOUR_THEME_CYAN.0 as ::core::ffi::c_int | COLOUR_FLAG_THEME;
+                gc.foreground = Colour::Theme(ThemeColour::Cyan);
+                gc0.foreground = Colour::Theme(ThemeColour::Cyan);
             }
             if i != (*mtd).current {
-                screen_write_clearendofline(&raw mut ctx, 8 as u_int);
+                screen_write_clearendofline(&raw mut ctx, Colour::Default);
                 format_draw(
                     &raw mut ctx,
                     &raw const grid_default_cell,
@@ -1391,7 +1317,7 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
                     }
                 }
             } else {
-                screen_write_clearendofline(&raw mut ctx, gc.bg as u_int);
+                screen_write_clearendofline(&raw mut ctx, gc.background);
                 format_draw(
                     &raw mut ctx,
                     &raw mut gc,
@@ -1436,8 +1362,8 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
             free(text as *mut ::core::ffi::c_void);
             free(prefix as *mut ::core::ffi::c_void);
             if (*mti).tagged != 0 {
-                gc.fg = dfg;
-                gc0.fg = dfg0;
+                gc.foreground = dfg;
+                gc0.foreground = dfg0;
             }
         }
         i = i.wrapping_add(1);
@@ -1635,13 +1561,13 @@ unsafe extern "C" fn mode_tree_prompt_accept(
 ) -> cmd_retval {
     let mut mtd: *mut mode_tree_data = data as *mut mode_tree_data;
     let mut c: *mut client = cmdq_get_client(item);
-    let mut key: key_code = 'y' as key_code;
+    let mut key = Key::from_char('y');
     if !(*mtd).prompt.is_null() && !c.is_null() {
         mode_tree_key(
             mtd,
             c,
             &raw mut key,
-            ::core::ptr::null_mut::<mouse_event>(),
+            ::core::ptr::null_mut::<MouseEvent>(),
             ::core::ptr::null_mut::<u_int>(),
             ::core::ptr::null_mut::<u_int>(),
         );
@@ -1694,34 +1620,8 @@ pub unsafe extern "C" fn mode_tree_set_prompt(
         input: ::core::ptr::null::<::core::ffi::c_char>(),
         r#type: prompt_type::PROMPT_TYPE_COMMAND,
         flags: 0,
-        style: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
-        command_style: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        style: Cell::ZEROED,
+        command_style: Cell::ZEROED,
         style_str: ::core::ptr::null::<::core::ffi::c_char>(),
         command_style_str: ::core::ptr::null::<::core::ffi::c_char>(),
         cstyle: screen_cursor_style::SCREEN_CURSOR_DEFAULT,
@@ -1999,12 +1899,12 @@ unsafe extern "C" fn mode_tree_clear_filter(mut mtd: *mut mode_tree_data) {
 unsafe extern "C" fn mode_tree_menu_callback(
     _menu: *mut menu,
     _idx: u_int,
-    mut key: key_code,
+    mut key: Key,
     mut data: *mut ::core::ffi::c_void,
 ) {
     let mut mtm: *mut mode_tree_menu = data as *mut mode_tree_menu;
     let mut mtd: *mut mode_tree_data = (*mtm).data;
-    if !((*mtd).dead != 0 || key == key_code_special::KEYC_NONE.0 as key_code) {
+    if !((*mtd).dead != 0 || key == Key::NONE) {
         if (*mtm).line < (*mtd).line_size {
             (*mtd).current = (*mtm).line;
             (*mtd).menucb.expect("non-null function pointer")((*mtd).modedata, (*mtm).c, key);
@@ -2088,7 +1988,7 @@ unsafe extern "C" fn mode_tree_display_menu(
         ::core::ptr::null_mut::<cmd_find_state>(),
         Some(
             mode_tree_menu_callback
-                as unsafe extern "C" fn(*mut menu, u_int, key_code, *mut ::core::ffi::c_void) -> (),
+                as unsafe extern "C" fn(*mut menu, u_int, Key, *mut ::core::ffi::c_void) -> (),
         ),
         mtm as *mut ::core::ffi::c_void,
     ) != 0 as ::core::ffi::c_int
@@ -2100,7 +2000,7 @@ unsafe extern "C" fn mode_tree_display_menu(
 }
 unsafe extern "C" fn mode_tree_draw_help_line(
     mut ctx: *mut screen_write_ctx,
-    mut gc: *const grid_cell,
+    mut gc: *const Cell,
     mut ft: *mut format_tree,
     mut line: *const ::core::ffi::c_char,
     mut item: *const ::core::ffi::c_char,
@@ -2119,7 +2019,7 @@ unsafe extern "C" fn mode_tree_draw_help_line(
         y as ::core::ffi::c_int,
         0 as ::core::ffi::c_int,
     );
-    screen_write_clearcharacter(ctx, w, (*gc).bg as u_int);
+    screen_write_clearcharacter(ctx, w, (*gc).background);
     screen_write_cursormove(
         ctx,
         x as ::core::ffi::c_int,
@@ -2142,34 +2042,8 @@ unsafe extern "C" fn mode_tree_draw_help(
 ) {
     let mut s: *mut screen = &raw mut (*mtd).screen;
     let mut oo: *mut options = (*(*(*mtd).wp).window).options;
-    let mut box_gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut box_gc: Cell = Cell::default();
+    let mut gc: Cell = Cell::default();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut line: *mut *const ::core::ffi::c_char =
         ::core::ptr::null_mut::<*const ::core::ffi::c_char>();
@@ -2217,7 +2091,7 @@ unsafe extern "C" fn mode_tree_draw_help(
     memcpy(
         &raw mut box_gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     style_apply(
         &raw mut box_gc,
@@ -2228,7 +2102,7 @@ unsafe extern "C" fn mode_tree_draw_help(
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     ft = format_create_defaults(
         (*(*mtd).wp)
@@ -2284,8 +2158,8 @@ unsafe extern "C" fn mode_tree_display_help(mut mtd: *mut mode_tree_data) {
 pub unsafe extern "C" fn mode_tree_key(
     mut mtd: *mut mode_tree_data,
     mut c: *mut client,
-    mut key: *mut key_code,
-    mut m: *mut mouse_event,
+    mut key: *mut Key,
+    mut m: *mut MouseEvent,
     mut xp: *mut u_int,
     mut yp: *mut u_int,
 ) -> ::core::ffi::c_int {
@@ -2305,7 +2179,7 @@ pub unsafe extern "C" fn mode_tree_key(
     let mut prompt: *mut prompt = ::core::ptr::null_mut::<prompt>();
     let mut mtp: *mut mode_tree_prompt = ::core::ptr::null_mut::<mode_tree_prompt>();
     if (*mtd).line_size == 0 as u_int {
-        *key = key_code_special::KEYC_NONE.0 as key_code;
+        *key = Key::NONE;
         return 1 as ::core::ffi::c_int;
     }
     if !(*mtd).prompt.is_null() {
@@ -2315,20 +2189,11 @@ pub unsafe extern "C" fn mode_tree_key(
         if !mtp.is_null() {
             (*mtp).c = c;
         }
-        if *key & KEYC_MASK_KEY == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-            || *key & KEYC_MASK_TYPE
-                >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong)
-                    << 32 as ::core::ffi::c_int
-                && *key & KEYC_MASK_TYPE
-                    <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong)
-                        << 32 as ::core::ffi::c_int
-        {
+        if (*key).is_mouse() {
             if m.is_null()
-                || (*m).b & MOUSE_MASK_BUTTONS as u_int != MOUSE_BUTTON_1 as u_int
-                || (*m).b & MOUSE_MASK_DRAG as u_int != 0
-                || (*m).b & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
+                || (*m).button & MOUSE_MASK_BUTTONS as u_int != MOUSE_BUTTON_1 as u_int
+                || (*m).button & MOUSE_MASK_DRAG as u_int != 0
+                || (*m).button & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
                 || cmd_mouse_at(
                     (*mtd).wp,
                     m,
@@ -2367,46 +2232,25 @@ pub unsafe extern "C" fn mode_tree_key(
             (*(*mtd).wp).flags |= PANE_REDRAW;
         }
         if result.0 != prompt_key_result::PROMPT_KEY_NOT_HANDLED.0 {
-            *key = key_code_special::KEYC_NONE.0 as key_code;
+            *key = Key::NONE;
             return 0 as ::core::ffi::c_int;
         }
     }
     if (*mtd).help != 0 {
-        if *key & KEYC_MASK_KEY == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-            || *key & KEYC_MASK_TYPE
-                >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong)
-                    << 32 as ::core::ffi::c_int
-                && *key & KEYC_MASK_TYPE
-                    <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong)
-                        << 32 as ::core::ffi::c_int
-        {
-            *key = key_code_special::KEYC_NONE.0 as key_code;
+        if (*key).is_mouse() {
+            *key = Key::NONE;
             return 0 as ::core::ffi::c_int;
         }
-        if *key == key_code_special::KEYC_FOCUS_IN.0 as key_code
-            || *key == key_code_special::KEYC_FOCUS_OUT.0 as key_code
-        {
-            *key = key_code_special::KEYC_NONE.0 as key_code;
+        if *key == Key::FOCUS_IN || *key == Key::FOCUS_OUT {
+            *key = Key::NONE;
             return 0 as ::core::ffi::c_int;
         }
         (*mtd).help = 0 as ::core::ffi::c_int;
         mode_tree_draw(mtd);
-        *key = key_code_special::KEYC_NONE.0 as key_code;
+        *key = Key::NONE;
         return 0 as ::core::ffi::c_int;
     }
-    if (*key & KEYC_MASK_KEY == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-        || *key & KEYC_MASK_TYPE
-            >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong)
-                << 32 as ::core::ffi::c_int
-            && *key & KEYC_MASK_TYPE
-                <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong)
-                    << 32 as ::core::ffi::c_int)
-        && !m.is_null()
-    {
+    if (*key).is_mouse() && !m.is_null() {
         if cmd_mouse_at(
             (*mtd).wp,
             m,
@@ -2415,7 +2259,7 @@ pub unsafe extern "C" fn mode_tree_key(
             0 as ::core::ffi::c_int,
         ) != 0 as ::core::ffi::c_int
         {
-            *key = key_code_special::KEYC_NONE.0 as key_code;
+            *key = Key::NONE;
             return 0 as ::core::ffi::c_int;
         }
         if !xp.is_null() {
@@ -2426,34 +2270,34 @@ pub unsafe extern "C" fn mode_tree_key(
         }
         if x > (*mtd).width || y > (*mtd).height {
             preview = (*mtd).preview;
-            if *key == key_code_special::KEYC_MOUSEDOWN3_PANE.0 as key_code {
+            if *key == Key::MOUSEDOWN3_PANE {
                 mode_tree_display_menu(mtd, c, x, y, 1 as ::core::ffi::c_int);
             }
             if preview == mode_tree_preview::MODE_TREE_PREVIEW_OFF.0 as ::core::ffi::c_int {
-                *key = key_code_special::KEYC_NONE.0 as key_code;
+                *key = Key::NONE;
             }
             return 0 as ::core::ffi::c_int;
         }
         if (*mtd).offset.wrapping_add(y) < (*mtd).line_size {
-            if *key == key_code_special::KEYC_MOUSEDOWN1_PANE.0 as key_code
-                || *key == key_code_special::KEYC_MOUSEDOWN3_PANE.0 as key_code
-                || *key == key_code_special::KEYC_DOUBLECLICK1_PANE.0 as key_code
+            if *key == Key::MOUSEDOWN1_PANE
+                || *key == Key::MOUSEDOWN3_PANE
+                || *key == Key::DOUBLECLICK1_PANE
             {
                 (*mtd).current = (*mtd).offset.wrapping_add(y);
             }
-            if *key == key_code_special::KEYC_DOUBLECLICK1_PANE.0 as key_code {
-                *key = '\r' as key_code;
+            if *key == Key::DOUBLECLICK1_PANE {
+                *key = Key::from_char('\r');
             } else {
-                if *key == key_code_special::KEYC_MOUSEDOWN3_PANE.0 as key_code {
+                if *key == Key::MOUSEDOWN3_PANE {
                     mode_tree_display_menu(mtd, c, x, y, 0 as ::core::ffi::c_int);
                 }
-                *key = key_code_special::KEYC_NONE.0 as key_code;
+                *key = Key::NONE;
             }
         } else {
-            if *key == key_code_special::KEYC_MOUSEDOWN3_PANE.0 as key_code {
+            if *key == Key::MOUSEDOWN3_PANE {
                 mode_tree_display_menu(mtd, c, x, y, 0 as ::core::ffi::c_int);
             }
-            *key = key_code_special::KEYC_NONE.0 as key_code;
+            *key = Key::NONE;
         }
         return 0 as ::core::ffi::c_int;
     }
@@ -2471,14 +2315,14 @@ pub unsafe extern "C" fn mode_tree_key(
     }
     if choice != -1 as ::core::ffi::c_int {
         if choice as u_int > (*mtd).line_size.wrapping_sub(1 as u_int) {
-            *key = key_code_special::KEYC_NONE.0 as key_code;
+            *key = Key::NONE;
             return 0 as ::core::ffi::c_int;
         }
         (*mtd).current = choice as u_int;
-        *key = '\r' as key_code;
+        *key = Key::from_char('\r');
         return 0 as ::core::ffi::c_int;
     }
-    match *key {
+    match u64::from(*key) {
         113 | 27 | 35184372088923 | 35184372088935 => return 1 as ::core::ffi::c_int,
         8589934600 | 35184372088936 => {
             mode_tree_display_help(mtd);

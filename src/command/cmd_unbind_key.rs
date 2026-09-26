@@ -12,8 +12,8 @@ use crate::command::cmd_queue::cmdq_error_fmt;
 use crate::config::key_bindings::{
     key_bindings_get_table, key_bindings_remove, key_bindings_remove_table,
 };
-pub use crate::config::key_string::key_code;
-use crate::config::key_string::{key_code_special, key_string_lookup_string};
+pub use crate::config::key_string::Key;
+use crate::config::key_string::parse_key;
 pub use crate::platform::libc_bindings::{u_char, u_int};
 pub const CMD_AFTERHOOK: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
@@ -53,7 +53,7 @@ unsafe extern "C" fn cmd_unbind_key_exec(
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> cmd_retval {
     let mut args: *mut args = cmd_get_args(self_0);
-    let mut key: key_code = 0;
+    let mut key = Key::default();
     let mut tablename: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut keystr: *const ::core::ffi::c_char = args_string(args, 0 as u_int);
     let mut quiet: ::core::ffi::c_int = args_has(args, 'q' as u_char);
@@ -91,10 +91,8 @@ unsafe extern "C" fn cmd_unbind_key_exec(
         }
         return cmd_retval::CMD_RETURN_ERROR;
     }
-    key = key_string_lookup_string(keystr);
-    if key == key_code_special::KEYC_NONE.0 as key_code
-        || key == key_code_special::KEYC_UNKNOWN.0 as key_code
-    {
+    key = parse_key(::core::ffi::CStr::from_ptr(keystr).to_bytes()).unwrap_or(Key::UNKNOWN);
+    if key == Key::NONE || key == Key::UNKNOWN {
         if quiet == 0 {
             cmdq_error_fmt(item, |message| {
                 message.bytes(b"unknown key: ");

@@ -1,14 +1,17 @@
 use crate::app::core::CoreHandle;
-pub use crate::app::server_client::{client, mouse_event};
+pub use crate::app::server_client::client;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
+use crate::terminal::colour::{AnsiColour, Colour};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen_write::screen_write_ctx;
 use crate::terminal::screen_write::{
     screen_write_clearscreen, screen_write_cursormove, screen_write_putc, screen_write_puts,
     screen_write_start, screen_write_stop,
 };
+use crate::terminal::tty_keys::MouseEvent;
 
+use crate::app::log::fatalx;
 pub use crate::command::arguments::args;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::config::options::options_get_number;
@@ -17,19 +20,13 @@ use crate::format::{format_create_defaults, format_free};
 pub use crate::mux::session::session;
 use crate::mux::window::window_pane_reset_mode;
 pub use crate::mux::window::{window, window_mode, window_mode_entry, window_pane, winlink};
-use crate::terminal::grid::{grid_cell, utf8_data};
+use crate::terminal::grid::{Cell, CellFlags, grid_default_cell};
+use crate::terminal::screen::{screen_free, screen_init, screen_resize};
 use crate::terminal::style::style_apply;
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
-unsafe extern "C" {
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-    static grid_default_cell: grid_cell;
-    unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
-    unsafe fn screen_free(_: *mut screen);
-    unsafe fn screen_resize(_: *mut screen, _: u_int, _: u_int, _: ::core::ffi::c_int);
-}
-pub use crate::config::key_string::key_code;
+pub use crate::config::key_string::Key;
 pub use crate::platform::libc_bindings::{
     __syscall_slong_t, CLOCK_REALTIME, size_t, time_t, timespec, tm, u_char, u_int,
 };
@@ -46,7 +43,6 @@ pub struct window_clock_mode_data {
     pub timer_deadline_order: Option<DeadlineDispatchOrder>,
 }
 pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const GRID_FLAG_NOPALETTE: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
 pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
 pub static mut window_clock_mode: window_mode = window_mode {
@@ -75,8 +71,8 @@ pub static mut window_clock_mode: window_mode = window_mode {
                 *mut client,
                 *mut session,
                 *mut winlink,
-                key_code,
-                *mut mouse_event,
+                Key,
+                *mut MouseEvent,
             ) -> (),
     ),
     key_table: None,
@@ -733,8 +729,8 @@ unsafe extern "C" fn window_clock_key(
     _c: *mut client,
     _s: *mut session,
     _wl: *mut winlink,
-    _key: key_code,
-    _m: *mut mouse_event,
+    _key: Key,
+    _m: *mut MouseEvent,
 ) {
     window_pane_reset_mode((*wme).wp);
 }
@@ -750,25 +746,12 @@ unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
-    let mut colour: ::core::ffi::c_int = 0;
+    let mut colour: Colour = Colour::Basic(AnsiColour::Black);
     let mut style: ::core::ffi::c_int = 0;
     let mut s: *mut screen = &raw mut (*data).screen;
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
     let mut tim: [::core::ffi::c_char; 64] = [0; 64];
     let mut ptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -794,7 +777,7 @@ unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
         ft,
     );
     format_free(ft);
-    colour = gc.fg;
+    colour = gc.foreground;
     style = options_get_number(
         (*w).options,
         b"clock-mode-style\0".as_ptr() as *const ::core::ffi::c_char,
@@ -846,7 +829,7 @@ unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
             tm as *const tm,
         );
     }
-    screen_write_clearscreen(&raw mut ctx, 8 as u_int);
+    screen_write_clearscreen(&raw mut ctx, Colour::Default);
     if ((*(*s).grid).sx as size_t)
         < (6 as size_t).wrapping_mul(strlen(&raw mut tim as *mut ::core::ffi::c_char))
         || (*(*s).grid).sy < 6 as u_int
@@ -867,10 +850,10 @@ unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
             memcpy(
                 &raw mut gc as *mut ::core::ffi::c_void,
                 &raw const grid_default_cell as *const ::core::ffi::c_void,
-                ::core::mem::size_of::<grid_cell>(),
+                ::core::mem::size_of::<Cell>(),
             );
-            gc.flags = (gc.flags as ::core::ffi::c_int | GRID_FLAG_NOPALETTE) as u_char;
-            gc.fg = colour;
+            gc.flags.insert(CellFlags::NO_PALETTE);
+            gc.foreground = colour;
             screen_write_puts(&raw mut ctx, &raw mut gc, |out| {
                 out.c_str(&raw const tim as *const ::core::ffi::c_char)
             });
@@ -888,11 +871,11 @@ unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
-    gc.flags = (gc.flags as ::core::ffi::c_int | GRID_FLAG_NOPALETTE) as u_char;
-    gc.bg = colour;
-    gc.fg = colour;
+    gc.flags.insert(CellFlags::NO_PALETTE);
+    gc.background = colour;
+    gc.foreground = colour;
     ptr = &raw mut tim as *mut ::core::ffi::c_char;
     while *ptr as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
         's_166: {

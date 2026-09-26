@@ -1,6 +1,6 @@
-pub use crate::mux::window::colour_palette;
-pub use crate::terminal::grid::{grid, grid_cell, grid_line, utf8_data};
-pub use crate::terminal::hyperlinks::hyperlinks;
+use crate::terminal::colour::{AnsiColour, Colour, ColourPalette};
+pub use crate::terminal::grid::{Cell, grid, grid_line};
+pub use crate::terminal::hyperlinks::Hyperlinks;
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::tty::tty;
 use crate::terminal::tty::{
@@ -11,23 +11,14 @@ use crate::terminal::tty::{
 pub use crate::terminal::tty::{tty_code_code, tty_style_ctx};
 use crate::terminal::tty_term::tty_term_has;
 
-unsafe extern "C" {
-    static grid_default_cell: grid_cell;
-    unsafe fn grid_cells_look_equal(_: *const grid_cell, _: *const grid_cell)
-    -> ::core::ffi::c_int;
-    unsafe fn grid_get_line(_: *mut grid, _: u_int) -> *mut grid_line;
-    unsafe fn grid_view_get_cell(_: *mut grid, _: u_int, _: u_int, _: *mut grid_cell);
-    unsafe fn screen_select_cell(
-        _: *mut screen,
-        _: *mut grid_cell,
-        _: *const grid_cell,
-    ) -> ::core::ffi::c_int;
-    unsafe fn log_get_level() -> ::core::ffi::c_int;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
+use crate::app::log::{fatalx, log_debug, log_get_level};
 use crate::platform::libc_bindings::memcpy;
 pub use crate::platform::libc_bindings::{size_t, u_char, u_int};
+use crate::terminal::grid::{
+    CellAttributes, CellFlags, grid_cells_look_equal, grid_default_cell, grid_get_line,
+};
+use crate::terminal::grid_view::grid_view_get_cell;
+use crate::terminal::screen::screen_select_cell;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct tty_draw_line_state(pub ::core::ffi::c_uint);
@@ -40,11 +31,6 @@ impl tty_draw_line_state {
     pub const TTY_DRAW_LINE_SAME: Self = Self(5);
     pub const TTY_DRAW_LINE_DONE: Self = Self(6);
 }
-pub const GRID_ATTR_CHARSET: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
-pub const GRID_FLAG_PADDING: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const GRID_FLAG_SELECTED: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const GRID_FLAG_CLEARED: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const GRID_FLAG_TAB: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const GRID_LINE_WRAPPED: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const TTY_NOCURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 static mut tty_draw_line_states: [*const ::core::ffi::c_char; 7] = [
@@ -61,8 +47,8 @@ unsafe extern "C" fn tty_draw_line_clear(
     mut px: u_int,
     mut py: u_int,
     mut nx: u_int,
-    mut defaults: *const grid_cell,
-    mut bg: u_int,
+    mut defaults: *const Cell,
+    mut bg: Colour,
     mut wrapped: ::core::ffi::c_int,
 ) {
     if nx == 0 as u_int {
@@ -108,30 +94,29 @@ unsafe extern "C" fn tty_draw_line_clear(
     };
 }
 unsafe extern "C" fn tty_draw_line_get_empty(
-    mut gc: *const grid_cell,
-    mut last: *const grid_cell,
+    mut gc: *const Cell,
+    mut last: *const Cell,
     mut nx: u_int,
 ) -> u_int {
     let mut empty: u_int = 0 as u_int;
-    if (*gc).data.width as u_int > nx {
+    if (*gc).character.width() as u_int > nx {
         empty = nx;
-    } else if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0 {
+    } else if (*gc).flags.contains(CellFlags::PADDING) {
         empty = 1 as u_int;
-    } else if (*gc).data.width as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
+    } else if (*gc).character.width() as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
         empty = 1 as u_int;
-    } else if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_SELECTED != 0 {
+    } else if (*gc).flags.contains(CellFlags::SELECTED) {
         empty = 0 as u_int;
-    } else if (*gc).bg == (*last).bg
-        && (*gc).attr as ::core::ffi::c_int == 0 as ::core::ffi::c_int
-        && (*gc).link == 0 as u_int
+    } else if (*gc).background == (*last).background
+        && (*gc).attributes.is_empty()
+        && (*gc).link.is_none()
     {
-        if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_CLEARED != 0 {
+        if (*gc).flags.contains(CellFlags::CLEARED) {
             empty = 1 as u_int;
-        } else if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
-            empty = (*gc).data.width as u_int;
-        } else if (*gc).data.size as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-            && *(&raw const (*gc).data.data as *const u_char) as ::core::ffi::c_int
-                == ' ' as ::core::ffi::c_int
+        } else if (*gc).flags.contains(CellFlags::TAB) {
+            empty = (*gc).character.width() as u_int;
+        } else if (*gc).character.len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
+            && (*gc).character.first_byte() as ::core::ffi::c_int == ' ' as ::core::ffi::c_int
         {
             empty = 1 as u_int;
         }
@@ -150,49 +135,10 @@ pub unsafe extern "C" fn tty_draw_line(
     mut style_ctx: *const tty_style_ctx,
 ) {
     let mut gd: *mut grid = (*s).grid as *mut grid;
-    let mut gcp: *const grid_cell = ::core::ptr::null::<grid_cell>();
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut ngc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut last: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gcp: *const Cell = ::core::ptr::null::<Cell>();
+    let mut gc: Cell = Cell::default();
+    let mut ngc: Cell = Cell::default();
+    let mut last: Cell = Cell::default();
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut i: u_int = 0;
     let mut j: u_int = 0;
@@ -201,7 +147,7 @@ pub unsafe extern "C" fn tty_draw_line(
     let mut ex: u_int = 0;
     let mut width: u_int = 0;
     let mut cellsize: u_int = 0;
-    let mut bg: u_int = 0;
+    let mut bg: Colour = Colour::Basic(AnsiColour::Black);
     let mut flags: ::core::ffi::c_int = 0;
     let mut empty: ::core::ffi::c_int = 0;
     let mut wrapped: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
@@ -210,12 +156,12 @@ pub unsafe extern "C" fn tty_draw_line(
     let mut current_state: tty_draw_line_state = tty_draw_line_state::TTY_DRAW_LINE_FIRST;
     let mut next_state: tty_draw_line_state = tty_draw_line_state::TTY_DRAW_LINE_FIRST;
     let mut default_style_ctx: tty_style_ctx = tty_style_ctx {
-        defaults: ::core::ptr::null::<grid_cell>(),
-        palette: ::core::ptr::null_mut::<colour_palette>(),
+        defaults: ::core::ptr::null::<Cell>(),
+        palette: ::core::ptr::null_mut::<ColourPalette>(),
         dim: 0,
-        hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+        hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
     };
-    let mut defaults: *const grid_cell = ::core::ptr::null::<grid_cell>();
+    let mut defaults: *const Cell = ::core::ptr::null::<Cell>();
     if style_ctx.is_null() {
         default_style_ctx.defaults = &raw const grid_default_cell;
         default_style_ctx.hyperlinks = (*s).hyperlinks;
@@ -256,8 +202,8 @@ pub unsafe extern "C" fn tty_draw_line(
         ex,
         atx,
         aty,
-        (*defaults).fg,
-        (*defaults).bg,
+        i32::from((*defaults).foreground),
+        i32::from((*defaults).background),
     );
     flags = (*tty).flags & TTY_NOCURSOR;
     (*tty).flags |= TTY_NOCURSOR;
@@ -267,15 +213,15 @@ pub unsafe extern "C" fn tty_draw_line(
     memcpy(
         &raw mut last as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
-    last.bg = (*defaults).bg;
-    tty_default_attributes(tty, 8 as u_int, style_ctx);
+    last.background = (*defaults).background;
+    tty_default_attributes(tty, Colour::Default, style_ctx);
     cx = 0 as u_int;
     i = px;
     while i < px.wrapping_add(nx) {
         grid_view_get_cell(gd, i, py, &raw mut gc);
-        if !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0 {
+        if !gc.flags.contains(CellFlags::PADDING) {
             break;
         }
         cx = cx.wrapping_add(1);
@@ -286,23 +232,23 @@ pub unsafe extern "C" fn tty_draw_line(
             i = px.wrapping_add(1 as u_int);
             while i > 0 as u_int {
                 grid_view_get_cell(gd, i.wrapping_sub(1 as u_int), py, &raw mut gc);
-                if !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0 {
+                if !gc.flags.contains(CellFlags::PADDING) {
                     break;
                 }
                 i = i.wrapping_sub(1);
             }
             if i == 0 as u_int {
-                bg = (*defaults).bg as u_int;
+                bg = (*defaults).background;
             } else {
-                bg = gc.bg as u_int;
-                if gc.flags as ::core::ffi::c_int & GRID_FLAG_SELECTED != 0 {
+                bg = gc.background;
+                if gc.flags.contains(CellFlags::SELECTED) {
                     memcpy(
                         &raw mut ngc as *mut ::core::ffi::c_void,
                         &raw mut gc as *const ::core::ffi::c_void,
-                        ::core::mem::size_of::<grid_cell>(),
+                        ::core::mem::size_of::<Cell>(),
                     );
                     if screen_select_cell(s, &raw mut ngc, &raw mut gc) != 0 {
-                        bg = ngc.bg as u_int;
+                        bg = ngc.background;
                     }
                 }
             }
@@ -356,11 +302,11 @@ pub unsafe extern "C" fn tty_draw_line(
                         gcp = &raw mut gc;
                     } else {
                         gcp = tty_check_codeset(tty, &raw mut gc);
-                        if (*gcp).flags as ::core::ffi::c_int & GRID_FLAG_SELECTED != 0 {
+                        if (*gcp).flags.contains(CellFlags::SELECTED) {
                             memcpy(
                                 &raw mut ngc as *mut ::core::ffi::c_void,
                                 gcp as *const ::core::ffi::c_void,
-                                ::core::mem::size_of::<grid_cell>(),
+                                ::core::mem::size_of::<Cell>(),
                             );
                             if screen_select_cell(s, &raw mut ngc, gcp) != 0 {
                                 gcp = &raw mut ngc;
@@ -373,7 +319,7 @@ pub unsafe extern "C" fn tty_draw_line(
                 } else if current_state.0 == tty_draw_line_state::TTY_DRAW_LINE_FIRST.0 {
                     next_state = tty_draw_line_state::TTY_DRAW_LINE_SAME;
                 } else if grid_cells_look_equal(gcp, &raw mut last) != 0 {
-                    if (*gcp).data.size as usize
+                    if (*gcp).character.len() as usize
                         > ::core::mem::size_of::<[::core::ffi::c_char; 1000]>().wrapping_sub(len)
                     {
                         next_state = tty_draw_line_state::TTY_DRAW_LINE_FLUSH;
@@ -393,7 +339,7 @@ pub unsafe extern "C" fn tty_draw_line(
                     b"tty_draw_line\0".as_ptr() as *const ::core::ffi::c_char,
                     px.wrapping_add(i),
                     empty,
-                    (*gcp).bg,
+                    i32::from((*gcp).background),
                     tty_draw_line_states[current_state.0 as usize],
                     tty_draw_line_states[next_state.0 as usize],
                 );
@@ -407,7 +353,7 @@ pub unsafe extern "C" fn tty_draw_line(
                         aty,
                         i.wrapping_sub(last_i),
                         defaults,
-                        last.bg as u_int,
+                        last.background,
                         wrapped,
                     );
                     wrapped = 0 as ::core::ffi::c_int;
@@ -418,7 +364,7 @@ pub unsafe extern "C" fn tty_draw_line(
                     if atx.wrapping_add(i).wrapping_sub(width) != 0 as u_int || wrapped == 0 {
                         tty_cursor(tty, atx.wrapping_add(i).wrapping_sub(width), aty);
                     }
-                    if !(last.attr as ::core::ffi::c_int) & GRID_ATTR_CHARSET != 0 {
+                    if !last.attributes.contains(CellAttributes::CHARSET) {
                         tty_putn(
                             tty,
                             &raw mut buf as *mut ::core::ffi::c_char as *const ::core::ffi::c_void,
@@ -442,11 +388,11 @@ pub unsafe extern "C" fn tty_draw_line(
                 memcpy(
                     (&raw mut buf as *mut ::core::ffi::c_char).offset(len as isize)
                         as *mut ::core::ffi::c_void,
-                    &raw const (*gcp).data.data as *const u_char as *const ::core::ffi::c_void,
-                    (*gcp).data.size as size_t,
+                    (*gcp).character.as_ptr() as *const ::core::ffi::c_void,
+                    (*gcp).character.len() as size_t,
                 );
-                len = len.wrapping_add((*gcp).data.size as size_t);
-                width = width.wrapping_add((*gcp).data.width as u_int);
+                len = len.wrapping_add((*gcp).character.len() as size_t);
+                width = width.wrapping_add((*gcp).character.width() as u_int);
             }
             if next_state.0 == tty_draw_line_state::TTY_DRAW_LINE_DONE.0 {
                 break;
@@ -455,12 +401,12 @@ pub unsafe extern "C" fn tty_draw_line(
             memcpy(
                 &raw mut last as *mut ::core::ffi::c_void,
                 gcp as *const ::core::ffi::c_void,
-                ::core::mem::size_of::<grid_cell>(),
+                ::core::mem::size_of::<Cell>(),
             );
             if empty != 0 as ::core::ffi::c_int {
                 i = i.wrapping_add(empty as u_int);
             } else {
-                i = i.wrapping_add((*gcp).data.width as u_int);
+                i = i.wrapping_add((*gcp).character.width() as u_int);
             }
         }
     }

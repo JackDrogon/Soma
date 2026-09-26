@@ -1,9 +1,10 @@
-pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::app::server_client::{client, key_event};
 use crate::app::server_client::{
     server_client_clear_overlay, server_client_overlay_range, server_client_set_overlay,
     server_client_unref,
 };
 use crate::app::server_fn::server_redraw_client;
+use crate::app::tmux::global_w_options;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_continue, cmdq_get_client};
 pub use crate::config::options::options;
@@ -11,75 +12,55 @@ use crate::config::options::options_get_number;
 pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free};
 pub use crate::mux::session::session;
-pub use crate::mux::window::{colour_palette, visible_ranges, window_pane};
-use crate::terminal::grid::{grid_cell, utf8_data};
-pub use crate::terminal::hyperlinks::hyperlinks;
+pub use crate::mux::window::{visible_ranges, window_pane};
+use crate::terminal::colour::{AnsiColour, Colour, ColourPalette};
+use crate::terminal::grid::{Cell, CellAttributes, grid_default_cell};
+pub use crate::terminal::hyperlinks::Hyperlinks;
+use crate::terminal::hyperlinks::{hyperlinks_copy, hyperlinks_free};
 pub use crate::terminal::input::input_ctx;
 use crate::terminal::input::{
     input_free, input_init_bytes, input_parse_screen, input_take_replies,
 };
-use crate::terminal::input_keys::input_key_bytes;
+use crate::terminal::input_keys::{input_key_bytes, input_key_get_mouse};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen::screen_sel;
 pub use crate::terminal::screen::screen_titles;
+use crate::terminal::screen::{screen_free, screen_init, screen_resize, screen_set_default_cursor};
 pub use crate::terminal::screen_write::screen_write_cline;
 pub use crate::terminal::screen_write::screen_write_ctx;
 use crate::terminal::screen_write::{
     screen_write_box, screen_write_clearscreen, screen_write_cursormove, screen_write_fast_copy,
     screen_write_start, screen_write_stop,
 };
-pub use crate::terminal::style::{
-    style, style_align, style_default_type, style_list, style_range_type,
-};
-use crate::terminal::style::{style_apply, style_parse, style_set};
+use crate::terminal::style::{Style, style_apply, style_parse};
 use crate::terminal::tty::tty_resize;
 pub use crate::terminal::tty::{
     tty, tty_ctx, tty_ctx_redraw_cb, tty_ctx_set_client_cb, tty_style_ctx,
 };
 use crate::terminal::tty_draw::tty_draw_line;
+use crate::terminal::tty_keys::MouseEvent;
 pub use crate::ui::menu::box_lines;
+use core::ffi::CStr;
 
 pub use crate::environment::environ;
 
 pub use crate::terminal::screen_write::screen_write_citem;
 
+use crate::platform::xmalloc::{xcalloc, xstrdup};
 pub use crate::process::job::job;
 use crate::process::job::{
     JobHandle, job_free, job_get_data, job_get_status, job_resize, job_run, job_take_output,
     job_write,
 };
 
-unsafe extern "C" {
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    static mut global_w_options: *mut options;
-    unsafe fn input_key_get_mouse(
-        _: *mut screen,
-        _: *mut mouse_event,
-        _: u_int,
-        _: u_int,
-        _: *mut *const ::core::ffi::c_char,
-        _: *mut size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn colour_palette_init(_: *mut colour_palette);
-    unsafe fn colour_palette_free(_: *mut colour_palette);
-    unsafe fn colour_palette_from_option(_: *mut colour_palette, _: *mut options);
-    static grid_default_cell: grid_cell;
-    unsafe fn screen_init(_: *mut screen, _: u_int, _: u_int, _: u_int);
-    unsafe fn screen_free(_: *mut screen);
-    unsafe fn screen_set_default_cursor(_: *mut screen, _: *mut options);
-    unsafe fn screen_resize(_: *mut screen, _: u_int, _: u_int, _: ::core::ffi::c_int);
-    unsafe fn hyperlinks_copy(_: *mut hyperlinks) -> *mut hyperlinks;
-    unsafe fn hyperlinks_free(_: *mut hyperlinks);
-}
-use crate::config::key_string::key_code_special;
-pub use crate::config::key_string::{key_code, key_code_type};
+use crate::config::key_string::{Key, KeyModifiers};
 pub use crate::platform::libc_bindings::bitstr_t;
 use crate::platform::libc_bindings::{free, memcpy};
-pub use crate::platform::libc_bindings::{size_t, u_int, u_short, uint64_t};
+pub use crate::platform::libc_bindings::{size_t, u_int, uint64_t};
 pub type popup_close_cb =
     Option<unsafe extern "C" fn(::core::ffi::c_int, *mut ::core::ffi::c_void) -> ()>;
-#[derive(Copy, Clone)]
+/// Allocated by `xcalloc` and released by `popup_free`, so the owned `palette`
+/// is written in place after allocation and dropped in place before the free.
 #[repr(C)]
 pub struct popup_data {
     pub c: *mut client,
@@ -88,11 +69,11 @@ pub struct popup_data {
     pub title: *mut ::core::ffi::c_char,
     pub style: *mut ::core::ffi::c_char,
     pub border_style: *mut ::core::ffi::c_char,
-    pub border_cell: grid_cell,
+    pub border_cell: Cell,
     pub border_lines: box_lines,
     pub s: screen,
-    pub defaults: grid_cell,
-    pub palette: colour_palette,
+    pub defaults: Cell,
+    pub palette: ColourPalette,
     pub r: visible_ranges,
     pub job: JobHandle,
     pub ictx: *mut input_ctx,
@@ -135,9 +116,6 @@ impl C2Rust_Unnamed_40 {
 }
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::SIGHUP;
-pub const KEYC_CTRL: ::core::ffi::c_ulonglong = 0x200000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const MOUSE_MASK_BUTTONS: ::core::ffi::c_int = 195 as ::core::ffi::c_int;
 pub const MOUSE_MASK_SHIFT: ::core::ffi::c_int = 4 as ::core::ffi::c_int;
 pub const MOUSE_MASK_META: ::core::ffi::c_int = 8 as ::core::ffi::c_int;
@@ -166,7 +144,9 @@ unsafe extern "C" fn popup_free(mut pd: *mut popup_data) {
     }
     free((*pd).r.ranges as *mut ::core::ffi::c_void);
     screen_free(&raw mut (*pd).s);
-    colour_palette_free(&raw mut (*pd).palette);
+    // SAFETY: popup_create wrote the palette before any path reaches here, and
+    // `pd` is freed below without being read again.
+    ::core::ptr::drop_in_place(&raw mut (*pd).palette);
     free((*pd).title as *mut ::core::ffi::c_void);
     free((*pd).style as *mut ::core::ffi::c_void);
     free((*pd).border_style as *mut ::core::ffi::c_void);
@@ -177,35 +157,7 @@ unsafe extern "C" fn popup_reapply_styles(mut pd: *mut popup_data) {
     let mut s: *mut session = (*c).session;
     let mut o: *mut options = ::core::ptr::null_mut::<options>();
     let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut sytmp: style = style {
-        gc: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
-        ignore: 0,
-        dim: 0,
-        fill: 0,
-        align: style_align::STYLE_ALIGN_DEFAULT,
-        list: style_list::STYLE_LIST_OFF,
-        range_type: style_range_type::STYLE_RANGE_NONE,
-        range_argument: 0,
-        range_string: [0; 16],
-        width: 0,
-        width_percentage: 0,
-        pad: 0,
-        default_type: style_default_type::STYLE_DEFAULT_BASE,
-        link: 0,
-    };
+    let mut sytmp: Style = Style::default();
     if s.is_null() {
         return;
     }
@@ -221,7 +173,7 @@ unsafe extern "C" fn popup_reapply_styles(mut pd: *mut popup_data) {
     memcpy(
         &raw mut (*pd).defaults as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     style_apply(
         &raw mut (*pd).defaults,
@@ -230,19 +182,23 @@ unsafe extern "C" fn popup_reapply_styles(mut pd: *mut popup_data) {
         ft,
     );
     if !(*pd).style.is_null() {
-        style_set(&raw mut sytmp, &raw const grid_default_cell);
-        if style_parse(&raw mut sytmp, &raw mut (*pd).defaults, (*pd).style)
-            == 0 as ::core::ffi::c_int
+        sytmp = Style::from(grid_default_cell);
+        if style_parse(
+            &mut sytmp,
+            (*pd).defaults,
+            CStr::from_ptr((*pd).style).to_bytes(),
+        )
+        .is_ok()
         {
-            (*pd).defaults.fg = sytmp.gc.fg;
-            (*pd).defaults.bg = sytmp.gc.bg;
+            (*pd).defaults.foreground = sytmp.cell.foreground;
+            (*pd).defaults.background = sytmp.cell.background;
         }
     }
-    (*pd).defaults.attr = 0 as u_short;
+    (*pd).defaults.attributes = CellAttributes::empty();
     memcpy(
         &raw mut (*pd).border_cell as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     style_apply(
         &raw mut (*pd).border_cell,
@@ -251,18 +207,19 @@ unsafe extern "C" fn popup_reapply_styles(mut pd: *mut popup_data) {
         ft,
     );
     if !(*pd).border_style.is_null() {
-        style_set(&raw mut sytmp, &raw const grid_default_cell);
+        sytmp = Style::from(grid_default_cell);
         if style_parse(
-            &raw mut sytmp,
-            &raw mut (*pd).border_cell,
-            (*pd).border_style,
-        ) == 0 as ::core::ffi::c_int
+            &mut sytmp,
+            (*pd).border_cell,
+            CStr::from_ptr((*pd).border_style).to_bytes(),
+        )
+        .is_ok()
         {
-            (*pd).border_cell.fg = sytmp.gc.fg;
-            (*pd).border_cell.bg = sytmp.gc.bg;
+            (*pd).border_cell.foreground = sytmp.cell.foreground;
+            (*pd).border_cell.background = sytmp.cell.background;
         }
     }
-    (*pd).border_cell.attr = 0 as u_short;
+    (*pd).border_cell.attributes = CellAttributes::empty();
     format_free(ft);
 }
 unsafe extern "C" fn popup_redraw_cb(mut ttyctx: *const tty_ctx) {
@@ -302,7 +259,7 @@ unsafe extern "C" fn popup_init_ctx_cb(mut ctx: *mut screen_write_ctx, mut ttyct
     memcpy(
         &raw mut (*ttyctx).defaults as *mut ::core::ffi::c_void,
         &raw mut (*pd).defaults as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     (*ttyctx).flags &= !TTY_CTX_WINDOW_BIGGER;
     (*ttyctx).style_ctx.defaults = &raw mut (*ttyctx).defaults;
@@ -365,25 +322,12 @@ unsafe extern "C" fn popup_draw_cb(mut c: *mut client, mut data: *mut ::core::ff
         saved_cx: 0,
         saved_cy: 0,
         saved_grid: ::core::ptr::null_mut::<crate::terminal::grid::grid>(),
-        saved_cell: crate::terminal::grid::grid_cell {
-            data: crate::terminal::grid::utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        saved_cell: crate::terminal::grid::Cell::ZEROED,
         saved_flags: 0,
         tabs: ::core::ptr::null_mut::<bitstr_t>(),
         sel: ::core::ptr::null_mut::<screen_sel>(),
         write_list: ::core::ptr::null_mut::<screen_write_cline>(),
-        hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+        hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
         progress_bar: crate::terminal::screen::progress_bar {
             state: crate::terminal::screen::progress_bar_state::PROGRESS_BAR_HIDDEN,
             progress: 0,
@@ -397,30 +341,17 @@ unsafe extern "C" fn popup_draw_cb(mut c: *mut client, mut data: *mut ::core::ff
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
     let mut i: u_int = 0;
     let mut px: u_int = (*pd).px;
     let mut py: u_int = (*pd).py;
-    let mut defaults: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut defaults: Cell = Cell::default();
     let mut style_ctx: tty_style_ctx = tty_style_ctx {
-        defaults: ::core::ptr::null::<grid_cell>(),
-        palette: ::core::ptr::null_mut::<colour_palette>(),
+        defaults: ::core::ptr::null::<Cell>(),
+        palette: ::core::ptr::null_mut::<ColourPalette>(),
         dim: 0,
-        hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+        hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
     };
     popup_reapply_styles(pd);
     screen_init(&raw mut s, (*pd).sx, (*pd).sy, 0 as u_int);
@@ -429,7 +360,7 @@ unsafe extern "C" fn popup_draw_cb(mut c: *mut client, mut data: *mut ::core::ff
         s.hyperlinks = hyperlinks_copy((*pd).s.hyperlinks);
     }
     screen_write_start(&raw mut ctx, &raw mut s);
-    screen_write_clearscreen(&raw mut ctx, 8 as u_int);
+    screen_write_clearscreen(&raw mut ctx, Colour::Default);
     if (*pd).border_lines.0 == box_lines::BOX_LINES_NONE.0 {
         screen_write_cursormove(
             &raw mut ctx,
@@ -473,13 +404,13 @@ unsafe extern "C" fn popup_draw_cb(mut c: *mut client, mut data: *mut ::core::ff
     memcpy(
         &raw mut defaults as *mut ::core::ffi::c_void,
         &raw mut (*pd).defaults as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
-    if defaults.fg == 8 as ::core::ffi::c_int {
-        defaults.fg = (*pd).palette.fg;
+    if defaults.foreground == Colour::Default {
+        defaults.foreground = (*pd).palette.foreground;
     }
-    if defaults.bg == 8 as ::core::ffi::c_int {
-        defaults.bg = (*pd).palette.bg;
+    if defaults.background == Colour::Default {
+        defaults.background = (*pd).palette.background;
     }
     style_ctx.defaults = &raw mut defaults;
     style_ctx.palette = &raw mut (*pd).palette;
@@ -583,11 +514,11 @@ unsafe extern "C" fn popup_resize_cb(mut c: *mut client, mut data: *mut ::core::
 unsafe extern "C" fn popup_handle_drag(
     mut c: *mut client,
     mut pd: *mut popup_data,
-    mut m: *mut mouse_event,
+    mut m: *mut MouseEvent,
 ) {
     let mut px: u_int = 0;
     let mut py: u_int = 0;
-    if (*m).b & MOUSE_MASK_DRAG as u_int == 0 {
+    if (*m).button & MOUSE_MASK_DRAG as u_int == 0 {
         (*pd).dragging = C2Rust_Unnamed_39::OFF;
     } else if (*pd).dragging.0 == C2Rust_Unnamed_39::MOVE.0 {
         if (*m).x < (*pd).dx {
@@ -665,24 +596,14 @@ unsafe extern "C" fn popup_key_cb(
     mut event: *mut key_event,
 ) -> ::core::ffi::c_int {
     let mut pd: *mut popup_data = data as *mut popup_data;
-    let mut m: *mut mouse_event = &raw mut (*event).m;
+    let mut m: *mut MouseEvent = &raw mut (*event).m;
     let mut buf: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut len: size_t = 0;
     let mut px: u_int = 0;
     let mut py: u_int = 0;
     let mut border: C2Rust_Unnamed_40 = C2Rust_Unnamed_40::NONE;
     's_123: {
-        if (*event).key & KEYC_MASK_KEY
-            == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-            || (*event).key & KEYC_MASK_TYPE
-                >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong)
-                    << 32 as ::core::ffi::c_int
-                && (*event).key & KEYC_MASK_TYPE
-                    <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong)
-                        << 32 as ::core::ffi::c_int
-        {
+        if (*event).key.is_mouse() {
             if (*pd).dragging.0 != C2Rust_Unnamed_39::OFF.0 {
                 popup_handle_drag(c, pd, m);
             } else {
@@ -704,25 +625,27 @@ unsafe extern "C" fn popup_key_cb(
                         border = C2Rust_Unnamed_40::BOTTOM;
                     }
                 }
-                if !((*m).b & MOUSE_MASK_MODIFIERS as u_int == 0 as u_int
-                    && (*m).b & MOUSE_MASK_BUTTONS as u_int == MOUSE_BUTTON_3 as u_int
+                if !((*m).button & MOUSE_MASK_MODIFIERS as u_int == 0 as u_int
+                    && (*m).button & MOUSE_MASK_BUTTONS as u_int == MOUSE_BUTTON_3 as u_int
                     && (border.0 == C2Rust_Unnamed_40::LEFT.0
                         || border.0 == C2Rust_Unnamed_40::TOP.0))
                 {
-                    if (*m).b & MOUSE_MASK_MODIFIERS as u_int == MOUSE_MASK_META as u_int
+                    if (*m).button & MOUSE_MASK_MODIFIERS as u_int == MOUSE_MASK_META as u_int
                         || border.0 != C2Rust_Unnamed_40::NONE.0
-                            && (*m).lb & MOUSE_MASK_DRAG as u_int == 0
+                            && (*m).last_button & MOUSE_MASK_DRAG as u_int == 0
                     {
-                        if (*m).b & MOUSE_MASK_DRAG as u_int != 0 {
-                            if (*m).lb & MOUSE_MASK_BUTTONS as u_int == MOUSE_BUTTON_1 as u_int {
+                        if (*m).button & MOUSE_MASK_DRAG as u_int != 0 {
+                            if (*m).last_button & MOUSE_MASK_BUTTONS as u_int
+                                == MOUSE_BUTTON_1 as u_int
+                            {
                                 (*pd).dragging = C2Rust_Unnamed_39::MOVE;
-                            } else if (*m).lb & MOUSE_MASK_BUTTONS as u_int
+                            } else if (*m).last_button & MOUSE_MASK_BUTTONS as u_int
                                 == MOUSE_BUTTON_3 as u_int
                             {
                                 (*pd).dragging = C2Rust_Unnamed_39::SIZE;
                             }
-                            (*pd).dx = (*m).lx.wrapping_sub((*pd).px);
-                            (*pd).dy = (*m).ly.wrapping_sub((*pd).py);
+                            (*pd).dx = (*m).last_x.wrapping_sub((*pd).px);
+                            (*pd).dy = (*m).last_y.wrapping_sub((*pd).py);
                         }
                     } else {
                         break 's_123;
@@ -731,52 +654,26 @@ unsafe extern "C" fn popup_key_cb(
             }
             (*pd).lx = (*m).x;
             (*pd).ly = (*m).y;
-            (*pd).lb = (*m).b;
+            (*pd).lb = (*m).button;
             return 0 as ::core::ffi::c_int;
         }
     }
     if ((*pd).flags & (POPUP_CLOSEEXIT | POPUP_CLOSEEXITZERO) == 0 as ::core::ffi::c_int
         || (*pd).job.is_null())
-        && ((*event).key == '\u{1b}' as key_code
-            || (*event).key == 'c' as ::core::ffi::c_ulonglong | KEYC_CTRL)
+        && ((*event).key == Key::from_char('\u{1b}')
+            || (*event).key == Key::from_char('c') | KeyModifiers::CTRL)
     {
         return 1 as ::core::ffi::c_int;
     }
     if (*pd).job.is_null()
         && (*pd).flags & POPUP_CLOSEANYKEY != 0
-        && !((*event).key & KEYC_MASK_KEY
-            == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-            || (*event).key & KEYC_MASK_TYPE
-                >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong)
-                    << 32 as ::core::ffi::c_int
-                && (*event).key & KEYC_MASK_TYPE
-                    <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong)
-                        << 32 as ::core::ffi::c_int)
-        && !((*event).key & KEYC_MASK_TYPE
-            == (key_code_type::KEYC_TYPE_FUNCTION.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong)
-                << 32 as ::core::ffi::c_int
-            && ((*event).key & KEYC_MASK_KEY
-                == key_code_special::KEYC_PASTE_START.0 as ::core::ffi::c_ulonglong
-                || (*event).key & KEYC_MASK_KEY
-                    == key_code_special::KEYC_PASTE_END.0 as ::core::ffi::c_ulonglong))
+        && !(*event).key.is_mouse()
+        && !(*event).key.is_paste()
     {
         return 1 as ::core::ffi::c_int;
     }
     if !(*pd).job.is_null() {
-        if (*event).key & KEYC_MASK_KEY
-            == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-            || (*event).key & KEYC_MASK_TYPE
-                >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong)
-                    << 32 as ::core::ffi::c_int
-                && (*event).key & KEYC_MASK_TYPE
-                    <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                        as ::core::ffi::c_ulonglong)
-                        << 32 as ::core::ffi::c_int
-        {
+        if (*event).key.is_mouse() {
             if (*pd).border_lines.0 == box_lines::BOX_LINES_NONE.0 {
                 px = (*m).x.wrapping_sub((*pd).px);
                 py = (*m).y.wrapping_sub((*pd).py);
@@ -879,35 +776,7 @@ pub unsafe extern "C" fn popup_modify(
     mut flags: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
     let mut pd: *mut popup_data = (*c).overlay_data as *mut popup_data;
-    let mut sytmp: style = style {
-        gc: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
-        ignore: 0,
-        dim: 0,
-        fill: 0,
-        align: style_align::STYLE_ALIGN_DEFAULT,
-        list: style_list::STYLE_LIST_OFF,
-        range_type: style_range_type::STYLE_RANGE_NONE,
-        range_argument: 0,
-        range_string: [0; 16],
-        width: 0,
-        width_percentage: 0,
-        pad: 0,
-        default_type: style_default_type::STYLE_DEFAULT_BASE,
-        link: 0,
-    };
+    let mut sytmp: Style = Style::default();
     if !title.is_null() {
         if !(*pd).title.is_null() {
             free((*pd).title as *mut ::core::ffi::c_void);
@@ -917,21 +786,25 @@ pub unsafe extern "C" fn popup_modify(
     if !border_style.is_null() {
         free((*pd).border_style as *mut ::core::ffi::c_void);
         (*pd).border_style = xstrdup(border_style);
-        style_set(&raw mut sytmp, &raw mut (*pd).border_cell);
-        if style_parse(&raw mut sytmp, &raw mut (*pd).border_cell, border_style)
-            == 0 as ::core::ffi::c_int
+        sytmp = Style::from((*pd).border_cell);
+        if style_parse(
+            &mut sytmp,
+            (*pd).border_cell,
+            CStr::from_ptr(border_style).to_bytes(),
+        )
+        .is_ok()
         {
-            (*pd).border_cell.fg = sytmp.gc.fg;
-            (*pd).border_cell.bg = sytmp.gc.bg;
+            (*pd).border_cell.foreground = sytmp.cell.foreground;
+            (*pd).border_cell.background = sytmp.cell.background;
         }
     }
     if !style.is_null() {
         free((*pd).style as *mut ::core::ffi::c_void);
         (*pd).style = xstrdup(style);
-        style_set(&raw mut sytmp, &raw mut (*pd).defaults);
-        if style_parse(&raw mut sytmp, &raw mut (*pd).defaults, style) == 0 as ::core::ffi::c_int {
-            (*pd).defaults.fg = sytmp.gc.fg;
-            (*pd).defaults.bg = sytmp.gc.bg;
+        sytmp = Style::from((*pd).defaults);
+        if style_parse(&mut sytmp, (*pd).defaults, CStr::from_ptr(style).to_bytes()).is_ok() {
+            (*pd).defaults.foreground = sytmp.cell.foreground;
+            (*pd).defaults.background = sytmp.cell.background;
         }
     }
     if lines.0 != box_lines::BOX_LINES_DEFAULT.0 {
@@ -994,35 +867,7 @@ pub unsafe extern "C" fn popup_display(
     let mut jx: u_int = 0;
     let mut jy: u_int = 0;
     let mut o: *mut options = ::core::ptr::null_mut::<options>();
-    let mut sytmp: style = style {
-        gc: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
-        ignore: 0,
-        dim: 0,
-        fill: 0,
-        align: style_align::STYLE_ALIGN_DEFAULT,
-        list: style_list::STYLE_LIST_OFF,
-        range_type: style_range_type::STYLE_RANGE_NONE,
-        range_argument: 0,
-        range_string: [0; 16],
-        width: 0,
-        width_percentage: 0,
-        pad: 0,
-        default_type: style_default_type::STYLE_DEFAULT_BASE,
-        link: 0,
-    };
+    let mut sytmp: Style = Style::default();
     if !s.is_null() {
         o = (*(*(*s).curw).window).options;
     } else {
@@ -1071,7 +916,7 @@ pub unsafe extern "C" fn popup_display(
     memcpy(
         &raw mut (*pd).border_cell as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     style_apply(
         &raw mut (*pd).border_cell,
@@ -1080,23 +925,29 @@ pub unsafe extern "C" fn popup_display(
         ::core::ptr::null_mut::<format_tree>(),
     );
     if !border_style.is_null() {
-        style_set(&raw mut sytmp, &raw const grid_default_cell);
-        if style_parse(&raw mut sytmp, &raw mut (*pd).border_cell, border_style)
-            == 0 as ::core::ffi::c_int
+        sytmp = Style::from(grid_default_cell);
+        if style_parse(
+            &mut sytmp,
+            (*pd).border_cell,
+            CStr::from_ptr(border_style).to_bytes(),
+        )
+        .is_ok()
         {
-            (*pd).border_cell.fg = sytmp.gc.fg;
-            (*pd).border_cell.bg = sytmp.gc.bg;
+            (*pd).border_cell.foreground = sytmp.cell.foreground;
+            (*pd).border_cell.background = sytmp.cell.background;
         }
     }
-    (*pd).border_cell.attr = 0 as u_short;
+    (*pd).border_cell.attributes = CellAttributes::empty();
     screen_init(&raw mut (*pd).s, jx, jy, 0 as u_int);
     screen_set_default_cursor(&raw mut (*pd).s, global_w_options);
-    colour_palette_init(&raw mut (*pd).palette);
-    colour_palette_from_option(&raw mut (*pd).palette, global_w_options);
+    // SAFETY: the field is still the zeroed bytes from xcalloc, which are not
+    // a value to drop.
+    ::core::ptr::write(&raw mut (*pd).palette, ColourPalette::default());
+    (*pd).palette.update_from_options(global_w_options);
     memcpy(
         &raw mut (*pd).defaults as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
     style_apply(
         &raw mut (*pd).defaults,
@@ -1105,13 +956,13 @@ pub unsafe extern "C" fn popup_display(
         ::core::ptr::null_mut::<format_tree>(),
     );
     if !style.is_null() {
-        style_set(&raw mut sytmp, &raw const grid_default_cell);
-        if style_parse(&raw mut sytmp, &raw mut (*pd).defaults, style) == 0 as ::core::ffi::c_int {
-            (*pd).defaults.fg = sytmp.gc.fg;
-            (*pd).defaults.bg = sytmp.gc.bg;
+        sytmp = Style::from(grid_default_cell);
+        if style_parse(&mut sytmp, (*pd).defaults, CStr::from_ptr(style).to_bytes()).is_ok() {
+            (*pd).defaults.foreground = sytmp.cell.foreground;
+            (*pd).defaults.background = sytmp.cell.background;
         }
     }
-    (*pd).defaults.attr = 0 as u_short;
+    (*pd).defaults.attributes = CellAttributes::empty();
     (*pd).px = px;
     (*pd).py = py;
     (*pd).sx = sx;

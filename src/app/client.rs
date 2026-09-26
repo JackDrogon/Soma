@@ -5,13 +5,12 @@ use crate::app::file::{
 };
 pub use crate::app::server_client::{client, msg_command};
 use crate::command::arguments::{args_free_values, args_from_vector, args_value};
-use crate::command::cmd::{cmd_list_any_have, cmd_list_free};
+use crate::command::cmd::{cmd_list_any_have, cmd_list_free, cmd_pack_argv};
 use crate::command::cmd_parse::{
     cmd_parse_from_arguments, cmd_parse_input, cmd_parse_result, cmd_parse_status,
 };
-pub use crate::config::options::options;
 use crate::config::options::options_free;
-use crate::environment::{environ, environ_free};
+use crate::environment::environ_free;
 use crate::ipc::owned::PeerMessage;
 use crate::mux::model::FileScope;
 use crate::platform::libc_bindings::{
@@ -27,65 +26,21 @@ use crate::process::proc::{
     proc_restore_signal_mask, proc_send, proc_set_original_signal_mask, proc_shutdown, proc_start,
 };
 
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn xsnprintf(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_options: *mut options;
-    static mut global_s_options: *mut options;
-    static mut global_w_options: *mut options;
-    static mut global_environ: *mut environ;
-    static mut socket_path: *const ::core::ffi::c_char;
-    static mut shell_command: *const ::core::ffi::c_char;
-    static mut ptm_fd: ::core::ffi::c_int;
-    unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
-    unsafe fn shell_argv0(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn find_cwd() -> *const ::core::ffi::c_char;
-    unsafe fn find_home() -> *const ::core::ffi::c_char;
-    unsafe fn tty_term_read_list(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-        _: *mut *mut *mut ::core::ffi::c_char,
-        _: *mut u_int,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn tty_term_free_list(_: *mut *mut ::core::ffi::c_char, _: u_int);
-    unsafe fn cmd_pack_argv(
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-    ) -> ::core::ffi::c_int;
-    unsafe fn server_start(
-        _: *mut tmuxproc,
-        _: uint64_t,
-        _: ::core::ffi::c_int,
-        _: *mut ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-    unsafe fn control_wait_exit(_: ::core::ffi::c_int);
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
+use crate::app::log::{fatal, fatalx, log_debug};
+use crate::app::server::server_start;
+use crate::app::tmux::{
+    find_cwd, find_home, global_environ, global_options, global_s_options, global_w_options,
+    ptm_fd, setblocking, shell_argv0, shell_command, socket_path,
+};
+use crate::control::control_wait_exit;
 pub use crate::platform::libc_bindings::{
     __CONST_SOCKADDR_ARG, __sighandler_t, __sigset_t, __socket_type, cc_t, pid_t, sa_family_t,
     sigaction, sigaction_handler as C2Rust_Unnamed_10, size_t, sockaddr, sockaddr_un, socklen_t,
     ssize_t, tcflag_t, termios, termios_input_speed as C2Rust_Unnamed_12,
     termios_output_speed as C2Rust_Unnamed_11, u_int, uint32_t, uint64_t,
 };
+use crate::platform::xmalloc::{xasprintf, xmalloc, xsnprintf, xstrdup};
+use crate::terminal::tty_term::{tty_term_free_list, tty_term_read_list};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct C2Rust_Unnamed_50(pub ::core::ffi::c_uint);

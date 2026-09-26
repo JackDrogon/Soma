@@ -9,7 +9,10 @@ use crate::app::driver::{
     ContinuationFailure, ContinuationOutcome, ContinuationRegistrationError, IoContext,
     PendingContinuationId,
 };
-use crate::app::tmux::{HomeCandidate, find_home_candidate, shell_argv0};
+use crate::app::tmux::{
+    HomeCandidate, checkshell, find_home_candidate, global_s_options, ptm_fd, setblocking,
+    shell_argv0,
+};
 use crate::environment::{environ, environ_copy, environ_for_session, environ_free};
 #[cfg(feature = "usdt-probes")]
 use crate::platform::libc_bindings::__errno_location;
@@ -32,32 +35,15 @@ use crate::runtime::io::{
     ResourceOperationError, TaskMetadata, TransportTaskResource, UnregisteredResource,
 };
 
-use crate::command::cmd::cmd_log_argv;
+use crate::app::log::{fatal, log_debug};
+use crate::command::cmd::{cmd_log_argv, cmd_stringify_argv};
 use crate::command::cmd_queue::{cmdq_item, cmdq_print_data, cmdq_print_fmt};
+use crate::config::cfg::cfg_finished;
 use crate::config::options::options;
 use crate::config::options::options_get_string;
 use crate::mux::session::session;
+use crate::platform::compat::fdforkpty::fdforkpty;
 
-unsafe extern "C" {
-    unsafe fn fdforkpty(
-        _: ::core::ffi::c_int,
-        _: *mut ::core::ffi::c_int,
-        _: *mut ::core::ffi::c_char,
-        _: *mut termios,
-        _: *mut winsize,
-    ) -> pid_t;
-    static mut global_s_options: *mut options;
-    static mut ptm_fd: ::core::ffi::c_int;
-    unsafe fn checkshell(_: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
-    unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
-    static mut cfg_finished: ::core::ffi::c_int;
-    unsafe fn cmd_stringify_argv(
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-}
 use crate::platform::libc_bindings::{__socket_type, pid_t, sigset_t, termios, u_int, winsize};
 pub struct job {
     pub(crate) id: JobId,

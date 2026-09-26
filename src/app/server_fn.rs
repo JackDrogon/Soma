@@ -13,7 +13,8 @@ use crate::mux::session::{
     session_renumber_windows, session_select, sessions_first, sessions_next,
 };
 pub use crate::mux::window::{window, window_pane, winlink};
-use crate::terminal::grid::{grid_cell, utf8_data};
+use crate::terminal::colour::{AnsiColour, Colour};
+use crate::terminal::grid::{Cell, grid_default_cell};
 pub use crate::terminal::screen::screen;
 pub use crate::terminal::screen_write::screen_write_ctx;
 use crate::terminal::tty::tty_stop_tty;
@@ -41,20 +42,13 @@ use crate::terminal::screen_write::{
     screen_write_start_pane, screen_write_stop,
 };
 
-unsafe extern "C" {
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn sig2name(_: ::core::ffi::c_int) -> *const ::core::ffi::c_char;
-    unsafe fn recalculate_sizes();
-    static grid_default_cell: grid_cell;
-}
+use crate::app::tmux::sig2name;
 use crate::ipc::codec::{MAX_IMSGSIZE, WIRE_HEADER_LEN};
+use crate::mux::resize::recalculate_sizes;
 pub use crate::platform::libc_bindings::NULL;
 use crate::platform::libc_bindings::{free, gettimeofday, memcpy, strlen};
 pub use crate::platform::libc_bindings::{size_t, u_int, uint64_t};
+use crate::platform::xmalloc::xasprintf;
 pub const MODE_CURSOR: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const PANE_STATUSREADY: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
@@ -474,22 +468,9 @@ pub(crate) unsafe fn server_destroy_pane_after_close(
         arg: ::core::ptr::null_mut::<::core::ffi::c_void>(),
         item: ::core::ptr::null_mut::<screen_write_citem>(),
         scrolled: 0,
-        bg: 0,
+        bg: Colour::Basic(AnsiColour::Black),
     };
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut remain_on_exit: ::core::ffi::c_int = 0;
     let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -538,11 +519,11 @@ pub(crate) unsafe fn server_destroy_pane_after_close(
                 sy.wrapping_sub(1 as u_int) as ::core::ffi::c_int,
                 0 as ::core::ffi::c_int,
             );
-            screen_write_linefeed(&raw mut ctx, 1 as ::core::ffi::c_int, 8 as u_int);
+            screen_write_linefeed(&raw mut ctx, 1 as ::core::ffi::c_int, Colour::Default);
             memcpy(
                 &raw mut gc as *mut ::core::ffi::c_void,
                 &raw const grid_default_cell as *const ::core::ffi::c_void,
-                ::core::mem::size_of::<grid_cell>(),
+                ::core::mem::size_of::<Cell>(),
             );
             expanded = format_single(
                 (*wp)

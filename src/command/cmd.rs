@@ -1,10 +1,8 @@
 use std::ffi::CStr;
 
-pub use crate::app::server_client::mouse_event;
 pub use crate::command::arguments::{args, args_parse, args_type, args_value};
 pub use crate::command::cmd_find::cmd_find_type;
 pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::config::options::options;
 pub use crate::mux::session::session;
 use crate::mux::session::session_find_by_id;
 pub use crate::mux::window::{window, window_pane, winlink};
@@ -12,139 +10,96 @@ use crate::mux::window::{
     window_find_by_id, window_has_pane, window_pane_find_by_id, winlink_find_by_window,
 };
 use crate::mux::{PaneId, SessionId, WindowId};
+use crate::terminal::tty_keys::MouseEvent;
 
 pub use crate::config::options::options_entry;
 
+use crate::app::log::{fatalx, log_debug};
+use crate::app::tmux::global_options;
+use crate::command::arguments::{args_copy, args_escape, args_free, args_print};
+use crate::command::cmd_attach_session::cmd_attach_session_entry;
+use crate::command::cmd_bind_key::cmd_bind_key_entry;
+use crate::command::cmd_break_pane::cmd_break_pane_entry;
+use crate::command::cmd_capture_pane::{cmd_capture_pane_entry, cmd_clear_history_entry};
+use crate::command::cmd_choose_tree::{
+    cmd_choose_buffer_entry, cmd_choose_client_entry, cmd_choose_tree_entry,
+    cmd_customize_mode_entry, cmd_display_panes_entry, cmd_switch_mode_entry,
+};
+use crate::command::cmd_command_prompt::cmd_command_prompt_entry;
+use crate::command::cmd_confirm_before::cmd_confirm_before_entry;
+use crate::command::cmd_copy_mode::{cmd_clock_mode_entry, cmd_copy_mode_entry};
+use crate::command::cmd_detach_client::{cmd_detach_client_entry, cmd_suspend_client_entry};
+use crate::command::cmd_display_menu::{cmd_display_menu_entry, cmd_display_popup_entry};
+use crate::command::cmd_display_message::cmd_display_message_entry;
+use crate::command::cmd_find_window::cmd_find_window_entry;
+use crate::command::cmd_if_shell::cmd_if_shell_entry;
+use crate::command::cmd_join_pane::{cmd_join_pane_entry, cmd_move_pane_entry};
+use crate::command::cmd_kill_pane::cmd_kill_pane_entry;
+use crate::command::cmd_kill_server::{cmd_kill_server_entry, cmd_start_server_entry};
+use crate::command::cmd_kill_session::cmd_kill_session_entry;
+use crate::command::cmd_kill_window::{cmd_kill_window_entry, cmd_unlink_window_entry};
+use crate::command::cmd_list_buffers::cmd_list_buffers_entry;
+use crate::command::cmd_list_clients::cmd_list_clients_entry;
+use crate::command::cmd_list_commands::cmd_list_commands_entry;
+use crate::command::cmd_list_keys::cmd_list_keys_entry;
+use crate::command::cmd_list_panes::cmd_list_panes_entry;
+use crate::command::cmd_list_sessions::cmd_list_sessions_entry;
+use crate::command::cmd_list_windows::cmd_list_windows_entry;
+use crate::command::cmd_load_buffer::cmd_load_buffer_entry;
+use crate::command::cmd_lock_server::{
+    cmd_lock_client_entry, cmd_lock_server_entry, cmd_lock_session_entry,
+};
+use crate::command::cmd_move_window::{cmd_link_window_entry, cmd_move_window_entry};
+use crate::command::cmd_new_session::{cmd_has_session_entry, cmd_new_session_entry};
+use crate::command::cmd_new_window::cmd_new_window_entry;
+use crate::command::cmd_paste_buffer::cmd_paste_buffer_entry;
+use crate::command::cmd_pipe_pane::cmd_pipe_pane_entry;
+use crate::command::cmd_refresh_client::cmd_refresh_client_entry;
+use crate::command::cmd_rename_session::cmd_rename_session_entry;
+use crate::command::cmd_rename_window::cmd_rename_window_entry;
+use crate::command::cmd_resize_pane::cmd_resize_pane_entry;
+use crate::command::cmd_resize_window::cmd_resize_window_entry;
+use crate::command::cmd_respawn_pane::cmd_respawn_pane_entry;
+use crate::command::cmd_respawn_window::cmd_respawn_window_entry;
+use crate::command::cmd_rotate_window::cmd_rotate_window_entry;
+use crate::command::cmd_run_shell::cmd_run_shell_entry;
+use crate::command::cmd_save_buffer::{cmd_save_buffer_entry, cmd_show_buffer_entry};
+use crate::command::cmd_select_layout::{
+    cmd_next_layout_entry, cmd_previous_layout_entry, cmd_select_layout_entry,
+};
+use crate::command::cmd_select_pane::{cmd_last_pane_entry, cmd_select_pane_entry};
+use crate::command::cmd_select_window::{
+    cmd_last_window_entry, cmd_next_window_entry, cmd_previous_window_entry,
+    cmd_select_window_entry,
+};
+use crate::command::cmd_send_keys::{cmd_send_keys_entry, cmd_send_prefix_entry};
+use crate::command::cmd_server_access::cmd_server_access_entry;
+use crate::command::cmd_set_buffer::{cmd_delete_buffer_entry, cmd_set_buffer_entry};
+use crate::command::cmd_set_environment::cmd_set_environment_entry;
+use crate::command::cmd_set_option::{
+    cmd_set_hook_entry, cmd_set_option_entry, cmd_set_window_option_entry,
+};
+use crate::command::cmd_show_environment::cmd_show_environment_entry;
+use crate::command::cmd_show_messages::cmd_show_messages_entry;
+use crate::command::cmd_show_options::{
+    cmd_show_hooks_entry, cmd_show_options_entry, cmd_show_window_options_entry,
+};
+use crate::command::cmd_show_prompt_history::{
+    cmd_clear_prompt_history_entry, cmd_show_prompt_history_entry,
+};
+use crate::command::cmd_source_file::cmd_source_file_entry;
+use crate::command::cmd_split_window::{cmd_new_pane_entry, cmd_split_window_entry};
+use crate::command::cmd_swap_pane::cmd_swap_pane_entry;
+use crate::command::cmd_swap_window::cmd_swap_window_entry;
+use crate::command::cmd_switch_client::cmd_switch_client_entry;
+use crate::command::cmd_unbind_key::cmd_unbind_key_entry;
+use crate::command::cmd_wait_for::cmd_wait_for_entry;
 pub use crate::config::options::options_array_item;
 use crate::config::options::options_array_item_string;
-
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xrealloc(_: *mut ::core::ffi::c_void, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_options: *mut options;
-    unsafe fn options_get_only(
-        _: *mut options,
-        _: *const ::core::ffi::c_char,
-    ) -> *mut options_entry;
-    unsafe fn options_array_first(_: *mut options_entry) -> *mut options_array_item;
-    unsafe fn options_array_next(_: *mut options_array_item) -> *mut options_array_item;
-    unsafe fn args_copy(
-        _: *mut args,
-        _: ::core::ffi::c_int,
-        _: *mut *mut ::core::ffi::c_char,
-    ) -> *mut args;
-    unsafe fn args_free(_: *mut args);
-    unsafe fn args_print(_: *mut args) -> *mut ::core::ffi::c_char;
-    unsafe fn args_escape(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-    static cmd_attach_session_entry: cmd_entry;
-    static cmd_bind_key_entry: cmd_entry;
-    static cmd_break_pane_entry: cmd_entry;
-    static cmd_capture_pane_entry: cmd_entry;
-    static cmd_choose_buffer_entry: cmd_entry;
-    static cmd_choose_client_entry: cmd_entry;
-    static cmd_choose_tree_entry: cmd_entry;
-    static cmd_clear_history_entry: cmd_entry;
-    static cmd_clear_prompt_history_entry: cmd_entry;
-    static cmd_clock_mode_entry: cmd_entry;
-    static cmd_command_prompt_entry: cmd_entry;
-    static cmd_confirm_before_entry: cmd_entry;
-    static cmd_copy_mode_entry: cmd_entry;
-    static cmd_customize_mode_entry: cmd_entry;
-    static cmd_delete_buffer_entry: cmd_entry;
-    static cmd_detach_client_entry: cmd_entry;
-    static cmd_display_menu_entry: cmd_entry;
-    static cmd_display_message_entry: cmd_entry;
-    static cmd_display_popup_entry: cmd_entry;
-    static cmd_display_panes_entry: cmd_entry;
-    static cmd_find_window_entry: cmd_entry;
-    static cmd_has_session_entry: cmd_entry;
-    static cmd_if_shell_entry: cmd_entry;
-    static cmd_join_pane_entry: cmd_entry;
-    static cmd_kill_pane_entry: cmd_entry;
-    static cmd_kill_server_entry: cmd_entry;
-    static cmd_kill_session_entry: cmd_entry;
-    static cmd_kill_window_entry: cmd_entry;
-    static cmd_last_pane_entry: cmd_entry;
-    static cmd_last_window_entry: cmd_entry;
-    static cmd_link_window_entry: cmd_entry;
-    static cmd_list_buffers_entry: cmd_entry;
-    static cmd_list_clients_entry: cmd_entry;
-    static cmd_list_commands_entry: cmd_entry;
-    static cmd_list_keys_entry: cmd_entry;
-    static cmd_list_panes_entry: cmd_entry;
-    static cmd_list_sessions_entry: cmd_entry;
-    static cmd_list_windows_entry: cmd_entry;
-    static cmd_load_buffer_entry: cmd_entry;
-    static cmd_lock_client_entry: cmd_entry;
-    static cmd_lock_server_entry: cmd_entry;
-    static cmd_lock_session_entry: cmd_entry;
-    static cmd_move_pane_entry: cmd_entry;
-    static cmd_move_window_entry: cmd_entry;
-    static cmd_new_pane_entry: cmd_entry;
-    static cmd_new_session_entry: cmd_entry;
-    static cmd_new_window_entry: cmd_entry;
-    static cmd_next_layout_entry: cmd_entry;
-    static cmd_next_window_entry: cmd_entry;
-    static cmd_paste_buffer_entry: cmd_entry;
-    static cmd_pipe_pane_entry: cmd_entry;
-    static cmd_previous_layout_entry: cmd_entry;
-    static cmd_previous_window_entry: cmd_entry;
-    static cmd_refresh_client_entry: cmd_entry;
-    static cmd_rename_session_entry: cmd_entry;
-    static cmd_rename_window_entry: cmd_entry;
-    static cmd_resize_pane_entry: cmd_entry;
-    static cmd_resize_window_entry: cmd_entry;
-    static cmd_respawn_pane_entry: cmd_entry;
-    static cmd_respawn_window_entry: cmd_entry;
-    static cmd_rotate_window_entry: cmd_entry;
-    static cmd_run_shell_entry: cmd_entry;
-    static cmd_save_buffer_entry: cmd_entry;
-    static cmd_select_layout_entry: cmd_entry;
-    static cmd_select_pane_entry: cmd_entry;
-    static cmd_select_window_entry: cmd_entry;
-    static cmd_send_keys_entry: cmd_entry;
-    static cmd_send_prefix_entry: cmd_entry;
-    static cmd_server_access_entry: cmd_entry;
-    static cmd_set_buffer_entry: cmd_entry;
-    static cmd_set_environment_entry: cmd_entry;
-    static cmd_set_hook_entry: cmd_entry;
-    static cmd_set_option_entry: cmd_entry;
-    static cmd_set_window_option_entry: cmd_entry;
-    static cmd_show_buffer_entry: cmd_entry;
-    static cmd_show_environment_entry: cmd_entry;
-    static cmd_show_hooks_entry: cmd_entry;
-    static cmd_show_messages_entry: cmd_entry;
-    static cmd_show_options_entry: cmd_entry;
-    static cmd_show_prompt_history_entry: cmd_entry;
-    static cmd_show_window_options_entry: cmd_entry;
-    static cmd_source_file_entry: cmd_entry;
-    static cmd_split_window_entry: cmd_entry;
-    static cmd_start_server_entry: cmd_entry;
-    static cmd_suspend_client_entry: cmd_entry;
-    static cmd_swap_pane_entry: cmd_entry;
-    static cmd_swap_window_entry: cmd_entry;
-    static cmd_switch_client_entry: cmd_entry;
-    static cmd_switch_mode_entry: cmd_entry;
-    static cmd_unbind_key_entry: cmd_entry;
-    static cmd_unlink_window_entry: cmd_entry;
-    static cmd_wait_for_entry: cmd_entry;
-}
+use crate::config::options::{options_array_first, options_array_next, options_get_only};
 pub use crate::platform::libc_bindings::{SIZE_MAX, size_t, u_int};
 use crate::platform::libc_bindings::{free, strchr, strcmp, strlcat, strlcpy, strlen, strncmp};
+use crate::platform::xmalloc::{xasprintf, xcalloc, xmalloc, xrealloc, xreallocarray, xstrdup};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct cmd_list {
@@ -940,7 +895,7 @@ pub unsafe extern "C" fn cmd_list_any_have(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cmd_mouse_at(
     mut wp: *mut window_pane,
-    mut m: *mut mouse_event,
+    mut m: *mut MouseEvent,
     mut xp: *mut u_int,
     mut yp: *mut u_int,
     mut last: ::core::ffi::c_int,
@@ -948,11 +903,11 @@ pub unsafe extern "C" fn cmd_mouse_at(
     let mut x: u_int = 0;
     let mut y: u_int = 0;
     if last != 0 {
-        x = (*m).lx.wrapping_add((*m).ox);
-        y = (*m).ly.wrapping_add((*m).oy);
+        x = (*m).last_x.wrapping_add((*m).offset_x);
+        y = (*m).last_y.wrapping_add((*m).offset_y);
     } else {
-        x = (*m).x.wrapping_add((*m).ox);
-        y = (*m).y.wrapping_add((*m).oy);
+        x = (*m).x.wrapping_add((*m).offset_x);
+        y = (*m).y.wrapping_add((*m).offset_y);
     }
     log_debug(
         b"%s: x=%u, y=%u%s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -965,8 +920,8 @@ pub unsafe extern "C" fn cmd_mouse_at(
             b"\0".as_ptr() as *const ::core::ffi::c_char
         },
     );
-    if (*m).statusat == 0 as ::core::ffi::c_int && y >= (*m).statuslines {
-        y = y.wrapping_sub((*m).statuslines);
+    if (*m).status_at == 0 as ::core::ffi::c_int && y >= (*m).status_lines {
+        y = y.wrapping_sub((*m).status_lines);
     }
     if (x as ::core::ffi::c_int) < (*wp).xoff
         || x as ::core::ffi::c_int >= (*wp).xoff + (*wp).sx as ::core::ffi::c_int
@@ -988,25 +943,25 @@ pub unsafe extern "C" fn cmd_mouse_at(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cmd_mouse_window(
-    mut m: *mut mouse_event,
+    mut m: *mut MouseEvent,
     mut sp: *mut *mut session,
 ) -> *mut winlink {
     let mut s: *mut session = ::core::ptr::null_mut::<session>();
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    if (*m).valid == 0 {
+    if !(*m).valid {
         return ::core::ptr::null_mut::<winlink>();
     }
-    if (*m).s == -1 as ::core::ffi::c_int || {
-        s = session_find_by_id(SessionId::new((*m).s as u_int));
+    if (*m).session_id == -1 as ::core::ffi::c_int || {
+        s = session_find_by_id(SessionId::new((*m).session_id as u_int));
         s.is_null()
     } {
         return ::core::ptr::null_mut::<winlink>();
     }
-    if (*m).w == -1 as ::core::ffi::c_int {
+    if (*m).window_id == -1 as ::core::ffi::c_int {
         wl = (*s).curw;
     } else {
-        w = window_find_by_id(WindowId::new((*m).w as u_int));
+        w = window_find_by_id(WindowId::new((*m).window_id as u_int));
         if w.is_null() {
             return ::core::ptr::null_mut::<winlink>();
         }
@@ -1019,7 +974,7 @@ pub unsafe extern "C" fn cmd_mouse_window(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cmd_mouse_pane(
-    mut m: *mut mouse_event,
+    mut m: *mut MouseEvent,
     mut sp: *mut *mut session,
     mut wlp: *mut *mut winlink,
 ) -> *mut window_pane {
@@ -1029,10 +984,10 @@ pub unsafe extern "C" fn cmd_mouse_pane(
     if wl.is_null() {
         return ::core::ptr::null_mut::<window_pane>();
     }
-    if (*m).wp == -1 as ::core::ffi::c_int {
+    if (*m).pane_id == -1 as ::core::ffi::c_int {
         wp = (*(*wl).window).active;
     } else {
-        wp = window_pane_find_by_id(PaneId::new((*m).wp as u_int));
+        wp = window_pane_find_by_id(PaneId::new((*m).pane_id as u_int));
         if wp.is_null() {
             return ::core::ptr::null_mut::<window_pane>();
         }

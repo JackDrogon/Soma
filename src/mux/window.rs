@@ -8,7 +8,7 @@ use crate::app::endpoint::{
 use crate::app::file::{file_cancel, file_read};
 use crate::app::server::{clients as server_clients, marked_pane};
 use crate::app::server_client::server_client_unref;
-pub use crate::app::server_client::{client, client_theme, mouse_event, prompt};
+pub use crate::app::server_client::{client, client_theme, prompt};
 use crate::app::server_fn::{
     server_destroy_pane, server_kill_pane, server_redraw_window, server_redraw_window_borders,
     server_status_session, server_status_window,
@@ -39,23 +39,20 @@ use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwne
 use crate::runtime::flow::ResourceEpoch;
 use crate::runtime::io::ModelLink;
 use crate::terminal::grid::grid_cells_look_equal;
-pub use crate::terminal::grid::{grid, grid_cell, utf8_data};
+pub use crate::terminal::grid::{Cell, grid};
 pub use crate::terminal::screen::{
-    hyperlinks, progress_bar, progress_bar_state, screen, screen_cursor_style, screen_sel,
+    Hyperlinks, progress_bar, progress_bar_state, screen, screen_cursor_style, screen_sel,
     screen_titles, screen_write_cline,
 };
 use crate::terminal::screen::{
     screen_free, screen_init, screen_resize, screen_set_default_cursor, screen_set_title,
 };
-pub use crate::terminal::style::{
-    format_tree, style, style_align, style_default_type, style_line_entry, style_list, style_range,
-    style_range_type, style_ranges,
-};
 use crate::terminal::style::{
-    style_ranges_free, style_ranges_get_range, style_ranges_init,
-    style_set_scrollbar_style_from_option,
+    Style, pane_scrollbar_style, style_ranges_free, style_ranges_get_range, style_ranges_init,
 };
+pub use crate::terminal::style::{format_tree, style_line_entry, style_range, style_ranges};
 use crate::terminal::tty::{tty_default_colours, tty_update_window_offset};
+use crate::terminal::tty_keys::MouseEvent;
 use crate::ui::status::status_at_line;
 pub use crate::ui::status::status_prompt_input_cb;
 use std::collections::{BTreeMap, VecDeque};
@@ -88,61 +85,25 @@ use crate::events::payload::{
 };
 use crate::events::{events_fire, events_fire_pane, events_fire_window};
 
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut global_options: *mut options;
-    static mut global_w_options: *mut options;
-    unsafe fn setblocking(_: ::core::ffi::c_int, _: ::core::ffi::c_int);
-    unsafe fn clean_name(
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> *mut ::core::ffi::c_char;
-    unsafe fn args_has(_: *mut args, _: u_char) -> ::core::ffi::c_int;
-    unsafe fn cmd_free_argv(_: ::core::ffi::c_int, _: *mut *mut ::core::ffi::c_char);
-    unsafe fn cmdq_continue(_: *mut cmdq_item);
-    unsafe fn server_clear_marked();
-    unsafe fn server_check_marked() -> ::core::ffi::c_int;
-    unsafe fn prompt_type_string(_: prompt_type) -> *const ::core::ffi::c_char;
-    unsafe fn colour_totheme(_: ::core::ffi::c_int) -> client_theme;
-    unsafe fn colour_palette_init(_: *mut colour_palette);
-    unsafe fn colour_palette_free(_: *mut colour_palette);
-    unsafe fn colour_palette_get(
-        _: *mut colour_palette,
-        _: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
-    unsafe fn colour_palette_from_option(_: *mut colour_palette, _: *mut options);
-    unsafe fn grid_view_string_cells(
-        _: *mut grid,
-        _: u_int,
-        _: u_int,
-        _: u_int,
-    ) -> *mut ::core::ffi::c_char;
-    static window_copy_mode: window_mode;
-    static window_view_mode: window_mode;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatal(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
+use crate::app::log::{fatal, fatalx, log_debug};
+use crate::app::server::{server_check_marked, server_clear_marked};
+use crate::app::tmux::{clean_name, global_options, global_w_options};
+use crate::command::arguments::args_has;
+use crate::command::cmd::cmd_free_argv;
+use crate::command::cmd_queue::cmdq_continue;
+use crate::platform::xmalloc::{xasprintf, xcalloc, xmalloc, xreallocarray, xstrdup};
+use crate::terminal::colour::{Colour, ColourPalette};
+use crate::terminal::grid_view::grid_view_string_cells;
+use crate::ui::prompt::prompt_type_string;
+use crate::ui::window_copy::{window_copy_mode, window_view_mode};
 
 unsafe fn allocate_owner_deadline_order(model: ModelHandle) -> DeadlineDispatchOrder {
     model
         .allocate_deadline_order()
         .unwrap_or_else(|_| fatalx(b"out of memory\0".as_ptr().cast()))
 }
-use crate::config::key_string::key_code_special;
-pub use crate::config::key_string::{key_code, key_code_type};
+pub use crate::config::key_string::Key;
+use crate::config::key_string::KeyType;
 pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 pub use crate::platform::libc_bindings::bitstr_t;
 use crate::platform::libc_bindings::{
@@ -240,8 +201,8 @@ pub struct window {
     pub last_new_pane_y: u_int,
     pub sb: ::core::ffi::c_int,
     pub sb_pos: ::core::ffi::c_int,
-    pub inside_cell: grid_cell,
-    pub outside_cell: grid_cell,
+    pub inside_cell: Cell,
+    pub outside_cell: Cell,
     pub flags: ::core::ffi::c_int,
     pub alerts_queued: ::core::ffi::c_int,
     pub alerts_entry: C2Rust_Unnamed_22,
@@ -334,11 +295,11 @@ pub struct window_pane {
     pub(crate) resize_deadline_order: Option<DeadlineDispatchOrder>,
     pub(crate) sync_deadline_order: Option<DeadlineDispatchOrder>,
     pub ictx: *mut input_ctx,
-    pub cached_gc: grid_cell,
-    pub cached_active_gc: grid_cell,
+    pub cached_gc: Cell,
+    pub cached_active_gc: Cell,
     pub cached_dim: u_int,
     pub cached_active_dim: u_int,
-    pub palette: colour_palette,
+    pub palette: ColourPalette,
     pub last_theme: client_theme,
     pub border_status_line: style_line_entry,
     pub pipe_fd: ::core::ffi::c_int,
@@ -355,12 +316,13 @@ pub struct window_pane {
     pub prompt_data: *mut window_pane_prompt,
     pub prompt_cx: u_int,
     pub border_gc_set: ::core::ffi::c_int,
-    pub border_gc: grid_cell,
+    pub border_gc: Cell,
     pub active_border_gc_set: ::core::ffi::c_int,
-    pub active_border_gc: grid_cell,
-    pub control_bg: ::core::ffi::c_int,
-    pub control_fg: ::core::ffi::c_int,
-    pub scrollbar_style: style,
+    pub active_border_gc: Cell,
+    /// Colours a control client reported for this pane (`refresh-client -r`).
+    pub control_bg: Option<Colour>,
+    pub control_fg: Option<Colour>,
+    pub scrollbar_style: Style,
     pub r: visible_ranges,
     pub entry: C2Rust_Unnamed_27,
     pub sentry: C2Rust_Unnamed_26,
@@ -571,8 +533,8 @@ pub struct window_mode {
             *mut client,
             *mut session,
             *mut winlink,
-            key_code,
-            *mut mouse_event,
+            Key,
+            *mut MouseEvent,
         ) -> (),
     >,
     pub key_table:
@@ -584,7 +546,7 @@ pub struct window_mode {
             *mut session,
             *mut winlink,
             *mut args,
-            *mut mouse_event,
+            *mut MouseEvent,
         ) -> (),
     >,
     pub formats: Option<unsafe extern "C" fn(*mut window_mode_entry, *mut format_tree) -> ()>,
@@ -594,14 +556,6 @@ pub struct window_mode {
 #[repr(C)]
 pub struct window_pane_offset {
     pub used: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct colour_palette {
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub palette: *mut ::core::ffi::c_int,
-    pub default_palette: *mut ::core::ffi::c_int,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -681,9 +635,6 @@ pub struct window_pane_input_data {
 pub use crate::platform::libc_bindings::NULL;
 pub const DEFAULT_XPIXEL: ::core::ffi::c_int = 16 as ::core::ffi::c_int;
 pub const DEFAULT_YPIXEL: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
-pub const KEYC_MASK_TYPE: ::core::ffi::c_ulonglong = 0xff00000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_FLAGS: ::core::ffi::c_ulonglong = 0xff000000000000 as ::core::ffi::c_ulonglong;
-pub const KEYC_MASK_KEY: ::core::ffi::c_ulonglong = 0xffffffffff as ::core::ffi::c_ulonglong;
 pub const MODE_BRACKETPASTE: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
 pub const MODE_FOCUSON: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
 pub const MODE_THEME_UPDATES: ::core::ffi::c_int = 0x80000 as ::core::ffi::c_int;
@@ -1495,34 +1446,8 @@ pub unsafe fn window_find_by_id(id: WindowId) -> *mut window {
         last_new_pane_y: 0,
         sb: 0,
         sb_pos: 0,
-        inside_cell: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
-        outside_cell: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        inside_cell: Cell::ZEROED,
+        outside_cell: Cell::ZEROED,
         flags: 0,
         alerts_queued: 0,
         alerts_entry: C2Rust_Unnamed_22 {
@@ -2068,21 +1993,18 @@ pub unsafe extern "C" fn window_set_active_pane(
     }
     return 1 as ::core::ffi::c_int;
 }
-unsafe extern "C" fn window_pane_get_palette(
-    mut wp: *mut window_pane,
-    mut c: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
+unsafe fn window_pane_get_palette(mut wp: *mut window_pane, mut c: Colour) -> Option<Colour> {
     if wp.is_null() {
-        return -1 as ::core::ffi::c_int;
+        return None;
     }
-    return colour_palette_get(&raw mut (*wp).palette, c);
+    (*wp).palette.get(c)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_redraw_active_switch(mut w: *mut window, mut wp: *mut window_pane) {
-    let mut gc1: *mut grid_cell = ::core::ptr::null_mut::<grid_cell>();
-    let mut gc2: *mut grid_cell = ::core::ptr::null_mut::<grid_cell>();
-    let mut c1: ::core::ffi::c_int = 0;
-    let mut c2: ::core::ffi::c_int = 0;
+    let mut gc1: *mut Cell = ::core::ptr::null_mut::<Cell>();
+    let mut gc2: *mut Cell = ::core::ptr::null_mut::<Cell>();
+    let mut c1: Option<Colour> = None;
+    let mut c2: Option<Colour> = None;
     if !(*w).modal.is_null() && wp != (*w).modal {
         return;
     }
@@ -2097,13 +2019,13 @@ pub unsafe extern "C" fn window_redraw_active_switch(mut w: *mut window, mut wp:
         } else if (*wp).cached_dim != (*wp).cached_active_dim {
             (*wp).flags |= PANE_REDRAW;
         } else {
-            c1 = window_pane_get_palette(wp, (*gc1).fg);
-            c2 = window_pane_get_palette(wp, (*gc2).fg);
+            c1 = window_pane_get_palette(wp, (*gc1).foreground);
+            c2 = window_pane_get_palette(wp, (*gc2).foreground);
             if c1 != c2 {
                 (*wp).flags |= PANE_REDRAW;
             } else {
-                c1 = window_pane_get_palette(wp, (*gc1).bg);
-                c2 = window_pane_get_palette(wp, (*gc2).bg);
+                c1 = window_pane_get_palette(wp, (*gc1).background);
+                c2 = window_pane_get_palette(wp, (*gc2).background);
                 if c1 != c2 {
                     (*wp).flags |= PANE_REDRAW;
                 }
@@ -3021,42 +2943,11 @@ pub unsafe fn window_pane_find_by_id(id: PaneId) -> *mut window_pane {
         resize_deadline_order: None,
         sync_deadline_order: None,
         ictx: ::core::ptr::null_mut::<input_ctx>(),
-        cached_gc: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
-        cached_active_gc: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        cached_gc: Cell::ZEROED,
+        cached_active_gc: Cell::ZEROED,
         cached_dim: 0,
         cached_active_dim: 0,
-        palette: colour_palette {
-            fg: 0,
-            bg: 0,
-            palette: ::core::ptr::null_mut::<::core::ffi::c_int>(),
-            default_palette: ::core::ptr::null_mut::<::core::ffi::c_int>(),
-        },
+        palette: ColourPalette::default(),
         last_theme: client_theme::THEME_UNKNOWN,
         border_status_line: style_line_entry {
             expanded: ::core::ptr::null_mut::<::core::ffi::c_char>(),
@@ -3089,25 +2980,12 @@ pub unsafe fn window_pane_find_by_id(id: PaneId) -> *mut window_pane {
             saved_cx: 0,
             saved_cy: 0,
             saved_grid: ::core::ptr::null_mut::<grid>(),
-            saved_cell: grid_cell {
-                data: utf8_data {
-                    data: [0; 32],
-                    have: 0,
-                    size: 0,
-                    width: 0,
-                },
-                attr: 0,
-                flags: 0,
-                fg: 0,
-                bg: 0,
-                us: 0,
-                link: 0,
-            },
+            saved_cell: Cell::ZEROED,
             saved_flags: 0,
             tabs: ::core::ptr::null_mut::<bitstr_t>(),
             sel: ::core::ptr::null_mut::<screen_sel>(),
             write_list: ::core::ptr::null_mut::<screen_write_cline>(),
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
             progress_bar: progress_bar {
                 state: progress_bar_state::PROGRESS_BAR_HIDDEN,
                 progress: 0,
@@ -3132,25 +3010,12 @@ pub unsafe fn window_pane_find_by_id(id: PaneId) -> *mut window_pane {
             saved_cx: 0,
             saved_cy: 0,
             saved_grid: ::core::ptr::null_mut::<grid>(),
-            saved_cell: grid_cell {
-                data: utf8_data {
-                    data: [0; 32],
-                    have: 0,
-                    size: 0,
-                    width: 0,
-                },
-                attr: 0,
-                flags: 0,
-                fg: 0,
-                bg: 0,
-                us: 0,
-                link: 0,
-            },
+            saved_cell: Cell::ZEROED,
             saved_flags: 0,
             tabs: ::core::ptr::null_mut::<bitstr_t>(),
             sel: ::core::ptr::null_mut::<screen_sel>(),
             write_list: ::core::ptr::null_mut::<screen_write_cline>(),
-            hyperlinks: ::core::ptr::null_mut::<hyperlinks>(),
+            hyperlinks: ::core::ptr::null_mut::<Hyperlinks>(),
             progress_bar: progress_bar {
                 state: progress_bar_state::PROGRESS_BAR_HIDDEN,
                 progress: 0,
@@ -3166,66 +3031,12 @@ pub unsafe fn window_pane_find_by_id(id: PaneId) -> *mut window_pane {
         prompt_data: ::core::ptr::null_mut::<window_pane_prompt>(),
         prompt_cx: 0,
         border_gc_set: 0,
-        border_gc: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        border_gc: Cell::ZEROED,
         active_border_gc_set: 0,
-        active_border_gc: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
-        control_bg: 0,
-        control_fg: 0,
-        scrollbar_style: style {
-            gc: grid_cell {
-                data: utf8_data {
-                    data: [0; 32],
-                    have: 0,
-                    size: 0,
-                    width: 0,
-                },
-                attr: 0,
-                flags: 0,
-                fg: 0,
-                bg: 0,
-                us: 0,
-                link: 0,
-            },
-            ignore: 0,
-            dim: 0,
-            fill: 0,
-            align: style_align::STYLE_ALIGN_DEFAULT,
-            list: style_list::STYLE_LIST_OFF,
-            range_type: style_range_type::STYLE_RANGE_NONE,
-            range_argument: 0,
-            range_string: [0; 16],
-            width: 0,
-            width_percentage: 0,
-            pad: 0,
-            default_type: style_default_type::STYLE_DEFAULT_BASE,
-            link: 0,
-        },
+        active_border_gc: Cell::ZEROED,
+        control_bg: None,
+        control_fg: None,
+        scrollbar_style: Style::default(),
         r: visible_ranges {
             ranges: ::core::ptr::null_mut::<visible_range>(),
             used: 0,
@@ -3288,11 +3099,13 @@ unsafe extern "C" fn window_pane_create(
     (*wp).sx = sx;
     (*wp).sy = sy;
     (*wp).pipe_fd = -1 as ::core::ffi::c_int;
-    (*wp).control_bg = -1 as ::core::ffi::c_int;
-    (*wp).control_fg = -1 as ::core::ffi::c_int;
-    style_set_scrollbar_style_from_option(model, &raw mut (*wp).scrollbar_style, (*wp).options);
-    colour_palette_init(&raw mut (*wp).palette);
-    colour_palette_from_option(&raw mut (*wp).palette, (*wp).options);
+    (*wp).control_bg = None;
+    (*wp).control_fg = None;
+    (*wp).scrollbar_style = pane_scrollbar_style(model, (*wp).options);
+    // colour_palette_init: the zero-filled pane would otherwise start with black,
+    // not default, foreground and background.
+    ::core::ptr::write(&raw mut (*wp).palette, ColourPalette::default());
+    (*wp).palette.update_from_options((*wp).options);
     screen_init(&raw mut (*wp).base, sx, sy, hlimit);
     (*wp).screen = &raw mut (*wp).base;
     window_pane_default_cursor(wp);
@@ -3447,7 +3260,6 @@ unsafe extern "C" fn window_pane_free(mut wp: *mut window_pane) {
     free((*wp).cwd as *mut ::core::ffi::c_void);
     free((*wp).shell as *mut ::core::ffi::c_void);
     cmd_free_argv((*wp).argc, (*wp).argv);
-    colour_palette_free(&raw mut (*wp).palette);
     style_ranges_free(&raw mut (*wp).border_status_line.ranges);
     free((*wp).border_status_line.expanded as *mut ::core::ffi::c_void);
     let root = model.with_registry(|registry| registry.remove_pane(key));
@@ -4419,34 +4231,8 @@ pub unsafe extern "C" fn window_pane_set_prompt(
         input: ::core::ptr::null::<::core::ffi::c_char>(),
         r#type: prompt_type::PROMPT_TYPE_COMMAND,
         flags: 0,
-        style: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
-        command_style: grid_cell {
-            data: utf8_data {
-                data: [0; 32],
-                have: 0,
-                size: 0,
-                width: 0,
-            },
-            attr: 0,
-            flags: 0,
-            fg: 0,
-            bg: 0,
-            us: 0,
-            link: 0,
-        },
+        style: Cell::ZEROED,
+        command_style: Cell::ZEROED,
         style_str: ::core::ptr::null::<::core::ffi::c_char>(),
         command_style_str: ::core::ptr::null::<::core::ffi::c_char>(),
         cstyle: screen_cursor_style::SCREEN_CURSOR_DEFAULT,
@@ -4548,8 +4334,8 @@ pub unsafe extern "C" fn window_pane_update_prompt(
 pub unsafe extern "C" fn window_pane_prompt_key(
     mut wp: *mut window_pane,
     mut c: *mut client,
-    mut key: key_code,
-    mut m: *mut mouse_event,
+    mut key: Key,
+    mut m: *mut MouseEvent,
 ) -> prompt_key_result {
     let mut prompt: *mut prompt = (*wp).prompt;
     let mut wpp: *mut window_pane_prompt = (*wp).prompt_data;
@@ -4565,20 +4351,11 @@ pub unsafe extern "C" fn window_pane_prompt_key(
     if !wpp.is_null() {
         (*wpp).c = c;
     }
-    if key & KEYC_MASK_KEY == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-        || key & KEYC_MASK_TYPE
-            >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong)
-                << 32 as ::core::ffi::c_int
-            && key & KEYC_MASK_TYPE
-                <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong)
-                    << 32 as ::core::ffi::c_int
-    {
+    if key.is_mouse() {
         if m.is_null()
-            || (*m).b & MOUSE_MASK_BUTTONS as u_int != MOUSE_BUTTON_1 as u_int
-            || (*m).b & MOUSE_MASK_DRAG as u_int != 0
-            || (*m).b & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
+            || (*m).button & MOUSE_MASK_BUTTONS as u_int != MOUSE_BUTTON_1 as u_int
+            || (*m).button & MOUSE_MASK_DRAG as u_int != 0
+            || (*m).button & MOUSE_MASK_BUTTONS as u_int == 3 as u_int
             || cmd_mouse_at(wp, m, &raw mut x, &raw mut y, 0 as ::core::ffi::c_int)
                 != 0 as ::core::ffi::c_int
         {
@@ -4644,7 +4421,7 @@ unsafe extern "C" fn window_pane_copy_paste(
         r#loop = (*r#loop).entry.tqe_next;
     }
 }
-unsafe extern "C" fn window_pane_copy_key(mut wp: *mut window_pane, mut key: key_code) {
+unsafe extern "C" fn window_pane_copy_key(mut wp: *mut window_pane, mut key: Key) {
     let mut r#loop: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
     r#loop = (*(*wp).window).panes.tqh_first;
     while !r#loop.is_null() {
@@ -4658,7 +4435,7 @@ unsafe extern "C" fn window_pane_copy_key(mut wp: *mut window_pane, mut key: key
                 b"synchronize-panes\0".as_ptr() as *const ::core::ffi::c_char,
             ) != 0
         {
-            input_key_pane(r#loop, key, ::core::ptr::null_mut::<mouse_event>());
+            input_key_pane(r#loop, key, ::core::ptr::null_mut::<MouseEvent>());
         }
         r#loop = (*r#loop).entry.tqe_next;
     }
@@ -4666,7 +4443,7 @@ unsafe extern "C" fn window_pane_copy_key(mut wp: *mut window_pane, mut key: key
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_pane_paste(
     mut wp: *mut window_pane,
-    mut key: key_code,
+    mut key: Key,
     mut buf: *mut ::core::ffi::c_char,
     mut len: size_t,
 ) {
@@ -4676,14 +4453,7 @@ pub unsafe extern "C" fn window_pane_paste(
     if (*wp).fd == -1 as ::core::ffi::c_int || (*wp).flags & PANE_INPUTOFF != 0 {
         return;
     }
-    if key & KEYC_MASK_TYPE
-        == (key_code_type::KEYC_TYPE_FUNCTION.0 as ::core::ffi::c_int as ::core::ffi::c_ulonglong)
-            << 32 as ::core::ffi::c_int
-        && (key & KEYC_MASK_KEY == key_code_special::KEYC_PASTE_START.0 as ::core::ffi::c_ulonglong
-            || key & KEYC_MASK_KEY
-                == key_code_special::KEYC_PASTE_END.0 as ::core::ffi::c_ulonglong)
-        && !(*(*wp).screen).mode & MODE_BRACKETPASTE != 0
-    {
+    if key.is_paste() && !(*(*wp).screen).mode & MODE_BRACKETPASTE != 0 {
         return;
     }
     log_debug(
@@ -4707,34 +4477,20 @@ pub unsafe extern "C" fn window_pane_key(
     mut c: *mut client,
     mut s: *mut session,
     mut wl: *mut winlink,
-    mut key: key_code,
-    mut m: *mut mouse_event,
+    mut key: Key,
+    mut m: *mut MouseEvent,
 ) -> ::core::ffi::c_int {
     let mut wme: *mut window_mode_entry = ::core::ptr::null_mut::<window_mode_entry>();
-    if (key & KEYC_MASK_KEY == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-        || key & KEYC_MASK_TYPE
-            >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong)
-                << 32 as ::core::ffi::c_int
-            && key & KEYC_MASK_TYPE
-                <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong)
-                    << 32 as ::core::ffi::c_int)
-        && m.is_null()
-    {
+    if key.is_mouse() && m.is_null() {
         return -1 as ::core::ffi::c_int;
     }
     wme = (*wp).modes.tqh_first;
     if !wme.is_null() {
-        if key & KEYC_MASK_TYPE
-            == (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong)
-                << 32 as ::core::ffi::c_int
-        {
+        if key.is_type(KeyType::MouseMove) {
             return 0 as ::core::ffi::c_int;
         }
         if (*(*wme).mode).key.is_some() && !c.is_null() {
-            key &= !KEYC_MASK_FLAGS;
+            key = key.without_flags();
             (*(*wme).mode).key.expect("non-null function pointer")(wme, c, s, wl, key, m);
         }
         return 0 as ::core::ffi::c_int;
@@ -4745,16 +4501,7 @@ pub unsafe extern "C" fn window_pane_key(
     if input_key_pane(wp, key, m) != 0 as ::core::ffi::c_int {
         return -1 as ::core::ffi::c_int;
     }
-    if key & KEYC_MASK_KEY == key_code_special::KEYC_MOUSE.0 as ::core::ffi::c_ulonglong
-        || key & KEYC_MASK_TYPE
-            >= (key_code_type::KEYC_TYPE_MOUSEMOVE.0 as ::core::ffi::c_int
-                as ::core::ffi::c_ulonglong)
-                << 32 as ::core::ffi::c_int
-            && key & KEYC_MASK_TYPE
-                <= (key_code_type::KEYC_TYPE_TRIPLECLICK.0 as ::core::ffi::c_int
-                    as ::core::ffi::c_ulonglong)
-                    << 32 as ::core::ffi::c_int
-    {
+    if key.is_mouse() {
         return 0 as ::core::ffi::c_int;
     }
     if options_get_number(
@@ -4899,7 +4646,8 @@ unsafe extern "C" fn window_pane_full_size_offset(
     let mut w: *mut window = (*wp).window;
     let mut sb_w: u_int = 0;
     if window_pane_scrollbar_reserve(wp) != 0 {
-        sb_w = ((*wp).scrollbar_style.width + (*wp).scrollbar_style.pad) as u_int;
+        sb_w = ((*wp).scrollbar_style.scrollbar_width() + (*wp).scrollbar_style.scrollbar_pad())
+            as u_int;
     } else {
         sb_w = 0 as u_int;
     }
@@ -5486,27 +5234,14 @@ pub unsafe extern "C" fn window_pane_scrollbar_hide(mut wp: *mut window_pane) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_pane_get_bg(mut wp: *mut window_pane) -> ::core::ffi::c_int {
     let mut c: ::core::ffi::c_int = 0;
-    let mut defaults: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut defaults: Cell = Cell::default();
     c = window_pane_get_bg_control_client(wp);
     if c == -1 as ::core::ffi::c_int {
         tty_default_colours(&raw mut defaults, wp, ::core::ptr::null_mut::<u_int>());
-        if defaults.bg == 8 as ::core::ffi::c_int || defaults.bg == 9 as ::core::ffi::c_int {
+        if defaults.background.is_default_or_terminal() {
             c = window_get_bg_client(wp);
         } else {
-            c = defaults.bg;
+            c = defaults.background.into();
         }
     }
     return c;
@@ -5519,8 +5254,8 @@ pub unsafe extern "C" fn window_get_bg_client(mut wp: *mut window_pane) -> ::cor
     while !r#loop.is_null() {
         if (*r#loop).flags & CLIENT_UNATTACHEDFLAGS as uint64_t == 0 {
             if !((*r#loop).session.is_null() || session_has((*r#loop).session, w) == 0) {
-                if (*r#loop).tty.bg != -1 as ::core::ffi::c_int {
-                    return (*r#loop).tty.bg;
+                if let Some(bg) = (*r#loop).tty.bg {
+                    return bg.into();
                 }
             }
         }
@@ -5533,13 +5268,13 @@ pub unsafe extern "C" fn window_pane_get_bg_control_client(
     mut wp: *mut window_pane,
 ) -> ::core::ffi::c_int {
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    if (*wp).control_bg == -1 as ::core::ffi::c_int {
+    let Some(control_bg) = (*wp).control_bg else {
         return -1 as ::core::ffi::c_int;
-    }
+    };
     c = server_clients.tqh_first;
     while !c.is_null() {
         if (*c).flags & CLIENT_CONTROL as uint64_t != 0 {
-            return (*wp).control_bg;
+            return control_bg.into();
         }
         c = (*c).entry.tqe_next;
     }
@@ -5553,8 +5288,8 @@ pub unsafe extern "C" fn window_pane_get_fg(mut wp: *mut window_pane) -> ::core:
     while !r#loop.is_null() {
         if (*r#loop).flags & CLIENT_UNATTACHEDFLAGS as uint64_t == 0 {
             if !((*r#loop).session.is_null() || session_has((*r#loop).session, w) == 0) {
-                if (*r#loop).tty.fg != -1 as ::core::ffi::c_int {
-                    return (*r#loop).tty.fg;
+                if let Some(fg) = (*r#loop).tty.fg {
+                    return fg.into();
                 }
             }
         }
@@ -5567,13 +5302,13 @@ pub unsafe extern "C" fn window_pane_get_fg_control_client(
     mut wp: *mut window_pane,
 ) -> ::core::ffi::c_int {
     let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    if (*wp).control_fg == -1 as ::core::ffi::c_int {
+    let Some(control_fg) = (*wp).control_fg else {
         return -1 as ::core::ffi::c_int;
-    }
+    };
     c = server_clients.tqh_first;
     while !c.is_null() {
         if (*c).flags & CLIENT_CONTROL as uint64_t != 0 {
-            return (*wp).control_fg;
+            return control_fg.into();
         }
         c = (*c).entry.tqe_next;
     }
@@ -5612,7 +5347,8 @@ pub unsafe extern "C" fn window_pane_get_theme(mut wp: *mut window_pane) -> clie
     if found_light != 0 && found_dark == 0 {
         return client_theme::THEME_LIGHT;
     }
-    return colour_totheme(window_pane_get_bg(wp));
+    Colour::try_from(window_pane_get_bg(wp))
+        .map_or(client_theme::THEME_UNKNOWN, Colour::background_theme)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_pane_send_theme_update(mut wp: *mut window_pane) {

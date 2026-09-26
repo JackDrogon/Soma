@@ -1,10 +1,11 @@
-pub use crate::app::server_client::{client, key_event, mouse_event};
+pub use crate::app::server_client::{client, key_event};
 use crate::app::server_fn::{
     server_redraw_window, server_redraw_window_borders, server_unzoom_window,
 };
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::events::events_fire_window;
 use crate::platform::libc_bindings::{free, strtonum};
+use crate::terminal::tty_keys::MouseEvent;
 
 pub use crate::command::arguments::args;
 use crate::command::arguments::{args_count, args_get, args_has, args_percentage, args_string};
@@ -297,7 +298,7 @@ unsafe extern "C" fn cmd_resize_pane_mouse_update(
     let mut w: *mut window = (*wl).window;
     let mut c: *mut client = cmdq_get_client(item);
     let mut s: *mut session = (*target).s;
-    if (*event).m.valid == 0 {
+    if !(*event).m.valid {
         return cmd_retval::CMD_RETURN_NORMAL;
     }
     wp = cmd_mouse_pane(
@@ -311,9 +312,9 @@ unsafe extern "C" fn cmd_resize_pane_mouse_update(
     if window_pane_is_floating(wp) == 0 {
         (*c).tty.mouse_drag_update = Some(
             cmd_resize_pane_mouse_resize_tiled
-                as unsafe extern "C" fn(*mut client, *mut mouse_event) -> (),
+                as unsafe extern "C" fn(*mut client, *mut MouseEvent) -> (),
         )
-            as Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>;
+            as Option<unsafe extern "C" fn(*mut client, *mut MouseEvent) -> ()>;
         cmd_resize_pane_mouse_resize_tiled(c, &raw mut (*event).m);
         return cmd_retval::CMD_RETURN_NORMAL;
     }
@@ -321,15 +322,15 @@ unsafe extern "C" fn cmd_resize_pane_mouse_update(
     window_set_active_pane(w, wp, 1 as ::core::ffi::c_int);
     (*c).tty.mouse_drag_update = Some(
         cmd_resize_pane_mouse_resize_move_floating
-            as unsafe extern "C" fn(*mut client, *mut mouse_event) -> (),
+            as unsafe extern "C" fn(*mut client, *mut MouseEvent) -> (),
     )
-        as Option<unsafe extern "C" fn(*mut client, *mut mouse_event) -> ()>;
+        as Option<unsafe extern "C" fn(*mut client, *mut MouseEvent) -> ()>;
     cmd_resize_pane_mouse_resize_move_floating(c, &raw mut (*event).m);
     return cmd_retval::CMD_RETURN_NORMAL;
 }
 unsafe extern "C" fn cmd_resize_pane_mouse_resize_move_floating(
     mut c: *mut client,
-    mut m: *mut mouse_event,
+    mut m: *mut MouseEvent,
 ) {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
@@ -360,23 +361,23 @@ unsafe extern "C" fn cmd_resize_pane_mouse_resize_move_floating(
     left = (*wp).xoff - 1 as ::core::ffi::c_int;
     right = (*wp).xoff + sx;
     if window_pane_scrollbar_reserve(wp) != 0 && (*w).sb_pos == PANE_SCROLLBARS_LEFT {
-        left -= (*wp).scrollbar_style.width + (*wp).scrollbar_style.pad;
+        left -= (*wp).scrollbar_style.scrollbar_width() + (*wp).scrollbar_style.scrollbar_pad();
     } else if window_pane_scrollbar_reserve(wp) != 0 && (*w).sb_pos == PANE_SCROLLBARS_RIGHT {
-        right += (*wp).scrollbar_style.width + (*wp).scrollbar_style.pad;
+        right += (*wp).scrollbar_style.scrollbar_width() + (*wp).scrollbar_style.scrollbar_pad();
     }
-    y = (*m).y.wrapping_add((*m).oy) as ::core::ffi::c_int;
-    x = (*m).x.wrapping_add((*m).ox) as ::core::ffi::c_int;
-    if (*m).statusat == 0 as ::core::ffi::c_int && y >= (*m).statuslines as ::core::ffi::c_int {
-        y = (y as u_int).wrapping_sub((*m).statuslines) as ::core::ffi::c_int;
-    } else if (*m).statusat > 0 as ::core::ffi::c_int && y >= (*m).statusat {
-        y = (*m).statusat - 1 as ::core::ffi::c_int;
+    y = (*m).y.wrapping_add((*m).offset_y) as ::core::ffi::c_int;
+    x = (*m).x.wrapping_add((*m).offset_x) as ::core::ffi::c_int;
+    if (*m).status_at == 0 as ::core::ffi::c_int && y >= (*m).status_lines as ::core::ffi::c_int {
+        y = (y as u_int).wrapping_sub((*m).status_lines) as ::core::ffi::c_int;
+    } else if (*m).status_at > 0 as ::core::ffi::c_int && y >= (*m).status_at {
+        y = (*m).status_at - 1 as ::core::ffi::c_int;
     }
-    ly = (*m).ly.wrapping_add((*m).oy) as ::core::ffi::c_int;
-    lx = (*m).lx.wrapping_add((*m).ox) as ::core::ffi::c_int;
-    if (*m).statusat == 0 as ::core::ffi::c_int && ly >= (*m).statuslines as ::core::ffi::c_int {
-        ly = (ly as u_int).wrapping_sub((*m).statuslines) as ::core::ffi::c_int;
-    } else if (*m).statusat > 0 as ::core::ffi::c_int && ly >= (*m).statusat {
-        ly = (*m).statusat - 1 as ::core::ffi::c_int;
+    ly = (*m).last_y.wrapping_add((*m).offset_y) as ::core::ffi::c_int;
+    lx = (*m).last_x.wrapping_add((*m).offset_x) as ::core::ffi::c_int;
+    if (*m).status_at == 0 as ::core::ffi::c_int && ly >= (*m).status_lines as ::core::ffi::c_int {
+        ly = (ly as u_int).wrapping_sub((*m).status_lines) as ::core::ffi::c_int;
+    } else if (*m).status_at > 0 as ::core::ffi::c_int && ly >= (*m).status_at {
+        ly = (*m).status_at - 1 as ::core::ffi::c_int;
     }
     if (lx == left || lx == left + 1 as ::core::ffi::c_int)
         && ly == (*wp).yoff - 1 as ::core::ffi::c_int
@@ -472,7 +473,7 @@ unsafe extern "C" fn cmd_resize_pane_mouse_resize_move_floating(
 }
 unsafe extern "C" fn cmd_resize_pane_mouse_resize_tiled(
     mut c: *mut client,
-    mut m: *mut mouse_event,
+    mut m: *mut MouseEvent,
 ) {
     let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
     let mut w: *mut window = ::core::ptr::null_mut::<window>();
@@ -500,19 +501,19 @@ unsafe extern "C" fn cmd_resize_pane_mouse_resize_tiled(
         return;
     }
     w = (*wl).window;
-    y = (*m).y.wrapping_add((*m).oy);
-    x = (*m).x.wrapping_add((*m).ox);
-    if (*m).statusat == 0 as ::core::ffi::c_int && y >= (*m).statuslines {
-        y = y.wrapping_sub((*m).statuslines);
-    } else if (*m).statusat > 0 as ::core::ffi::c_int && y >= (*m).statusat as u_int {
-        y = ((*m).statusat - 1 as ::core::ffi::c_int) as u_int;
+    y = (*m).y.wrapping_add((*m).offset_y);
+    x = (*m).x.wrapping_add((*m).offset_x);
+    if (*m).status_at == 0 as ::core::ffi::c_int && y >= (*m).status_lines {
+        y = y.wrapping_sub((*m).status_lines);
+    } else if (*m).status_at > 0 as ::core::ffi::c_int && y >= (*m).status_at as u_int {
+        y = ((*m).status_at - 1 as ::core::ffi::c_int) as u_int;
     }
-    ly = (*m).ly.wrapping_add((*m).oy);
-    lx = (*m).lx.wrapping_add((*m).ox);
-    if (*m).statusat == 0 as ::core::ffi::c_int && ly >= (*m).statuslines {
-        ly = ly.wrapping_sub((*m).statuslines);
-    } else if (*m).statusat > 0 as ::core::ffi::c_int && ly >= (*m).statusat as u_int {
-        ly = ((*m).statusat - 1 as ::core::ffi::c_int) as u_int;
+    ly = (*m).last_y.wrapping_add((*m).offset_y);
+    lx = (*m).last_x.wrapping_add((*m).offset_x);
+    if (*m).status_at == 0 as ::core::ffi::c_int && ly >= (*m).status_lines {
+        ly = ly.wrapping_sub((*m).status_lines);
+    } else if (*m).status_at > 0 as ::core::ffi::c_int && ly >= (*m).status_at as u_int {
+        ly = ((*m).status_at - 1 as ::core::ffi::c_int) as u_int;
     }
     i = 0 as u_int;
     while (i as usize)

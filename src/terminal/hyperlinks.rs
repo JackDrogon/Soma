@@ -1,404 +1,494 @@
-use crate::platform::libc_bindings::{free, strcmp, strlen};
-use std::cmp::Ordering;
+//! OSC 8 hyperlinks (tmux `hyperlinks.c`).
+//!
+//! Each URI and internal ID pair gets a [`LinkId`] within its screen's
+//! registry; that number is what grid cells and styles carry. A link also has
+//! the internal ID the application inside sent, and an external ID that tmux
+//! sends to the outer terminal instead. Anonymous links (no internal ID) are
+//! never shared, even for the same URI: terminals should not tie them together.
+
+use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_OCTAL, free};
+use crate::terminal::utf8::utf8_stravis;
 use std::collections::BTreeMap;
-use std::ops::Bound;
+use std::ffi::{CStr, CString, c_char};
+use std::num::{NonZeroU32, TryFromIntError};
 
-unsafe extern "C" {
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn utf8_stravis(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        _: ::core::ffi::c_int,
-    ) -> size_t;
-}
-pub use crate::platform::libc_bindings::{size_t, u_int};
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct hyperlinks {
-    pub next_inner: u_int,
-    pub by_inner: hyperlinks_by_inner_tree,
-    pub by_uri: hyperlinks_by_uri_tree,
-    pub references: u_int,
-}
-/// Identity-only head: entries live in `HYPERLINK_URI_TREES`, keyed by this head's
-/// address, so the type must stay non-zero-sized.
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct hyperlinks_by_uri_tree {
-    pub anchor: u8,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct hyperlinks_uri {
-    pub tree: *mut hyperlinks,
-    pub inner: u_int,
-    pub internal_id: *const ::core::ffi::c_char,
-    pub external_id: *const ::core::ffi::c_char,
-    pub uri: *const ::core::ffi::c_char,
-    pub list_entry: C2Rust_Unnamed_1,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_1 {
-    pub tqe_next: *mut hyperlinks_uri,
-    pub tqe_prev: *mut *mut hyperlinks_uri,
-}
-/// Identity-only head: entries live in `HYPERLINK_INNER_TREES`, keyed by this head's
-/// address, so the type must stay non-zero-sized.
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct hyperlinks_by_inner_tree {
-    pub anchor: u8,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct hyperlinks_list {
-    pub tqh_first: *mut hyperlinks_uri,
-    pub tqh_last: *mut *mut hyperlinks_uri,
-}
-pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_OCTAL};
-pub const MAX_HYPERLINKS: ::core::ffi::c_int = 5000 as ::core::ffi::c_int;
-pub const MAX_HYPERLINK_URI: ::core::ffi::c_int = 1024 as ::core::ffi::c_int;
-static mut hyperlinks_next_external_id: ::core::ffi::c_longlong = 1 as ::core::ffi::c_longlong;
-static mut global_hyperlinks_count: u_int = 0;
-static mut global_hyperlinks: hyperlinks_list = hyperlinks_list {
-    tqh_first: ::core::ptr::null_mut::<hyperlinks_uri>(),
-    tqh_last: ::core::ptr::null_mut::<*mut hyperlinks_uri>(),
-};
+/// Adding the link that brings the total, across every registry, to this many
+/// evicts the oldest one.
+const MAX_HYPERLINKS: usize = 5000;
+/// URIs longer than this once escaped get no link.
+const MAX_HYPERLINK_URI: usize = 1024;
 
-#[derive(Clone, Copy)]
-struct HyperlinkUriKey {
-    internal_id: *const ::core::ffi::c_char,
-    uri: *const ::core::ffi::c_char,
-    inner: u_int,
-}
-impl PartialEq for HyperlinkUriKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
+/// A hyperlink's number within its registry (tmux's "inner"), as cells and
+/// styles carry it. Packed grid entries store it as a `u32` where 0 means no
+/// link, which is why it is non-zero.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LinkId(NonZeroU32);
+
+impl LinkId {
+    const FIRST: Self = Self(NonZeroU32::MIN);
+
+    /// The number after this one. tmux's counter wraps through 0, which no cell
+    /// can carry; skipping it cannot collide, because the global limit evicts
+    /// every link long before 2^32 newer ones exist.
+    fn next(self) -> Self {
+        Self(self.0.checked_add(1).unwrap_or(NonZeroU32::MIN))
     }
 }
-impl Eq for HyperlinkUriKey {}
-impl Ord for HyperlinkUriKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        unsafe {
-            let left_empty = *self.internal_id == 0;
-            let right_empty = *other.internal_id == 0;
-            if left_empty || right_empty {
-                if !left_empty {
-                    return Ordering::Less;
-                }
-                if !right_empty {
-                    return Ordering::Greater;
-                }
-                return self.inner.cmp(&other.inner);
-            }
-            match strcmp(self.internal_id, other.internal_id).cmp(&0) {
-                Ordering::Equal => strcmp(self.uri, other.uri).cmp(&0),
-                ord => ord,
-            }
+
+impl From<LinkId> for u32 {
+    #[inline]
+    fn from(link: LinkId) -> u32 {
+        link.0.get()
+    }
+}
+
+impl TryFrom<u32> for LinkId {
+    type Error = TryFromIntError;
+
+    /// Fails for 0, packed storage's "no link".
+    #[inline]
+    fn try_from(raw: u32) -> Result<Self, Self::Error> {
+        NonZeroU32::try_from(raw).map(Self)
+    }
+}
+
+/// One stored hyperlink. Its strings are escaped as tmux stores them and stay
+/// NUL-terminated because they go straight to `%s` and terminfo sinks.
+pub struct Hyperlink {
+    uri: CString,
+    /// Empty for an anonymous link.
+    internal_id: CString,
+    /// `tmux<hex>`: the ID the outer terminal sees.
+    external_id: CString,
+    /// This link's key in [`HyperlinkStore::by_age`].
+    age: u64,
+}
+
+impl Hyperlink {
+    pub fn uri(&self) -> &CStr {
+        &self.uri
+    }
+
+    /// Empty for an anonymous link.
+    pub fn internal_id(&self) -> &CStr {
+        &self.internal_id
+    }
+
+    pub fn external_id(&self) -> &CStr {
+        &self.external_id
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct RegistryId(u64);
+
+/// The links the screens sharing one [`Hyperlinks`] handle see.
+struct Registry {
+    /// Handles to this registry still alive (tmux's `references`).
+    references: u32,
+    next_link: LinkId,
+    links: BTreeMap<LinkId, Hyperlink>,
+    /// Links with an internal ID by (internal ID, URI): that pair always gets
+    /// the same link.
+    named: BTreeMap<(CString, CString), LinkId>,
+}
+
+const LIVE_REGISTRY: &str = "a live Hyperlinks handle has a registry";
+
+/// Every registry's links. They live together because the limit and the
+/// eviction order are process-wide (tmux's `global_hyperlinks`): adding a link
+/// to one registry can evict one from another.
+struct HyperlinkStore {
+    registries: BTreeMap<RegistryId, Registry>,
+    /// Every stored link, oldest first.
+    by_age: BTreeMap<u64, (RegistryId, LinkId)>,
+    next_registry: u64,
+    next_age: u64,
+    /// Never reused, so the outer terminal cannot confuse two links.
+    next_external_id: u64,
+}
+
+impl HyperlinkStore {
+    const fn new() -> Self {
+        Self {
+            registries: BTreeMap::new(),
+            by_age: BTreeMap::new(),
+            next_registry: 0,
+            next_age: 0,
+            next_external_id: 1,
+        }
+    }
+
+    fn create_registry(&mut self) -> RegistryId {
+        let registry = RegistryId(self.next_registry);
+        self.next_registry += 1;
+        self.registries.insert(
+            registry,
+            Registry {
+                references: 1,
+                next_link: LinkId::FIRST,
+                links: BTreeMap::new(),
+                named: BTreeMap::new(),
+            },
+        );
+        registry
+    }
+
+    fn share(&mut self, registry: RegistryId) {
+        self.registries
+            .get_mut(&registry)
+            .expect(LIVE_REGISTRY)
+            .references += 1;
+    }
+
+    /// Drops one reference; the last one takes the registry and its links with
+    /// it. Returns whether that happened.
+    fn release(&mut self, registry: RegistryId) -> bool {
+        let entry = self.registries.get_mut(&registry).expect(LIVE_REGISTRY);
+        entry.references -= 1;
+        if entry.references > 0 {
+            return false;
+        }
+        self.reset(registry);
+        self.registries.remove(&registry);
+        true
+    }
+
+    /// Forgets every link of a registry. Its numbering carries on, as in tmux.
+    fn reset(&mut self, registry: RegistryId) {
+        let entry = self.registries.get_mut(&registry).expect(LIVE_REGISTRY);
+        entry.named.clear();
+        for link in std::mem::take(&mut entry.links).into_values() {
+            self.by_age.remove(&link.age);
+        }
+    }
+
+    /// Stores a link, or finds the one the same internal ID and URI already
+    /// have. `None` when the escaped URI is too long.
+    fn put(
+        &mut self,
+        registry: RegistryId,
+        uri: &CStr,
+        internal_id: Option<&CStr>,
+    ) -> Option<LinkId> {
+        // Step 1: escape both strings, rejecting a URI too long to keep.
+        let uri = escaped(uri);
+        if uri.as_bytes().len() > MAX_HYPERLINK_URI {
+            return None;
+        }
+        let internal_id = escaped(internal_id.unwrap_or_default());
+
+        // Step 2: a named pair already stored is shared.
+        let entry = self.registries.get_mut(&registry).expect(LIVE_REGISTRY);
+        let key = (internal_id, uri);
+        if !key.0.is_empty()
+            && let Some(&link) = entry.named.get(&key)
+        {
+            return Some(link);
+        }
+        let (internal_id, uri) = key;
+
+        // Step 3: store a new link as the newest in the global order.
+        let link = entry.next_link;
+        entry.next_link = link.next();
+        if !internal_id.is_empty() {
+            entry.named.insert((internal_id.clone(), uri.clone()), link);
+        }
+        let external_id = CString::new(format!("tmux{:X}", self.next_external_id))
+            .expect("hex digits have no NUL");
+        self.next_external_id += 1;
+        let age = self.next_age;
+        self.next_age += 1;
+        entry.links.insert(
+            link,
+            Hyperlink {
+                uri,
+                internal_id,
+                external_id,
+                age,
+            },
+        );
+        self.by_age.insert(age, (registry, link));
+
+        // Step 4: the link that reaches the limit pushes out the oldest.
+        if self.by_age.len() == MAX_HYPERLINKS {
+            self.evict_oldest();
+        }
+        Some(link)
+    }
+
+    fn evict_oldest(&mut self) {
+        let Some((_, (registry, link))) = self.by_age.pop_first() else {
+            return;
+        };
+        let entry = self.registries.get_mut(&registry).expect(LIVE_REGISTRY);
+        let evicted = entry
+            .links
+            .remove(&link)
+            .expect("every aged link is stored");
+        entry.named.remove(&(evicted.internal_id, evicted.uri));
+    }
+
+    fn get(&self, registry: RegistryId, link: LinkId) -> Option<&Hyperlink> {
+        self.registries[&registry].links.get(&link)
+    }
+}
+
+/// `text` escaped (`VIS_OCTAL | VIS_CSTYLE`) as tmux stores link strings.
+fn escaped(text: &CStr) -> CString {
+    let mut visible: *mut c_char = std::ptr::null_mut();
+    // SAFETY: `text` is NUL-terminated; utf8_stravis always sets `visible` to a
+    // fresh malloc'd NUL-terminated string, which is freed once copied.
+    unsafe {
+        utf8_stravis(&mut visible, text.as_ptr(), VIS_OCTAL | VIS_CSTYLE);
+        let owned = CStr::from_ptr(visible).to_owned();
+        free(visible.cast());
+        owned
+    }
+}
+
+/// The one store, as tmux's globals were. Mutable process-global state, so it
+/// stays a `static mut` reached only through [`store`] until the server state
+/// takes over the globals (plan B10, M8).
+static mut HYPERLINK_STORE: HyperlinkStore = HyperlinkStore::new();
+
+/// # Safety
+/// Server thread only, and the borrow must end before the store is reached again.
+unsafe fn store() -> &'static mut HyperlinkStore {
+    unsafe { &mut *(&raw mut HYPERLINK_STORE) }
+}
+
+/// A screen's handle on its hyperlink registry (tmux's `struct hyperlinks`).
+///
+/// Screens are still zero-allocated C structs that cannot own a field with
+/// `Drop`, so they hold this through the raw pointer [`hyperlinks_init`]
+/// returns; [`hyperlinks_copy`] shares it (a copy-mode or popup screen shows
+/// the base screen's cells, so it must resolve their links) and
+/// [`hyperlinks_free`] releases it.
+pub struct Hyperlinks {
+    registry: RegistryId,
+}
+
+/// A new, empty registry with one reference.
+///
+/// # Safety
+/// Server thread only.
+pub unsafe fn hyperlinks_init() -> *mut Hyperlinks {
+    let registry = unsafe { store() }.create_registry();
+    Box::into_raw(Box::new(Hyperlinks { registry }))
+}
+
+/// Shares `hl`, returning it.
+///
+/// # Safety
+/// `hl` came from [`hyperlinks_init`] and has not been released.
+pub unsafe fn hyperlinks_copy(hl: *mut Hyperlinks) -> *mut Hyperlinks {
+    unsafe { store().share((*hl).registry) };
+    hl
+}
+
+/// Forgets every link but keeps the registry.
+///
+/// # Safety
+/// As [`hyperlinks_copy`].
+pub unsafe fn hyperlinks_reset(hl: *mut Hyperlinks) {
+    unsafe { store().reset((*hl).registry) }
+}
+
+/// Releases one reference; the last one frees the handle and its links.
+///
+/// # Safety
+/// As [`hyperlinks_copy`]; `hl` is not used again through this reference.
+pub unsafe fn hyperlinks_free(hl: *mut Hyperlinks) {
+    unsafe {
+        if store().release((*hl).registry) {
+            drop(Box::from_raw(hl));
         }
     }
 }
-impl PartialOrd for HyperlinkUriKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
+
+/// Stores `uri` under `internal_id` (null for an anonymous link), or finds the
+/// link the same pair already has. `None` when the URI is too long.
+///
+/// # Safety
+/// As [`hyperlinks_copy`]; `uri` and a non-null `internal_id` are NUL-terminated.
+pub unsafe fn hyperlinks_put(
+    hl: *mut Hyperlinks,
+    uri: *const c_char,
+    internal_id: *const c_char,
+) -> Option<LinkId> {
+    unsafe {
+        let internal_id = (!internal_id.is_null()).then(|| CStr::from_ptr(internal_id));
+        store().put((*hl).registry, CStr::from_ptr(uri), internal_id)
     }
 }
 
-unsafe fn hyperlink_uri_key(elm: *mut hyperlinks_uri) -> HyperlinkUriKey {
-    HyperlinkUriKey {
-        internal_id: (*elm).internal_id,
-        uri: (*elm).uri,
-        inner: (*elm).inner,
-    }
+/// The link `link` names in `hl`, if it is still stored.
+///
+/// # Safety
+/// As [`hyperlinks_copy`]; the result is not used after the next put, reset or
+/// free on any registry, since those can evict it.
+pub unsafe fn hyperlinks_get<'a>(hl: *mut Hyperlinks, link: LinkId) -> Option<&'a Hyperlink> {
+    unsafe { store().get((*hl).registry, link) }
 }
 
-static mut HYPERLINK_URI_TREES: BTreeMap<usize, BTreeMap<HyperlinkUriKey, *mut hyperlinks_uri>> =
-    BTreeMap::new();
-static mut HYPERLINK_URI_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
-static mut HYPERLINK_INNER_TREES: BTreeMap<usize, BTreeMap<u_int, *mut hyperlinks_uri>> =
-    BTreeMap::new();
-static mut HYPERLINK_INNER_OWNER: BTreeMap<usize, usize> = BTreeMap::new();
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-unsafe extern "C" fn hyperlinks_by_uri_tree_find(
-    mut head: *mut hyperlinks_by_uri_tree,
-    mut elm: *mut hyperlinks_uri,
-) -> *mut hyperlinks_uri {
-    return (*(&raw mut HYPERLINK_URI_TREES))
-        .get(&(head as usize))
-        .and_then(|tree| tree.get(&hyperlink_uri_key(elm)))
-        .copied()
-        .unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn hyperlinks_by_uri_tree_remove(
-    mut head: *mut hyperlinks_by_uri_tree,
-    mut elm: *mut hyperlinks_uri,
-) -> *mut hyperlinks_uri {
-    (*(&raw mut HYPERLINK_URI_OWNER)).remove(&(elm as usize));
-    let trees = &raw mut HYPERLINK_URI_TREES;
-    let empty = if let Some(tree) = (*trees).get_mut(&(head as usize)) {
-        tree.remove(&hyperlink_uri_key(elm));
-        tree.is_empty()
-    } else {
-        false
-    };
-    if empty {
-        (*trees).remove(&(head as usize));
+    fn link(raw: u32) -> LinkId {
+        LinkId::try_from(raw).unwrap()
     }
-    return elm;
-}
-unsafe extern "C" fn hyperlinks_by_uri_tree_insert(
-    mut head: *mut hyperlinks_by_uri_tree,
-    mut elm: *mut hyperlinks_uri,
-) -> *mut hyperlinks_uri {
-    let tree = (*(&raw mut HYPERLINK_URI_TREES))
-        .entry(head as usize)
-        .or_default();
-    match tree.entry(hyperlink_uri_key(elm)) {
-        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
-        std::collections::btree_map::Entry::Vacant(vacant) => {
-            vacant.insert(elm);
+
+    fn store_with_registry() -> (HyperlinkStore, RegistryId) {
+        let mut store = HyperlinkStore::new();
+        let registry = store.create_registry();
+        (store, registry)
+    }
+
+    #[test]
+    fn a_stored_link_reads_back_escaped() {
+        let (mut store, registry) = store_with_registry();
+        let stored = store.put(registry, c"https://example.invalid/\x01", Some(c"id"));
+        assert_eq!(stored, Some(link(1)));
+
+        let hyperlink = store.get(registry, link(1)).expect("the link is stored");
+        assert_eq!(hyperlink.uri(), c"https://example.invalid/\\001");
+        assert_eq!(hyperlink.internal_id(), c"id");
+        assert_eq!(hyperlink.external_id(), c"tmux1");
+        assert!(store.get(registry, link(2)).is_none());
+    }
+
+    #[test]
+    fn the_same_named_pair_shares_one_link() {
+        let (mut store, registry) = store_with_registry();
+        let first = store.put(registry, c"https://a.invalid/", Some(c"id"));
+        assert_eq!(
+            store.put(registry, c"https://a.invalid/", Some(c"id")),
+            first
+        );
+
+        // A different URI or ID is a different link, and a new external ID:
+        // the shared lookup consumed none.
+        let other_uri = store
+            .put(registry, c"https://b.invalid/", Some(c"id"))
+            .unwrap();
+        let other_id = store
+            .put(registry, c"https://a.invalid/", Some(c"id2"))
+            .unwrap();
+        assert_eq!(
+            (first, other_uri, other_id),
+            (Some(link(1)), link(2), link(3))
+        );
+        assert_eq!(
+            store.get(registry, other_id).unwrap().external_id(),
+            c"tmux3"
+        );
+    }
+
+    #[test]
+    fn anonymous_links_are_never_shared() {
+        let (mut store, registry) = store_with_registry();
+        let links = [
+            store.put(registry, c"https://a.invalid/", None),
+            store.put(registry, c"https://a.invalid/", None),
+            store.put(registry, c"https://a.invalid/", Some(c"")),
+        ];
+        assert_eq!(links, [Some(link(1)), Some(link(2)), Some(link(3))]);
+        assert_eq!(store.get(registry, link(3)).unwrap().internal_id(), c"");
+    }
+
+    #[test]
+    fn a_uri_too_long_once_escaped_gets_no_link() {
+        let (mut store, registry) = store_with_registry();
+        let longest = CString::new(vec![b'a'; MAX_HYPERLINK_URI]).unwrap();
+        // Escaping turns the byte into four, pushing the URI over the limit.
+        let too_long =
+            CString::new([&[b'a'; MAX_HYPERLINK_URI - 3][..], b"\x01".as_slice()].concat())
+                .unwrap();
+
+        assert_eq!(store.put(registry, &too_long, None), None);
+        assert_eq!(store.put(registry, &longest, None), Some(link(1)));
+        // The rejected URI took neither a number nor an external ID.
+        assert_eq!(
+            store.get(registry, link(1)).unwrap().external_id(),
+            c"tmux1"
+        );
+    }
+
+    #[test]
+    fn reaching_the_limit_evicts_the_oldest_link_of_any_registry() {
+        let mut store = HyperlinkStore::new();
+        let first = store.create_registry();
+        let second = store.create_registry();
+        assert_eq!(
+            store.put(first, c"https://oldest.invalid/", Some(c"id")),
+            Some(link(1))
+        );
+        for _ in 1..MAX_HYPERLINKS - 1 {
+            store.put(second, c"https://other.invalid/", None).unwrap();
         }
+        assert_eq!(store.by_age.len(), MAX_HYPERLINKS - 1);
+        assert!(
+            store.get(first, link(1)).is_some(),
+            "evicted below the limit"
+        );
+
+        // The link that reaches the limit is kept; the oldest, in another
+        // registry, goes, and its pair is no longer shared.
+        let newest = store.put(second, c"https://newest.invalid/", None).unwrap();
+        assert_eq!(store.by_age.len(), MAX_HYPERLINKS - 1);
+        assert!(store.get(first, link(1)).is_none());
+        assert!(store.get(second, link(1)).is_some(), "only the oldest goes");
+        assert!(store.get(second, newest).is_some());
+        assert_eq!(
+            store.put(first, c"https://oldest.invalid/", Some(c"id")),
+            Some(link(2))
+        );
+
+        // That put reached the limit again, so the next oldest went.
+        assert!(store.get(second, link(1)).is_none());
+        assert!(store.get(second, link(2)).is_some());
     }
-    (*(&raw mut HYPERLINK_URI_OWNER)).insert(elm as usize, head as usize);
-    return ::core::ptr::null_mut::<hyperlinks_uri>();
-}
-unsafe extern "C" fn hyperlinks_by_inner_tree_remove(
-    mut head: *mut hyperlinks_by_inner_tree,
-    mut elm: *mut hyperlinks_uri,
-) -> *mut hyperlinks_uri {
-    (*(&raw mut HYPERLINK_INNER_OWNER)).remove(&(elm as usize));
-    let trees = &raw mut HYPERLINK_INNER_TREES;
-    let empty = if let Some(tree) = (*trees).get_mut(&(head as usize)) {
-        tree.remove(&(*elm).inner);
-        tree.is_empty()
-    } else {
-        false
-    };
-    if empty {
-        (*trees).remove(&(head as usize));
+
+    #[test]
+    fn reset_forgets_links_but_keeps_numbering() {
+        let mut store = HyperlinkStore::new();
+        let reset = store.create_registry();
+        let kept = store.create_registry();
+        store
+            .put(reset, c"https://a.invalid/", Some(c"id"))
+            .unwrap();
+        store.put(kept, c"https://a.invalid/", Some(c"id")).unwrap();
+
+        store.reset(reset);
+        assert!(store.get(reset, link(1)).is_none());
+        assert!(store.get(kept, link(1)).is_some());
+        assert_eq!(store.by_age.len(), 1);
+        // The pair is forgotten too, and numbering carries on as in tmux.
+        assert_eq!(
+            store.put(reset, c"https://a.invalid/", Some(c"id")),
+            Some(link(2))
+        );
     }
-    return elm;
-}
-unsafe extern "C" fn hyperlinks_by_inner_tree_insert(
-    mut head: *mut hyperlinks_by_inner_tree,
-    mut elm: *mut hyperlinks_uri,
-) -> *mut hyperlinks_uri {
-    let tree = (*(&raw mut HYPERLINK_INNER_TREES))
-        .entry(head as usize)
-        .or_default();
-    match tree.entry((*elm).inner) {
-        std::collections::btree_map::Entry::Occupied(occupied) => return *occupied.get(),
-        std::collections::btree_map::Entry::Vacant(vacant) => {
-            vacant.insert(elm);
-        }
+
+    #[test]
+    fn a_shared_registry_lives_until_its_last_release() {
+        let (mut store, registry) = store_with_registry();
+        store.share(registry);
+        store.put(registry, c"https://a.invalid/", None).unwrap();
+
+        assert!(!store.release(registry));
+        assert!(store.get(registry, link(1)).is_some());
+        assert!(store.release(registry));
+        assert!(store.registries.is_empty());
+        assert!(store.by_age.is_empty());
     }
-    (*(&raw mut HYPERLINK_INNER_OWNER)).insert(elm as usize, head as usize);
-    return ::core::ptr::null_mut::<hyperlinks_uri>();
-}
-unsafe extern "C" fn hyperlinks_by_inner_tree_find(
-    mut head: *mut hyperlinks_by_inner_tree,
-    mut elm: *mut hyperlinks_uri,
-) -> *mut hyperlinks_uri {
-    return (*(&raw mut HYPERLINK_INNER_TREES))
-        .get(&(head as usize))
-        .and_then(|tree| tree.get(&(*elm).inner))
-        .copied()
-        .unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn hyperlinks_by_inner_tree_next(
-    mut elm: *mut hyperlinks_uri,
-) -> *mut hyperlinks_uri {
-    let Some(head) = (*(&raw mut HYPERLINK_INNER_OWNER))
-        .get(&(elm as usize))
-        .copied()
-    else {
-        return ::core::ptr::null_mut();
-    };
-    let Some(tree) = (*(&raw mut HYPERLINK_INNER_TREES)).get(&head) else {
-        return ::core::ptr::null_mut();
-    };
-    return tree
-        .range((Bound::Excluded((*elm).inner), Bound::Unbounded))
-        .next()
-        .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn hyperlinks_by_inner_tree_first(
-    mut head: *mut hyperlinks_by_inner_tree,
-) -> *mut hyperlinks_uri {
-    let Some(tree) = (*(&raw mut HYPERLINK_INNER_TREES)).get(&(head as usize)) else {
-        return ::core::ptr::null_mut();
-    };
-    let ptr = tree.values().next();
-    return ptr.copied().unwrap_or(::core::ptr::null_mut());
-}
-unsafe extern "C" fn hyperlinks_remove(mut hlu: *mut hyperlinks_uri) {
-    let mut hl: *mut hyperlinks = (*hlu).tree;
-    if !(*hlu).list_entry.tqe_next.is_null() {
-        (*(*hlu).list_entry.tqe_next).list_entry.tqe_prev = (*hlu).list_entry.tqe_prev;
-    } else {
-        global_hyperlinks.tqh_last = (*hlu).list_entry.tqe_prev;
-    }
-    *(*hlu).list_entry.tqe_prev = (*hlu).list_entry.tqe_next;
-    global_hyperlinks_count = global_hyperlinks_count.wrapping_sub(1);
-    hyperlinks_by_inner_tree_remove(&raw mut (*hl).by_inner, hlu);
-    hyperlinks_by_uri_tree_remove(&raw mut (*hl).by_uri, hlu);
-    free((*hlu).internal_id as *mut ::core::ffi::c_void);
-    free((*hlu).external_id as *mut ::core::ffi::c_void);
-    free((*hlu).uri as *mut ::core::ffi::c_void);
-    free(hlu as *mut ::core::ffi::c_void);
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hyperlinks_put(
-    mut hl: *mut hyperlinks,
-    mut uri_in: *const ::core::ffi::c_char,
-    mut internal_id_in: *const ::core::ffi::c_char,
-) -> u_int {
-    let mut find: hyperlinks_uri = hyperlinks_uri {
-        tree: ::core::ptr::null_mut::<hyperlinks>(),
-        inner: 0,
-        internal_id: ::core::ptr::null::<::core::ffi::c_char>(),
-        external_id: ::core::ptr::null::<::core::ffi::c_char>(),
-        uri: ::core::ptr::null::<::core::ffi::c_char>(),
-        list_entry: C2Rust_Unnamed_1 {
-            tqe_next: ::core::ptr::null_mut::<hyperlinks_uri>(),
-            tqe_prev: ::core::ptr::null_mut::<*mut hyperlinks_uri>(),
-        },
-    };
-    let mut hlu: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    let mut uri: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut internal_id: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut external_id: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    if internal_id_in.is_null() {
-        internal_id_in = b"\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    utf8_stravis(&raw mut uri, uri_in, VIS_OCTAL | VIS_CSTYLE);
-    if strlen(uri) > MAX_HYPERLINK_URI as size_t {
-        free(uri as *mut ::core::ffi::c_void);
-        return 0 as u_int;
-    }
-    utf8_stravis(&raw mut internal_id, internal_id_in, VIS_OCTAL | VIS_CSTYLE);
-    if *internal_id as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-        find.uri = uri;
-        find.internal_id = internal_id;
-        hlu = hyperlinks_by_uri_tree_find(&raw mut (*hl).by_uri, &raw mut find);
-        if !hlu.is_null() {
-            free(uri as *mut ::core::ffi::c_void);
-            free(internal_id as *mut ::core::ffi::c_void);
-            return (*hlu).inner;
-        }
-    }
-    let c2rust_fresh0 = hyperlinks_next_external_id;
-    hyperlinks_next_external_id += 1;
-    xasprintf(
-        &raw mut external_id,
-        b"tmux%llX\0".as_ptr() as *const ::core::ffi::c_char,
-        c2rust_fresh0,
-    );
-    hlu = xcalloc(1 as size_t, ::core::mem::size_of::<hyperlinks_uri>()) as *mut hyperlinks_uri;
-    let c2rust_fresh1 = (*hl).next_inner;
-    (*hl).next_inner = (*hl).next_inner.wrapping_add(1);
-    (*hlu).inner = c2rust_fresh1;
-    (*hlu).internal_id = internal_id;
-    (*hlu).external_id = external_id;
-    (*hlu).uri = uri;
-    (*hlu).tree = hl as *mut hyperlinks;
-    hyperlinks_by_uri_tree_insert(&raw mut (*hl).by_uri, hlu);
-    hyperlinks_by_inner_tree_insert(&raw mut (*hl).by_inner, hlu);
-    (*hlu).list_entry.tqe_next = ::core::ptr::null_mut::<hyperlinks_uri>();
-    (*hlu).list_entry.tqe_prev = global_hyperlinks.tqh_last;
-    *global_hyperlinks.tqh_last = hlu;
-    global_hyperlinks.tqh_last = &raw mut (*hlu).list_entry.tqe_next;
-    global_hyperlinks_count = global_hyperlinks_count.wrapping_add(1);
-    if global_hyperlinks_count == MAX_HYPERLINKS as u_int {
-        hyperlinks_remove(global_hyperlinks.tqh_first);
-    }
-    return (*hlu).inner;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hyperlinks_get(
-    mut hl: *mut hyperlinks,
-    mut inner: u_int,
-    mut uri_out: *mut *const ::core::ffi::c_char,
-    mut internal_id_out: *mut *const ::core::ffi::c_char,
-    mut external_id_out: *mut *const ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
-    let mut find: hyperlinks_uri = hyperlinks_uri {
-        tree: ::core::ptr::null_mut::<hyperlinks>(),
-        inner: 0,
-        internal_id: ::core::ptr::null::<::core::ffi::c_char>(),
-        external_id: ::core::ptr::null::<::core::ffi::c_char>(),
-        uri: ::core::ptr::null::<::core::ffi::c_char>(),
-        list_entry: C2Rust_Unnamed_1 {
-            tqe_next: ::core::ptr::null_mut::<hyperlinks_uri>(),
-            tqe_prev: ::core::ptr::null_mut::<*mut hyperlinks_uri>(),
-        },
-    };
-    let mut hlu: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    find.inner = inner;
-    hlu = hyperlinks_by_inner_tree_find(&raw mut (*hl).by_inner, &raw mut find);
-    if hlu.is_null() {
-        return 0 as ::core::ffi::c_int;
-    }
-    if !internal_id_out.is_null() {
-        *internal_id_out = (*hlu).internal_id;
-    }
-    if !external_id_out.is_null() {
-        *external_id_out = (*hlu).external_id;
-    }
-    *uri_out = (*hlu).uri;
-    return 1 as ::core::ffi::c_int;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hyperlinks_init() -> *mut hyperlinks {
-    let mut hl: *mut hyperlinks = ::core::ptr::null_mut::<hyperlinks>();
-    hl = xcalloc(1 as size_t, ::core::mem::size_of::<hyperlinks>()) as *mut hyperlinks;
-    (*hl).next_inner = 1 as u_int;
-    (*hl).by_uri.anchor = 0;
-    (*hl).by_inner.anchor = 0;
-    (*hl).references = 1 as u_int;
-    return hl;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hyperlinks_copy(mut hl: *mut hyperlinks) -> *mut hyperlinks {
-    (*hl).references = (*hl).references.wrapping_add(1);
-    return hl;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hyperlinks_reset(mut hl: *mut hyperlinks) {
-    let mut hlu: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    let mut hlu1: *mut hyperlinks_uri = ::core::ptr::null_mut::<hyperlinks_uri>();
-    hlu = hyperlinks_by_inner_tree_first(&raw mut (*hl).by_inner);
-    while !hlu.is_null() && {
-        hlu1 = hyperlinks_by_inner_tree_next(hlu);
-        1 as ::core::ffi::c_int != 0
-    } {
-        hyperlinks_remove(hlu);
-        hlu = hlu1;
+
+    #[test]
+    fn packed_storage_zero_is_no_link() {
+        assert!(LinkId::try_from(0).is_err());
+        assert_eq!(u32::from(link(7)), 7);
+        assert_eq!(link(u32::MAX).next(), LinkId::FIRST);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn hyperlinks_free(mut hl: *mut hyperlinks) {
-    (*hl).references = (*hl).references.wrapping_sub(1);
-    if (*hl).references == 0 as u_int {
-        hyperlinks_reset(hl);
-        free(hl as *mut ::core::ffi::c_void);
-    }
-}
-unsafe extern "C" fn c2rust_run_static_initializers() {
-    global_hyperlinks = hyperlinks_list {
-        tqh_first: ::core::ptr::null_mut::<hyperlinks_uri>(),
-        tqh_last: &raw mut global_hyperlinks.tqh_first,
-    };
-}
-#[used]
-#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
-#[cfg_attr(target_os = "windows", unsafe(link_section = ".CRT$XIB"))]
-#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
-static INIT_ARRAY: [unsafe extern "C" fn(); 1] = [c2rust_run_static_initializers];

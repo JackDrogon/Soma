@@ -1,17 +1,21 @@
 pub mod notify;
 
-use crate::app::log::fatal;
+use crate::app::log::{fatal, fatalx, log_debug};
 use crate::app::server::clients as server_clients;
 pub use crate::app::server_client::{client, key_event};
 use crate::app::server_client::{client_identified, server_client_control_closed};
+use crate::app::tmux::get_timer;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_parse::cmd_parse_and_append;
 pub use crate::command::cmd_parse::{cmd_parse_input, cmd_parse_status};
 use crate::command::cmd_queue::cmdq_get_callback1;
-use crate::command::cmd_queue::{cmdq_append, cmdq_free_state, cmdq_get_client, cmdq_new_state};
+use crate::command::cmd_queue::{
+    cmdq_append, cmdq_free_state, cmdq_get_client, cmdq_guard, cmdq_new_state,
+};
 use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
 use crate::platform::libc_bindings::{__errno_location, ENOMEM, free, memcpy, poll};
 use crate::platform::opaque::OpaqueBox;
+use crate::platform::xmalloc::xstrdup;
 use std::collections::VecDeque;
 use std::ffi::CStr;
 
@@ -41,21 +45,13 @@ use crate::app::endpoint::{
     EndpointCloseError, EndpointEvent, EndpointHandle, NativeEndpoint, begin_close_set,
     poll_close_set,
 };
+pub use crate::platform::libc_bindings::{nfds_t, pollfd, size_t, u_char, u_int, uint64_t};
 use crate::runtime::buffer::Buffer;
+pub use crate::runtime::evbuffer_eol_style;
 use crate::runtime::fd::{FdClass, classify};
 use crate::runtime::flow::ResourceEpoch;
 use crate::runtime::io::ModelLink;
 use crate::runtime::witness::Descriptor;
-
-unsafe extern "C" {
-    unsafe fn xstrdup(_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
-    unsafe fn get_timer() -> uint64_t;
-    unsafe fn cmdq_guard(_: *mut cmdq_item, _: *const ::core::ffi::c_char, _: ::core::ffi::c_int);
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-}
-pub use crate::platform::libc_bindings::{nfds_t, pollfd, size_t, u_char, u_int, uint64_t};
-pub use crate::runtime::evbuffer_eol_style;
 #[repr(C)]
 pub struct control_state {
     panes: OpaqueBox<ControlPanes>,

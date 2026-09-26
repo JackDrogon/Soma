@@ -1,76 +1,110 @@
+use crate::app::log::{fatalx, log_debug};
+use crate::app::server::current_time;
+use crate::app::tmux::start_time;
+pub use crate::platform::libc_bindings::{__time_t, size_t, time_t, u_char, u_int, u_short};
 use crate::platform::libc_bindings::{
     free, memcmp, memcpy, memmove, memset, strchr, strlcat, strlen,
 };
-pub use crate::terminal::screen::{hyperlinks, screen};
-use crate::terminal::utf8::utf8_from_data;
-
-unsafe extern "C" {
-    unsafe fn xmalloc(_: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xcalloc(_: size_t, _: size_t) -> *mut ::core::ffi::c_void;
-    unsafe fn xreallocarray(
-        _: *mut ::core::ffi::c_void,
-        _: size_t,
-        _: size_t,
-    ) -> *mut ::core::ffi::c_void;
-    unsafe fn xasprintf(
-        _: *mut *mut ::core::ffi::c_char,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    unsafe fn xsnprintf(
-        _: *mut ::core::ffi::c_char,
-        _: size_t,
-        _: *const ::core::ffi::c_char,
-        ...
-    ) -> ::core::ffi::c_int;
-    static mut start_time: timeval;
-    static mut current_time: time_t;
-    unsafe fn colour_split_rgb(
-        _: ::core::ffi::c_int,
-        _: *mut u_char,
-        _: *mut u_char,
-        _: *mut u_char,
-    );
-    unsafe fn colour_theme_terminal_colour(_: u_int) -> ::core::ffi::c_int;
-    unsafe fn utf8_has_whitespace(_: *const utf8_data) -> ::core::ffi::c_int;
-    unsafe fn utf8_build_one(_: u_char) -> utf8_char;
-    unsafe fn utf8_to_data(_: utf8_char, _: *mut utf8_data);
-    unsafe fn utf8_set(_: *mut utf8_data, _: u_char);
-    unsafe fn utf8_cstrhas(
-        _: *const ::core::ffi::c_char,
-        _: *const utf8_data,
-    ) -> ::core::ffi::c_int;
-    unsafe fn log_debug(_: *const ::core::ffi::c_char, ...);
-    unsafe fn fatalx(_: *const ::core::ffi::c_char, ...) -> !;
-    unsafe fn hyperlinks_get(
-        _: *mut hyperlinks,
-        _: u_int,
-        _: *mut *const ::core::ffi::c_char,
-        _: *mut *const ::core::ffi::c_char,
-        _: *mut *const ::core::ffi::c_char,
-    ) -> ::core::ffi::c_int;
-}
-pub use crate::platform::libc_bindings::{
-    __time_t, size_t, time_t, timeval, u_char, u_int, u_short,
+use crate::platform::xmalloc::{xasprintf, xcalloc, xmalloc, xreallocarray, xsnprintf};
+use crate::terminal::colour::{AnsiColour, Colour};
+use crate::terminal::hyperlinks::{LinkId, hyperlinks_get};
+pub use crate::terminal::screen::screen;
+use crate::terminal::utf8::{
+    Utf8Char, utf8_build_one, utf8_cstrhas, utf8_from_data, utf8_has_whitespace, utf8_set,
+    utf8_to_data,
 };
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct grid_cell {
-    pub data: utf8_data,
-    pub attr: u_short,
-    pub flags: u_char,
-    pub fg: ::core::ffi::c_int,
-    pub bg: ::core::ffi::c_int,
-    pub us: ::core::ffi::c_int,
-    pub link: u_int,
+bitflags::bitflags! {
+    /// Character attributes of a cell (tmux `GRID_ATTR_*`), set by SGR sequences and styles.
+    ///
+    /// The bit values are tmux's; packed grid entries store them as raw integers.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    #[repr(transparent)]
+    pub struct CellAttributes: u16 {
+        const BRIGHT = 0x1;
+        const DIM = 0x2;
+        const UNDERSCORE = 0x4;
+        const BLINK = 0x8;
+        const REVERSE = 0x10;
+        const HIDDEN = 0x20;
+        const ITALICS = 0x40;
+        /// Draw with the terminal's alternative character set.
+        const CHARSET = 0x80;
+        const STRIKETHROUGH = 0x100;
+        const DOUBLE_UNDERSCORE = 0x200;
+        const CURLY_UNDERSCORE = 0x400;
+        const DOTTED_UNDERSCORE = 0x800;
+        const DASHED_UNDERSCORE = 0x1000;
+        const OVERLINE = 0x2000;
+        /// Style-only marker (`noattr`): a selection style keeps only the
+        /// source cell's `CHARSET` instead of merging all its attributes.
+        const NO_ATTRIBUTES = 0x4000;
+    }
 }
+impl CellAttributes {
+    /// Every underline style; SGR 4 variants replace each other.
+    pub const ALL_UNDERSCORES: Self = Self::UNDERSCORE
+        .union(Self::DOUBLE_UNDERSCORE)
+        .union(Self::CURLY_UNDERSCORE)
+        .union(Self::DOTTED_UNDERSCORE)
+        .union(Self::DASHED_UNDERSCORE);
+}
+bitflags::bitflags! {
+    /// Cell state flags (tmux `GRID_FLAG_*`); the same bits are stored in packed grid entries.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    #[repr(transparent)]
+    pub struct CellFlags: u8 {
+        /// In a packed entry: the one-byte foreground is a 256-colour palette index.
+        const FOREGROUND_256 = 0x1;
+        /// In a packed entry: the one-byte background is a 256-colour palette index.
+        const BACKGROUND_256 = 0x2;
+        /// Continuation column of a wide character.
+        const PADDING = 0x4;
+        /// In a packed entry: the cell is stored in the line's extended entries.
+        const EXTENDED = 0x8;
+        const SELECTED = 0x10;
+        /// Colours bypass the pane palette.
+        const NO_PALETTE = 0x20;
+        /// Cell was cleared rather than written.
+        const CLEARED = 0x40;
+        /// Cell is an expanded tab; its data is the tab's width in spaces.
+        const TAB = 0x80;
+    }
+}
+/// One screen cell as the grid hands it out (tmux `struct grid_cell`): a
+/// character with its attributes, flags, colours and hyperlink.
+///
+/// Cell equality is [`grid_cells_equal`], not a derived `PartialEq`: it ignores
+/// `CLEARED` and the underline colour.
 #[derive(Copy, Clone)]
-#[repr(C)]
-pub struct utf8_data {
-    pub data: [u_char; 32],
-    pub have: u_char,
-    pub size: u_char,
-    pub width: u_char,
+pub struct Cell {
+    pub character: Utf8Char,
+    pub attributes: CellAttributes,
+    pub flags: CellFlags,
+    pub foreground: Colour,
+    pub background: Colour,
+    pub underline_colour: Colour,
+    pub link: Option<LinkId>,
+}
+impl Cell {
+    /// The all-zero cell, which C2Rust gave every uninitialised local
+    /// (`struct grid_cell gc;`); callers fill it before use. Usable in `static`s,
+    /// where [`Default`] is not.
+    pub const ZEROED: Cell = Cell {
+        character: Utf8Char::EMPTY,
+        attributes: CellAttributes::empty(),
+        flags: CellFlags::empty(),
+        foreground: Colour::Basic(AnsiColour::Black),
+        background: Colour::Basic(AnsiColour::Black),
+        underline_colour: Colour::Basic(AnsiColour::Black),
+        link: None,
+    };
+}
+impl Default for Cell {
+    /// [`Cell::ZEROED`], the starting value of a cell that is filled before use.
+    #[inline]
+    fn default() -> Self {
+        Self::ZEROED
+    }
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -142,36 +176,11 @@ pub struct C2Rust_Unnamed_0 {
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct C2Rust_Unnamed_1 {
-    pub mask: u_int,
+    pub mask: CellAttributes,
     pub code: u_int,
 }
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::UINT_MAX;
-pub const COLOUR_FLAG_256: ::core::ffi::c_int = 0x1000000 as ::core::ffi::c_int;
-pub const COLOUR_FLAG_RGB: ::core::ffi::c_int = 0x2000000 as ::core::ffi::c_int;
-pub const COLOUR_FLAG_THEME: ::core::ffi::c_int = 0x4000000 as ::core::ffi::c_int;
-pub const GRID_ATTR_BRIGHT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const GRID_ATTR_DIM: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const GRID_ATTR_BLINK: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const GRID_ATTR_REVERSE: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const GRID_ATTR_HIDDEN: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const GRID_ATTR_ITALICS: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const GRID_ATTR_CHARSET: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
-pub const GRID_ATTR_STRIKETHROUGH: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE_2: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE_3: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE_4: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
-pub const GRID_ATTR_UNDERSCORE_5: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
-pub const GRID_ATTR_OVERLINE: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-pub const GRID_FLAG_FG256: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const GRID_FLAG_BG256: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const GRID_FLAG_PADDING: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const GRID_FLAG_EXTENDED: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const GRID_FLAG_SELECTED: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const GRID_FLAG_NOPALETTE: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const GRID_FLAG_CLEARED: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const GRID_FLAG_TAB: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
 pub const GRID_LINE_WRAPPED: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 pub const GRID_LINE_EXTENDED: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
 pub const GRID_LINE_DEAD: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
@@ -187,146 +196,32 @@ pub const GRID_STRING_TRIM_SPACES: ::core::ffi::c_int = 0x4 as ::core::ffi::c_in
 pub const GRID_STRING_EMPTY_CELLS: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
 pub const GRID_HISTORY: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
 #[unsafe(no_mangle)]
-pub static mut grid_default_cell: grid_cell = grid_cell {
-    data: utf8_data {
-        data: [
-            ' ' as u_char,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ],
-        have: 0 as u_char,
-        size: 1 as u_char,
-        width: 1 as u_char,
-    },
-    attr: 0 as u_short,
-    flags: 0 as u_char,
-    fg: 8 as ::core::ffi::c_int,
-    bg: 8 as ::core::ffi::c_int,
-    us: 8 as ::core::ffi::c_int,
-    link: 0 as u_int,
+pub static mut grid_default_cell: Cell = Cell {
+    character: Utf8Char::from_byte(b' '),
+    attributes: CellAttributes::empty(),
+    flags: CellFlags::empty(),
+    foreground: Colour::Default,
+    background: Colour::Default,
+    underline_colour: Colour::Default,
+    link: None,
 };
-static mut grid_padding_cell: grid_cell = grid_cell {
-    data: utf8_data {
-        data: [
-            '!' as u_char,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ],
-        have: 0 as u_char,
-        size: 0 as u_char,
-        width: 0 as u_char,
-    },
-    attr: 0 as u_short,
-    flags: GRID_FLAG_PADDING as u_char,
-    fg: 8 as ::core::ffi::c_int,
-    bg: 8 as ::core::ffi::c_int,
-    us: 8 as ::core::ffi::c_int,
-    link: 0 as u_int,
+static mut grid_padding_cell: Cell = Cell {
+    character: Utf8Char::placeholder(b'!'),
+    attributes: CellAttributes::empty(),
+    flags: CellFlags::PADDING,
+    foreground: Colour::Default,
+    background: Colour::Default,
+    underline_colour: Colour::Default,
+    link: None,
 };
-static mut grid_cleared_cell: grid_cell = grid_cell {
-    data: utf8_data {
-        data: [
-            ' ' as u_char,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ],
-        have: 0 as u_char,
-        size: 1 as u_char,
-        width: 1 as u_char,
-    },
-    attr: 0 as u_short,
-    flags: GRID_FLAG_CLEARED as u_char,
-    fg: 8 as ::core::ffi::c_int,
-    bg: 8 as ::core::ffi::c_int,
-    us: 8 as ::core::ffi::c_int,
-    link: 0 as u_int,
+static mut grid_cleared_cell: Cell = Cell {
+    character: Utf8Char::from_byte(b' '),
+    attributes: CellAttributes::empty(),
+    flags: CellFlags::CLEARED,
+    foreground: Colour::Default,
+    background: Colour::Default,
+    underline_colour: Colour::Default,
+    link: None,
 };
 static mut grid_cleared_entry: grid_cell_entry = grid_cell_entry {
     c2rust_unnamed: C2Rust_Unnamed {
@@ -337,54 +232,82 @@ static mut grid_cleared_entry: grid_cell_entry = grid_cell_entry {
             data: ' ' as u_char,
         },
     },
-    flags: GRID_FLAG_CLEARED as u_char,
+    flags: CellFlags::CLEARED.bits(),
 };
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_check_is_clear(_gd: *mut grid) {}
 unsafe extern "C" fn grid_store_cell(
     mut gce: *mut grid_cell_entry,
-    mut gc: *const grid_cell,
+    mut gc: *const Cell,
     mut c: u_char,
 ) {
-    (*gce).flags = ((*gc).flags as ::core::ffi::c_int & !GRID_FLAG_CLEARED) as u_char;
-    (*gce).c2rust_unnamed.data.fg = ((*gc).fg & 0xff as ::core::ffi::c_int) as u_char;
-    if (*gc).fg & COLOUR_FLAG_256 != 0 {
-        (*gce).flags = ((*gce).flags as ::core::ffi::c_int | GRID_FLAG_FG256) as u_char;
+    (*gce).flags = (*gc).flags.difference(CellFlags::CLEARED).bits();
+    let (fg, fg_is_palette) = packed_colour((*gc).foreground);
+    (*gce).c2rust_unnamed.data.fg = fg;
+    if fg_is_palette {
+        (*gce).flags |= CellFlags::FOREGROUND_256.bits();
     }
-    (*gce).c2rust_unnamed.data.bg = ((*gc).bg & 0xff as ::core::ffi::c_int) as u_char;
-    if (*gc).bg & COLOUR_FLAG_256 != 0 {
-        (*gce).flags = ((*gce).flags as ::core::ffi::c_int | GRID_FLAG_BG256) as u_char;
+    let (bg, bg_is_palette) = packed_colour((*gc).background);
+    (*gce).c2rust_unnamed.data.bg = bg;
+    if bg_is_palette {
+        (*gce).flags |= CellFlags::BACKGROUND_256.bits();
     }
-    (*gce).c2rust_unnamed.data.attr = (*gc).attr as u_char;
+    (*gce).c2rust_unnamed.data.attr = (*gc).attributes.bits() as u_char;
     (*gce).c2rust_unnamed.data.data = c;
+}
+/// Whether a colour is too wide for the one-byte colour of a packed cell.
+/// tmux's -1 ([`Colour::Unset`]) has the RGB and theme flag bits set, so it is
+/// kept whole in an extended entry like them.
+fn colour_needs_extended_cell(colour: Colour) -> bool {
+    matches!(colour, Colour::Rgb(..) | Colour::Theme(_) | Colour::Unset)
+}
+/// A colour as a packed cell holds it: the low byte of its C encoding, and whether
+/// that byte is a palette index (`FOREGROUND_256`/`BACKGROUND_256`). Only colours
+/// that do not need an extended cell survive the round trip.
+fn packed_colour(colour: Colour) -> (u8, bool) {
+    match colour {
+        Colour::Palette(index) => (index, true),
+        other => ((i32::from(other) & 0xff) as u8, false),
+    }
+}
+/// Reads back a packed cell's colour byte (see [`packed_colour`]).
+fn unpacked_colour(byte: u8, is_palette: bool) -> Colour {
+    if is_palette {
+        return Colour::Palette(byte);
+    }
+    // Without the palette flag the byte is a basic, default or bright colour.
+    Colour::try_from(i32::from(byte)).expect("packed cells hold only one-byte colours")
+}
+/// Reads back an extended entry's colour, which only ever holds a `Colour` encoding.
+fn extended_colour(encoded: ::core::ffi::c_int) -> Colour {
+    Colour::try_from(encoded).expect("extended cells hold only encoded colours")
 }
 unsafe extern "C" fn grid_need_extended_cell(
     mut gce: *const grid_cell_entry,
-    mut gc: *const grid_cell,
+    mut gc: *const Cell,
 ) -> ::core::ffi::c_int {
-    if (*gce).flags as ::core::ffi::c_int & GRID_FLAG_EXTENDED != 0 {
+    if (*gce).flags & CellFlags::EXTENDED.bits() != 0 {
         return 1 as ::core::ffi::c_int;
     }
-    if (*gc).attr as ::core::ffi::c_int > 0xff as ::core::ffi::c_int {
+    if (*gc).attributes.bits() > 0xff {
         return 1 as ::core::ffi::c_int;
     }
-    if (*gc).data.size as ::core::ffi::c_int > 1 as ::core::ffi::c_int
-        || (*gc).data.width as ::core::ffi::c_int > 1 as ::core::ffi::c_int
+    if (*gc).character.len() as ::core::ffi::c_int > 1 as ::core::ffi::c_int
+        || (*gc).character.width() as ::core::ffi::c_int > 1 as ::core::ffi::c_int
     {
         return 1 as ::core::ffi::c_int;
     }
-    if (*gc).fg & (COLOUR_FLAG_RGB | COLOUR_FLAG_THEME) != 0
-        || (*gc).bg & (COLOUR_FLAG_RGB | COLOUR_FLAG_THEME) != 0
+    if colour_needs_extended_cell((*gc).foreground) || colour_needs_extended_cell((*gc).background)
     {
         return 1 as ::core::ffi::c_int;
     }
-    if (*gc).us != 8 as ::core::ffi::c_int {
+    if (*gc).underline_colour != Colour::Default {
         return 1 as ::core::ffi::c_int;
     }
-    if (*gc).link != 0 as u_int {
+    if (*gc).link.is_some() {
         return 1 as ::core::ffi::c_int;
     }
-    if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
+    if (*gc).flags.contains(CellFlags::TAB) {
         return 1 as ::core::ffi::c_int;
     }
     return 0 as ::core::ffi::c_int;
@@ -392,7 +315,7 @@ unsafe extern "C" fn grid_need_extended_cell(
 unsafe extern "C" fn grid_get_extended_cell(
     mut gl: *mut grid_line,
     mut gce: *mut grid_cell_entry,
-    mut flags: ::core::ffi::c_int,
+    mut flags: CellFlags,
 ) {
     let mut at: u_int = (*gl).extdsize.wrapping_add(1 as u_int);
     (*gl).extddata = xreallocarray(
@@ -402,38 +325,38 @@ unsafe extern "C" fn grid_get_extended_cell(
     ) as *mut grid_extd_entry;
     (*gl).extdsize = at;
     (*gce).c2rust_unnamed.offset = at.wrapping_sub(1 as u_int);
-    (*gce).flags = (flags | GRID_FLAG_EXTENDED) as u_char;
+    (*gce).flags = flags.union(CellFlags::EXTENDED).bits();
 }
 unsafe extern "C" fn grid_extended_cell(
     mut gl: *mut grid_line,
     mut gce: *mut grid_cell_entry,
-    mut gc: *const grid_cell,
+    mut gc: *const Cell,
 ) -> *mut grid_extd_entry {
     let mut gee: *mut grid_extd_entry = ::core::ptr::null_mut::<grid_extd_entry>();
-    let mut flags: ::core::ffi::c_int = (*gc).flags as ::core::ffi::c_int & !GRID_FLAG_CLEARED;
+    let mut flags: CellFlags = (*gc).flags.difference(CellFlags::CLEARED);
     let mut uc: utf8_char = 0;
-    if !((*gce).flags as ::core::ffi::c_int) & GRID_FLAG_EXTENDED != 0 {
+    if (*gce).flags & CellFlags::EXTENDED.bits() == 0 {
         grid_get_extended_cell(gl, gce, flags);
     } else if (*gce).c2rust_unnamed.offset >= (*gl).extdsize {
         fatalx(b"offset too big\0".as_ptr() as *const ::core::ffi::c_char);
     }
     (*gl).flags = ((*gl).flags as ::core::ffi::c_int | GRID_LINE_EXTENDED) as u_short;
-    if (*gc).link != 0 as u_int {
+    if (*gc).link.is_some() {
         (*gl).flags = ((*gl).flags as ::core::ffi::c_int | GRID_LINE_HYPERLINK) as u_short;
     }
-    if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
-        uc = (*gc).data.width as utf8_char;
+    if (*gc).flags.contains(CellFlags::TAB) {
+        uc = (*gc).character.width() as utf8_char;
     } else {
-        utf8_from_data(&raw const (*gc).data, &raw mut uc);
+        utf8_from_data(&raw const (*gc).character, &raw mut uc);
     }
     gee = (*gl).extddata.offset((*gce).c2rust_unnamed.offset as isize);
     (*gee).data = uc;
-    (*gee).attr = (*gc).attr;
-    (*gee).flags = flags as u_char;
-    (*gee).fg = (*gc).fg;
-    (*gee).bg = (*gc).bg;
-    (*gee).us = (*gc).us;
-    (*gee).link = (*gc).link;
+    (*gee).attr = (*gc).attributes.bits();
+    (*gee).flags = flags.bits();
+    (*gee).fg = (*gc).foreground.into();
+    (*gee).bg = (*gc).background.into();
+    (*gee).us = (*gc).underline_colour.into();
+    (*gee).link = (*gc).link.map_or(0, u32::from);
     return gee;
 }
 unsafe extern "C" fn grid_compact_line(mut gl: *mut grid_line) {
@@ -449,7 +372,7 @@ unsafe extern "C" fn grid_compact_line(mut gl: *mut grid_line) {
     px = 0 as u_int;
     while px < (*gl).cellsize as u_int {
         gce = (*gl).celldata.offset(px as isize);
-        if (*gce).flags as ::core::ffi::c_int & GRID_FLAG_EXTENDED != 0 {
+        if (*gce).flags & CellFlags::EXTENDED.bits() != 0 {
             new_extdsize += 1;
         }
         px = px.wrapping_add(1);
@@ -469,7 +392,7 @@ unsafe extern "C" fn grid_compact_line(mut gl: *mut grid_line) {
     px = 0 as u_int;
     while px < (*gl).cellsize as u_int {
         gce = (*gl).celldata.offset(px as isize);
-        if (*gce).flags as ::core::ffi::c_int & GRID_FLAG_EXTENDED != 0 {
+        if (*gce).flags & CellFlags::EXTENDED.bits() != 0 {
             gee = (*gl).extddata.offset((*gce).c2rust_unnamed.offset as isize);
             memcpy(
                 new_extddata.offset(idx as isize) as *mut ::core::ffi::c_void,
@@ -516,36 +439,37 @@ unsafe extern "C" fn grid_clear_cell(
     mut gd: *mut grid,
     mut px: u_int,
     mut py: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
     mut moved: ::core::ffi::c_int,
 ) {
     let mut gl: *mut grid_line = (*gd).linedata.offset(py as isize);
     let mut gce: *mut grid_cell_entry = (*gl).celldata.offset(px as isize);
     let mut gee: *mut grid_extd_entry = ::core::ptr::null_mut::<grid_extd_entry>();
     let mut old_offset: u_int = (*gce).c2rust_unnamed.offset;
-    let mut had_extd: ::core::ffi::c_int = (*gce).flags as ::core::ffi::c_int & GRID_FLAG_EXTENDED;
+    let mut had_extd: bool = (*gce).flags & CellFlags::EXTENDED.bits() != 0;
     memcpy(
         gce as *mut ::core::ffi::c_void,
         &raw const grid_cleared_entry as *const ::core::ffi::c_void,
         ::core::mem::size_of::<grid_cell_entry>(),
     );
-    if moved == 0 && had_extd != 0 && old_offset < (*gl).extdsize {
-        (*gce).flags = ((*gce).flags as ::core::ffi::c_int | GRID_FLAG_EXTENDED) as u_char;
+    if moved == 0 && had_extd && old_offset < (*gl).extdsize {
+        (*gce).flags |= CellFlags::EXTENDED.bits();
         (*gce).c2rust_unnamed.offset = old_offset;
         gee = grid_extended_cell(gl, gce, &raw const grid_cleared_cell);
-        if bg != 8 as u_int {
-            (*gee).bg = bg as ::core::ffi::c_int;
+        if bg != Colour::Default {
+            (*gee).bg = bg.into();
         }
-    } else if bg != 8 as u_int {
-        if bg & (COLOUR_FLAG_RGB | COLOUR_FLAG_THEME) as u_int != 0 {
-            grid_get_extended_cell(gl, gce, (*gce).flags as ::core::ffi::c_int);
+    } else if bg != Colour::Default {
+        if colour_needs_extended_cell(bg) {
+            grid_get_extended_cell(gl, gce, CellFlags::from_bits_retain((*gce).flags));
             gee = grid_extended_cell(gl, gce, &raw const grid_cleared_cell);
-            (*gee).bg = bg as ::core::ffi::c_int;
+            (*gee).bg = bg.into();
         } else {
-            if bg & COLOUR_FLAG_256 as u_int != 0 {
-                (*gce).flags = ((*gce).flags as ::core::ffi::c_int | GRID_FLAG_BG256) as u_char;
+            let (byte, is_palette) = packed_colour(bg);
+            if is_palette {
+                (*gce).flags |= CellFlags::BACKGROUND_256.bits();
             }
-            (*gce).c2rust_unnamed.data.bg = bg as u_char;
+            (*gce).c2rust_unnamed.data.bg = byte;
         }
     }
 }
@@ -566,18 +490,18 @@ unsafe extern "C" fn grid_check_y(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_cells_look_equal(
-    mut gc1: *const grid_cell,
-    mut gc2: *const grid_cell,
+    mut gc1: *const Cell,
+    mut gc2: *const Cell,
 ) -> ::core::ffi::c_int {
-    let mut flags1: ::core::ffi::c_int = (*gc1).flags as ::core::ffi::c_int;
-    let mut flags2: ::core::ffi::c_int = (*gc2).flags as ::core::ffi::c_int;
-    if (*gc1).fg != (*gc2).fg || (*gc1).bg != (*gc2).bg {
+    let mut flags1: CellFlags = (*gc1).flags;
+    let mut flags2: CellFlags = (*gc2).flags;
+    if (*gc1).foreground != (*gc2).foreground || (*gc1).background != (*gc2).background {
         return 0 as ::core::ffi::c_int;
     }
-    if (*gc1).attr as ::core::ffi::c_int != (*gc2).attr as ::core::ffi::c_int {
+    if (*gc1).attributes != (*gc2).attributes {
         return 0 as ::core::ffi::c_int;
     }
-    if flags1 & !GRID_FLAG_CLEARED != flags2 & !GRID_FLAG_CLEARED {
+    if flags1.difference(CellFlags::CLEARED) != flags2.difference(CellFlags::CLEARED) {
         return 0 as ::core::ffi::c_int;
     }
     if (*gc1).link != (*gc2).link {
@@ -587,40 +511,35 @@ pub unsafe extern "C" fn grid_cells_look_equal(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_cells_equal(
-    mut gc1: *const grid_cell,
-    mut gc2: *const grid_cell,
+    mut gc1: *const Cell,
+    mut gc2: *const Cell,
 ) -> ::core::ffi::c_int {
     if grid_cells_look_equal(gc1, gc2) == 0 {
         return 0 as ::core::ffi::c_int;
     }
-    if (*gc1).data.width as ::core::ffi::c_int != (*gc2).data.width as ::core::ffi::c_int {
+    if (*gc1).character.width() as ::core::ffi::c_int
+        != (*gc2).character.width() as ::core::ffi::c_int
+    {
         return 0 as ::core::ffi::c_int;
     }
-    if (*gc1).data.size as ::core::ffi::c_int != (*gc2).data.size as ::core::ffi::c_int {
+    if (*gc1).character.len() as ::core::ffi::c_int != (*gc2).character.len() as ::core::ffi::c_int
+    {
         return 0 as ::core::ffi::c_int;
     }
     return (memcmp(
-        &raw const (*gc1).data.data as *const u_char as *const ::core::ffi::c_void,
-        &raw const (*gc2).data.data as *const u_char as *const ::core::ffi::c_void,
-        (*gc1).data.size as size_t,
+        (*gc1).character.as_ptr() as *const ::core::ffi::c_void,
+        (*gc2).character.as_ptr() as *const ::core::ffi::c_void,
+        (*gc1).character.len() as size_t,
     ) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn grid_set_tab(mut gc: *mut grid_cell, mut width: u_int) {
-    memset(
-        &raw mut (*gc).data.data as *mut u_char as *mut ::core::ffi::c_void,
-        0 as ::core::ffi::c_int,
-        ::core::mem::size_of::<[u_char; 32]>(),
-    );
-    (*gc).flags = ((*gc).flags as ::core::ffi::c_int | GRID_FLAG_TAB) as u_char;
-    (*gc).flags = ((*gc).flags as ::core::ffi::c_int & !GRID_FLAG_PADDING) as u_char;
-    (*gc).data.have = width as u_char;
-    (*gc).data.size = (*gc).data.have;
-    (*gc).data.width = (*gc).data.size;
-    memset(
-        &raw mut (*gc).data.data as *mut u_char as *mut ::core::ffi::c_void,
-        ' ' as ::core::ffi::c_int,
-        (*gc).data.size as size_t,
+pub unsafe extern "C" fn grid_set_tab(mut gc: *mut Cell, mut width: u_int) {
+    (*gc).flags.insert(CellFlags::TAB);
+    (*gc).flags.remove(CellFlags::PADDING);
+    // A tab cell is `width` spaces, as many columns wide as it has bytes.
+    (*gc).character = Utf8Char::from_parts(
+        &[b' '; Utf8Char::CAPACITY][..width as usize],
+        width as u_char,
     );
 }
 unsafe extern "C" fn grid_free_line(mut gd: *mut grid, mut py: u_int) {
@@ -669,34 +588,8 @@ pub unsafe extern "C" fn grid_destroy(mut gd: *mut grid) {
 pub unsafe extern "C" fn grid_compare(mut ga: *mut grid, mut gb: *mut grid) -> ::core::ffi::c_int {
     let mut gla: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut glb: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
-    let mut gca: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut gcb: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gca: Cell = Cell::default();
+    let mut gcb: Cell = Cell::default();
     let mut xx: u_int = 0;
     let mut yy: u_int = 0;
     if (*ga).sx != (*gb).sx || (*ga).sy != (*gb).sy {
@@ -782,7 +675,7 @@ pub unsafe extern "C" fn grid_remove_history(mut gd: *mut grid, mut ny: u_int) {
     (*gd).hsize = (*gd).hsize.wrapping_sub(ny);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn grid_scroll_history(mut gd: *mut grid, mut bg: u_int) {
+pub unsafe extern "C" fn grid_scroll_history(mut gd: *mut grid, mut bg: Colour) {
     let mut yy: u_int = 0;
     yy = (*gd).hsize.wrapping_add((*gd).sy);
     (*gd).linedata = xreallocarray(
@@ -814,7 +707,7 @@ pub unsafe extern "C" fn grid_scroll_history_region(
     mut gd: *mut grid,
     mut upper: u_int,
     mut lower: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut gl_history: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut gl_upper: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
@@ -854,7 +747,7 @@ unsafe extern "C" fn grid_expand_line(
     mut gd: *mut grid,
     mut py: u_int,
     mut sx: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut xx: u_int = 0;
@@ -893,13 +786,13 @@ unsafe extern "C" fn grid_expand_line(
     (*gl).cellsize = sx as u_short;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn grid_empty_line(mut gd: *mut grid, mut py: u_int, mut bg: u_int) {
+pub unsafe extern "C" fn grid_empty_line(mut gd: *mut grid, mut py: u_int, mut bg: Colour) {
     memset(
         (*gd).linedata.offset(py as isize) as *mut ::core::ffi::c_void,
         0 as ::core::ffi::c_int,
         ::core::mem::size_of::<grid_line>(),
     );
-    if !(bg == 8 as u_int || bg == 9 as u_int) {
+    if !bg.is_default_or_terminal() {
         grid_expand_line(gd, py, (*gd).sx, bg);
     }
 }
@@ -915,53 +808,53 @@ pub unsafe extern "C" fn grid_peek_line(mut gd: *mut grid, mut py: u_int) -> *co
     }
     return (*gd).linedata.offset(py as isize);
 }
-unsafe extern "C" fn grid_get_cell1(mut gl: *mut grid_line, mut px: u_int, mut gc: *mut grid_cell) {
+unsafe extern "C" fn grid_get_cell1(mut gl: *mut grid_line, mut px: u_int, mut gc: *mut Cell) {
     let mut gce: *mut grid_cell_entry = (*gl).celldata.offset(px as isize);
     let mut gee: *mut grid_extd_entry = ::core::ptr::null_mut::<grid_extd_entry>();
-    if (*gce).flags as ::core::ffi::c_int & GRID_FLAG_EXTENDED != 0 {
+    if (*gce).flags & CellFlags::EXTENDED.bits() != 0 {
         if (*gce).c2rust_unnamed.offset >= (*gl).extdsize {
             memcpy(
                 gc as *mut ::core::ffi::c_void,
                 &raw const grid_default_cell as *const ::core::ffi::c_void,
-                ::core::mem::size_of::<grid_cell>(),
+                ::core::mem::size_of::<Cell>(),
             );
         } else {
             gee = (*gl).extddata.offset((*gce).c2rust_unnamed.offset as isize);
-            (*gc).flags = (*gee).flags;
-            (*gc).attr = (*gee).attr;
-            (*gc).fg = (*gee).fg;
-            (*gc).bg = (*gee).bg;
-            (*gc).us = (*gee).us;
-            (*gc).link = (*gee).link;
-            if (*gc).flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
+            (*gc).flags = CellFlags::from_bits_retain((*gee).flags);
+            (*gc).attributes = CellAttributes::from_bits_retain((*gee).attr);
+            (*gc).foreground = extended_colour((*gee).fg);
+            (*gc).background = extended_colour((*gee).bg);
+            (*gc).underline_colour = extended_colour((*gee).us);
+            (*gc).link = LinkId::try_from((*gee).link).ok();
+            if (*gc).flags.contains(CellFlags::TAB) {
                 grid_set_tab(gc, (*gee).data);
             } else {
-                utf8_to_data((*gee).data, &raw mut (*gc).data);
+                utf8_to_data((*gee).data, &raw mut (*gc).character);
             }
         }
         return;
     }
-    (*gc).flags =
-        ((*gce).flags as ::core::ffi::c_int & !(GRID_FLAG_FG256 | GRID_FLAG_BG256)) as u_char;
-    (*gc).attr = (*gce).c2rust_unnamed.data.attr as u_short;
-    (*gc).fg = (*gce).c2rust_unnamed.data.fg as ::core::ffi::c_int;
-    if (*gce).flags as ::core::ffi::c_int & GRID_FLAG_FG256 != 0 {
-        (*gc).fg |= COLOUR_FLAG_256;
-    }
-    (*gc).bg = (*gce).c2rust_unnamed.data.bg as ::core::ffi::c_int;
-    if (*gce).flags as ::core::ffi::c_int & GRID_FLAG_BG256 != 0 {
-        (*gc).bg |= COLOUR_FLAG_256;
-    }
-    (*gc).us = 8 as ::core::ffi::c_int;
-    utf8_set(&raw mut (*gc).data, (*gce).c2rust_unnamed.data.data);
-    (*gc).link = 0 as u_int;
+    let entry_flags = CellFlags::from_bits_retain((*gce).flags);
+    (*gc).flags = entry_flags.difference(CellFlags::FOREGROUND_256 | CellFlags::BACKGROUND_256);
+    (*gc).attributes = CellAttributes::from_bits_retain((*gce).c2rust_unnamed.data.attr as u16);
+    (*gc).foreground = unpacked_colour(
+        (*gce).c2rust_unnamed.data.fg,
+        entry_flags.contains(CellFlags::FOREGROUND_256),
+    );
+    (*gc).background = unpacked_colour(
+        (*gce).c2rust_unnamed.data.bg,
+        entry_flags.contains(CellFlags::BACKGROUND_256),
+    );
+    (*gc).underline_colour = Colour::Default;
+    utf8_set(&raw mut (*gc).character, (*gce).c2rust_unnamed.data.data);
+    (*gc).link = None;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_get_cell(
     mut gd: *mut grid,
     mut px: u_int,
     mut py: u_int,
-    mut gc: *mut grid_cell,
+    mut gc: *mut Cell,
 ) {
     if grid_check_y(
         gd,
@@ -973,7 +866,7 @@ pub unsafe extern "C" fn grid_get_cell(
         memcpy(
             gc as *mut ::core::ffi::c_void,
             &raw const grid_default_cell as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
     } else {
         grid_get_cell1((*gd).linedata.offset(py as isize), px, gc);
@@ -984,7 +877,7 @@ pub unsafe extern "C" fn grid_set_cell(
     mut gd: *mut grid,
     mut px: u_int,
     mut py: u_int,
-    mut gc: *const grid_cell,
+    mut gc: *const Cell,
 ) {
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut gce: *mut grid_cell_entry = ::core::ptr::null_mut::<grid_cell_entry>();
@@ -996,7 +889,7 @@ pub unsafe extern "C" fn grid_set_cell(
     {
         return;
     }
-    grid_expand_line(gd, py, px.wrapping_add(1 as u_int), 8 as u_int);
+    grid_expand_line(gd, py, px.wrapping_add(1 as u_int), Colour::Default);
     gl = (*gd).linedata.offset(py as isize);
     if px.wrapping_add(1 as u_int) > (*gl).cellused as u_int {
         (*gl).cellused = px.wrapping_add(1 as u_int) as u_short;
@@ -1005,7 +898,7 @@ pub unsafe extern "C" fn grid_set_cell(
     if grid_need_extended_cell(gce, gc) != 0 {
         grid_extended_cell(gl, gce, gc);
     } else {
-        grid_store_cell(gce, gc, (*gc).data.data[0usize]);
+        grid_store_cell(gce, gc, (*gc).character.first_byte());
     };
 }
 #[unsafe(no_mangle)]
@@ -1013,28 +906,15 @@ pub unsafe extern "C" fn grid_set_padding(
     mut gd: *mut grid,
     mut px: u_int,
     mut py: u_int,
-    mut bg: ::core::ffi::c_int,
+    mut bg: Colour,
 ) {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         &raw const grid_padding_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<grid_cell>(),
+        ::core::mem::size_of::<Cell>(),
     );
-    gc.bg = bg;
+    gc.background = bg;
     grid_set_cell(gd, px, py, &raw mut gc);
 }
 #[unsafe(no_mangle)]
@@ -1042,7 +922,7 @@ pub unsafe extern "C" fn grid_set_cells(
     mut gd: *mut grid,
     mut px: u_int,
     mut py: u_int,
-    mut gc: *const grid_cell,
+    mut gc: *const Cell,
     mut s: *const ::core::ffi::c_char,
     mut slen: size_t,
 ) {
@@ -1062,7 +942,7 @@ pub unsafe extern "C" fn grid_set_cells(
         gd,
         py,
         (px as size_t).wrapping_add(slen) as u_int,
-        8 as u_int,
+        Colour::Default,
     );
     gl = (*gd).linedata.offset(py as isize);
     if (px as size_t).wrapping_add(slen) > (*gl).cellused as size_t {
@@ -1087,7 +967,7 @@ pub unsafe extern "C" fn grid_clear(
     mut py: u_int,
     mut nx: u_int,
     mut ny: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut xx: u_int = 0;
@@ -1126,14 +1006,14 @@ pub unsafe extern "C" fn grid_clear(
         }
         ox = nx;
         's_42: {
-            if bg == 8 as u_int || bg == 9 as u_int {
+            if bg.is_default_or_terminal() {
                 if px > sx {
                     break 's_42;
                 } else if px.wrapping_add(nx) > sx {
                     ox = sx.wrapping_sub(px);
                 }
             }
-            grid_expand_line(gd, yy, px.wrapping_add(ox), 8 as u_int);
+            grid_expand_line(gd, yy, px.wrapping_add(ox), Colour::Default);
             xx = px;
             while xx < px.wrapping_add(ox) {
                 grid_clear_cell(gd, xx, yy, bg, 0 as ::core::ffi::c_int);
@@ -1148,7 +1028,7 @@ pub unsafe extern "C" fn grid_clear_lines(
     mut gd: *mut grid,
     mut py: u_int,
     mut ny: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut yy: u_int = 0;
     if ny == 0 as u_int {
@@ -1189,7 +1069,7 @@ pub unsafe extern "C" fn grid_move_lines(
     mut dy: u_int,
     mut py: u_int,
     mut ny: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut yy: u_int = 0;
     if ny == 0 as u_int || py == dy {
@@ -1266,7 +1146,7 @@ pub unsafe extern "C" fn grid_move_cells(
     mut px: u_int,
     mut py: u_int,
     mut nx: u_int,
-    mut bg: u_int,
+    mut bg: Colour,
 ) {
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut xx: u_int = 0;
@@ -1282,8 +1162,8 @@ pub unsafe extern "C" fn grid_move_cells(
         return;
     }
     gl = (*gd).linedata.offset(py as isize);
-    grid_expand_line(gd, py, px.wrapping_add(nx), 8 as u_int);
-    grid_expand_line(gd, py, dx.wrapping_add(nx), 8 as u_int);
+    grid_expand_line(gd, py, px.wrapping_add(nx), Colour::Default);
+    grid_expand_line(gd, py, dx.wrapping_add(nx), Colour::Default);
     memmove(
         (*gl).celldata.offset(dx as isize) as *mut ::core::ffi::c_void,
         (*gl).celldata.offset(px as isize) as *const ::core::ffi::c_void,
@@ -1301,27 +1181,19 @@ pub unsafe extern "C" fn grid_move_cells(
     }
 }
 unsafe extern "C" fn grid_string_cells_fg(
-    mut gc: *const grid_cell,
+    mut gc: *const Cell,
     mut values: *mut ::core::ffi::c_int,
 ) -> size_t {
     let mut n: size_t = 0;
-    let mut r: u_char = 0;
-    let mut g: u_char = 0;
-    let mut b: u_char = 0;
     let mut c: ::core::ffi::c_int = 0;
     n = 0 as size_t;
-    if (*gc).fg & COLOUR_FLAG_THEME != 0 {
-        c = colour_theme_terminal_colour(((*gc).fg & 0xff as ::core::ffi::c_int) as u_int);
-        if c == 8 as ::core::ffi::c_int {
-            let c2rust_fresh28 = n;
-            n = n.wrapping_add(1);
-            *values.offset(c2rust_fresh28 as isize) = 39 as ::core::ffi::c_int;
-        } else {
-            let c2rust_fresh29 = n;
-            n = n.wrapping_add(1);
-            *values.offset(c2rust_fresh29 as isize) = c + 30 as ::core::ffi::c_int;
-        }
-    } else if (*gc).fg & COLOUR_FLAG_256 != 0 {
+    let colour = (*gc).foreground;
+    if let Colour::Theme(theme) = colour {
+        c = theme.terminal_colour().index() as ::core::ffi::c_int;
+        let c2rust_fresh29 = n;
+        n = n.wrapping_add(1);
+        *values.offset(c2rust_fresh29 as isize) = c + 30 as ::core::ffi::c_int;
+    } else if let Colour::Palette(index) = colour {
         let c2rust_fresh30 = n;
         n = n.wrapping_add(1);
         *values.offset(c2rust_fresh30 as isize) = 38 as ::core::ffi::c_int;
@@ -1330,15 +1202,14 @@ unsafe extern "C" fn grid_string_cells_fg(
         *values.offset(c2rust_fresh31 as isize) = 5 as ::core::ffi::c_int;
         let c2rust_fresh32 = n;
         n = n.wrapping_add(1);
-        *values.offset(c2rust_fresh32 as isize) = (*gc).fg & 0xff as ::core::ffi::c_int;
-    } else if (*gc).fg & COLOUR_FLAG_RGB != 0 {
+        *values.offset(c2rust_fresh32 as isize) = index as ::core::ffi::c_int;
+    } else if let Colour::Rgb(r, g, b) = colour {
         let c2rust_fresh33 = n;
         n = n.wrapping_add(1);
         *values.offset(c2rust_fresh33 as isize) = 38 as ::core::ffi::c_int;
         let c2rust_fresh34 = n;
         n = n.wrapping_add(1);
         *values.offset(c2rust_fresh34 as isize) = 2 as ::core::ffi::c_int;
-        colour_split_rgb((*gc).fg, &raw mut r, &raw mut g, &raw mut b);
         let c2rust_fresh35 = n;
         n = n.wrapping_add(1);
         *values.offset(c2rust_fresh35 as isize) = r as ::core::ffi::c_int;
@@ -1349,21 +1220,25 @@ unsafe extern "C" fn grid_string_cells_fg(
         n = n.wrapping_add(1);
         *values.offset(c2rust_fresh37 as isize) = b as ::core::ffi::c_int;
     } else {
-        match (*gc).fg {
-            0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => {
+        match colour {
+            Colour::Basic(ansi) => {
                 let c2rust_fresh38 = n;
                 n = n.wrapping_add(1);
-                *values.offset(c2rust_fresh38 as isize) = (*gc).fg + 30 as ::core::ffi::c_int;
+                *values.offset(c2rust_fresh38 as isize) =
+                    30 + ::core::ffi::c_int::from(ansi.index());
             }
-            8 => {
+            // tmux tests the theme flag first, which -1 has set; its index past the
+            // theme table then falls back to the default colour.
+            Colour::Default | Colour::Unset => {
                 let c2rust_fresh39 = n;
                 n = n.wrapping_add(1);
                 *values.offset(c2rust_fresh39 as isize) = 39 as ::core::ffi::c_int;
             }
-            90 | 91 | 92 | 93 | 94 | 95 | 96 | 97 => {
+            Colour::Bright(ansi) => {
                 let c2rust_fresh40 = n;
                 n = n.wrapping_add(1);
-                *values.offset(c2rust_fresh40 as isize) = (*gc).fg;
+                *values.offset(c2rust_fresh40 as isize) =
+                    90 + ::core::ffi::c_int::from(ansi.index());
             }
             _ => {}
         }
@@ -1371,27 +1246,19 @@ unsafe extern "C" fn grid_string_cells_fg(
     return n;
 }
 unsafe extern "C" fn grid_string_cells_bg(
-    mut gc: *const grid_cell,
+    mut gc: *const Cell,
     mut values: *mut ::core::ffi::c_int,
 ) -> size_t {
     let mut n: size_t = 0;
-    let mut r: u_char = 0;
-    let mut g: u_char = 0;
-    let mut b: u_char = 0;
     let mut c: ::core::ffi::c_int = 0;
     n = 0 as size_t;
-    if (*gc).bg & COLOUR_FLAG_THEME != 0 {
-        c = colour_theme_terminal_colour(((*gc).bg & 0xff as ::core::ffi::c_int) as u_int);
-        if c == 8 as ::core::ffi::c_int {
-            let c2rust_fresh15 = n;
-            n = n.wrapping_add(1);
-            *values.offset(c2rust_fresh15 as isize) = 49 as ::core::ffi::c_int;
-        } else {
-            let c2rust_fresh16 = n;
-            n = n.wrapping_add(1);
-            *values.offset(c2rust_fresh16 as isize) = c + 40 as ::core::ffi::c_int;
-        }
-    } else if (*gc).bg & COLOUR_FLAG_256 != 0 {
+    let colour = (*gc).background;
+    if let Colour::Theme(theme) = colour {
+        c = theme.terminal_colour().index() as ::core::ffi::c_int;
+        let c2rust_fresh16 = n;
+        n = n.wrapping_add(1);
+        *values.offset(c2rust_fresh16 as isize) = c + 40 as ::core::ffi::c_int;
+    } else if let Colour::Palette(index) = colour {
         let c2rust_fresh17 = n;
         n = n.wrapping_add(1);
         *values.offset(c2rust_fresh17 as isize) = 48 as ::core::ffi::c_int;
@@ -1400,15 +1267,14 @@ unsafe extern "C" fn grid_string_cells_bg(
         *values.offset(c2rust_fresh18 as isize) = 5 as ::core::ffi::c_int;
         let c2rust_fresh19 = n;
         n = n.wrapping_add(1);
-        *values.offset(c2rust_fresh19 as isize) = (*gc).bg & 0xff as ::core::ffi::c_int;
-    } else if (*gc).bg & COLOUR_FLAG_RGB != 0 {
+        *values.offset(c2rust_fresh19 as isize) = index as ::core::ffi::c_int;
+    } else if let Colour::Rgb(r, g, b) = colour {
         let c2rust_fresh20 = n;
         n = n.wrapping_add(1);
         *values.offset(c2rust_fresh20 as isize) = 48 as ::core::ffi::c_int;
         let c2rust_fresh21 = n;
         n = n.wrapping_add(1);
         *values.offset(c2rust_fresh21 as isize) = 2 as ::core::ffi::c_int;
-        colour_split_rgb((*gc).bg, &raw mut r, &raw mut g, &raw mut b);
         let c2rust_fresh22 = n;
         n = n.wrapping_add(1);
         *values.offset(c2rust_fresh22 as isize) = r as ::core::ffi::c_int;
@@ -1419,21 +1285,24 @@ unsafe extern "C" fn grid_string_cells_bg(
         n = n.wrapping_add(1);
         *values.offset(c2rust_fresh24 as isize) = b as ::core::ffi::c_int;
     } else {
-        match (*gc).bg {
-            0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => {
+        match colour {
+            Colour::Basic(ansi) => {
                 let c2rust_fresh25 = n;
                 n = n.wrapping_add(1);
-                *values.offset(c2rust_fresh25 as isize) = (*gc).bg + 40 as ::core::ffi::c_int;
+                *values.offset(c2rust_fresh25 as isize) =
+                    40 + ::core::ffi::c_int::from(ansi.index());
             }
-            8 => {
+            // As for the foreground: tmux prints -1 as the default colour.
+            Colour::Default | Colour::Unset => {
                 let c2rust_fresh26 = n;
                 n = n.wrapping_add(1);
                 *values.offset(c2rust_fresh26 as isize) = 49 as ::core::ffi::c_int;
             }
-            90 | 91 | 92 | 93 | 94 | 95 | 96 | 97 => {
+            Colour::Bright(ansi) => {
                 let c2rust_fresh27 = n;
                 n = n.wrapping_add(1);
-                *values.offset(c2rust_fresh27 as isize) = (*gc).bg + 10 as ::core::ffi::c_int;
+                *values.offset(c2rust_fresh27 as isize) =
+                    100 + ::core::ffi::c_int::from(ansi.index());
             }
             _ => {}
         }
@@ -1441,33 +1310,29 @@ unsafe extern "C" fn grid_string_cells_bg(
     return n;
 }
 unsafe extern "C" fn grid_string_cells_us(
-    mut gc: *const grid_cell,
+    mut gc: *const Cell,
     mut values: *mut ::core::ffi::c_int,
 ) -> size_t {
     let mut n: size_t = 0;
-    let mut r: u_char = 0;
-    let mut g: u_char = 0;
-    let mut b: u_char = 0;
     let mut c: ::core::ffi::c_int = 0;
     n = 0 as size_t;
-    if (*gc).us & COLOUR_FLAG_THEME != 0 {
-        c = colour_theme_terminal_colour(((*gc).us & 0xff as ::core::ffi::c_int) as u_int);
-        if c == 8 as ::core::ffi::c_int {
-            let c2rust_fresh3 = n;
-            n = n.wrapping_add(1);
-            *values.offset(c2rust_fresh3 as isize) = 59 as ::core::ffi::c_int;
-        } else {
-            let c2rust_fresh4 = n;
-            n = n.wrapping_add(1);
-            *values.offset(c2rust_fresh4 as isize) = 58 as ::core::ffi::c_int;
-            let c2rust_fresh5 = n;
-            n = n.wrapping_add(1);
-            *values.offset(c2rust_fresh5 as isize) = 5 as ::core::ffi::c_int;
-            let c2rust_fresh6 = n;
-            n = n.wrapping_add(1);
-            *values.offset(c2rust_fresh6 as isize) = c;
-        }
-    } else if (*gc).us & COLOUR_FLAG_256 != 0 {
+    let colour = (*gc).underline_colour;
+    if colour == Colour::Unset {
+        // As for the foreground: tmux prints -1 as the default underline colour.
+        *values.offset(n as isize) = 59;
+        n = n.wrapping_add(1);
+    } else if let Colour::Theme(theme) = colour {
+        c = theme.terminal_colour().index() as ::core::ffi::c_int;
+        let c2rust_fresh4 = n;
+        n = n.wrapping_add(1);
+        *values.offset(c2rust_fresh4 as isize) = 58 as ::core::ffi::c_int;
+        let c2rust_fresh5 = n;
+        n = n.wrapping_add(1);
+        *values.offset(c2rust_fresh5 as isize) = 5 as ::core::ffi::c_int;
+        let c2rust_fresh6 = n;
+        n = n.wrapping_add(1);
+        *values.offset(c2rust_fresh6 as isize) = c;
+    } else if let Colour::Palette(index) = colour {
         let c2rust_fresh7 = n;
         n = n.wrapping_add(1);
         *values.offset(c2rust_fresh7 as isize) = 58 as ::core::ffi::c_int;
@@ -1476,15 +1341,14 @@ unsafe extern "C" fn grid_string_cells_us(
         *values.offset(c2rust_fresh8 as isize) = 5 as ::core::ffi::c_int;
         let c2rust_fresh9 = n;
         n = n.wrapping_add(1);
-        *values.offset(c2rust_fresh9 as isize) = (*gc).us & 0xff as ::core::ffi::c_int;
-    } else if (*gc).us & COLOUR_FLAG_RGB != 0 {
+        *values.offset(c2rust_fresh9 as isize) = index as ::core::ffi::c_int;
+    } else if let Colour::Rgb(r, g, b) = colour {
         let c2rust_fresh10 = n;
         n = n.wrapping_add(1);
         *values.offset(c2rust_fresh10 as isize) = 58 as ::core::ffi::c_int;
         let c2rust_fresh11 = n;
         n = n.wrapping_add(1);
         *values.offset(c2rust_fresh11 as isize) = 2 as ::core::ffi::c_int;
-        colour_split_rgb((*gc).us, &raw mut r, &raw mut g, &raw mut b);
         let c2rust_fresh12 = n;
         n = n.wrapping_add(1);
         *values.offset(c2rust_fresh12 as isize) = r as ::core::ffi::c_int;
@@ -1610,8 +1474,8 @@ unsafe extern "C" fn grid_string_cells_add_hyperlink(
     return 1 as ::core::ffi::c_int;
 }
 unsafe extern "C" fn grid_string_cells_code(
-    mut lastgc: *const grid_cell,
-    mut gc: *const grid_cell,
+    mut lastgc: *const Cell,
+    mut gc: *const Cell,
     mut buf: *mut ::core::ffi::c_char,
     mut len: size_t,
     mut flags: ::core::ffi::c_int,
@@ -1625,62 +1489,60 @@ unsafe extern "C" fn grid_string_cells_code(
     let mut nnewc: size_t = 0;
     let mut n: size_t = 0;
     let mut i: size_t = 0;
-    let mut attr: u_int = (*gc).attr as u_int;
-    let mut lastattr: u_int = (*lastgc).attr as u_int;
+    let mut attr: CellAttributes = (*gc).attributes;
+    let mut lastattr: CellAttributes = (*lastgc).attributes;
     let mut tmp: [::core::ffi::c_char; 64] = [0; 64];
-    let mut uri: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut id: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     static mut attrs: [C2Rust_Unnamed_1; 13] = [
         C2Rust_Unnamed_1 {
-            mask: GRID_ATTR_BRIGHT as u_int,
+            mask: CellAttributes::BRIGHT,
             code: 1 as u_int,
         },
         C2Rust_Unnamed_1 {
-            mask: GRID_ATTR_DIM as u_int,
+            mask: CellAttributes::DIM,
             code: 2 as u_int,
         },
         C2Rust_Unnamed_1 {
-            mask: GRID_ATTR_ITALICS as u_int,
+            mask: CellAttributes::ITALICS,
             code: 3 as u_int,
         },
         C2Rust_Unnamed_1 {
-            mask: GRID_ATTR_UNDERSCORE as u_int,
+            mask: CellAttributes::UNDERSCORE,
             code: 4 as u_int,
         },
         C2Rust_Unnamed_1 {
-            mask: GRID_ATTR_BLINK as u_int,
+            mask: CellAttributes::BLINK,
             code: 5 as u_int,
         },
         C2Rust_Unnamed_1 {
-            mask: GRID_ATTR_REVERSE as u_int,
+            mask: CellAttributes::REVERSE,
             code: 7 as u_int,
         },
         C2Rust_Unnamed_1 {
-            mask: GRID_ATTR_HIDDEN as u_int,
+            mask: CellAttributes::HIDDEN,
             code: 8 as u_int,
         },
         C2Rust_Unnamed_1 {
-            mask: GRID_ATTR_STRIKETHROUGH as u_int,
+            mask: CellAttributes::STRIKETHROUGH,
             code: 9 as u_int,
         },
         C2Rust_Unnamed_1 {
-            mask: GRID_ATTR_UNDERSCORE_2 as u_int,
+            mask: CellAttributes::DOUBLE_UNDERSCORE,
             code: 42 as u_int,
         },
         C2Rust_Unnamed_1 {
-            mask: GRID_ATTR_UNDERSCORE_3 as u_int,
+            mask: CellAttributes::CURLY_UNDERSCORE,
             code: 43 as u_int,
         },
         C2Rust_Unnamed_1 {
-            mask: GRID_ATTR_UNDERSCORE_4 as u_int,
+            mask: CellAttributes::DOTTED_UNDERSCORE,
             code: 44 as u_int,
         },
         C2Rust_Unnamed_1 {
-            mask: GRID_ATTR_UNDERSCORE_5 as u_int,
+            mask: CellAttributes::DASHED_UNDERSCORE,
             code: 45 as u_int,
         },
         C2Rust_Unnamed_1 {
-            mask: GRID_ATTR_OVERLINE as u_int,
+            mask: CellAttributes::OVERLINE,
             code: 53 as u_int,
         },
     ];
@@ -1689,13 +1551,14 @@ unsafe extern "C" fn grid_string_cells_code(
     while i < ::core::mem::size_of::<[C2Rust_Unnamed_1; 13]>()
         .wrapping_div(::core::mem::size_of::<C2Rust_Unnamed_1>())
     {
-        if !attr & attrs[i].mask != 0 && lastattr & attrs[i].mask != 0
-            || (*lastgc).us != 8 as ::core::ffi::c_int && (*gc).us == 8 as ::core::ffi::c_int
+        if !attr.contains(attrs[i].mask) && lastattr.contains(attrs[i].mask)
+            || (*lastgc).underline_colour != Colour::Default
+                && (*gc).underline_colour == Colour::Default
         {
             let c2rust_fresh1 = n;
             n = n.wrapping_add(1);
             s[c2rust_fresh1] = 0 as ::core::ffi::c_int;
-            lastattr &= GRID_ATTR_CHARSET as u_int;
+            lastattr &= CellAttributes::CHARSET;
             break;
         } else {
             i = i.wrapping_add(1);
@@ -1705,7 +1568,7 @@ unsafe extern "C" fn grid_string_cells_code(
     while i < ::core::mem::size_of::<[C2Rust_Unnamed_1; 13]>()
         .wrapping_div(::core::mem::size_of::<C2Rust_Unnamed_1>())
     {
-        if attr & attrs[i].mask != 0 && lastattr & attrs[i].mask == 0 {
+        if attr.contains(attrs[i].mask) && !lastattr.contains(attrs[i].mask) {
             let c2rust_fresh2 = n;
             n = n.wrapping_add(1);
             s[c2rust_fresh2] = attrs[i].code as ::core::ffi::c_int;
@@ -1784,14 +1647,14 @@ unsafe extern "C" fn grid_string_cells_code(
         noldc,
         flags,
     );
-    if attr & GRID_ATTR_CHARSET as u_int != 0 && lastattr & GRID_ATTR_CHARSET as u_int == 0 {
+    if attr.contains(CellAttributes::CHARSET) && !lastattr.contains(CellAttributes::CHARSET) {
         if flags & GRID_STRING_ESCAPE_SEQUENCES != 0 {
             strlcat(buf, b"\\016\0".as_ptr() as *const ::core::ffi::c_char, len);
         } else {
             strlcat(buf, b"\x0E\0".as_ptr() as *const ::core::ffi::c_char, len);
         }
     }
-    if attr & GRID_ATTR_CHARSET as u_int == 0 && lastattr & GRID_ATTR_CHARSET as u_int != 0 {
+    if !attr.contains(CellAttributes::CHARSET) && lastattr.contains(CellAttributes::CHARSET) {
         if flags & GRID_STRING_ESCAPE_SEQUENCES != 0 {
             strlcat(buf, b"\\017\0".as_ptr() as *const ::core::ffi::c_char, len);
         } else {
@@ -1799,15 +1662,17 @@ unsafe extern "C" fn grid_string_cells_code(
         }
     }
     if !sc.is_null() && !(*sc).hyperlinks.is_null() && (*lastgc).link != (*gc).link {
-        if hyperlinks_get(
-            (*sc).hyperlinks,
-            (*gc).link,
-            &raw mut uri,
-            &raw mut id,
-            ::core::ptr::null_mut::<*const ::core::ffi::c_char>(),
-        ) != 0
+        if let Some(hyperlink) = (*gc)
+            .link
+            .and_then(|link| hyperlinks_get((*sc).hyperlinks, link))
         {
-            *has_link = grid_string_cells_add_hyperlink(buf, len, id, uri, flags);
+            *has_link = grid_string_cells_add_hyperlink(
+                buf,
+                len,
+                hyperlink.internal_id().as_ptr(),
+                hyperlink.uri().as_ptr(),
+                flags,
+            );
         } else if *has_link != 0 {
             grid_string_cells_add_hyperlink(
                 buf,
@@ -1826,38 +1691,12 @@ pub unsafe extern "C" fn grid_string_cells(
     mut px: u_int,
     mut py: u_int,
     mut nx: u_int,
-    mut lastgc: *mut *mut grid_cell,
+    mut lastgc: *mut *mut Cell,
     mut flags: ::core::ffi::c_int,
     mut s: *mut screen,
 ) -> *mut ::core::ffi::c_char {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    static mut lastgc1: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
+    static mut lastgc1: Cell = Cell::ZEROED;
     let mut data: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
     let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
     let mut code: [::core::ffi::c_char; 8192] = [0; 8192];
@@ -1873,7 +1712,7 @@ pub unsafe extern "C" fn grid_string_cells(
         memcpy(
             &raw mut lastgc1 as *mut ::core::ffi::c_void,
             &raw const grid_default_cell as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<grid_cell>(),
+            ::core::mem::size_of::<Cell>(),
         );
         *lastgc = &raw mut lastgc1;
     }
@@ -1896,7 +1735,7 @@ pub unsafe extern "C" fn grid_string_cells(
             break;
         }
         grid_get_cell(gd, xx, py, &raw mut gc);
-        if gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING == 0 {
+        if !gc.flags.contains(CellFlags::PADDING) {
             if !lastgc.is_null() && flags & GRID_STRING_WITH_SEQUENCES != 0 {
                 grid_string_cells_code(
                     *lastgc,
@@ -1911,17 +1750,17 @@ pub unsafe extern "C" fn grid_string_cells(
                 memcpy(
                     *lastgc as *mut ::core::ffi::c_void,
                     &raw mut gc as *const ::core::ffi::c_void,
-                    ::core::mem::size_of::<grid_cell>(),
+                    ::core::mem::size_of::<Cell>(),
                 );
             } else {
                 codelen = 0 as size_t;
             }
-            if gc.flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
+            if gc.flags.contains(CellFlags::TAB) {
                 data = b"\t\0".as_ptr() as *const ::core::ffi::c_char;
                 size = 1 as size_t;
             } else {
-                data = &raw mut gc.data.data as *mut u_char as *const ::core::ffi::c_char;
-                size = gc.data.size as size_t;
+                data = gc.character.as_ptr() as *const ::core::ffi::c_char;
+                size = gc.character.len() as size_t;
                 if flags & GRID_STRING_ESCAPE_SEQUENCES != 0
                     && size == 1 as size_t
                     && *data as ::core::ffi::c_int == '\\' as ::core::ffi::c_int
@@ -2106,20 +1945,7 @@ unsafe extern "C" fn grid_reflow_join(
 ) {
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
     let mut from: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut lines: u_int = 0;
     let mut left: u_int = 0;
     let mut i: u_int = 0;
@@ -2158,20 +1984,20 @@ unsafe extern "C" fn grid_reflow_join(
                 0 as u_int,
                 &raw mut gc,
             );
-            if width.wrapping_add(gc.data.width as u_int) > sx {
+            if width.wrapping_add(gc.character.width() as u_int) > sx {
                 break;
             }
-            width = width.wrapping_add(gc.data.width as u_int);
+            width = width.wrapping_add(gc.character.width() as u_int);
             grid_set_cell(target, at, to, &raw mut gc);
             at = at.wrapping_add(1);
             from = (*gd).linedata.offset(line as isize);
             want = 1 as u_int;
             while want < (*from).cellused as u_int {
                 grid_get_cell1(from, want, &raw mut gc);
-                if width.wrapping_add(gc.data.width as u_int) > sx {
+                if width.wrapping_add(gc.character.width() as u_int) > sx {
                     break;
                 }
-                width = width.wrapping_add(gc.data.width as u_int);
+                width = width.wrapping_add(gc.character.width() as u_int);
                 grid_set_cell(target, at, to, &raw mut gc);
                 at = at.wrapping_add(1);
                 want = want.wrapping_add(1);
@@ -2193,7 +2019,7 @@ unsafe extern "C" fn grid_reflow_join(
             want,
             yy.wrapping_add(lines),
             left,
-            8 as u_int,
+            Colour::Default,
         );
         (*from).cellused = left as u_short;
         (*from).cellsize = (*from).cellused;
@@ -2223,20 +2049,7 @@ unsafe extern "C" fn grid_reflow_split(
 ) {
     let mut gl: *mut grid_line = (*gd).linedata.offset(yy as isize);
     let mut first: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut line: u_int = 0;
     let mut lines: u_int = 0;
     let mut width: u_int = 0;
@@ -2255,11 +2068,11 @@ unsafe extern "C" fn grid_reflow_split(
         i = at;
         while i < used {
             grid_get_cell1(gl, i, &raw mut gc);
-            if width.wrapping_add(gc.data.width as u_int) > sx {
+            if width.wrapping_add(gc.character.width() as u_int) > sx {
                 lines = lines.wrapping_add(1);
                 width = 0 as u_int;
             }
-            width = width.wrapping_add(gc.data.width as u_int);
+            width = width.wrapping_add(gc.character.width() as u_int);
             i = i.wrapping_add(1);
         }
     }
@@ -2270,7 +2083,7 @@ unsafe extern "C" fn grid_reflow_split(
     i = at;
     while i < used {
         grid_get_cell1(gl, i, &raw mut gc);
-        if width.wrapping_add(gc.data.width as u_int) > sx {
+        if width.wrapping_add(gc.character.width() as u_int) > sx {
             (*(*target).linedata.offset(line as isize)).flags =
                 ((*(*target).linedata.offset(line as isize)).flags as ::core::ffi::c_int
                     | GRID_LINE_WRAPPED) as u_short;
@@ -2278,7 +2091,7 @@ unsafe extern "C" fn grid_reflow_split(
             width = 0 as u_int;
             xx = 0 as u_int;
         }
-        width = width.wrapping_add(gc.data.width as u_int);
+        width = width.wrapping_add(gc.character.width() as u_int);
         grid_set_cell(target, xx, line, &raw mut gc);
         xx = xx.wrapping_add(1);
         i = i.wrapping_add(1);
@@ -2308,20 +2121,7 @@ unsafe extern "C" fn grid_reflow_split(
 pub unsafe extern "C" fn grid_reflow(mut gd: *mut grid, mut sx: u_int) {
     let mut target: *mut grid = ::core::ptr::null_mut::<grid>();
     let mut gl: *mut grid_line = ::core::ptr::null_mut::<grid_line>();
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut yy: u_int = 0;
     let mut width: u_int = 0;
     let mut i: u_int = 0;
@@ -2344,10 +2144,10 @@ pub unsafe extern "C" fn grid_reflow(mut gd: *mut grid, mut sx: u_int) {
                 i = 0 as u_int;
                 while i < (*gl).cellused as u_int {
                     grid_get_cell1(gl, i, &raw mut gc);
-                    if at == 0 as u_int && width.wrapping_add(gc.data.width as u_int) > sx {
+                    if at == 0 as u_int && width.wrapping_add(gc.character.width() as u_int) > sx {
                         at = i;
                     }
-                    width = width.wrapping_add(gc.data.width as u_int);
+                    width = width.wrapping_add(gc.character.width() as u_int);
                     i = i.wrapping_add(1);
                 }
             }
@@ -2453,20 +2253,7 @@ pub unsafe extern "C" fn grid_unwrap_position(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_line_length(mut gd: *mut grid, mut py: u_int) -> u_int {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut px: u_int = 0;
     px = (*grid_get_line(gd, py)).cellsize as u_int;
     if px > (*gd).sx {
@@ -2474,10 +2261,9 @@ pub unsafe extern "C" fn grid_line_length(mut gd: *mut grid, mut py: u_int) -> u
     }
     while px > 0 as u_int {
         grid_get_cell(gd, px.wrapping_sub(1 as u_int), py, &raw mut gc);
-        if gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0
-            || gc.data.size as ::core::ffi::c_int != 1 as ::core::ffi::c_int
-            || *(&raw mut gc.data.data as *mut u_char) as ::core::ffi::c_int
-                != ' ' as ::core::ffi::c_int
+        if gc.flags.contains(CellFlags::PADDING)
+            || gc.character.len() as ::core::ffi::c_int != 1 as ::core::ffi::c_int
+            || gc.character.first_byte() as ::core::ffi::c_int != ' ' as ::core::ffi::c_int
         {
             break;
         }
@@ -2487,20 +2273,7 @@ pub unsafe extern "C" fn grid_line_length(mut gd: *mut grid, mut py: u_int) -> u
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_line_limit(mut gd: *mut grid, mut py: u_int) -> u_int {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
     let mut px: u_int = 0;
     px = grid_line_length(gd, py);
     if px == 0 as u_int {
@@ -2509,7 +2282,7 @@ pub unsafe extern "C" fn grid_line_limit(mut gd: *mut grid, mut py: u_int) -> u_
     px = px.wrapping_sub(1);
     while px > 0 as u_int {
         grid_get_cell(gd, px, py, &raw mut gc);
-        if !(gc.flags as ::core::ffi::c_int) & GRID_FLAG_PADDING != 0 {
+        if !gc.flags.contains(CellFlags::PADDING) {
             break;
         }
         px = px.wrapping_sub(1);
@@ -2523,34 +2296,8 @@ pub unsafe extern "C" fn grid_in_set(
     mut py: u_int,
     mut set: *const ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
-    let mut tmp_gc: grid_cell = grid_cell {
-        data: utf8_data {
-            data: [0; 32],
-            have: 0,
-            size: 0,
-            width: 0,
-        },
-        attr: 0,
-        flags: 0,
-        fg: 0,
-        bg: 0,
-        us: 0,
-        link: 0,
-    };
+    let mut gc: Cell = Cell::default();
+    let mut tmp_gc: Cell = Cell::default();
     let mut pxx: u_int = 0;
     let mut has_tab: ::core::ffi::c_int = 0;
     let mut has_space: ::core::ffi::c_int = 0;
@@ -2559,7 +2306,7 @@ pub unsafe extern "C" fn grid_in_set(
     has_space = !(strchr(set, ' ' as ::core::ffi::c_int) as *const ::core::ffi::c_char).is_null()
         as ::core::ffi::c_int;
     grid_get_cell(gd, px, py, &raw mut gc);
-    if gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0 {
+    if gc.flags.contains(CellFlags::PADDING) {
         if has_tab == 0 && has_space == 0 {
             return 0 as ::core::ffi::c_int;
         }
@@ -2567,30 +2314,29 @@ pub unsafe extern "C" fn grid_in_set(
         loop {
             pxx = pxx.wrapping_sub(1);
             grid_get_cell(gd, pxx, py, &raw mut tmp_gc);
-            if !(pxx > 0 as u_int && tmp_gc.flags as ::core::ffi::c_int & GRID_FLAG_PADDING != 0) {
+            if !(pxx > 0 as u_int && tmp_gc.flags.contains(CellFlags::PADDING)) {
                 break;
             }
         }
-        if (has_tab != 0 || has_space != 0)
-            && tmp_gc.flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0
-            || has_space != 0 && utf8_has_whitespace(&raw mut tmp_gc.data) != 0
+        if (has_tab != 0 || has_space != 0) && tmp_gc.flags.contains(CellFlags::TAB)
+            || has_space != 0 && utf8_has_whitespace(&raw mut tmp_gc.character) != 0
         {
-            return (tmp_gc.data.width as u_int).wrapping_sub(px.wrapping_sub(pxx))
+            return (tmp_gc.character.width() as u_int).wrapping_sub(px.wrapping_sub(pxx))
                 as ::core::ffi::c_int;
         }
         return 0 as ::core::ffi::c_int;
     }
-    if (has_tab != 0 || has_space != 0) && gc.flags as ::core::ffi::c_int & GRID_FLAG_TAB != 0 {
-        return gc.data.width as ::core::ffi::c_int;
+    if (has_tab != 0 || has_space != 0) && gc.flags.contains(CellFlags::TAB) {
+        return gc.character.width() as ::core::ffi::c_int;
     }
-    if has_space != 0 && utf8_has_whitespace(&raw mut gc.data) != 0 {
-        return if gc.data.width as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
+    if has_space != 0 && utf8_has_whitespace(&raw mut gc.character) != 0 {
+        return if gc.character.width() as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
             1 as ::core::ffi::c_int
         } else {
-            gc.data.width as ::core::ffi::c_int
+            gc.character.width() as ::core::ffi::c_int
         };
     }
-    return utf8_cstrhas(set, &raw mut gc.data);
+    return utf8_cstrhas(set, &raw mut gc.character);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_line_flags_string(
@@ -2671,60 +2417,60 @@ pub unsafe extern "C" fn grid_line_flags_string(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_cell_flags_string(
-    mut flags: ::core::ffi::c_int,
+    mut flags: CellFlags,
 ) -> *const ::core::ffi::c_char {
     static mut s: [::core::ffi::c_char; 128] = [0; 128];
     *(&raw mut s as *mut ::core::ffi::c_char) = '\0' as ::core::ffi::c_char;
-    if flags & GRID_FLAG_FG256 != 0 {
+    if flags.contains(CellFlags::FOREGROUND_256) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"FG256,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 128]>(),
         );
     }
-    if flags & GRID_FLAG_BG256 != 0 {
+    if flags.contains(CellFlags::BACKGROUND_256) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"BG256,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 128]>(),
         );
     }
-    if flags & GRID_FLAG_PADDING != 0 {
+    if flags.contains(CellFlags::PADDING) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"PADDING,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 128]>(),
         );
     }
-    if flags & GRID_FLAG_EXTENDED != 0 {
+    if flags.contains(CellFlags::EXTENDED) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"EXTENDED,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 128]>(),
         );
     }
-    if flags & GRID_FLAG_SELECTED != 0 {
+    if flags.contains(CellFlags::SELECTED) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"SELECTED,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 128]>(),
         );
     }
-    if flags & GRID_FLAG_CLEARED != 0 {
+    if flags.contains(CellFlags::CLEARED) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"CLEARED,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 128]>(),
         );
     }
-    if flags & GRID_FLAG_TAB != 0 {
+    if flags.contains(CellFlags::TAB) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"TAB,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 128]>(),
         );
     }
-    if flags & GRID_FLAG_NOPALETTE != 0 {
+    if flags.contains(CellFlags::NO_PALETTE) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"NOPALETTE,\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2741,102 +2487,102 @@ pub unsafe extern "C" fn grid_cell_flags_string(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn grid_cell_attr_string(
-    mut attr: ::core::ffi::c_int,
+    mut attr: CellAttributes,
 ) -> *const ::core::ffi::c_char {
     static mut s: [::core::ffi::c_char; 256] = [0; 256];
     *(&raw mut s as *mut ::core::ffi::c_char) = '\0' as ::core::ffi::c_char;
-    if attr & GRID_ATTR_CHARSET != 0 {
+    if attr.contains(CellAttributes::CHARSET) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"CHARSET,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
         );
     }
-    if attr & GRID_ATTR_BRIGHT != 0 {
+    if attr.contains(CellAttributes::BRIGHT) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"BRIGHT,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
         );
     }
-    if attr & GRID_ATTR_DIM != 0 {
+    if attr.contains(CellAttributes::DIM) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"DIM,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
         );
     }
-    if attr & GRID_ATTR_UNDERSCORE != 0 {
+    if attr.contains(CellAttributes::UNDERSCORE) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"UNDERSCORE,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
         );
     }
-    if attr & GRID_ATTR_BLINK != 0 {
+    if attr.contains(CellAttributes::BLINK) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"BLINK,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
         );
     }
-    if attr & GRID_ATTR_REVERSE != 0 {
+    if attr.contains(CellAttributes::REVERSE) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"REVERSE,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
         );
     }
-    if attr & GRID_ATTR_HIDDEN != 0 {
+    if attr.contains(CellAttributes::HIDDEN) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"HIDDEN,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
         );
     }
-    if attr & GRID_ATTR_ITALICS != 0 {
+    if attr.contains(CellAttributes::ITALICS) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"ITALICS,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
         );
     }
-    if attr & GRID_ATTR_STRIKETHROUGH != 0 {
+    if attr.contains(CellAttributes::STRIKETHROUGH) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"STRIKETHROUGH,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
         );
     }
-    if attr & GRID_ATTR_UNDERSCORE_2 != 0 {
+    if attr.contains(CellAttributes::DOUBLE_UNDERSCORE) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"UNDERSCORE_2,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
         );
     }
-    if attr & GRID_ATTR_UNDERSCORE_3 != 0 {
+    if attr.contains(CellAttributes::CURLY_UNDERSCORE) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"UNDERSCORE_3,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
         );
     }
-    if attr & GRID_ATTR_UNDERSCORE_4 != 0 {
+    if attr.contains(CellAttributes::DOTTED_UNDERSCORE) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"UNDERSCORE_4,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
         );
     }
-    if attr & GRID_ATTR_UNDERSCORE_5 != 0 {
+    if attr.contains(CellAttributes::DASHED_UNDERSCORE) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"UNDERSCORE_5,\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
         );
     }
-    if attr & GRID_ATTR_OVERLINE != 0 {
+    if attr.contains(CellAttributes::OVERLINE) {
         strlcat(
             &raw mut s as *mut ::core::ffi::c_char,
             b"OVERLINE,\0".as_ptr() as *const ::core::ffi::c_char,
@@ -2850,4 +2596,293 @@ pub unsafe extern "C" fn grid_cell_attr_string(
     s[strlen(&raw mut s as *mut ::core::ffi::c_char).wrapping_sub(1 as size_t)] =
         '\0' as ::core::ffi::c_char;
     return &raw mut s as *mut ::core::ffi::c_char;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attribute_bits_match_tmux() {
+        let tmux = [
+            (CellAttributes::BRIGHT, 0x1),
+            (CellAttributes::DIM, 0x2),
+            (CellAttributes::UNDERSCORE, 0x4),
+            (CellAttributes::BLINK, 0x8),
+            (CellAttributes::REVERSE, 0x10),
+            (CellAttributes::HIDDEN, 0x20),
+            (CellAttributes::ITALICS, 0x40),
+            (CellAttributes::CHARSET, 0x80),
+            (CellAttributes::STRIKETHROUGH, 0x100),
+            (CellAttributes::DOUBLE_UNDERSCORE, 0x200),
+            (CellAttributes::CURLY_UNDERSCORE, 0x400),
+            (CellAttributes::DOTTED_UNDERSCORE, 0x800),
+            (CellAttributes::DASHED_UNDERSCORE, 0x1000),
+            (CellAttributes::OVERLINE, 0x2000),
+            (CellAttributes::NO_ATTRIBUTES, 0x4000),
+        ];
+        for (attribute, bits) in tmux {
+            assert_eq!(attribute.bits(), bits, "{attribute:?}");
+        }
+        assert_eq!(CellAttributes::all().iter().count(), tmux.len());
+        assert_eq!(
+            CellAttributes::ALL_UNDERSCORES.bits(),
+            0x4 | 0x200 | 0x400 | 0x800 | 0x1000
+        );
+    }
+
+    #[test]
+    fn flag_bits_match_tmux() {
+        let tmux = [
+            (CellFlags::FOREGROUND_256, 0x1),
+            (CellFlags::BACKGROUND_256, 0x2),
+            (CellFlags::PADDING, 0x4),
+            (CellFlags::EXTENDED, 0x8),
+            (CellFlags::SELECTED, 0x10),
+            (CellFlags::NO_PALETTE, 0x20),
+            (CellFlags::CLEARED, 0x40),
+            (CellFlags::TAB, 0x80),
+        ];
+        for (flag, bits) in tmux {
+            assert_eq!(flag.bits(), bits, "{flag:?}");
+        }
+    }
+
+    /// A cell read back after storing it at the start of a fresh grid, and
+    /// whether the grid had to keep it as an extended entry.
+    fn store_and_read(cell: &Cell) -> (Cell, bool) {
+        unsafe {
+            let gd = grid_create(4, 1, 0);
+            grid_set_cell(gd, 0, 0, cell);
+            let mut read = grid_default_cell;
+            grid_get_cell(gd, 0, 0, &mut read);
+            let extended = (*(*gd).linedata).extdsize != 0;
+            grid_destroy(gd);
+            (read, extended)
+        }
+    }
+
+    fn default_cell() -> Cell {
+        unsafe { grid_default_cell }
+    }
+
+    #[test]
+    fn packed_cells_keep_attributes_and_flags() {
+        let mut cell = default_cell();
+        cell.attributes = CellAttributes::BRIGHT | CellAttributes::CHARSET | CellAttributes::HIDDEN;
+        cell.flags = CellFlags::SELECTED | CellFlags::NO_PALETTE;
+
+        let (read, extended) = store_and_read(&cell);
+        assert!(!extended);
+        assert_eq!(read.attributes, cell.attributes);
+        assert_eq!(read.flags, cell.flags);
+    }
+
+    /// The palette markers only describe the packed colour bytes, so they are
+    /// consumed on read rather than showing up on the cell.
+    #[test]
+    fn packed_palette_colours_do_not_leak_entry_flags() {
+        let mut cell = default_cell();
+        cell.foreground = Colour::Palette(200);
+        cell.background = Colour::Palette(17);
+
+        let (read, extended) = store_and_read(&cell);
+        assert!(!extended);
+        assert_eq!(read.flags, CellFlags::empty());
+        assert_eq!(
+            (read.foreground, read.background),
+            (cell.foreground, cell.background)
+        );
+    }
+
+    /// Every colour encoding, with RGB sampled.
+    fn sample_colours() -> Vec<Colour> {
+        use crate::terminal::colour::ThemeColour;
+        let mut colours = vec![Colour::Default, Colour::Terminal, Colour::Unset];
+        colours.extend(AnsiColour::ALL.map(Colour::Basic));
+        colours.extend(AnsiColour::ALL.map(Colour::Bright));
+        colours.extend((0..=255).map(Colour::Palette));
+        colours.extend(ThemeColour::ALL.map(Colour::Theme));
+        colours.extend(
+            [(0, 0, 0), (0xff, 0xff, 0xff), (0x12, 0x34, 0x56)]
+                .map(|(red, green, blue)| Colour::Rgb(red, green, blue)),
+        );
+        colours
+    }
+
+    #[test]
+    fn every_colour_survives_packed_and_extended_storage() {
+        for colour in sample_colours() {
+            // As in tmux, whose -1 has the RGB and theme flag bits set.
+            let wide = matches!(colour, Colour::Rgb(..) | Colour::Theme(_) | Colour::Unset);
+
+            let mut cell = default_cell();
+            cell.foreground = colour;
+            cell.background = colour;
+            let (read, extended) = store_and_read(&cell);
+            assert_eq!(
+                (read.foreground, read.background, read.underline_colour),
+                (colour, colour, Colour::Default),
+                "{colour:?}"
+            );
+            assert_eq!(extended, wide, "{colour:?}");
+
+            // Any underline colour but the default needs an extended entry.
+            let mut cell = default_cell();
+            cell.underline_colour = colour;
+            let (read, extended) = store_and_read(&cell);
+            assert_eq!(read.underline_colour, colour, "{colour:?}");
+            assert_eq!(extended, colour != Colour::Default, "{colour:?}");
+        }
+    }
+
+    /// tmux keeps its -1 whole in an extended entry, which holds the integer itself.
+    #[test]
+    fn unset_is_kept_as_minus_one_in_an_extended_entry() {
+        let mut cell = default_cell();
+        cell.foreground = Colour::Unset;
+        cell.background = Colour::Unset;
+        cell.underline_colour = Colour::Unset;
+        let (entry, read) = unsafe {
+            let gd = grid_create(4, 1, 0);
+            grid_set_cell(gd, 0, 0, &cell);
+            let entry = *(*(*gd).linedata).extddata;
+            let mut read = grid_default_cell;
+            grid_get_cell(gd, 0, 0, &mut read);
+            grid_destroy(gd);
+            (entry, read)
+        };
+        assert_eq!((entry.fg, entry.bg, entry.us), (-1, -1, -1));
+        assert_eq!(
+            (read.foreground, read.background, read.underline_colour),
+            (Colour::Unset, Colour::Unset, Colour::Unset)
+        );
+    }
+
+    /// `capture-pane -e` prints tmux's -1 as the default colours: SGR 39, 49
+    /// and 59, since its theme flag bit sends it down the theme path.
+    #[test]
+    fn unset_is_captured_as_the_default_colours() {
+        let mut last = default_cell();
+        last.foreground = Colour::Basic(AnsiColour::Red);
+        last.background = Colour::Basic(AnsiColour::Red);
+        last.underline_colour = Colour::Palette(3);
+        let mut cell = default_cell();
+        cell.foreground = Colour::Unset;
+        cell.background = Colour::Unset;
+        cell.underline_colour = Colour::Unset;
+
+        let mut buffer = [0 as ::core::ffi::c_char; 256];
+        let mut has_link = 0;
+        unsafe {
+            grid_string_cells_code(
+                &last,
+                &cell,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                0,
+                ::core::ptr::null_mut(),
+                &mut has_link,
+            );
+        }
+        let code = unsafe { ::core::ffi::CStr::from_ptr(buffer.as_ptr()) };
+        assert_eq!(code.to_bytes(), b"\x1b[39m\x1b[49m\x1b[59m");
+    }
+
+    #[test]
+    fn cleared_cells_keep_their_background() {
+        for colour in sample_colours() {
+            let read = unsafe {
+                let gd = grid_create(4, 1, 0);
+                grid_set_cell(gd, 3, 0, &default_cell());
+                grid_clear(gd, 1, 0, 1, 1, colour);
+                let mut read = grid_default_cell;
+                grid_get_cell(gd, 1, 0, &mut read);
+                grid_destroy(gd);
+                read
+            };
+            assert_eq!(
+                (read.foreground, read.background),
+                (Colour::Default, colour),
+                "{colour:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn extended_cells_keep_attributes_and_flags() {
+        // Attributes above 0xff do not fit the packed entry's one byte.
+        let mut cell = default_cell();
+        cell.attributes =
+            CellAttributes::DOUBLE_UNDERSCORE | CellAttributes::OVERLINE | CellAttributes::DIM;
+        cell.flags = CellFlags::SELECTED | CellFlags::NO_PALETTE;
+
+        let (read, extended) = store_and_read(&cell);
+        assert!(extended);
+        assert_eq!(read.attributes, cell.attributes);
+        assert_eq!(read.flags, cell.flags);
+    }
+
+    #[test]
+    fn the_cleared_flag_is_not_stored() {
+        for attr in [CellAttributes::BRIGHT, CellAttributes::DASHED_UNDERSCORE] {
+            let mut cell = default_cell();
+            cell.attributes = attr;
+            cell.flags = CellFlags::CLEARED | CellFlags::NO_PALETTE;
+
+            let (read, _) = store_and_read(&cell);
+            assert_eq!(read.flags, CellFlags::NO_PALETTE, "{attr:?}");
+        }
+    }
+
+    #[test]
+    fn tab_cells_keep_the_tab_flag_and_width() {
+        let mut cell = default_cell();
+        unsafe { grid_set_tab(&mut cell, 4) };
+
+        let (read, extended) = store_and_read(&cell);
+        assert!(extended);
+        assert_eq!(read.flags, CellFlags::TAB);
+        assert_eq!(read.character.width(), 4);
+    }
+
+    /// The default cell is C's zero-filled `struct grid_cell`: no character,
+    /// colour 0 everywhere, and not the grid's (space, default colour) cell.
+    #[test]
+    fn the_default_cell_is_the_zeroed_c_cell() {
+        let cell = Cell::default();
+        assert!(cell.character.is_empty());
+        assert_eq!(cell.character.width(), 0);
+        assert_eq!(cell.attributes, CellAttributes::empty());
+        assert_eq!(cell.flags, CellFlags::empty());
+        for colour in [cell.foreground, cell.background, cell.underline_colour] {
+            assert_eq!(i32::from(colour), 0);
+        }
+        assert_eq!(cell.link, None);
+    }
+
+    #[test]
+    fn a_cell_link_survives_extended_storage() {
+        let mut cell = default_cell();
+        cell.link = LinkId::try_from(7).ok();
+
+        let (read, stored_link, line_flags) = unsafe {
+            let gd = grid_create(4, 1, 0);
+            grid_set_cell(gd, 0, 0, &cell);
+            let line = *(*gd).linedata;
+            let mut read = grid_default_cell;
+            grid_get_cell(gd, 0, 0, &mut read);
+            let stored_link = (*line.extddata).link;
+            grid_destroy(gd);
+            (read, stored_link, line.flags as ::core::ffi::c_int)
+        };
+        assert_eq!(read.link, cell.link);
+        // The extended entry holds the raw number and the line is marked linked.
+        assert_eq!(stored_link, 7);
+        assert_ne!(line_flags & GRID_LINE_HYPERLINK, 0);
+
+        // A cell without a link stays packed and reads back without one.
+        let (read, extended) = store_and_read(&default_cell());
+        assert_eq!((read.link, extended), (None, false));
+    }
 }
