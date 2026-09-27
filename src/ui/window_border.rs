@@ -1,5 +1,4 @@
 pub use crate::app::server_client::client;
-pub use crate::command::cmd_queue::cmdq_item;
 use crate::config::options::options_get_string;
 use crate::format::draw::format_draw;
 pub use crate::format::format_tree;
@@ -8,7 +7,8 @@ use crate::format::{
     format_expand_time, format_free,
 };
 pub use crate::mux::session::session;
-pub use crate::mux::window::{pane_lines, window, window_pane, winlink};
+
+pub use crate::mux::window::{pane_lines, window, window_pane};
 use crate::mux::window::{window_pane_get_pane_lines, window_pane_get_pane_status, window_pane_index};
 use crate::terminal::colour::Colour;
 use crate::terminal::grid::{Cell, CellAttributes, grid_compare, grid_default_cell};
@@ -17,99 +17,85 @@ pub use crate::terminal::screen::Screen;
 use crate::terminal::screen::{ScreenMode, screen_free, screen_init};
 pub use crate::terminal::screen_write::ScreenWriter;
 use crate::terminal::screen_write::{screen_write_cell, screen_write_cursormove};
+pub use crate::terminal::style::style_line_entry;
 use crate::terminal::style::{style_apply, style_ranges_free};
-pub use crate::terminal::style::{style_line_entry, style_ranges};
 use crate::terminal::tty_acs::{tty_acs_double_borders, tty_acs_heavy_borders, tty_acs_rounded_borders};
 use crate::terminal::utf8::{utf8_copy, utf8_set};
 use crate::ui::screen_redraw::{redraw_get_status_border_cell_type, redraw_span};
+use std::ptr;
 
 use crate::platform::libc_bindings::{free, memcpy};
-pub use crate::platform::libc_bindings::{u_char, u_int};
-pub const CELL_NONE: ::core::ffi::c_int = 12 as ::core::ffi::c_int;
-pub const CELL_BORDERS: [::core::ffi::c_char; 14] =
-    unsafe { ::core::mem::transmute::<[u8; 14], [::core::ffi::c_char; 14]>(*b" xqlkmjwvtun~\0") };
-pub const SIMPLE_BORDERS: [::core::ffi::c_char; 14] =
-    unsafe { ::core::mem::transmute::<[u8; 14], [::core::ffi::c_char; 14]>(*b" |-+++++++++.\0") };
-pub const PANE_STATUS_OFF: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const FORMAT_STATUS: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const FORMAT_NOJOBS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const FORMAT_PANE: ::core::ffi::c_uint = 0x80000000 as ::core::ffi::c_uint;
-pub const FORMAT_WINDOW: ::core::ffi::c_uint = 0x40000000 as ::core::ffi::c_uint;
-unsafe extern "C" fn window_set_fill_cell(
-    mut w: *mut window,
-    mut inside: ::core::ffi::c_int,
-    mut gc: *mut Cell,
-) {
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
+
+pub const CELL_NONE: i32 = 12;
+pub const CELL_BORDERS: [u8; 14] = *b" xqlkmjwvtun~\0";
+pub const SIMPLE_BORDERS: [u8; 14] = *b" |-+++++++++.\0";
+pub const PANE_STATUS_OFF: i32 = 0;
+pub const FORMAT_STATUS: i32 = 0x1;
+pub const FORMAT_NOJOBS: i32 = 0x4;
+pub const FORMAT_PANE: u32 = 0x80000000;
+pub const FORMAT_WINDOW: u32 = 0x40000000;
+
+/// C `format_create` takes the tag as `int`. `FORMAT_PANE` is `0x80000000`, so this is a bit cast.
+fn format_tag(flag: u32, id: u32) -> i32 {
+    (flag | id) as i32
+}
+
+unsafe fn window_set_fill_cell(mut w: *mut window, mut inside: i32, mut gc: *mut Cell) {
+    let mut ft: *mut format_tree = ptr::null_mut();
     let mut s: Screen = Screen::default();
     let mut ctx: ScreenWriter = ScreenWriter::default();
     let mut new_gc: Cell = Cell::default();
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut value: *const ::core::ffi::c_char = ptr::null();
+    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
     memcpy(
         gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<Cell>(),
+        size_of::<Cell>(),
     );
     (*gc)
         .attributes
         .insert(CellAttributes::CHARSET);
-    utf8_set(&raw mut (*gc).character, CELL_BORDERS[CELL_NONE as usize] as u_char);
+    utf8_set(&raw mut (*gc).character, CELL_BORDERS[CELL_NONE as usize]);
     ft = format_create_no_jobs(
-        ::core::ptr::null_mut::<client>(),
-        ::core::ptr::null_mut::<cmdq_item>(),
-        (FORMAT_WINDOW
-            | (*w)
-                .id
-                .get()) as ::core::ffi::c_int,
+        ptr::null_mut(),
+        ptr::null_mut(),
+        format_tag(
+            FORMAT_WINDOW,
+            (*w).id
+                .get(),
+        ),
         FORMAT_NOJOBS,
     );
-    format_defaults(
-        ft,
-        ::core::ptr::null_mut::<client>(),
-        ::core::ptr::null_mut::<session>(),
-        ::core::ptr::null_mut::<winlink>(),
-        (*w).active,
-    );
+    let window = &*w;
+    format_defaults(ft, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), window.active());
     format_add(ft, b"is_inside\0".as_ptr() as *const ::core::ffi::c_char, |message| write!(message, "{inside}"));
     format_add(ft, b"is_outside\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{}", (inside == 0) as ::core::ffi::c_int)
+        write!(message, "{}", i32::from(inside == 0))
     });
     value = options_get_string((*w).options, b"fill-character\0".as_ptr() as *const ::core::ffi::c_char);
     expanded = format_expand(ft, value);
     format_free(ft);
-    screen_init(&raw mut s, 1 as u_int, 1 as u_int, 0 as u_int);
+    screen_init(&raw mut s, 1, 1, 0);
     ctx = ScreenWriter::start(&raw mut s);
-    format_draw(
-        &raw mut ctx,
-        &raw const grid_default_cell,
-        1 as u_int,
-        expanded,
-        ::core::ptr::null_mut::<style_ranges>(),
-        0 as ::core::ffi::c_int,
-    );
+    format_draw(&raw mut ctx, &raw const grid_default_cell, 1, expanded, ptr::null_mut(), 0);
     ctx.finish();
     free(expanded as *mut ::core::ffi::c_void);
-    grid_view_get_cell(s.grid, 0 as u_int, 0 as u_int, &raw mut new_gc);
+    grid_view_get_cell(s.grid, 0, 0, &raw mut new_gc);
     if new_gc
         .character
-        .width() as ::core::ffi::c_int
-        == 1 as ::core::ffi::c_int
+        .width()
+        == 1
     {
-        memcpy(
-            gc as *mut ::core::ffi::c_void,
-            &raw mut new_gc as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<Cell>(),
-        );
+        memcpy(gc as *mut ::core::ffi::c_void, &raw mut new_gc as *const ::core::ffi::c_void, size_of::<Cell>());
     }
     screen_free(&raw mut s);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_set_fill_cells(mut w: *mut window) {
-    window_set_fill_cell(w, 1 as ::core::ffi::c_int, &raw mut (*w).inside_cell);
-    window_set_fill_cell(w, 0 as ::core::ffi::c_int, &raw mut (*w).outside_cell);
+    window_set_fill_cell(w, 1, &raw mut (*w).inside_cell);
+    window_set_fill_cell(w, 0, &raw mut (*w).outside_cell);
 }
-unsafe extern "C" fn window_copy_fill_cell(mut gc: *mut Cell, mut fill: *const Cell) {
+unsafe fn window_copy_fill_cell(mut gc: *mut Cell, mut fill: *const Cell) {
     utf8_copy(&raw mut (*gc).character, &raw const (*fill).character);
     (*gc)
         .attributes
@@ -128,11 +114,7 @@ unsafe extern "C" fn window_copy_fill_cell(mut gc: *mut Cell, mut fill: *const C
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_get_fill_cell(
-    mut w: *mut window,
-    mut inside: ::core::ffi::c_int,
-    mut gc: *mut Cell,
-) {
+pub unsafe extern "C" fn window_get_fill_cell(mut w: *mut window, mut inside: i32, mut gc: *mut Cell) {
     if inside != 0 {
         window_copy_fill_cell(gc, &raw mut (*w).inside_cell);
     } else {
@@ -143,28 +125,25 @@ pub unsafe extern "C" fn window_get_fill_cell(
 pub unsafe extern "C" fn window_get_border_cell(
     mut wp: *mut window_pane,
     mut pane_lines_0: pane_lines,
-    mut cell_type: ::core::ffi::c_int,
+    mut cell_type: i32,
     mut gc: *mut Cell,
 ) {
-    let mut idx: u_int = 0;
+    let mut idx: u32 = 0;
     match pane_lines_0 {
         pane_lines::PANE_LINES_NUMBER => {
             if cell_type == CELL_NONE {
                 (*gc)
                     .attributes
                     .insert(CellAttributes::CHARSET);
-                utf8_set(&raw mut (*gc).character, CELL_BORDERS[CELL_NONE as usize] as u_char);
+                utf8_set(&raw mut (*gc).character, CELL_BORDERS[CELL_NONE as usize]);
             } else {
                 (*gc)
                     .attributes
                     .remove(CellAttributes::CHARSET);
-                if !wp.is_null() && window_pane_index(wp, &raw mut idx) == 0 as ::core::ffi::c_int {
-                    utf8_set(
-                        &raw mut (*gc).character,
-                        ('0' as u_int).wrapping_add(idx.wrapping_rem(10 as u_int)) as u_char,
-                    );
+                if !wp.is_null() && window_pane_index(wp, &raw mut idx) == 0 {
+                    utf8_set(&raw mut (*gc).character, b'0' + (idx % 10) as u8);
                 } else {
-                    utf8_set(&raw mut (*gc).character, '*' as u_char);
+                    utf8_set(&raw mut (*gc).character, b'*');
                 }
             }
         }
@@ -190,29 +169,29 @@ pub unsafe extern "C" fn window_get_border_cell(
             (*gc)
                 .attributes
                 .remove(CellAttributes::CHARSET);
-            utf8_set(&raw mut (*gc).character, SIMPLE_BORDERS[cell_type as usize] as u_char);
+            utf8_set(&raw mut (*gc).character, SIMPLE_BORDERS[cell_type as usize]);
         }
         pane_lines::PANE_LINES_NONE | pane_lines::PANE_LINES_SPACES => {
             (*gc)
                 .attributes
                 .remove(CellAttributes::CHARSET);
-            utf8_set(&raw mut (*gc).character, ' ' as u_char);
+            utf8_set(&raw mut (*gc).character, b' ');
         }
         _ => {
             (*gc)
                 .attributes
                 .insert(CellAttributes::CHARSET);
-            utf8_set(&raw mut (*gc).character, CELL_BORDERS[cell_type as usize] as u_char);
+            utf8_set(&raw mut (*gc).character, CELL_BORDERS[cell_type as usize]);
         }
     };
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_pane_get_border_cell(
     mut wp: *mut window_pane,
-    mut cell_type: ::core::ffi::c_int,
+    mut cell_type: i32,
     mut gc: *mut Cell,
 ) {
-    let mut pane_lines_0: pane_lines = window_pane_get_pane_lines(wp);
+    let pane_lines_0: pane_lines = window_pane_get_pane_lines(wp);
     window_get_border_cell(wp, pane_lines_0, cell_type, gc);
 }
 #[unsafe(no_mangle)]
@@ -222,11 +201,15 @@ pub unsafe extern "C" fn window_pane_get_border_style(
     mut gc: *mut Cell,
 ) {
     let mut s: *mut session = (*c).session;
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut option: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut saved: *mut Cell = ::core::ptr::null_mut::<Cell>();
-    let mut flag: *mut ::core::ffi::c_int = ::core::ptr::null_mut::<::core::ffi::c_int>();
-    if wp == (*(*(*(*c).session).curw).window).active {
+    let mut ft: *mut format_tree = ptr::null_mut();
+    let mut option: *const ::core::ffi::c_char = ptr::null();
+    let mut saved: *mut Cell = ptr::null_mut();
+    let mut flag: *mut i32 = ptr::null_mut();
+    let client = &*c;
+    let session = &*client.session;
+    let winlink = &*session.current();
+    let window = &*winlink.window();
+    if wp == window.active() {
         flag = &raw mut (*wp).active_border_gc_set;
         saved = &raw mut (*wp).active_border_gc;
         option = b"pane-active-border-style\0".as_ptr() as *const ::core::ffi::c_char;
@@ -239,80 +222,75 @@ pub unsafe extern "C" fn window_pane_get_border_style(
         ft = format_create_defaults(
             (*c).core_handle
                 .expect("client missing core handle"),
-            ::core::ptr::null_mut::<cmdq_item>(),
+            ptr::null_mut(),
             c,
             s,
-            (*s).curw,
+            session.current(),
             wp,
         );
         style_apply(saved, (*wp).options, option, ft);
         format_free(ft);
-        *flag = 1 as ::core::ffi::c_int;
+        *flag = 1;
     }
-    memcpy(gc as *mut ::core::ffi::c_void, saved as *const ::core::ffi::c_void, ::core::mem::size_of::<Cell>());
+    ptr::copy_nonoverlapping(saved, gc, 1);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn window_make_pane_status(
     mut wp: *mut window_pane,
     mut c: *mut client,
-    mut width: u_int,
+    mut width: u32,
     mut span: *mut redraw_span,
-) -> ::core::ffi::c_int {
+) -> i32 {
     let mut gc: Cell = Cell::default();
-    let mut fmt: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
+    let mut fmt: *const ::core::ffi::c_char = ptr::null();
+    let mut ft: *mut format_tree = ptr::null_mut();
     let mut sle: *mut style_line_entry = &raw mut (*wp).border_status_line;
     let mut ctx: ScreenWriter = ScreenWriter::default();
     let mut old: Screen = Screen::default();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut i: u_int = 0;
+    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut pane_lines_0: pane_lines = pane_lines::PANE_LINES_SINGLE;
-    let mut pane_status: ::core::ffi::c_int = 0;
-    let mut cell_type: ::core::ffi::c_int = 0;
-    pane_status = window_pane_get_pane_status(wp);
-    if pane_status == PANE_STATUS_OFF || width == 0 as u_int {
-        return 0 as ::core::ffi::c_int;
+    let pane_status: i32 = window_pane_get_pane_status(wp);
+    // A zero-width status line has no cells. C's `for (i = 0; i < width; i++)` does not run.
+    if pane_status == PANE_STATUS_OFF || width == 0 {
+        return 0;
     }
     ft = format_create(
         (*c).core_handle
             .expect("client missing core handle"),
         c,
-        ::core::ptr::null_mut::<cmdq_item>(),
-        (FORMAT_PANE
-            | (*wp)
+        ptr::null_mut(),
+        format_tag(
+            FORMAT_PANE,
+            (*wp)
                 .id
-                .get()) as ::core::ffi::c_int,
+                .get(),
+        ),
         FORMAT_STATUS,
     );
-    format_defaults(ft, c, (*c).session, (*(*c).session).curw, wp);
+    let client = &*c;
+    let session = &*client.session;
+    format_defaults(ft, c, client.session, session.current(), wp);
     fmt = options_get_string((*wp).options, b"pane-border-format\0".as_ptr() as *const ::core::ffi::c_char);
     expanded = format_expand_time(ft, fmt);
     // Moved out: `screen_init` below overwrites the status screen unread.
-    old = ::core::ptr::read(&raw const (*wp).status_screen);
-    screen_init(&raw mut (*wp).status_screen, width, 1 as u_int, 0 as u_int);
+    old = ptr::read(&raw const (*wp).status_screen);
+    screen_init(&raw mut (*wp).status_screen, width, 1, 0);
     (*wp)
         .status_screen
         .mode = ScreenMode::empty();
     ctx = ScreenWriter::start(&raw mut (*wp).status_screen);
     window_pane_get_border_style(wp, c, &raw mut gc);
     pane_lines_0 = window_pane_get_pane_lines(wp);
-    i = 0 as u_int;
-    while i < width {
-        cell_type = redraw_get_status_border_cell_type(&raw mut span, i);
+    for column in 0..width {
+        let cell_type = redraw_get_status_border_cell_type(&raw mut span, column);
         window_get_border_cell(wp, pane_lines_0, cell_type, &raw mut gc);
         screen_write_cell(&raw mut ctx, &raw mut gc);
-        i = i.wrapping_add(1);
     }
     gc.attributes
         .remove(CellAttributes::CHARSET);
-    screen_write_cursormove(
-        &raw mut ctx,
-        0 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_int,
-        0 as ::core::ffi::c_int,
-    );
+    screen_write_cursormove(&raw mut ctx, Some(0), Some(0), false);
     style_ranges_free(&raw mut (*sle).ranges);
-    format_draw(&raw mut ctx, &raw mut gc, width, expanded, &raw mut (*sle).ranges, 0 as ::core::ffi::c_int);
+    format_draw(&raw mut ctx, &raw mut gc, width, expanded, &raw mut (*sle).ranges, 0);
     ctx.finish();
     format_free(ft);
     free((*sle).expanded as *mut ::core::ffi::c_void);
@@ -322,11 +300,11 @@ pub unsafe extern "C" fn window_make_pane_status(
             .status_screen
             .grid,
         old.grid,
-    ) == 0 as ::core::ffi::c_int
+    ) == 0
     {
         screen_free(&raw mut old);
-        return 0 as ::core::ffi::c_int;
+        return 0;
     }
     screen_free(&raw mut old);
-    return 1 as ::core::ffi::c_int;
+    1
 }

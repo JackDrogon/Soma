@@ -1,14 +1,12 @@
 //! Which characters join the one before them into a single cell: zero width joiners,
 //! variation selectors, emoji modifiers, regional indicator pairs and Hangul Jamo.
 
-use core::ffi::c_int;
-
 use crate::platform::libc_bindings::wchar_t;
 use crate::terminal::utf8::{Utf8Char, character_to_wide};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct hanguljamo_state(pub ::core::ffi::c_uint);
+pub struct hanguljamo_state(pub u32);
 impl hanguljamo_state {
     pub const HANGULJAMO_STATE_NOT_HANGULJAMO: Self = Self(0);
     pub const HANGULJAMO_STATE_CHOSEONG: Self = Self(1);
@@ -27,7 +25,7 @@ const HANGUL_FILLER: &[u8] = "\u{3164}".as_bytes();
 ///
 /// # Safety
 /// `ud` must be valid to read.
-pub unsafe fn utf8_has_zwj(ud: *const Utf8Char) -> c_int {
+pub unsafe fn utf8_has_zwj(ud: *const Utf8Char) -> i32 {
     (*ud)
         .as_bytes()
         .ends_with(ZERO_WIDTH_JOINER)
@@ -36,19 +34,19 @@ pub unsafe fn utf8_has_zwj(ud: *const Utf8Char) -> c_int {
 
 /// # Safety
 /// `ud` must be valid to read.
-pub unsafe fn utf8_is_zwj(ud: *const Utf8Char) -> c_int {
+pub unsafe fn utf8_is_zwj(ud: *const Utf8Char) -> i32 {
     ((*ud).as_bytes() == ZERO_WIDTH_JOINER).into()
 }
 
 /// # Safety
 /// `ud` must be valid to read.
-pub unsafe fn utf8_is_vs(ud: *const Utf8Char) -> c_int {
+pub unsafe fn utf8_is_vs(ud: *const Utf8Char) -> i32 {
     ((*ud).as_bytes() == EMOJI_VARIATION_SELECTOR).into()
 }
 
 /// # Safety
 /// `ud` must be valid to read.
-pub unsafe fn utf8_is_hangul_filler(ud: *const Utf8Char) -> c_int {
+pub unsafe fn utf8_is_hangul_filler(ud: *const Utf8Char) -> i32 {
     ((*ud).as_bytes() == HANGUL_FILLER).into()
 }
 
@@ -112,7 +110,7 @@ fn should_combine(with: &Utf8Char, add: &Utf8Char) -> bool {
 
 /// # Safety
 /// `with` and `add` must be valid to read.
-pub unsafe fn utf8_should_combine(with: *const Utf8Char, add: *const Utf8Char) -> c_int {
+pub unsafe fn utf8_should_combine(with: *const Utf8Char, add: *const Utf8Char) -> i32 {
     should_combine(&*with, &*add).into()
 }
 

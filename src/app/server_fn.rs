@@ -2,9 +2,8 @@ pub use crate::app::server_client::client;
 use crate::app::server_client::{server_client_remove_pane, server_client_set_session};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{FindFlags, cmd_find_from_pane};
-pub use crate::command::cmd_queue::cmdq_item;
 use crate::config::options::{options_get_number, options_get_string};
-use crate::format::draw::{format_draw, style_ranges};
+use crate::format::draw::format_draw;
 use crate::format::format_single;
 pub use crate::mux::session::session;
 use crate::mux::session::{
@@ -12,6 +11,8 @@ use crate::mux::session::{
     session_has, session_next_session, session_previous_session, session_renumber_windows, session_select,
     sessions_first, sessions_next,
 };
+use crate::mux::window::PaneFlags;
+
 pub use crate::mux::window::{window, window_pane, winlink};
 use crate::terminal::colour::Colour;
 use crate::terminal::grid::{Cell, grid_default_cell};
@@ -20,8 +21,9 @@ pub use crate::terminal::screen_write::ScreenWriter;
 use crate::terminal::tty::tty_stop_tty;
 use crate::ui::sort::{sort_criteria, sort_order};
 use std::ffi::CStr;
+use std::ptr;
 
-use crate::app::server::{clients as server_clients, marked_pane};
+use crate::app::server::{clients as server_clients, marked_pane_state};
 pub use crate::events::payload::event_payload;
 use crate::events::payload::{
     event_payload_create, event_payload_set_int, event_payload_set_pane, event_payload_set_string,
@@ -40,90 +42,70 @@ use crate::terminal::screen_write::{screen_write_cursormove, screen_write_linefe
 use crate::app::tmux::sig2name;
 use crate::ipc::codec::{MAX_IMSGSIZE, WIRE_HEADER_LEN};
 use crate::mux::resize::recalculate_sizes;
-pub use crate::platform::libc_bindings::NULL;
-use crate::platform::libc_bindings::{free, gettimeofday, memcpy, strlen};
-pub use crate::platform::libc_bindings::{size_t, u_int, uint64_t};
+use crate::platform::libc_bindings::{free, memcpy, strlen, time};
 use crate::platform::xmalloc::xasprintf;
-pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const PANE_STATUSREADY: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
-pub const PANE_STATUSDRAWN: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
-pub const PANE_FLOATOVERZOOM: ::core::ffi::c_int = 0x200000 as ::core::ffi::c_int;
-pub const WINLINK_BELL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const WINLINK_ACTIVITY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const WINLINK_SILENCE: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const WINLINK_ALERTFLAGS: ::core::ffi::c_int = WINLINK_BELL | WINLINK_ACTIVITY | WINLINK_SILENCE;
-pub const CLIENT_EXIT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWWINDOW: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWSTATUS: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const CLIENT_SUSPENDED: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWBORDERS: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
-pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWSTATUSALWAYS: ::core::ffi::c_int = 0x1000000 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWOVERLAY: ::core::ffi::c_int = 0x2000000 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWMENU: ::core::ffi::c_int = 0x20000000 as ::core::ffi::c_int;
-pub const CLIENT_NO_DETACH_ON_DESTROY: ::core::ffi::c_ulonglong = 0x8000000000 as ::core::ffi::c_ulonglong;
-pub const CLIENT_ALLREDRAWFLAGS: ::core::ffi::c_int = CLIENT_REDRAWWINDOW
+pub const WINLINK_BELL: i32 = 0x1 as i32;
+pub const WINLINK_ACTIVITY: i32 = 0x2 as i32;
+pub const WINLINK_SILENCE: i32 = 0x4 as i32;
+pub const WINLINK_ALERTFLAGS: i32 = WINLINK_BELL | WINLINK_ACTIVITY | WINLINK_SILENCE;
+pub const CLIENT_EXIT: i32 = 0x4 as i32;
+pub const CLIENT_REDRAWWINDOW: i32 = 0x8 as i32;
+pub const CLIENT_REDRAWSTATUS: i32 = 0x10 as i32;
+pub const CLIENT_SUSPENDED: i32 = 0x40 as i32;
+pub const CLIENT_REDRAWBORDERS: i32 = 0x400 as i32;
+pub const CLIENT_CONTROL: i32 = 0x2000 as i32;
+pub const CLIENT_REDRAWSTATUSALWAYS: i32 = 0x1000000 as i32;
+pub const CLIENT_REDRAWOVERLAY: i32 = 0x2000000 as i32;
+pub const CLIENT_REDRAWMENU: i32 = 0x20000000 as i32;
+pub const CLIENT_NO_DETACH_ON_DESTROY: u64 = 0x8000000000 as u64;
+pub const CLIENT_ALLREDRAWFLAGS: i32 = CLIENT_REDRAWWINDOW
     | CLIENT_REDRAWSTATUS
     | CLIENT_REDRAWSTATUSALWAYS
     | CLIENT_REDRAWBORDERS
     | CLIENT_REDRAWOVERLAY
     | CLIENT_REDRAWMENU;
 unsafe extern "C" fn server_fire_pane_exit(mut name: *const ::core::ffi::c_char, mut wp: *mut window_pane) {
-    let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
-    let mut fs: cmd_find_state = cmd_find_state {
-        flags: FindFlags::empty(),
-        current: ::core::ptr::null_mut::<cmd_find_state>(),
-        s: ::core::ptr::null_mut::<session>(),
-        wl: ::core::ptr::null_mut::<winlink>(),
-        w: ::core::ptr::null_mut::<window>(),
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        idx: 0,
-    };
-    let mut status: ::core::ffi::c_int = (*wp).status;
-    let mut signame: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    if ((status & 0x7f as ::core::ffi::c_int) + 1 as ::core::ffi::c_int) as ::core::ffi::c_schar
-        as ::core::ffi::c_int
-        >> 1 as ::core::ffi::c_int
-        > 0 as ::core::ffi::c_int
-    {
-        signame = sig2name(status & 0x7f as ::core::ffi::c_int);
+    let mut ep: *mut event_payload = ptr::null_mut();
+    let mut target = cmd_find_state::default();
+    let mut status: i32 = (*wp).status;
+    let mut signame: *const ::core::ffi::c_char = ptr::null();
+    // C `WIFSIGNALED`: truncate to i8 so bit 7 of the 7-bit status becomes the sign.
+    if ((status & 0x7f) + 1) as i8 as i32 >> 1 as i32 > 0 as i32 {
+        signame = sig2name(status & 0x7f as i32);
     }
     ep = event_payload_create();
-    cmd_find_from_pane(&raw mut fs, wp, FindFlags::empty());
-    event_payload_set_target(ep, &raw mut fs);
+    cmd_find_from_pane(&mut target, wp, FindFlags::empty());
+    event_payload_set_target(ep, &target);
     event_payload_set_pane(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char, wp);
-    event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, (*wp).window);
-    if status & 0x7f as ::core::ffi::c_int == 0 as ::core::ffi::c_int {
+    let pane = &*wp;
+    event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, pane.window());
+    if status & 0x7f as i32 == 0 as i32 {
         event_payload_set_int(
             ep,
             b"exit_status\0".as_ptr() as *const ::core::ffi::c_char,
-            (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int,
+            (status & 0xff00 as i32) >> 8 as i32,
         );
-    } else if ((status & 0x7f as ::core::ffi::c_int) + 1 as ::core::ffi::c_int) as ::core::ffi::c_schar
-        as ::core::ffi::c_int
-        >> 1 as ::core::ffi::c_int
-        > 0 as ::core::ffi::c_int
-    {
+    } else if ((status & 0x7f) + 1) as i8 as i32 >> 1 as i32 > 0 as i32 {
         event_payload_set_string(ep, c"exit_signal".as_ptr(), |value| value.c_str(signame));
     }
     event_payload_set_int(
         ep,
         b"exit_success\0".as_ptr() as *const ::core::ffi::c_char,
-        (status == 0 as ::core::ffi::c_int) as ::core::ffi::c_int,
+        (status == 0 as i32) as i32,
     );
     events_fire(name, ep);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_redraw_client(mut c: *mut client) {
-    (*c).flags |= CLIENT_ALLREDRAWFLAGS as uint64_t;
+    (*c).flags |= CLIENT_ALLREDRAWFLAGS as u64;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_status_client(mut c: *mut client) {
-    (*c).flags |= CLIENT_REDRAWSTATUS as uint64_t;
+    (*c).flags |= CLIENT_REDRAWSTATUS as u64;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_redraw_session(mut s: *mut session) {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
+    let mut c: *mut client = ptr::null_mut();
     c = server_clients.tqh_first;
     while !c.is_null() {
         if (*c).session == s {
@@ -136,25 +118,21 @@ pub unsafe extern "C" fn server_redraw_session(mut s: *mut session) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_redraw_session_group(mut s: *mut session) {
-    let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
+    let mut sg: *mut session_group = ptr::null_mut();
     sg = session_group_contains(s);
     if sg.is_null() {
         server_redraw_session(s);
     } else {
-        s = (*sg)
-            .sessions
-            .tqh_first as *mut session;
+        s = crate::mux::session::session_group_member(sg, 0);
         while !s.is_null() {
             server_redraw_session(s);
-            s = (*s)
-                .gentry
-                .tqe_next;
+            s = crate::mux::session::session_group_next_member(sg, s);
         }
     };
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_status_session(mut s: *mut session) {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
+    let mut c: *mut client = ptr::null_mut();
     c = server_clients.tqh_first;
     while !c.is_null() {
         if (*c).session == s {
@@ -167,34 +145,30 @@ pub unsafe extern "C" fn server_status_session(mut s: *mut session) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_status_session_group(mut s: *mut session) {
-    let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
+    let mut sg: *mut session_group = ptr::null_mut();
     sg = session_group_contains(s);
     if sg.is_null() {
         server_status_session(s);
     } else {
-        s = (*sg)
-            .sessions
-            .tqh_first as *mut session;
+        s = crate::mux::session::session_group_member(sg, 0);
         while !s.is_null() {
             server_status_session(s);
-            s = (*s)
-                .gentry
-                .tqe_next;
+            s = crate::mux::session::session_group_next_member(sg, s);
         }
     };
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_redraw_window(mut w: *mut window) {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
+    let mut c: *mut client = ptr::null_mut();
     c = server_clients.tqh_first;
     while !c.is_null() {
-        if !(*c)
+        if let Some(session) = (*c)
             .session
-            .is_null()
-            && !(*(*c).session)
-                .curw
-                .is_null()
-            && (*(*(*c).session).curw).window == w
+            .as_ref()
+            && let Some(current) = session
+                .current()
+                .as_ref()
+            && current.window() == w
         {
             server_redraw_client(c);
         }
@@ -205,18 +179,18 @@ pub unsafe extern "C" fn server_redraw_window(mut w: *mut window) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_redraw_window_menu(mut w: *mut window) {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
+    let mut c: *mut client = ptr::null_mut();
     c = server_clients.tqh_first;
     while !c.is_null() {
-        if !(*c)
+        if let Some(session) = (*c)
             .session
-            .is_null()
-            && !(*(*c).session)
-                .curw
-                .is_null()
-            && (*(*(*c).session).curw).window == w
+            .as_ref()
+            && let Some(current) = session
+                .current()
+                .as_ref()
+            && current.window() == w
         {
-            (*c).flags |= CLIENT_REDRAWMENU as uint64_t;
+            (*c).flags |= CLIENT_REDRAWMENU as u64;
         }
         c = (*c)
             .entry
@@ -225,18 +199,18 @@ pub unsafe extern "C" fn server_redraw_window_menu(mut w: *mut window) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_redraw_window_borders(mut w: *mut window) {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
+    let mut c: *mut client = ptr::null_mut();
     c = server_clients.tqh_first;
     while !c.is_null() {
-        if !(*c)
+        if let Some(session) = (*c)
             .session
-            .is_null()
-            && !(*(*c).session)
-                .curw
-                .is_null()
-            && (*(*(*c).session).curw).window == w
+            .as_ref()
+            && let Some(current) = session
+                .current()
+                .as_ref()
+            && current.window() == w
         {
-            (*c).flags |= CLIENT_REDRAWBORDERS as uint64_t;
+            (*c).flags |= CLIENT_REDRAWBORDERS as u64;
         }
         c = (*c)
             .entry
@@ -245,7 +219,7 @@ pub unsafe extern "C" fn server_redraw_window_borders(mut w: *mut window) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_status_window(mut w: *mut window) {
-    let mut s: *mut session = ::core::ptr::null_mut::<session>();
+    let mut s: *mut session = ptr::null_mut();
     s = sessions_first();
     while !s.is_null() {
         if session_has(s, w) != 0 {
@@ -256,7 +230,7 @@ pub unsafe extern "C" fn server_status_window(mut w: *mut window) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_lock() {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
+    let mut c: *mut client = ptr::null_mut();
     c = server_clients.tqh_first;
     while !c.is_null() {
         if !(*c)
@@ -272,7 +246,7 @@ pub unsafe extern "C" fn server_lock() {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_lock_session(mut s: *mut session) {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
+    let mut c: *mut client = ptr::null_mut();
     c = server_clients.tqh_first;
     while !c.is_null() {
         if (*c).session == s {
@@ -285,24 +259,23 @@ pub unsafe extern "C" fn server_lock_session(mut s: *mut session) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_lock_client(mut c: *mut client) {
-    let mut cmd: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    if (*c).flags & CLIENT_CONTROL as uint64_t != 0 {
+    let mut cmd: *const ::core::ffi::c_char = ptr::null();
+    let client = &mut *c;
+    if client.flags & CLIENT_CONTROL as u64 != 0 {
         return;
     }
-    if (*c).flags & CLIENT_SUSPENDED as uint64_t != 0 {
+    if client.flags & CLIENT_SUSPENDED as u64 != 0 {
         return;
     }
-    cmd = options_get_string((*(*c).session).options, b"lock-command\0".as_ptr() as *const ::core::ffi::c_char);
-    if *cmd as ::core::ffi::c_int == '\0' as ::core::ffi::c_int
-        || strlen(cmd).wrapping_add(1 as size_t) > (MAX_IMSGSIZE as usize).wrapping_sub(WIRE_HEADER_LEN)
-    {
+    let session = &*client.session;
+    cmd = options_get_string(session.options, b"lock-command\0".as_ptr() as *const ::core::ffi::c_char);
+    if *cmd as i32 == '\0' as i32 || strlen(cmd) + 1 > (MAX_IMSGSIZE as usize) - WIRE_HEADER_LEN {
         return;
     }
-    tty_stop_tty(&raw mut (*c).tty);
-    (*(*c)
-        .tty
-        .native)
-        .pending_lock = Some(
+    let tty = &mut client.tty;
+    tty_stop_tty(&raw mut *tty);
+    let native_tty = &mut *tty.native;
+    native_tty.pending_lock = Some(
         CStr::from_ptr(cmd)
             .to_bytes_with_nul()
             .to_vec(),
@@ -310,12 +283,18 @@ pub unsafe extern "C" fn server_lock_client(mut c: *mut client) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_kill_pane(mut wp: *mut window_pane) {
-    let mut w: *mut window = (*wp).window;
-    if window_count_panes(w, 1 as ::core::ffi::c_int) == 1 as u_int {
-        server_kill_window(w, 1 as ::core::ffi::c_int);
+    let pane = &*wp;
+    let mut w: *mut window = pane.window();
+    if window_count_panes(w, 1 as i32) == 1 as u32 {
+        server_kill_window(w, 1 as i32);
         recalculate_sizes();
     } else {
-        window_push_zoom(w, 0 as ::core::ffi::c_int, (*wp).flags & PANE_FLOATOVERZOOM);
+        window_push_zoom(
+            w,
+            0 as i32,
+            pane.flags
+                .contains(PaneFlags::FLOATOVERZOOM) as i32,
+        );
         server_client_remove_pane(wp);
         layout_close_pane(wp);
         window_remove_pane(w, wp);
@@ -325,14 +304,14 @@ pub unsafe extern "C" fn server_kill_pane(mut wp: *mut window_pane) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_kill_window(mut w: *mut window, mut renumber: ::core::ffi::c_int) {
-    let mut s: *mut session = ::core::ptr::null_mut::<session>();
-    let mut s1: *mut session = ::core::ptr::null_mut::<session>();
-    let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
+    let mut s: *mut session = ptr::null_mut();
+    let mut s1: *mut session = ptr::null_mut();
+    let mut wl: *mut winlink = ptr::null_mut();
     window_add_ref(w, b"server_kill_window\0".as_ptr() as *const ::core::ffi::c_char);
     s = sessions_first();
     while !s.is_null() && {
         s1 = sessions_next(s);
-        1 as ::core::ffi::c_int != 0
+        1 as i32 != 0
     } {
         if session_has(s, w) != 0 {
             server_unzoom_window(w);
@@ -359,18 +338,14 @@ pub unsafe extern "C" fn server_kill_window(mut w: *mut window, mut renumber: ::
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_renumber_session(mut s: *mut session) {
-    let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
+    let mut sg: *mut session_group = ptr::null_mut();
     if options_get_number((*s).options, b"renumber-windows\0".as_ptr() as *const ::core::ffi::c_char) != 0 {
         sg = session_group_contains(s);
         if !sg.is_null() {
-            s = (*sg)
-                .sessions
-                .tqh_first as *mut session;
+            s = crate::mux::session::session_group_member(sg, 0);
             while !s.is_null() {
                 session_renumber_windows(s);
-                s = (*s)
-                    .gentry
-                    .tqe_next;
+                s = crate::mux::session::session_group_next_member(sg, s);
             }
         } else {
             session_renumber_windows(s);
@@ -379,7 +354,7 @@ pub unsafe extern "C" fn server_renumber_session(mut s: *mut session) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_renumber_all() {
-    let mut s: *mut session = ::core::ptr::null_mut::<session>();
+    let mut s: *mut session = ptr::null_mut();
     s = sessions_first();
     while !s.is_null() {
         server_renumber_session(s);
@@ -396,52 +371,56 @@ pub unsafe extern "C" fn server_link_window(
     mut selectflag: ::core::ffi::c_int,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut dstwl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    let mut srcsg: *mut session_group = ::core::ptr::null_mut::<session_group>();
-    let mut dstsg: *mut session_group = ::core::ptr::null_mut::<session_group>();
+    let mut dstwl: *mut winlink = ptr::null_mut();
+    let mut srcsg: *mut session_group = ptr::null_mut();
+    let mut dstsg: *mut session_group = ptr::null_mut();
     srcsg = session_group_contains(src);
     dstsg = session_group_contains(dst);
     if src != dst && !srcsg.is_null() && !dstsg.is_null() && srcsg == dstsg {
         xasprintf(cause, b"sessions are grouped\0".as_ptr() as *const ::core::ffi::c_char);
-        return -1 as ::core::ffi::c_int;
+        return -1 as i32;
     }
-    dstwl = ::core::ptr::null_mut::<winlink>();
-    if dstidx != -1 as ::core::ffi::c_int {
+    // Only the destination link and session change below; the source link is read.
+    let source = &*srcwl;
+    dstwl = ptr::null_mut();
+    if dstidx != -1 as i32 {
         dstwl = winlink_find_by_index(&raw mut (*dst).windows, dstidx);
     }
-    if !dstwl.is_null() {
-        if (*dstwl).window == (*srcwl).window {
+    if let Some(existing) = dstwl.as_ref() {
+        if existing.window() == source.window() {
             xasprintf(cause, b"same index: %d\0".as_ptr() as *const ::core::ffi::c_char, dstidx);
-            return -1 as ::core::ffi::c_int;
+            return -1 as i32;
         }
         if killflag != 0 {
             events_fire_winlink(b"window-unlinked\0".as_ptr() as *const ::core::ffi::c_char, dstwl);
             (*dstwl).flags &= !WINLINK_ALERTFLAGS;
             winlink_stack_remove(&raw mut (*dst).lastw, dstwl);
             winlink_remove(&raw mut (*dst).windows, dstwl);
-            if dstwl == (*dst).curw {
-                selectflag = 1 as ::core::ffi::c_int;
-                (*dst).curw = ::core::ptr::null_mut::<winlink>();
+            let destination = &mut *dst;
+            if dstwl == destination.current() {
+                selectflag = 1 as i32;
+                destination.assign_current(None);
             }
         }
     }
-    if dstidx == -1 as ::core::ffi::c_int {
-        dstidx = (-1 as ::core::ffi::c_longlong
+    if dstidx == -1 as i32 {
+        dstidx = (-1 as i64
             - options_get_number((*dst).options, b"base-index\0".as_ptr() as *const ::core::ffi::c_char))
-            as ::core::ffi::c_int;
+            as i32;
     }
-    dstwl = session_attach(dst, (*srcwl).window, dstidx, cause);
+    dstwl = session_attach(dst, source.window(), dstidx, cause);
     if dstwl.is_null() {
-        return -1 as ::core::ffi::c_int;
+        return -1 as i32;
     }
-    if marked_pane.wl == srcwl {
-        marked_pane.wl = dstwl;
+    let marked = marked_pane_state();
+    if marked.winlink() == srcwl {
+        marked.set_winlink(dstwl.as_ref());
     }
     if selectflag != 0 {
         session_select(dst, (*dstwl).idx);
     }
     server_redraw_session_group(dst);
-    return 0 as ::core::ffi::c_int;
+    return 0 as i32;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_unlink_window(mut s: *mut session, mut wl: *mut winlink) {
@@ -459,33 +438,32 @@ pub unsafe extern "C" fn server_destroy_pane(mut wp: *mut window_pane, mut notif
     }
 }
 
-pub(crate) unsafe fn server_destroy_pane_after_close(mut wp: *mut window_pane, mut notify: ::core::ffi::c_int) {
-    let mut w: *mut window = (*wp).window;
+pub(crate) unsafe fn server_destroy_pane_after_close(mut wp: *mut window_pane, mut notify: i32) {
+    let pane = &*wp;
+    let mut w: *mut window = pane.window();
     let mut ctx = ScreenWriter::default();
     let mut gc: Cell = Cell::default();
-    let mut remain_on_exit: ::core::ffi::c_int = 0;
-    let mut s: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut sx: u_int = (*(*wp)
+    let mut remain_on_exit: i32 = 0;
+    let mut s: *const ::core::ffi::c_char = ptr::null();
+    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
+    let grid = &*pane
         .base
-        .grid)
-        .width;
-    let mut sy: u_int = (*(*wp)
-        .base
-        .grid)
-        .height;
-    if !(*wp).flags & PANE_STATUSREADY != 0 {
+        .grid;
+    let mut sx: u32 = grid.width;
+    let mut sy: u32 = grid.height;
+    if !pane
+        .flags
+        .contains(PaneFlags::STATUSREADY)
+    {
         return;
     }
     remain_on_exit =
-        options_get_number((*wp).options, b"remain-on-exit\0".as_ptr() as *const ::core::ffi::c_char)
-            as ::core::ffi::c_int;
+        options_get_number((*wp).options, b"remain-on-exit\0".as_ptr() as *const ::core::ffi::c_char) as i32;
     's_157: {
         match remain_on_exit {
             2 | 4 => {
-                if (*wp).status & 0x7f as ::core::ffi::c_int == 0 as ::core::ffi::c_int
-                    && ((*wp).status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int
-                        == 0 as ::core::ffi::c_int
+                if (*wp).status & 0x7f as i32 == 0 as i32
+                    && ((*wp).status & 0xff00 as i32) >> 8 as i32 == 0 as i32
                 {
                     break 's_157;
                 }
@@ -495,49 +473,43 @@ pub(crate) unsafe fn server_destroy_pane_after_close(mut wp: *mut window_pane, m
                 break 's_157;
             }
         }
-        if (*wp).flags & PANE_STATUSDRAWN != 0 {
+        if (*wp)
+            .flags
+            .contains(PaneFlags::STATUSDRAWN)
+        {
             return;
         }
-        (*wp).flags |= PANE_STATUSDRAWN;
-        gettimeofday(&raw mut (*wp).dead_time, NULL);
+        (*wp)
+            .flags
+            .insert(PaneFlags::STATUSDRAWN);
+        (*wp).dead_time = Some(time(ptr::null_mut()));
         if notify != 0 {
             server_fire_pane_exit(b"pane-died\0".as_ptr() as *const ::core::ffi::c_char, wp);
         }
         s = options_get_string((*wp).options, b"remain-on-exit-format\0".as_ptr() as *const ::core::ffi::c_char);
-        if *s as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
+        if *s as i32 != '\0' as i32 {
             ctx = ScreenWriter::start_pane(wp, &raw mut (*wp).base);
-            screen_write_scrollregion(&raw mut ctx, 0 as u_int, sy.wrapping_sub(1 as u_int));
-            screen_write_cursormove(
-                &raw mut ctx,
-                0 as ::core::ffi::c_int,
-                sy.wrapping_sub(1 as u_int) as ::core::ffi::c_int,
-                0 as ::core::ffi::c_int,
-            );
-            screen_write_linefeed(&raw mut ctx, 1 as ::core::ffi::c_int, Colour::Default);
+            let last_row = sy - 1;
+            screen_write_scrollregion(&raw mut ctx, 0, last_row);
+            screen_write_cursormove(&raw mut ctx, Some(0), Some(last_row), false);
+            screen_write_linefeed(&raw mut ctx, 1 as i32, Colour::Default);
             memcpy(
                 &raw mut gc as *mut ::core::ffi::c_void,
                 &raw const grid_default_cell as *const ::core::ffi::c_void,
-                ::core::mem::size_of::<Cell>(),
+                size_of::<Cell>(),
             );
             expanded = format_single(
                 (*wp)
                     .model
                     .expect("remain-on-exit pane missing model handle"),
-                ::core::ptr::null_mut::<cmdq_item>(),
+                ptr::null_mut(),
                 s,
-                ::core::ptr::null_mut::<client>(),
-                ::core::ptr::null_mut::<session>(),
-                ::core::ptr::null_mut::<winlink>(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
                 wp,
             );
-            format_draw(
-                &raw mut ctx,
-                &raw mut gc,
-                sx,
-                expanded,
-                ::core::ptr::null_mut::<style_ranges>(),
-                0 as ::core::ffi::c_int,
-            );
+            format_draw(&raw mut ctx, &raw mut gc, sx, expanded, ptr::null_mut(), 0 as i32);
             free(expanded as *mut ::core::ffi::c_void);
             ctx.finish();
         }
@@ -545,52 +517,48 @@ pub(crate) unsafe fn server_destroy_pane_after_close(mut wp: *mut window_pane, m
             .base
             .mode
             .remove(ScreenMode::CURSOR);
-        (*wp).flags |= PANE_REDRAW;
+        (*wp)
+            .flags
+            .insert(PaneFlags::REDRAW);
         return;
     }
     if notify != 0 {
         server_fire_pane_exit(b"pane-exited\0".as_ptr() as *const ::core::ffi::c_char, wp);
     }
-    window_push_zoom(w, 0 as ::core::ffi::c_int, (*wp).flags & PANE_FLOATOVERZOOM);
+    window_push_zoom(
+        w,
+        0 as i32,
+        (*wp)
+            .flags
+            .contains(PaneFlags::FLOATOVERZOOM) as i32,
+    );
     server_client_remove_pane(wp);
     layout_close_pane(wp);
     window_remove_pane(w, wp);
-    if (*w)
-        .panes
-        .tqh_first
-        .is_null()
-    {
-        server_kill_window(w, 1 as ::core::ffi::c_int);
+    if crate::mux::window::window_pane_first(w).is_null() {
+        server_kill_window(w, 1 as i32);
     } else {
         window_pop_zoom(w);
         server_redraw_window(w);
     };
 }
 unsafe extern "C" fn server_destroy_session_group(mut s: *mut session) {
-    let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
-    let mut s1: *mut session = ::core::ptr::null_mut::<session>();
+    let mut sg: *mut session_group = ptr::null_mut();
+    let mut s1: *mut session = ptr::null_mut();
     sg = session_group_contains(s);
     if sg.is_null() {
         server_destroy_session(s);
-        session_destroy(
-            s,
-            1 as ::core::ffi::c_int,
-            b"server_destroy_session_group\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        session_destroy(s, 1 as i32, b"server_destroy_session_group\0".as_ptr() as *const ::core::ffi::c_char);
     } else {
-        s = (*sg)
-            .sessions
-            .tqh_first as *mut session;
+        s = crate::mux::session::session_group_member(sg, 0);
         while !s.is_null() && {
-            s1 = (*s)
-                .gentry
-                .tqe_next;
-            1 as ::core::ffi::c_int != 0
+            s1 = crate::mux::session::session_group_next_member(sg, s);
+            1 as i32 != 0
         } {
             server_destroy_session(s);
             session_destroy(
                 s,
-                1 as ::core::ffi::c_int,
+                1 as i32,
                 b"server_destroy_session_group\0".as_ptr() as *const ::core::ffi::c_char,
             );
             s = s1;
@@ -599,10 +567,10 @@ unsafe extern "C" fn server_destroy_session_group(mut s: *mut session) {
 }
 unsafe extern "C" fn server_find_session(
     mut s: *mut session,
-    mut f: Option<unsafe extern "C" fn(*mut session, *mut session) -> ::core::ffi::c_int>,
+    mut f: Option<unsafe extern "C" fn(*mut session, *mut session) -> i32>,
 ) -> *mut session {
-    let mut s_loop: *mut session = ::core::ptr::null_mut::<session>();
-    let mut s_out: *mut session = ::core::ptr::null_mut::<session>();
+    let mut s_loop: *mut session = ptr::null_mut();
+    let mut s_out: *mut session = ptr::null_mut();
     s_loop = sessions_first();
     while !s_loop.is_null() {
         if s_loop != s && f.expect("non-null function pointer")(s_loop, s_out) != 0 {
@@ -612,12 +580,9 @@ unsafe extern "C" fn server_find_session(
     }
     return s_out;
 }
-unsafe extern "C" fn server_newer_session(
-    mut s_loop: *mut session,
-    mut s_out: *mut session,
-) -> ::core::ffi::c_int {
+unsafe extern "C" fn server_newer_session(mut s_loop: *mut session, mut s_out: *mut session) -> i32 {
     if s_out.is_null() {
-        return 1 as ::core::ffi::c_int;
+        return 1 as i32;
     }
     return if (*s_loop)
         .activity_time
@@ -631,81 +596,72 @@ unsafe extern "C" fn server_newer_session(
             .tv_usec
             > (*s_out)
                 .activity_time
-                .tv_usec) as ::core::ffi::c_int
+                .tv_usec) as i32
     } else {
         ((*s_loop)
             .activity_time
             .tv_sec
             > (*s_out)
                 .activity_time
-                .tv_sec) as ::core::ffi::c_int
+                .tv_sec) as i32
     };
 }
-unsafe extern "C" fn server_newer_detached_session(
-    mut s_loop: *mut session,
-    mut s_out: *mut session,
-) -> ::core::ffi::c_int {
+unsafe extern "C" fn server_newer_detached_session(mut s_loop: *mut session, mut s_out: *mut session) -> i32 {
     if (*s_loop).attached != 0 {
-        return 0 as ::core::ffi::c_int;
+        return 0 as i32;
     }
     return server_newer_session(s_loop, s_out);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_destroy_session(mut s: *mut session) {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut s_new: *mut session = ::core::ptr::null_mut::<session>();
-    let mut cs_new: *mut session = ::core::ptr::null_mut::<session>();
-    let mut use_s: *mut session = ::core::ptr::null_mut::<session>();
+    let mut c: *mut client = ptr::null_mut();
+    let mut s_new: *mut session = ptr::null_mut();
+    let mut cs_new: *mut session = ptr::null_mut();
+    let mut use_s: *mut session = ptr::null_mut();
     let mut sort_crit: sort_criteria = sort_criteria {
         order: sort_order::SORT_NAME,
         reversed: 0,
-        order_seq: ::core::ptr::null_mut::<sort_order>(),
+        order_seq: ptr::null_mut(),
     };
-    let mut detach_on_destroy: ::core::ffi::c_int = 0;
+    let mut detach_on_destroy: i32 = 0;
     detach_on_destroy =
-        options_get_number((*s).options, b"detach-on-destroy\0".as_ptr() as *const ::core::ffi::c_char)
-            as ::core::ffi::c_int;
-    if detach_on_destroy == 0 as ::core::ffi::c_int {
+        options_get_number((*s).options, b"detach-on-destroy\0".as_ptr() as *const ::core::ffi::c_char) as i32;
+    if detach_on_destroy == 0 as i32 {
         s_new = server_find_session(
             s,
-            Some(server_newer_session as unsafe extern "C" fn(*mut session, *mut session) -> ::core::ffi::c_int),
+            Some(server_newer_session as unsafe extern "C" fn(*mut session, *mut session) -> i32),
         );
-    } else if detach_on_destroy == 2 as ::core::ffi::c_int {
+    } else if detach_on_destroy == 2 as i32 {
         s_new = server_find_session(
             s,
-            Some(
-                server_newer_detached_session
-                    as unsafe extern "C" fn(*mut session, *mut session) -> ::core::ffi::c_int,
-            ),
+            Some(server_newer_detached_session as unsafe extern "C" fn(*mut session, *mut session) -> i32),
         );
-    } else if detach_on_destroy == 3 as ::core::ffi::c_int {
+    } else if detach_on_destroy == 3 as i32 {
         s_new = session_previous_session(s, &raw mut sort_crit);
-    } else if detach_on_destroy == 4 as ::core::ffi::c_int {
+    } else if detach_on_destroy == 4 as i32 {
         s_new = session_next_session(s, &raw mut sort_crit);
     }
     if s_new == s {
-        s_new = ::core::ptr::null_mut::<session>();
+        s_new = ptr::null_mut();
     }
-    if s_new.is_null()
-        && (detach_on_destroy == 1 as ::core::ffi::c_int || detach_on_destroy == 2 as ::core::ffi::c_int)
-    {
+    if s_new.is_null() && (detach_on_destroy == 1 as i32 || detach_on_destroy == 2 as i32) {
         cs_new = server_find_session(
             s,
-            Some(server_newer_session as unsafe extern "C" fn(*mut session, *mut session) -> ::core::ffi::c_int),
+            Some(server_newer_session as unsafe extern "C" fn(*mut session, *mut session) -> i32),
         );
     }
     c = server_clients.tqh_first;
     while !c.is_null() {
         if (*c).session == s {
             use_s = s_new;
-            if use_s.is_null() && (*c).flags as ::core::ffi::c_ulonglong & CLIENT_NO_DETACH_ON_DESTROY != 0 {
+            if use_s.is_null() && (*c).flags as u64 & CLIENT_NO_DETACH_ON_DESTROY != 0 {
                 use_s = cs_new;
             }
-            (*c).session = ::core::ptr::null_mut::<session>();
-            (*c).last_session = ::core::ptr::null_mut::<session>();
+            (*c).session = ptr::null_mut();
+            (*c).last_session = ptr::null_mut();
             server_client_set_session(c, use_s);
             if use_s.is_null() {
-                (*c).flags |= CLIENT_EXIT as uint64_t;
+                (*c).flags |= CLIENT_EXIT as u64;
             }
         }
         c = (*c)
@@ -716,12 +672,12 @@ pub unsafe extern "C" fn server_destroy_session(mut s: *mut session) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_check_unattached() {
-    let mut s: *mut session = ::core::ptr::null_mut::<session>();
-    let mut sg: *mut session_group = ::core::ptr::null_mut::<session_group>();
+    let mut s: *mut session = ptr::null_mut();
+    let mut sg: *mut session_group = ptr::null_mut();
     s = sessions_first();
     while !s.is_null() {
         's_8: {
-            if (*s).attached == 0 as u_int {
+            if (*s).attached == 0 as u32 {
                 match options_get_number(
                     (*s).options,
                     b"destroy-unattached\0".as_ptr() as *const ::core::ffi::c_char,
@@ -731,13 +687,13 @@ pub unsafe extern "C" fn server_check_unattached() {
                     }
                     2 => {
                         sg = session_group_contains(s);
-                        if sg.is_null() || session_group_count(sg) <= 1 as u_int {
+                        if sg.is_null() || session_group_count(sg) <= 1 as u32 {
                             break 's_8;
                         }
                     }
                     3 => {
                         sg = session_group_contains(s);
-                        if !sg.is_null() && session_group_count(sg) == 1 as u_int {
+                        if !sg.is_null() && session_group_count(sg) == 1 as u32 {
                             break 's_8;
                         }
                     }
@@ -746,7 +702,7 @@ pub unsafe extern "C" fn server_check_unattached() {
                 server_destroy_session(s);
                 session_destroy(
                     s,
-                    1 as ::core::ffi::c_int,
+                    1 as i32,
                     b"server_check_unattached\0".as_ptr() as *const ::core::ffi::c_char,
                 );
             }
@@ -756,7 +712,7 @@ pub unsafe extern "C" fn server_check_unattached() {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_unzoom_window(mut w: *mut window) {
-    if window_unzoom(w, 1 as ::core::ffi::c_int) == 0 as ::core::ffi::c_int {
+    if window_unzoom(w, 1 as i32) == 0 as i32 {
         server_redraw_window(w);
     }
 }

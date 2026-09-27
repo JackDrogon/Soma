@@ -1,12 +1,11 @@
-pub use crate::app::server_client::client;
 use crate::app::server_fn::{server_redraw_window_borders, server_status_window};
-pub use crate::command::cmd_queue::cmdq_item;
 use crate::config::options::{options_get_number, options_get_string};
 pub use crate::format::format_tree;
 use crate::format::{format_create, format_defaults_pane, format_defaults_window, format_expand, format_free};
 pub use crate::mux::window::window;
 use crate::mux::window::window_set_name;
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
+use std::ptr;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -18,11 +17,10 @@ pub use crate::platform::libc_bindings::NULL;
 use crate::platform::libc_bindings::{
     __ctype_b_loc, __xpg_basename, free, gettimeofday, memcpy, strchr, strcmp, strcspn, strlen, strncmp,
 };
-pub use crate::platform::libc_bindings::{__suseconds_t, __time_t, size_t, timeval, u_char};
+pub use crate::platform::libc_bindings::{__suseconds_t, __time_t, timeval};
 use crate::platform::xmalloc::xstrdup;
-pub const NAME_INTERVAL: ::core::ffi::c_int = 500000 as ::core::ffi::c_int;
-pub const PANE_CHANGED: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
-pub const FORMAT_WINDOW: ::core::ffi::c_uint = 0x40000000 as ::core::ffi::c_uint;
+pub const NAME_INTERVAL: i32 = 500000;
+pub const FORMAT_WINDOW: u32 = 0x40000000;
 pub(crate) unsafe fn names_handle_due(w: *mut window, due: DueDeadline) {
     let Some(key) = (*w).key else {
         return;
@@ -36,7 +34,7 @@ pub(crate) unsafe fn names_handle_due(w: *mut window, due: DueDeadline) {
             .get(),
     );
 }
-unsafe extern "C" fn name_time_expired(mut w: *mut window, mut tv: *mut timeval) -> ::core::ffi::c_int {
+unsafe extern "C" fn name_time_expired(mut w: *mut window, mut tv: *mut timeval) -> i32 {
     let mut offset: timeval = timeval {
         tv_sec: 0,
         tv_usec: 0,
@@ -54,9 +52,9 @@ unsafe extern "C" fn name_time_expired(mut w: *mut window, mut tv: *mut timeval)
         offset.tv_usec += 1000000 as __suseconds_t;
     }
     if offset.tv_sec != 0 as __time_t || offset.tv_usec > NAME_INTERVAL as __suseconds_t {
-        return 0 as ::core::ffi::c_int;
+        return 0 as i32;
     }
-    return (NAME_INTERVAL as __suseconds_t - offset.tv_usec) as ::core::ffi::c_int;
+    return (NAME_INTERVAL as __suseconds_t - offset.tv_usec) as i32;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn check_window_name(mut w: *mut window) {
@@ -64,33 +62,39 @@ pub unsafe extern "C" fn check_window_name(mut w: *mut window) {
         tv_sec: 0,
         tv_usec: 0,
     };
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut left: ::core::ffi::c_int = 0;
-    if (*w)
-        .active
-        .is_null()
+    let mut name: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut left: i32 = 0;
+    let window = &*w;
+    let Some(active_pane) = window
+        .active()
+        .as_ref()
+    else {
+        return;
+    };
+    if options_get_number(window.options, b"automatic-rename\0".as_ptr() as *const ::core::ffi::c_char) == 0 {
+        return;
+    }
+    if !active_pane
+        .flags
+        .contains(crate::mux::window::PaneFlags::CHANGED)
     {
-        return;
-    }
-    if options_get_number((*w).options, b"automatic-rename\0".as_ptr() as *const ::core::ffi::c_char) == 0 {
-        return;
-    }
-    if !(*(*w).active).flags & PANE_CHANGED != 0 {
         log_debug(
             b"@%u active pane not changed\0".as_ptr() as *const ::core::ffi::c_char,
-            (*w).id
+            window
+                .id
                 .get(),
         );
         return;
     }
     log_debug(
         b"@%u active pane changed\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id
+        window
+            .id
             .get(),
     );
     gettimeofday(&raw mut tv, NULL);
     left = name_time_expired(w, &raw mut tv);
-    if left != 0 as ::core::ffi::c_int {
+    if left != 0 as i32 {
         let model = (*w)
             .model
             .expect("registered window has no model handle");
@@ -135,7 +139,7 @@ pub unsafe extern "C" fn check_window_name(mut w: *mut window) {
     memcpy(
         &raw mut (*w).name_time as *mut ::core::ffi::c_void,
         &raw mut tv as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<timeval>(),
+        size_of::<timeval>(),
     );
     let model = (*w)
         .model
@@ -144,9 +148,13 @@ pub unsafe extern "C" fn check_window_name(mut w: *mut window) {
         .key
         .expect("registered window has no model key");
     model.disarm(DeadlineOwner::Window(key), DeadlineKind::WindowName);
-    (*(*w).active).flags &= !PANE_CHANGED;
+    let window = &*w;
+    let active_pane = &mut *window.active();
+    active_pane
+        .flags
+        .remove(crate::mux::window::PaneFlags::CHANGED);
     name = format_window_name(w);
-    if strcmp(name, (*w).name) != 0 as ::core::ffi::c_int {
+    if strcmp(name, (*w).name) != 0 as i32 {
         log_debug(
             b"@%u new name %s (was %s)\0".as_ptr() as *const ::core::ffi::c_char,
             (*w).id
@@ -154,7 +162,7 @@ pub unsafe extern "C" fn check_window_name(mut w: *mut window) {
             name,
             (*w).name,
         );
-        window_set_name(w, name, 1 as ::core::ffi::c_int);
+        window_set_name(w, name, 1 as i32);
         server_redraw_window_borders(w);
         server_status_window(w);
     } else {
@@ -169,53 +177,63 @@ pub unsafe extern "C" fn check_window_name(mut w: *mut window) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn default_window_name(mut w: *mut window) -> *mut ::core::ffi::c_char {
-    let mut cmd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    if (*w)
-        .active
-        .is_null()
-    {
+    let mut cmd: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut s: *mut ::core::ffi::c_char = ptr::null_mut();
+    let window = &*w;
+    let Some(pane) = window
+        .active()
+        .as_ref()
+    else {
         return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-    }
-    cmd = cmd_stringify_argv((*(*w).active).argc, (*(*w).active).argv);
-    if !cmd.is_null() && *cmd as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
+    };
+    let mut arguments = pane.argv_pointers();
+    cmd = cmd_stringify_argv(arguments.len() as i32, arguments.as_mut_ptr());
+    if !cmd.is_null() && *cmd as i32 != '\0' as i32 {
         s = parse_window_name(cmd);
     } else {
-        s = parse_window_name((*(*w).active).shell);
+        s = parse_window_name(
+            pane.shell
+                .as_ref()
+                .expect("active pane has a shell")
+                .as_ptr(),
+        );
     }
     free(cmd as *mut ::core::ffi::c_void);
     return s;
 }
 unsafe extern "C" fn format_window_name(mut w: *mut window) -> *mut ::core::ffi::c_char {
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut fmt: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut ft: *mut format_tree = ptr::null_mut();
+    let mut fmt: *const ::core::ffi::c_char = ptr::null();
+    let mut name: *mut ::core::ffi::c_char = ptr::null_mut();
+    let window = &*w;
     ft = format_create(
-        (*w).model
+        window
+            .model
             .expect("automatic rename window missing model handle"),
-        ::core::ptr::null_mut::<client>(),
-        ::core::ptr::null_mut::<cmdq_item>(),
+        ptr::null_mut(),
+        ptr::null_mut(),
         (FORMAT_WINDOW
-            | (*w)
+            | window
                 .id
-                .get()) as ::core::ffi::c_int,
-        0 as ::core::ffi::c_int,
+                .get()) as i32,
+        0 as i32,
     );
     format_defaults_window(ft, w);
-    format_defaults_pane(ft, (*w).active);
-    fmt = options_get_string((*w).options, b"automatic-rename-format\0".as_ptr() as *const ::core::ffi::c_char);
+    format_defaults_pane(ft, window.active());
+    fmt =
+        options_get_string(window.options, b"automatic-rename-format\0".as_ptr() as *const ::core::ffi::c_char);
     name = format_expand(ft, fmt);
     format_free(ft);
     return name;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn parse_window_name(mut r#in: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut ptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut copy: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut name: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut ptr: *mut ::core::ffi::c_char = ptr::null_mut();
     copy = xstrdup(r#in);
     name = copy;
-    if *name as ::core::ffi::c_int == '"' as ::core::ffi::c_int {
+    if *name as i32 == '"' as i32 {
         name = name.offset(1);
     }
     *name.offset(strcspn(name, b"\"\0".as_ptr() as *const ::core::ffi::c_char) as isize) =
@@ -223,32 +241,30 @@ pub unsafe extern "C" fn parse_window_name(mut r#in: *const ::core::ffi::c_char)
     if strncmp(
         name,
         b"exec \0".as_ptr() as *const ::core::ffi::c_char,
-        ::core::mem::size_of::<[::core::ffi::c_char; 6]>().wrapping_sub(1 as size_t),
-    ) == 0 as ::core::ffi::c_int
+        size_of::<[::core::ffi::c_char; 6]>() - 1,
+    ) == 0 as i32
     {
         name = name
-            .offset(::core::mem::size_of::<[::core::ffi::c_char; 6]>() as isize)
-            .offset(-(1 as ::core::ffi::c_int as isize));
+            .offset(size_of::<[::core::ffi::c_char; 6]>() as isize)
+            .offset(-(1 as i32 as isize));
     }
-    while *name as ::core::ffi::c_int == ' ' as ::core::ffi::c_int
-        || *name as ::core::ffi::c_int == '-' as ::core::ffi::c_int
-    {
+    while *name as i32 == ' ' as i32 || *name as i32 == '-' as i32 {
         name = name.offset(1);
     }
-    ptr = strchr(name, ' ' as ::core::ffi::c_int);
+    ptr = strchr(name, ' ' as i32);
     if !ptr.is_null() {
         *ptr = '\0' as ::core::ffi::c_char;
     }
-    if *name as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
+    if *name as i32 != '\0' as i32 {
         ptr = name
             .offset(strlen(name) as isize)
-            .offset(-(1 as ::core::ffi::c_int as isize));
+            .offset(-(1 as i32 as isize));
         while ptr > name
-            && *(*__ctype_b_loc()).offset(*ptr as u_char as ::core::ffi::c_int as isize) as ::core::ffi::c_int
-                & C2Rust_Unnamed::_ISalnum.0 as ::core::ffi::c_int as ::core::ffi::c_ushort as ::core::ffi::c_int
+            && *(*__ctype_b_loc()).offset(*ptr as u8 as i32 as isize) as i32
+                & C2Rust_Unnamed::_ISalnum.0 as i32 as u16 as i32
                 == 0
-            && *(*__ctype_b_loc()).offset(*ptr as u_char as ::core::ffi::c_int as isize) as ::core::ffi::c_int
-                & C2Rust_Unnamed::_ISpunct.0 as ::core::ffi::c_int as ::core::ffi::c_ushort as ::core::ffi::c_int
+            && *(*__ctype_b_loc()).offset(*ptr as u8 as i32 as isize) as i32
+                & C2Rust_Unnamed::_ISpunct.0 as i32 as u16 as i32
                 == 0
         {
             let c2rust_fresh0 = ptr;
@@ -256,10 +272,10 @@ pub unsafe extern "C" fn parse_window_name(mut r#in: *const ::core::ffi::c_char)
             *c2rust_fresh0 = '\0' as ::core::ffi::c_char;
         }
     }
-    if *name as ::core::ffi::c_int == '/' as ::core::ffi::c_int {
+    if *name as i32 == '/' as i32 {
         name = __xpg_basename(name);
     }
-    name = clean_name(name, 0 as ::core::ffi::c_int);
+    name = clean_name(name, 0 as i32);
     free(copy as *mut ::core::ffi::c_void);
     if name.is_null() {
         return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);

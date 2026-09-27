@@ -2,6 +2,10 @@
 # keeps process-global state (logger, locale, global options) from leaking
 # between tests.
 
+# The pinned nightly uses Cargo's build-dir layout v2; older nextest cannot find
+# build script output there.
+nextest-version = { required = "0.9.131" }
+
 [profile.default]
 # Report every failure in one run instead of stopping at the first.
 fail-fast = false

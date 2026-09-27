@@ -1,3 +1,9 @@
+/// Low 32 bits of a C assignment to `int`.
+#[inline]
+pub(crate) fn assign_i32(value: i64) -> i32 {
+    value as i32
+}
+
 pub mod arguments;
 pub mod cmd;
 pub mod cmd_attach_session;

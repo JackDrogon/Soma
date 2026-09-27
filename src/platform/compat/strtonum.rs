@@ -5,7 +5,8 @@
 //! whitespace, an optional sign) but rejects trailing bytes and out-of-range
 //! values instead of truncating or clamping.
 
-use core::ffi::{CStr, c_char, c_longlong};
+use core::ffi::{CStr, c_char};
+use std::ptr;
 
 use crate::platform::is_c_space;
 
@@ -95,16 +96,16 @@ pub(crate) fn strtonum_bytes(src: &[u8], min: i64, max: i64) -> Result<i64, Strt
 /// `numstr` must be a C string; `errstrp` must be null or writable.
 pub(crate) unsafe fn strtonum(
     numstr: *const c_char,
-    minval: c_longlong,
-    maxval: c_longlong,
+    minval: i64,
+    maxval: i64,
     errstrp: *mut *const c_char,
-) -> c_longlong {
+) -> i64 {
     // SAFETY: the caller guarantees `numstr` is a C string.
     let src = unsafe { CStr::from_ptr(numstr) }.to_bytes();
     let result = strtonum_bytes(src, minval, maxval);
     let errstr = result
         .err()
-        .map_or(core::ptr::null(), |error| {
+        .map_or(ptr::null(), |error| {
             error
                 .as_cstr()
                 .as_ptr()
@@ -161,7 +162,7 @@ mod tests {
         let value = unsafe { strtonum(c"200".as_ptr(), 0, 100, &raw mut errstr) };
         assert_eq!((value, unsafe { CStr::from_ptr(errstr) }), (0, c"too large"));
 
-        let value = unsafe { strtonum(c"x".as_ptr(), 0, 100, core::ptr::null_mut()) };
+        let value = unsafe { strtonum(c"x".as_ptr(), 0, 100, ptr::null_mut()) };
         assert_eq!(value, 0);
     }
 }

@@ -156,7 +156,7 @@ static TERM_FEATURES: [TermFeature; 22] = [
 
 /// The bit for `TERM_FEATURES[index]` in a feature set.
 #[inline]
-fn feature_bit(index: usize) -> ::core::ffi::c_int {
+fn feature_bit(index: usize) -> i32 {
     1 << index
 }
 
@@ -236,12 +236,7 @@ pub unsafe fn tty_parse_client_features(
 /// Parses a feature list: names separated by any byte of `separators`, each
 /// added to `enabled` or, when it ends in `@`, removed from it and recorded in
 /// `disabled`. A feature already in `disabled` is not added again.
-pub fn tty_parse_features(
-    text: &[u8],
-    separators: &[u8],
-    enabled: &mut ::core::ffi::c_int,
-    mut disabled: Option<&mut ::core::ffi::c_int>,
-) {
+pub fn tty_parse_features(text: &[u8], separators: &[u8], enabled: &mut i32, mut disabled: Option<&mut i32>) {
     crate::log_debug!("adding terminal features {}", LogBytes(text));
     for name in text.split(|byte| separators.contains(byte)) {
         let (name, remove) = match name.strip_suffix(b"@") {
@@ -285,7 +280,7 @@ pub fn tty_parse_features(
 }
 /// The names of the features in `features`, comma separated.
 #[must_use]
-pub fn tty_get_features(features: ::core::ffi::c_int) -> CString {
+pub fn tty_get_features(features: i32) -> CString {
     let names: Vec<&[u8]> = TERM_FEATURES
         .iter()
         .enumerate()
@@ -428,7 +423,7 @@ pub unsafe fn tty_default_features(client: *mut client, name: *const ::core::ffi
 mod tests {
     use super::{feature_bit, tty_parse_features};
 
-    fn bit(name: &str) -> ::core::ffi::c_int {
+    fn bit(name: &str) -> i32 {
         let index = super::TERM_FEATURES
             .iter()
             .position(|feature| {

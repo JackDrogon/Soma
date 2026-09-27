@@ -2,8 +2,7 @@ pub use crate::app::server_client::client;
 use crate::app::server_fn::server_redraw_session;
 use crate::command::arguments::Args;
 use crate::command::arguments::args_has;
-pub use crate::command::cmd::{cmd, cmd_retval};
-use crate::command::cmd::{cmd_get_args, cmd_get_entry};
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_get_args};
 use crate::command::cmd_find::cmd_find_from_session;
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
@@ -15,12 +14,13 @@ pub use crate::mux::session::session;
 use crate::mux::session::{session_last, session_next, session_previous, session_select};
 pub use crate::mux::window::winlink;
 
+use std::ptr;
+
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
-use crate::command::cmd::{CMD_TARGET_SESSION_USAGE, CmdEntryFlags, legacy_exec};
-pub use crate::platform::libc_bindings::u_char;
+use crate::command::cmd::{CMD_TARGET_SESSION_USAGE, CmdEntryFlags};
 pub static cmd_select_window_entry: cmd_entry = cmd_entry {
     name: c"select-window",
     alias: Some(c"selectw"),
@@ -38,7 +38,7 @@ pub static cmd_select_window_entry: cmd_entry = cmd_entry {
         flags: FindFlags::empty(),
     },
     flags: CmdEntryFlags::empty(),
-    exec: legacy_exec!(cmd_select_window_exec),
+    exec: cmd_select_window_exec,
 };
 pub static cmd_next_window_entry: cmd_entry = cmd_entry {
     name: c"next-window",
@@ -57,7 +57,7 @@ pub static cmd_next_window_entry: cmd_entry = cmd_entry {
         flags: FindFlags::empty(),
     },
     flags: CmdEntryFlags::empty(),
-    exec: legacy_exec!(cmd_select_window_exec),
+    exec: cmd_select_window_exec,
 };
 pub static cmd_previous_window_entry: cmd_entry = cmd_entry {
     name: c"previous-window",
@@ -76,7 +76,7 @@ pub static cmd_previous_window_entry: cmd_entry = cmd_entry {
         flags: FindFlags::empty(),
     },
     flags: CmdEntryFlags::empty(),
-    exec: legacy_exec!(cmd_select_window_exec),
+    exec: cmd_select_window_exec,
 };
 pub static cmd_last_window_entry: cmd_entry = cmd_entry {
     name: c"last-window",
@@ -95,77 +95,82 @@ pub static cmd_last_window_entry: cmd_entry = cmd_entry {
         flags: FindFlags::empty(),
     },
     flags: CmdEntryFlags::empty(),
-    exec: legacy_exec!(cmd_select_window_exec),
+    exec: cmd_select_window_exec,
 };
-unsafe extern "C" fn cmd_select_window_exec(
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
+unsafe fn cmd_select_window_exec(
+    command: &Command,
+    item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let mut args: *mut Args = cmd_get_args(self_0);
+) -> CmdResult {
+    let args: *mut Args = cmd_get_args((&raw const *command).cast_mut());
     let mut c: *mut client = cmdq_get_client(item);
     let mut current: *mut cmd_find_state = cmdq_get_current(item);
-    let mut target: *mut cmd_find_state = cmdq_get_target(item);
-    let mut wl: *mut winlink = (*target).wl;
-    let mut s: *mut session = (*target).s;
-    let mut next: ::core::ffi::c_int = 0;
-    let mut previous: ::core::ffi::c_int = 0;
-    let mut last: ::core::ffi::c_int = 0;
-    let mut activity: ::core::ffi::c_int = 0;
-    next = (cmd_get_entry(self_0) == &raw const cmd_next_window_entry) as ::core::ffi::c_int;
-    if args_has(args, 'n' as u_char) != 0 {
-        next = 1 as ::core::ffi::c_int;
+    let target = cmdq_get_target(item);
+    let mut wl: *mut winlink = target.winlink();
+    let mut s: *mut session = target.session();
+    let mut next: i32 = 0;
+    let mut previous: i32 = 0;
+    let mut last: i32 = 0;
+    let mut activity: i32 = 0;
+    next = ptr::eq(command.entry(), &cmd_next_window_entry) as i32;
+    if args_has(args, 'n' as u8) != 0 {
+        next = 1 as i32;
     }
-    previous = (cmd_get_entry(self_0) == &raw const cmd_previous_window_entry) as ::core::ffi::c_int;
-    if args_has(args, 'p' as u_char) != 0 {
-        previous = 1 as ::core::ffi::c_int;
+    previous = ptr::eq(command.entry(), &cmd_previous_window_entry) as i32;
+    if args_has(args, 'p' as u8) != 0 {
+        previous = 1 as i32;
     }
-    last = (cmd_get_entry(self_0) == &raw const cmd_last_window_entry) as ::core::ffi::c_int;
-    if args_has(args, 'l' as u_char) != 0 {
-        last = 1 as ::core::ffi::c_int;
+    last = ptr::eq(command.entry(), &cmd_last_window_entry) as i32;
+    if args_has(args, 'l' as u8) != 0 {
+        last = 1 as i32;
     }
     if next != 0 || previous != 0 || last != 0 {
-        activity = args_has(args, 'a' as u_char);
+        activity = args_has(args, b'a');
         if next != 0 {
-            if session_next(s, activity) != 0 as ::core::ffi::c_int {
+            if session_next(s, activity) != 0 as i32 {
                 cmdq_error_fmt(item, |message| message.bytes(b"no next window"));
-                return cmd_retval::CMD_RETURN_ERROR;
+                return Err(CmdError);
             }
         } else if previous != 0 {
-            if session_previous(s, activity) != 0 as ::core::ffi::c_int {
+            if session_previous(s, activity) != 0 as i32 {
                 cmdq_error_fmt(item, |message| message.bytes(b"no previous window"));
-                return cmd_retval::CMD_RETURN_ERROR;
+                return Err(CmdError);
             }
-        } else if session_last(s) != 0 as ::core::ffi::c_int {
+        } else if session_last(s) != 0 as i32 {
             cmdq_error_fmt(item, |message| message.bytes(b"no last window"));
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
-        cmd_find_from_session(current, s, FindFlags::empty());
+        cmd_find_from_session(&mut *current, s, FindFlags::empty());
         server_redraw_session(s);
-        cmdq_insert_hook(s, item, current, |name| name.bytes(b"after-select-window"));
+        cmdq_insert_hook(s, item, current.as_ref(), |name| name.bytes(b"after-select-window"));
     } else {
-        if args_has(args, 'T' as u_char) != 0 && wl == (*s).curw {
-            if session_last(s) != 0 as ::core::ffi::c_int {
+        let session = &*s;
+        if args_has(args, 'T' as u8) != 0 && wl == session.current() {
+            if session_last(s) != 0 as i32 {
                 cmdq_error_fmt(item, |message| message.bytes(b"no last window"));
-                return cmd_retval(-1 as ::core::ffi::c_int);
+                return Err(CmdError);
             }
-            if (*current).s == s {
-                cmd_find_from_session(current, s, FindFlags::empty());
+            let current_state = &*current;
+            if current_state.session() == s {
+                cmd_find_from_session(&mut *current, s, FindFlags::empty());
             }
             server_redraw_session(s);
-        } else if session_select(s, (*wl).idx) == 0 as ::core::ffi::c_int {
-            cmd_find_from_session(current, s, FindFlags::empty());
+        } else if session_select(s, (*wl).idx) == 0 as i32 {
+            cmd_find_from_session(&mut *current, s, FindFlags::empty());
             server_redraw_session(s);
         }
-        cmdq_insert_hook(s, item, current, |name| name.bytes(b"after-select-window"));
+        cmdq_insert_hook(s, item, current.as_ref(), |name| name.bytes(b"after-select-window"));
     }
     if !c.is_null()
         && !(*c)
             .session
             .is_null()
     {
-        (*(*(*s).curw).window).latest = c as *mut ::core::ffi::c_void;
+        let session = &*s;
+        let current_winlink = &*session.current();
+        let window = &mut *current_winlink.window();
+        window.latest = c.cast();
     }
     recalculate_sizes();
-    return cmd_retval::CMD_RETURN_NORMAL;
+    Ok(CmdFlow::Normal)
 }

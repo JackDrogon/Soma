@@ -10,13 +10,14 @@ use crate::command::cmd_queue::{cmdq_append, cmdq_get_command, cmdq_insert_after
 use crate::environment::{self as environment, EnvironmentValue};
 use crate::format::{format_create_no_jobs, format_defaults, format_expand, format_free, format_true};
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes};
-pub use crate::platform::libc_bindings::{EOF, u_int, wchar_t};
+pub use crate::platform::libc_bindings::{EOF, wchar_t};
 use crate::platform::libc_bindings::{free, getpwnam, getpwuid, getuid, wctomb};
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::rc::Rc;
+use std::{mem, ptr};
 
 pub use crate::command::cmd_queue::cmdq_state;
 
@@ -43,9 +44,9 @@ impl From<ParseError> for CString {
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct cmd_parse_input {
-    pub flags: ::core::ffi::c_int,
+    pub flags: i32,
     pub file: *const ::core::ffi::c_char,
-    pub line: u_int,
+    pub line: u32,
     pub item: *mut cmdq_item,
     pub c: *mut client,
     pub fs: cmd_find_state,
@@ -56,32 +57,24 @@ impl Default for cmd_parse_input {
     fn default() -> Self {
         cmd_parse_input {
             flags: 0,
-            file: ::core::ptr::null(),
+            file: ptr::null(),
             line: 0,
-            item: ::core::ptr::null_mut(),
-            c: ::core::ptr::null_mut(),
-            fs: cmd_find_state {
-                flags: FindFlags::empty(),
-                current: ::core::ptr::null_mut(),
-                s: ::core::ptr::null_mut(),
-                wl: ::core::ptr::null_mut(),
-                w: ::core::ptr::null_mut(),
-                wp: ::core::ptr::null_mut(),
-                idx: 0,
-            },
+            item: ptr::null_mut(),
+            c: ptr::null_mut(),
+            fs: cmd_find_state::default(),
         }
     }
 }
 /// One command as the grammar read it, before its name is looked up: the
 /// line it was read on and its words.
 struct ParseCommand {
-    line: u_int,
+    line: u32,
     arguments: Vec<ParseArgument>,
 }
 
 impl ParseCommand {
     #[inline]
-    fn new(line: u_int, arguments: Vec<ParseArgument>) -> Self {
+    fn new(line: u32, arguments: Vec<ParseArgument>) -> Self {
         ParseCommand {
             line,
             arguments,
@@ -120,12 +113,12 @@ impl FileInput {
     }
 
     /// The next character, or `EOF`: `getc`.
-    fn next_character(&mut self) -> ::core::ffi::c_int {
+    fn next_character(&mut self) -> i32 {
         if let Some(byte) = self
             .pushed_back
             .pop()
         {
-            return ::core::ffi::c_int::from(byte);
+            return i32::from(byte);
         }
         if self.at_end {
             return EOF;
@@ -142,7 +135,7 @@ impl FileInput {
                 let byte = *byte;
                 self.reader
                     .consume(1);
-                ::core::ffi::c_int::from(byte)
+                i32::from(byte)
             }
             Err(_) => EOF,
         }
@@ -150,7 +143,7 @@ impl FileInput {
 
     /// Returns `character` to the input: `ungetc`, which ignores `EOF` and
     /// keeps only the low byte of anything else.
-    fn push_back(&mut self, character: ::core::ffi::c_int) {
+    fn push_back(&mut self, character: i32) {
         if character == EOF {
             return;
         }
@@ -183,7 +176,7 @@ struct ParseContext<'a> {
     /// The end of input has been reported once as a final newline.
     end_of_file: bool,
     /// Backslashes read ahead and not yet handed out.
-    escapes: u_int,
+    escapes: u32,
     /// The first diagnostic, once one is recorded.
     error: Option<ParseError>,
     /// The commands of `lines: statements`; `None` for empty input.
@@ -232,10 +225,10 @@ enum QuoteState {
 }
 
 pub type yy_state_t = yytype_int8;
-pub type yytype_int8 = ::core::ffi::c_schar;
+pub type yytype_int8 = i8;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct yysymbol_kind_t(pub ::core::ffi::c_int);
+pub struct yysymbol_kind_t(pub i32);
 impl yysymbol_kind_t {
     pub const YYSYMBOL_YYEMPTY: Self = Self(-2);
     pub const YYSYMBOL_YYEOF: Self = Self(0);
@@ -277,32 +270,32 @@ impl yysymbol_kind_t {
     pub const YYSYMBOL_argument: Self = Self(36);
     pub const YYSYMBOL_argument_statements: Self = Self(37);
 }
-pub type yy_state_fast_t = ::core::ffi::c_int;
-pub const CMD_PARSE_PARSEONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const CMD_PARSE_NOALIAS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const CMD_PARSE_VERBOSE: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const CMD_PARSE_ONEGROUP: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const CMD_PARSE_MAX_ENVIRON_LEN: ::core::ffi::c_int = 16384 as ::core::ffi::c_int;
-pub const YYEMPTY: ::core::ffi::c_int = -2 as ::core::ffi::c_int;
-pub const YYEOF: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const YYerror: ::core::ffi::c_int = 256 as ::core::ffi::c_int;
-pub const YYUNDEF: ::core::ffi::c_int = 257 as ::core::ffi::c_int;
-pub const ERROR: ::core::ffi::c_int = 258 as ::core::ffi::c_int;
-pub const HIDDEN: ::core::ffi::c_int = 259 as ::core::ffi::c_int;
-pub const IF: ::core::ffi::c_int = 260 as ::core::ffi::c_int;
-pub const ELSE: ::core::ffi::c_int = 261 as ::core::ffi::c_int;
-pub const ELIF: ::core::ffi::c_int = 262 as ::core::ffi::c_int;
-pub const ENDIF: ::core::ffi::c_int = 263 as ::core::ffi::c_int;
-pub const FORMAT: ::core::ffi::c_int = 264 as ::core::ffi::c_int;
-pub const TOKEN: ::core::ffi::c_int = 265 as ::core::ffi::c_int;
-pub const EQUALS: ::core::ffi::c_int = 266 as ::core::ffi::c_int;
+pub type yy_state_fast_t = i32;
+pub const CMD_PARSE_PARSEONLY: i32 = 0x2;
+pub const CMD_PARSE_NOALIAS: i32 = 0x4;
+pub const CMD_PARSE_VERBOSE: i32 = 0x8;
+pub const CMD_PARSE_ONEGROUP: i32 = 0x10;
+pub const FORMAT_NONE: i32 = 0;
+pub const CMD_PARSE_MAX_ENVIRON_LEN: i32 = 16384;
+pub const YYEMPTY: i32 = -2;
+pub const YYEOF: i32 = 0;
+pub const YYerror: i32 = 256;
+pub const YYUNDEF: i32 = 257;
+pub const ERROR: i32 = 258;
+pub const HIDDEN: i32 = 259;
+pub const IF: i32 = 260;
+pub const ELSE: i32 = 261;
+pub const ELIF: i32 = 262;
+pub const ENDIF: i32 = 263;
+pub const FORMAT: i32 = 264;
+pub const TOKEN: i32 = 265;
+pub const EQUALS: i32 = 266;
 /// Builds one parser diagnostic: `file:line: message` with a file, otherwise
 /// just `message`, the bytes the C `xasprintf` path produced (see
 /// [`build_c_string_or_fatal`] for the NUL cut and the fatal allocation).
 unsafe fn cmd_parse_get_error(
     file: *const ::core::ffi::c_char,
-    line: u_int,
+    line: u32,
     build: impl FnOnce(&mut ByteWriter),
 ) -> ParseError {
     ParseError(build_c_string_or_fatal(|writer| {
@@ -337,10 +330,10 @@ unsafe fn cmd_parse_print_commands(input: &cmd_parse_input, list: &CmdList) {
         message.bytes(c_string_bytes(&printed));
     });
 }
-pub const YYFINAL: ::core::ffi::c_int = 20 as ::core::ffi::c_int;
-pub const YYLAST: ::core::ffi::c_int = 104 as ::core::ffi::c_int;
-pub const YYNTOKENS: ::core::ffi::c_int = 16 as ::core::ffi::c_int;
-pub const YYMAXUTOK: ::core::ffi::c_int = 266 as ::core::ffi::c_int;
+pub const YYFINAL: i32 = 20;
+pub const YYLAST: i32 = 104;
+pub const YYNTOKENS: i32 = 16;
+pub const YYMAXUTOK: i32 = 266;
 static yytranslate: [yytype_int8; 267] = [
     0 as yytype_int8,
     2 as yytype_int8,
@@ -632,7 +625,7 @@ unsafe fn cmd_parse_do_file(
 ) -> Result<Vec<ParseCommand>, ParseError> {
     cmd_parse_run_parser(ParseSource::File(file), input)
 }
-pub const YYPACT_NINF: ::core::ffi::c_int = -32 as ::core::ffi::c_int;
+pub const YYPACT_NINF: i32 = -32;
 unsafe fn cmd_parse_do_buffer(
     bytes: &[u8],
     input: &mut cmd_parse_input,
@@ -1349,7 +1342,7 @@ pub unsafe fn cmd_parse_and_insert(
     cmdq_insert_after(after, cmdq_get_command(Rc::as_ptr(&list).cast_mut(), state));
     Ok(())
 }
-pub const YYINITDEPTH: ::core::ffi::c_int = 200 as ::core::ffi::c_int;
+pub const YYINITDEPTH: i32 = 200;
 
 /// Parses `s` and queues its commands at the end of `c`'s queue.
 pub unsafe fn cmd_parse_and_append(
@@ -1362,7 +1355,7 @@ pub unsafe fn cmd_parse_and_append(
     cmdq_append(c, cmdq_get_command(Rc::as_ptr(&list).cast_mut(), state));
     Ok(())
 }
-pub const YYMAXDEPTH: ::core::ffi::c_int = 10000 as ::core::ffi::c_int;
+pub const YYMAXDEPTH: i32 = 10000;
 
 /// Parses config text held in memory.
 pub unsafe fn cmd_parse_from_buffer(bytes: &[u8], pi: *mut cmd_parse_input) -> Result<Rc<CmdList>, ParseError> {
@@ -1542,8 +1535,8 @@ impl<'a> ParseContext<'a> {
         let mut stack_size = YYINITDEPTH as usize;
         let mut state: yy_state_fast_t = 0;
         // Tokens still to shift before another syntax error is reported.
-        let mut error_status: ::core::ffi::c_int = 0;
-        let mut lookahead: ::core::ffi::c_int = YYEMPTY;
+        let mut error_status: i32 = 0;
+        let mut lookahead: i32 = YYEMPTY;
         let mut lookahead_value = ParseValue::None;
         loop {
             // Step 1: enter the state.
@@ -1561,7 +1554,7 @@ impl<'a> ParseContext<'a> {
 
             // Step 2: pick the action, reading a lookahead if the state needs one.
             let action = 'decide: {
-                let base = yypact[state as usize] as ::core::ffi::c_int;
+                let base = yypact[state as usize] as i32;
                 if base != YYPACT_NINF {
                     if lookahead == YYEMPTY {
                         (lookahead, lookahead_value) = self.yylex();
@@ -1576,9 +1569,8 @@ impl<'a> ParseContext<'a> {
                         yytranslate_token(lookahead)
                     };
                     let index = base + token.0;
-                    if (0..=YYLAST).contains(&index) && yycheck[index as usize] as ::core::ffi::c_int == token.0
-                    {
-                        let entry = yytable[index as usize] as ::core::ffi::c_int;
+                    if (0..=YYLAST).contains(&index) && yycheck[index as usize] as i32 == token.0 {
+                        let entry = yytable[index as usize] as i32;
                         break 'decide if entry <= 0 {
                             ParserAction::Reduce(-entry as usize)
                         } else {
@@ -1599,7 +1591,7 @@ impl<'a> ParseContext<'a> {
                         error_status -= 1;
                     }
                     state = next;
-                    values.push(::core::mem::take(&mut lookahead_value));
+                    values.push(mem::take(&mut lookahead_value));
                     lookahead = YYEMPTY;
                     continue;
                 }
@@ -1611,14 +1603,12 @@ impl<'a> ParseContext<'a> {
                         return false;
                     };
                     values.push(value);
-                    let left_hand_side = (yyr1[rule] as ::core::ffi::c_int - YYNTOKENS) as usize;
+                    let left_hand_side = (yyr1[rule] as i32 - YYNTOKENS) as usize;
                     let top = *states
                         .last()
-                        .expect("state 0 is never popped") as ::core::ffi::c_int;
-                    let index = yypgoto[left_hand_side] as ::core::ffi::c_int + top;
-                    state = if (0..=YYLAST).contains(&index)
-                        && yycheck[index as usize] as ::core::ffi::c_int == top
-                    {
+                        .expect("state 0 is never popped") as i32;
+                    let index = yypgoto[left_hand_side] as i32 + top;
+                    state = if (0..=YYLAST).contains(&index) && yycheck[index as usize] as i32 == top {
                         yytable[index as usize] as yy_state_fast_t
                     } else {
                         yydefgoto[left_hand_side] as yy_state_fast_t
@@ -1646,13 +1636,13 @@ impl<'a> ParseContext<'a> {
             // Step 4: pop states until one can shift the error token.
             error_status = 3;
             let next = loop {
-                let base = yypact[state as usize] as ::core::ffi::c_int;
+                let base = yypact[state as usize] as i32;
                 if base != YYPACT_NINF {
                     let index = base + yysymbol_kind_t::YYSYMBOL_YYerror.0;
                     if (0..=YYLAST).contains(&index)
-                        && yycheck[index as usize] as ::core::ffi::c_int == yysymbol_kind_t::YYSYMBOL_YYerror.0
+                        && yycheck[index as usize] as i32 == yysymbol_kind_t::YYSYMBOL_YYerror.0
                     {
-                        let entry = yytable[index as usize] as ::core::ffi::c_int;
+                        let entry = yytable[index as usize] as i32;
                         if entry > 0 {
                             break entry;
                         }
@@ -1971,18 +1961,14 @@ impl<'a> ParseContext<'a> {
             .input
             .c;
         let mut found = cmd_find_state::default();
-        let target: *mut cmd_find_state = if cmd_find_valid_state(
-            &raw mut self
-                .input
-                .fs,
-        ) != 0
-        {
-            &raw mut self
-                .input
-                .fs
+        let input_target = &self
+            .input
+            .fs;
+        let target = if cmd_find_valid_state(input_target) != 0 {
+            input_target
         } else {
-            cmd_find_from_client(&raw mut found, client, FindFlags::empty());
-            &raw mut found
+            cmd_find_from_client(&mut found, client, FindFlags::empty());
+            &found
         };
         let ft = format_create_no_jobs(
             client,
@@ -1991,7 +1977,7 @@ impl<'a> ParseContext<'a> {
             FORMAT_NONE,
             0,
         );
-        format_defaults(ft, client, (*target).s, (*target).wl, (*target).wp);
+        format_defaults(ft, client, target.session(), target.winlink(), target.pane());
         let expanded = format_expand(ft, format.as_ptr());
         format_free(ft);
         let owned = CStr::from_ptr(expanded).to_owned();
@@ -2028,9 +2014,9 @@ impl<'a> ParseContext<'a> {
 }
 
 /// The grammar symbol of a lexer token code.
-fn yytranslate_token(code: ::core::ffi::c_int) -> yysymbol_kind_t {
+fn yytranslate_token(code: i32) -> yysymbol_kind_t {
     if (0..=YYMAXUTOK).contains(&code) {
-        yysymbol_kind_t(yytranslate[code as usize] as ::core::ffi::c_int)
+        yysymbol_kind_t(yytranslate[code as usize] as i32)
     } else {
         yysymbol_kind_t::YYSYMBOL_YYUNDEF
     }
@@ -2047,7 +2033,7 @@ pub unsafe fn cmd_parse_from_arguments(
 }
 
 /// Splits an argv into commands, all on `line`.
-fn cmd_parse_split_arguments(values: &[ArgValue], line: u_int) -> Vec<ParseCommand> {
+fn cmd_parse_split_arguments(values: &[ArgValue], line: u32) -> Vec<ParseCommand> {
     // A word ending in `;` ends a command; `\;` at the end is a literal `;`.
     let mut commands = Vec::new();
     let mut command = ParseCommand::new(line, Vec::new());
@@ -2084,7 +2070,7 @@ fn cmd_parse_split_arguments(values: &[ArgValue], line: u_int) -> Vec<ParseComma
         }
         if end {
             let next = ParseCommand::new(line, Vec::new());
-            commands.push(::core::mem::replace(&mut command, next));
+            commands.push(mem::replace(&mut command, next));
         }
     }
     if !command
@@ -2109,7 +2095,7 @@ fn yylex_is_var(byte: u8, first: bool) -> bool {
 
 /// Whether `character` ends a word delimited by `set`, as `strchr` on the
 /// set's C string: its terminating NUL matches too.
-fn is_delimiter(set: &[u8], character: ::core::ffi::c_int) -> bool {
+fn is_delimiter(set: &[u8], character: i32) -> bool {
     let byte = character as u8;
     byte == 0 || set.contains(&byte)
 }
@@ -2135,15 +2121,15 @@ fn is_assignment(word: &[u8]) -> bool {
             .all(|&byte| yylex_is_var(byte, false))
 }
 
-const BACKSLASH: ::core::ffi::c_int = b'\\' as ::core::ffi::c_int;
-const NEWLINE: ::core::ffi::c_int = b'\n' as ::core::ffi::c_int;
-const CARRIAGE_RETURN: ::core::ffi::c_int = b'\r' as ::core::ffi::c_int;
-const SPACE: ::core::ffi::c_int = b' ' as ::core::ffi::c_int;
-const TAB: ::core::ffi::c_int = b'\t' as ::core::ffi::c_int;
-const HASH: ::core::ffi::c_int = b'#' as ::core::ffi::c_int;
-const OPEN_BRACE: ::core::ffi::c_int = b'{' as ::core::ffi::c_int;
-const CLOSE_BRACE: ::core::ffi::c_int = b'}' as ::core::ffi::c_int;
-const SEMICOLON: ::core::ffi::c_int = b';' as ::core::ffi::c_int;
+const BACKSLASH: i32 = b'\\' as i32;
+const NEWLINE: i32 = b'\n' as i32;
+const CARRIAGE_RETURN: i32 = b'\r' as i32;
+const SPACE: i32 = b' ' as i32;
+const TAB: i32 = b'\t' as i32;
+const HASH: i32 = b'#' as i32;
+const OPEN_BRACE: i32 = b'{' as i32;
+const CLOSE_BRACE: i32 = b'}' as i32;
+const SEMICOLON: i32 = b';' as i32;
 
 /// The longest variable or user name after `$` or `~`: C's 1024-byte buffer
 /// less the terminator and one spare byte.
@@ -2151,7 +2137,7 @@ const NAME_LIMIT: usize = 1024 - 2;
 
 impl ParseContext<'_> {
     /// The next input character, or `EOF`.
-    fn yylex_getc1(&mut self) -> ::core::ffi::c_int {
+    fn yylex_getc1(&mut self) -> i32 {
         match &mut self.source {
             ParseSource::File(file) => file.next_character(),
             ParseSource::Buffer {
@@ -2162,14 +2148,14 @@ impl ParseContext<'_> {
                     return EOF;
                 };
                 *offset += 1;
-                ::core::ffi::c_int::from(byte as ::core::ffi::c_char)
+                i32::from(byte as ::core::ffi::c_char)
             }
         }
     }
 
     /// Returns `character` to the input. A buffer steps back over whatever
     /// byte was there, but not before its start or for `EOF`.
-    fn yylex_ungetc(&mut self, character: ::core::ffi::c_int) {
+    fn yylex_ungetc(&mut self, character: i32) {
         match &mut self.source {
             ParseSource::File(file) => file.push_back(character),
             ParseSource::Buffer {
@@ -2186,7 +2172,7 @@ impl ParseContext<'_> {
     /// The next character with line continuations removed: a newline after
     /// an odd run of backslashes is dropped with one of them, and still
     /// counts as a line.
-    fn yylex_getc(&mut self) -> ::core::ffi::c_int {
+    fn yylex_getc(&mut self) -> i32 {
         if self.escapes != 0 {
             self.escapes -= 1;
             return BACKSLASH;
@@ -2211,13 +2197,13 @@ impl ParseContext<'_> {
     }
 
     /// The next token's code and, for `FORMAT`, `TOKEN` and `EQUALS`, its text.
-    unsafe fn yylex(&mut self) -> (::core::ffi::c_int, ParseValue) {
+    unsafe fn yylex(&mut self) -> (i32, ParseValue) {
         if self.end_of_line {
             self.input
                 .line += 1;
         }
         self.end_of_line = false;
-        let condition = ::core::mem::take(&mut self.condition);
+        let condition = mem::take(&mut self.condition);
         loop {
             let mut character = self.yylex_getc();
             if character == EOF {
@@ -2264,7 +2250,7 @@ impl ParseContext<'_> {
                 }
                 continue;
             }
-            if character == b'%' as ::core::ffi::c_int {
+            if character == b'%' as i32 {
                 let word = self.yylex_get_word(character);
                 let is_number = word
                     .as_bytes()
@@ -2293,7 +2279,7 @@ impl ParseContext<'_> {
     }
 
     /// A `%` word: everything up to whitespace.
-    fn yylex_get_word(&mut self, first: ::core::ffi::c_int) -> CString {
+    fn yylex_get_word(&mut self, first: i32) -> CString {
         let mut word = Vec::new();
         let mut character = first;
         loop {
@@ -2344,9 +2330,7 @@ impl ParseContext<'_> {
     /// The character after a `\` in a word, appended to `token`.
     unsafe fn yylex_token_escape(&mut self, token: &mut Vec<u8>) -> Result<(), RejectedToken> {
         let character = self.yylex_getc();
-        let digit = |character: ::core::ffi::c_int, highest: u8| {
-            (b'0' as ::core::ffi::c_int..=highest as ::core::ffi::c_int).contains(&character)
-        };
+        let digit = |character: i32, highest: u8| (b'0' as i32..=highest as i32).contains(&character);
         if digit(character, b'7') {
             // Octal: exactly three digits, at most \377.
             if digit(character, b'3') {
@@ -2354,7 +2338,7 @@ impl ParseContext<'_> {
                 if digit(second, b'7') {
                     let third = self.yylex_getc();
                     if digit(third, b'7') {
-                        let zero = b'0' as ::core::ffi::c_int;
+                        let zero = b'0' as i32;
                         let value = 64 * (character - zero) + 8 * (second - zero) + (third - zero);
                         token.push(value as u8);
                         return Ok(());
@@ -2493,7 +2477,7 @@ impl ParseContext<'_> {
             name.push(character as u8);
         }
         let name = CString::new(name).expect("a NUL ends the user name");
-        let mut home: *const ::core::ffi::c_char = ::core::ptr::null();
+        let mut home: *const ::core::ffi::c_char = ptr::null();
         if name.is_empty() {
             if let Some(entry) = environment::find_entry(global_environ, c"HOME".as_ptr())
                 && let EnvironmentValue::Value(value) = entry.value()
@@ -2526,7 +2510,7 @@ impl ParseContext<'_> {
     /// escapes, `~` and `$` expanded. An unquoted blank, newline, `;` or `}`
     /// ends it; inside quotes a newline is kept and a following comment line
     /// is skipped.
-    unsafe fn yylex_token(&mut self, first: ::core::ffi::c_int) -> Result<CString, RejectedToken> {
+    unsafe fn yylex_token(&mut self, first: i32) -> Result<CString, RejectedToken> {
         let mut token = Vec::new();
         let mut state = QuoteState::None;
         // The state when the last character was taken: `~` expands only at
@@ -2592,9 +2576,9 @@ impl ParseContext<'_> {
                 let unquoted_or_double = state != QuoteState::SingleQuotes;
                 if character == BACKSLASH && unquoted_or_double {
                     self.yylex_token_escape(&mut token)?;
-                } else if character == b'~' as ::core::ffi::c_int && last != state && unquoted_or_double {
+                } else if character == b'~' as i32 && last != state && unquoted_or_double {
                     self.yylex_token_tilde(&mut token)?;
-                } else if character == b'$' as ::core::ffi::c_int && unquoted_or_double {
+                } else if character == b'$' as i32 && unquoted_or_double {
                     self.yylex_token_variable(&mut token)?;
                 } else {
                     // A quote that opens or closes is dropped, and does not
@@ -2627,7 +2611,7 @@ impl ParseContext<'_> {
 mod parser_error_tests {
     use super::*;
 
-    unsafe fn parse_error(source: &[u8], file: *const ::core::ffi::c_char, line: u_int) -> Vec<u8> {
+    unsafe fn parse_error(source: &[u8], file: *const ::core::ffi::c_char, line: u32) -> Vec<u8> {
         let mut input = source.to_vec();
         input.push(0);
         let mut pi = cmd_parse_input {
@@ -2684,14 +2668,14 @@ mod parser_error_tests {
     #[test]
     fn first_lexer_error_wins_over_the_later_syntax_error() {
         unsafe {
-            assert_eq!(parse_error(br"\400", std::ptr::null(), 0), b"invalid octal escape");
+            assert_eq!(parse_error(br"\400", ptr::null(), 0), b"invalid octal escape");
         }
     }
 
     #[test]
     fn missing_file_omits_the_location_prefix() {
         unsafe {
-            assert_eq!(parse_error(b"}", std::ptr::null(), 99), b"syntax error");
+            assert_eq!(parse_error(b"}", ptr::null(), 99), b"syntax error");
         }
     }
 
@@ -2714,8 +2698,8 @@ mod parser_error_tests {
     #[test]
     fn unicode_escape_narrows_the_type_character() {
         unsafe {
-            assert_eq!(parse_error(br"\uGGGG", std::ptr::null(), 0), b"invalid \\u argument");
-            assert_eq!(parse_error(br"\UGGGGGGGG", std::ptr::null(), 0), b"invalid \\U argument");
+            assert_eq!(parse_error(br"\uGGGG", ptr::null(), 0), b"invalid \\u argument");
+            assert_eq!(parse_error(br"\UGGGGGGGG", ptr::null(), 0), b"invalid \\U argument");
         }
     }
 
@@ -2743,7 +2727,7 @@ mod parser_error_tests {
     #[test]
     fn diagnostic_ends_at_an_embedded_nul() {
         unsafe {
-            let error = cmd_parse_get_error(std::ptr::null(), 0, |message| {
+            let error = cmd_parse_get_error(ptr::null(), 0, |message| {
                 message.bytes(b"bad\0hidden");
             });
             assert_eq!(
@@ -2764,7 +2748,7 @@ mod parser_error_tests {
         #[derive(Clone, Copy, Debug)]
         enum Step {
             Read,
-            PushBack(::core::ffi::c_int),
+            PushBack(i32),
         }
 
         fn scratch_file(case: &str, contents: &[u8]) -> PathBuf {
@@ -2778,7 +2762,7 @@ mod parser_error_tests {
         }
 
         /// What each read returned.
-        fn reads(path: &Path, steps: &[Step]) -> Vec<::core::ffi::c_int> {
+        fn reads(path: &Path, steps: &[Step]) -> Vec<i32> {
             let mut input = FileInput::new(File::open(path).expect("failed to open scratch file"));
             let mut reads = Vec::new();
             for step in steps {
@@ -2858,7 +2842,7 @@ mod parser_error_tests {
                 .take(20000)
                 .collect();
             let path = scratch_file("long", &contents);
-            let mut expected: Vec<::core::ffi::c_int> = contents
+            let mut expected: Vec<i32> = contents
                 .iter()
                 .copied()
                 .map(Into::into)
@@ -2871,7 +2855,7 @@ mod parser_error_tests {
 
     /// The lexer's ASCII classes and hex reading, which replaced libc's
     /// `ctype` table and `sscanf`. These cases come from a differential run
-    /// against glibc in the C and UTF-8 locales (B5.F3 evidence).
+    /// against glibc in the C and UTF-8 locales.
     mod lexer_character_classes {
         use super::*;
 
@@ -3121,7 +3105,7 @@ mod parser_error_tests {
         /// that expand to several commands, add arguments, fail to parse,
         /// expand to nothing and nest another alias in a block.
         unsafe fn alias_options() -> *mut OptionStore {
-            let options = options_create(::core::ptr::null_mut());
+            let options = options_create(None);
             let table = OPTIONS_TABLE
                 .iter()
                 .find(|entry| entry.name == c"command-alias")
@@ -3192,7 +3176,7 @@ mod parser_error_tests {
             writeln!(out, " escaped: {}", take(cmd_list_print(Rc::as_ptr(&list), CMD_LIST_PRINT_ESCAPED)))
                 .unwrap();
             for command in list.commands() {
-                let mut file = ::core::ptr::null();
+                let mut file = ptr::null();
                 let mut line = 0;
                 cmd_get_source((&raw const *command).cast_mut(), &raw mut file, &raw mut line);
                 let file = if file.is_null() {
@@ -3223,14 +3207,14 @@ mod parser_error_tests {
             writeln!(out, "{label}").unwrap();
             record_result(out, parse());
             record_environment(out, environment);
-            crate::app::tmux::global_environ = ::core::ptr::null_mut();
+            crate::app::tmux::global_environ = ptr::null_mut();
             environ_free(environment);
         }
 
-        fn input(flags: ::core::ffi::c_int, file: Option<&CStr>, line: u_int) -> cmd_parse_input {
+        fn input(flags: i32, file: Option<&CStr>, line: u32) -> cmd_parse_input {
             cmd_parse_input {
                 flags,
-                file: file.map_or(::core::ptr::null(), CStr::as_ptr),
+                file: file.map_or(ptr::null(), CStr::as_ptr),
                 line,
                 ..cmd_parse_input::default()
             }
@@ -3281,7 +3265,7 @@ mod parser_error_tests {
                                 .to_str()
                                 .unwrap()
                         ));
-                        let Ok(list) = cmd_parse_from_string(source.as_ptr(), ::core::ptr::null_mut()) else {
+                        let Ok(list) = cmd_parse_from_string(source.as_ptr(), ptr::null_mut()) else {
                             panic!("the block parses");
                         };
                         values.push(ArgValue::from(list));
@@ -3312,27 +3296,13 @@ mod parser_error_tests {
 
         /// The queueing entry points report a parse error to the caller.
         unsafe fn record_queueing_errors(out: &mut String) {
-            let result = cmd_parse_and_append(
-                c"send-keys {".as_ptr(),
-                ::core::ptr::null_mut(),
-                ::core::ptr::null_mut(),
-                ::core::ptr::null_mut(),
-            );
+            let result =
+                cmd_parse_and_append(c"send-keys {".as_ptr(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
             writeln!(out, "append: {}", queueing_outcome(result)).unwrap();
-            let result = cmd_parse_and_insert(
-                c"}".as_ptr(),
-                ::core::ptr::null_mut(),
-                ::core::ptr::null_mut(),
-                ::core::ptr::null_mut(),
-            );
+            let result = cmd_parse_and_insert(c"}".as_ptr(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
             writeln!(out, "insert: {}", queueing_outcome(result)).unwrap();
             // Recorded when the error could be dropped with a null out-parameter.
-            let result = cmd_parse_and_insert(
-                c"'".as_ptr(),
-                ::core::ptr::null_mut(),
-                ::core::ptr::null_mut(),
-                ::core::ptr::null_mut(),
-            );
+            let result = cmd_parse_and_insert(c"'".as_ptr(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
             writeln!(out, "insert without error: {}", u8::from(result.is_ok())).unwrap();
         }
 
@@ -3353,7 +3323,7 @@ mod parser_error_tests {
                     record_argv(&mut out, argv);
                 }
                 record_queueing_errors(&mut out);
-                crate::app::tmux::global_options = ::core::ptr::null_mut();
+                crate::app::tmux::global_options = ptr::null_mut();
                 options_free(options);
             }
             std::fs::remove_dir_all(

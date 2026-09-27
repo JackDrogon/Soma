@@ -3,29 +3,25 @@ use crate::app::server_fn::server_redraw_window;
 use crate::command::arguments::Args;
 use crate::command::arguments::args_has;
 use crate::command::cmd::cmd_get_args;
-pub use crate::command::cmd::{cmd, cmd_retval};
-pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_source, cmdq_get_target};
-use crate::config::options::options_set_parent;
 use crate::events::events_fire_window;
-use crate::mux::layout::{layout_cell_is_tiled, layout_fix_panes};
-pub use crate::mux::window::layout_cell;
-pub use crate::mux::window::{window, window_pane, window_panes};
+use crate::mux::layout::layout_fix_panes;
+
+pub use crate::mux::window::{window, window_pane};
 use crate::mux::window::{
     window_fire_pane_moved, window_pane_is_floating, window_pane_resize, window_pane_stack_remove,
     window_pop_zoom, window_push_zoom, window_set_active_pane,
 };
 use crate::ui::screen_redraw::redraw_invalidate_scene;
+use std::ptr;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
-pub use crate::platform::libc_bindings::{u_char, u_int};
-pub const PANE_STYLECHANGED: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
-pub const PANE_THEMECHANGED: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-use crate::command::cmd::{CmdEntryFlags, legacy_exec};
+use crate::command::cmd::CmdEntryFlags;
 pub static cmd_swap_pane_entry: cmd_entry = cmd_entry {
     name: c"swap-pane",
     alias: Some(c"swapp"),
@@ -47,396 +43,217 @@ pub static cmd_swap_pane_entry: cmd_entry = cmd_entry {
         flags: FindFlags::empty(),
     },
     flags: CmdEntryFlags::empty(),
-    exec: legacy_exec!(cmd_swap_pane_exec),
+    exec: cmd_swap_pane_exec,
 };
-unsafe extern "C" fn cmd_swap_pane_next_tiled_pane(mut wp: *mut window_pane) -> *mut window_pane {
-    while !wp.is_null() && layout_cell_is_tiled((*wp).layout_cell) == 0 {
-        wp = (*wp)
-            .entry
-            .tqe_next;
+unsafe extern "C" fn cmd_swap_pane_next_tiled_pane(
+    w: *mut window,
+    mut wp: *mut window_pane,
+) -> *mut window_pane {
+    while !wp.is_null() {
+        let pane = &*wp;
+        let window = &*pane.window();
+        let cell = pane
+            .layout_cell()
+            .expect("pane must have a layout cell");
+        if window
+            .layout
+            .is_tiled(cell)
+        {
+            break;
+        }
+        wp = crate::mux::window::window_pane_next(w, wp);
     }
     return wp;
 }
-unsafe extern "C" fn cmd_swap_pane_prev_tiled_pane(mut wp: *mut window_pane) -> *mut window_pane {
-    while !wp.is_null() && layout_cell_is_tiled((*wp).layout_cell) == 0 {
-        wp = *(*((*wp)
-            .entry
-            .tqe_prev as *mut window_panes))
-            .tqh_last;
+unsafe extern "C" fn cmd_swap_pane_prev_tiled_pane(
+    w: *mut window,
+    mut wp: *mut window_pane,
+) -> *mut window_pane {
+    while !wp.is_null() {
+        let pane = &*wp;
+        let window = &*pane.window();
+        let cell = pane
+            .layout_cell()
+            .expect("pane must have a layout cell");
+        if window
+            .layout
+            .is_tiled(cell)
+        {
+            break;
+        }
+        wp = crate::mux::window::window_pane_previous(w, wp);
     }
     return wp;
 }
-unsafe extern "C" fn cmd_swap_pane_exec(
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
+unsafe fn cmd_swap_pane_exec(
+    command: &Command,
+    item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let mut args: *mut Args = cmd_get_args(self_0);
-    let mut source: *mut cmd_find_state = cmdq_get_source(item);
-    let mut target: *mut cmd_find_state = cmdq_get_target(item);
-    let mut src_w: *mut window = ::core::ptr::null_mut::<window>();
-    let mut dst_w: *mut window = ::core::ptr::null_mut::<window>();
-    let mut tmp_wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut src_wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut dst_wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut src_lc: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
-    let mut dst_lc: *mut layout_cell = ::core::ptr::null_mut::<layout_cell>();
-    let mut sx: u_int = 0;
-    let mut sy: u_int = 0;
-    let mut xoff: u_int = 0;
-    let mut yoff: u_int = 0;
-    let mut src_idx: ::core::ffi::c_int = 0;
-    let mut dst_idx: ::core::ffi::c_int = 0;
-    dst_w = (*(*target).wl).window;
-    dst_wp = (*target).wp;
-    dst_idx = (*(*target).wl).idx;
-    src_w = (*(*source).wl).window;
-    src_wp = (*source).wp;
-    src_idx = (*(*source).wl).idx;
-    if src_wp == (*src_w).modal || dst_wp == (*dst_w).modal {
+) -> CmdResult {
+    let args: *mut Args = cmd_get_args((&raw const *command).cast_mut());
+    let source = cmdq_get_source(item);
+    let target = cmdq_get_target(item);
+    let mut src_w: *mut window = ptr::null_mut();
+    let mut dst_w: *mut window = ptr::null_mut();
+    let mut tmp_wp: *mut window_pane = ptr::null_mut();
+    let mut src_wp: *mut window_pane = ptr::null_mut();
+    let mut dst_wp: *mut window_pane = ptr::null_mut();
+    let mut source_cell = None;
+    let mut destination_cell = None;
+    let mut sx: u32 = 0;
+    let mut sy: u32 = 0;
+    let mut xoff: u32 = 0;
+    let mut yoff: u32 = 0;
+    let mut src_idx: i32 = 0;
+    let mut dst_idx: i32 = 0;
+    let target_winlink_pointer = target.winlink();
+    let target_winlink = &*target_winlink_pointer;
+    dst_w = target_winlink.window();
+    dst_wp = target.pane();
+    dst_idx = target_winlink.idx;
+    let source_winlink_pointer = source.winlink();
+    let source_winlink = &*source_winlink_pointer;
+    src_w = source_winlink.window();
+    src_wp = source.pane();
+    src_idx = source_winlink.idx;
+    let source_modal = {
+        let source_window = &*src_w;
+        source_window.modal()
+    };
+    let destination_modal = {
+        let destination_window = &*dst_w;
+        destination_window.modal()
+    };
+    if src_wp == source_modal || dst_wp == destination_modal {
         cmdq_error_fmt(item, |message| message.bytes(b"pane is modal"));
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
-    if window_push_zoom(dst_w, 0 as ::core::ffi::c_int, args_has(args, 'Z' as u_char)) != 0 {
+    if window_push_zoom(dst_w, 0 as i32, args_has(args, 'Z' as u8)) != 0 {
         server_redraw_window(dst_w);
     }
-    if args_has(args, 'D' as u_char) != 0 {
+    if args_has(args, 'D' as u8) != 0 {
         if window_pane_is_floating(dst_wp) != 0 {
             cmdq_error_fmt(item, |message| message.bytes(b"cannot swap down on floating pane"));
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
         src_w = dst_w;
-        src_wp = (*dst_wp)
-            .entry
-            .tqe_next;
-        src_wp = cmd_swap_pane_next_tiled_pane(src_wp);
+        src_wp = crate::mux::window::window_pane_next(dst_w, dst_wp);
+        src_wp = cmd_swap_pane_next_tiled_pane(dst_w, src_wp);
         if src_wp.is_null() {
-            src_wp = (*dst_w)
-                .panes
-                .tqh_first;
-            src_wp = cmd_swap_pane_next_tiled_pane(src_wp);
+            src_wp = crate::mux::window::window_pane_first(dst_w);
+            src_wp = cmd_swap_pane_next_tiled_pane(dst_w, src_wp);
         }
-    } else if args_has(args, 'U' as u_char) != 0 {
+    } else if args_has(args, 'U' as u8) != 0 {
         if window_pane_is_floating(dst_wp) != 0 {
             cmdq_error_fmt(item, |message| message.bytes(b"cannot swap up on floating pane"));
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
         src_w = dst_w;
-        src_wp = *(*((*dst_wp)
-            .entry
-            .tqe_prev as *mut window_panes))
-            .tqh_last;
-        src_wp = cmd_swap_pane_prev_tiled_pane(src_wp);
+        src_wp = crate::mux::window::window_pane_previous(dst_w, dst_wp);
+        src_wp = cmd_swap_pane_prev_tiled_pane(dst_w, src_wp);
         if src_wp.is_null() {
-            src_wp = *(*((*dst_w)
-                .panes
-                .tqh_last as *mut window_panes))
-                .tqh_last;
-            src_wp = cmd_swap_pane_prev_tiled_pane(src_wp);
+            src_wp = crate::mux::window::window_pane_last(dst_w);
+            src_wp = cmd_swap_pane_prev_tiled_pane(dst_w, src_wp);
         }
     }
-    if src_w != dst_w && window_push_zoom(src_w, 0 as ::core::ffi::c_int, args_has(args, 'Z' as u_char)) != 0 {
+    if src_w != dst_w && window_push_zoom(src_w, 0 as i32, args_has(args, 'Z' as u8)) != 0 {
         server_redraw_window(src_w);
     }
     if src_wp != dst_wp {
         server_client_remove_pane(src_wp);
         server_client_remove_pane(dst_wp);
-        tmp_wp = *(*((*dst_wp)
-            .entry
-            .tqe_prev as *mut window_panes))
-            .tqh_last;
-        if !(*dst_wp)
-            .entry
-            .tqe_next
-            .is_null()
-        {
-            (*(*dst_wp)
-                .entry
-                .tqe_next)
-                .entry
-                .tqe_prev = (*dst_wp)
-                .entry
-                .tqe_prev;
-        } else {
-            (*dst_w)
-                .panes
-                .tqh_last = (*dst_wp)
-                .entry
-                .tqe_prev;
-        }
-        *(*dst_wp)
-            .entry
-            .tqe_prev = (*dst_wp)
-            .entry
-            .tqe_next;
-        (*dst_wp)
-            .entry
-            .tqe_next = (*src_wp)
-            .entry
-            .tqe_next;
-        if !(*dst_wp)
-            .entry
-            .tqe_next
-            .is_null()
-        {
-            (*(*dst_wp)
-                .entry
-                .tqe_next)
-                .entry
-                .tqe_prev = &raw mut (*dst_wp)
-                .entry
-                .tqe_next;
-        } else {
+        let src_key = (*src_wp).model_key();
+        let dst_key = (*dst_wp).model_key();
+        let src_pane_index = (*src_w)
+            .panes
+            .iter()
+            .position(|key| *key == src_key)
+            .expect("source pane missing");
+        let dst_pane_index = (*dst_w)
+            .panes
+            .iter()
+            .position(|key| *key == dst_key)
+            .expect("target pane missing");
+        if src_w == dst_w {
             (*src_w)
                 .panes
-                .tqh_last = &raw mut (*dst_wp)
-                .entry
-                .tqe_next;
-        }
-        (*dst_wp)
-            .entry
-            .tqe_prev = (*src_wp)
-            .entry
-            .tqe_prev;
-        *(*dst_wp)
-            .entry
-            .tqe_prev = dst_wp;
-        if tmp_wp == src_wp {
-            tmp_wp = dst_wp;
-        }
-        if tmp_wp.is_null() {
-            (*src_wp)
-                .entry
-                .tqe_next = (*dst_w)
-                .panes
-                .tqh_first;
-            if !(*src_wp)
-                .entry
-                .tqe_next
-                .is_null()
-            {
-                (*(*dst_w)
-                    .panes
-                    .tqh_first)
-                    .entry
-                    .tqe_prev = &raw mut (*src_wp)
-                    .entry
-                    .tqe_next;
-            } else {
-                (*dst_w)
-                    .panes
-                    .tqh_last = &raw mut (*src_wp)
-                    .entry
-                    .tqe_next;
-            }
-            (*dst_w)
-                .panes
-                .tqh_first = src_wp;
-            (*src_wp)
-                .entry
-                .tqe_prev = &raw mut (*dst_w)
-                .panes
-                .tqh_first;
+                .swap(src_pane_index, dst_pane_index);
         } else {
-            (*src_wp)
-                .entry
-                .tqe_next = (*tmp_wp)
-                .entry
-                .tqe_next;
-            if !(*src_wp)
-                .entry
-                .tqe_next
-                .is_null()
-            {
-                (*(*src_wp)
-                    .entry
-                    .tqe_next)
-                    .entry
-                    .tqe_prev = &raw mut (*src_wp)
-                    .entry
-                    .tqe_next;
-            } else {
-                (*dst_w)
-                    .panes
-                    .tqh_last = &raw mut (*src_wp)
-                    .entry
-                    .tqe_next;
-            }
-            (*tmp_wp)
-                .entry
-                .tqe_next = src_wp;
-            (*src_wp)
-                .entry
-                .tqe_prev = &raw mut (*tmp_wp)
-                .entry
-                .tqe_next;
+            (&mut (*src_w).panes)[src_pane_index] = dst_key;
+            (&mut (*dst_w).panes)[dst_pane_index] = src_key;
         }
-        tmp_wp = *(*((*dst_wp)
-            .zentry
-            .tqe_prev as *mut window_panes))
-            .tqh_last;
-        if !(*dst_wp)
-            .zentry
-            .tqe_next
-            .is_null()
-        {
-            (*(*dst_wp)
-                .zentry
-                .tqe_next)
-                .zentry
-                .tqe_prev = (*dst_wp)
-                .zentry
-                .tqe_prev;
-        } else {
-            (*dst_w)
-                .z_index
-                .tqh_last = (*dst_wp)
-                .zentry
-                .tqe_prev;
-        }
-        *(*dst_wp)
-            .zentry
-            .tqe_prev = (*dst_wp)
-            .zentry
-            .tqe_next;
-        (*dst_wp)
-            .zentry
-            .tqe_next = (*src_wp)
-            .zentry
-            .tqe_next;
-        if !(*dst_wp)
-            .zentry
-            .tqe_next
-            .is_null()
-        {
-            (*(*dst_wp)
-                .zentry
-                .tqe_next)
-                .zentry
-                .tqe_prev = &raw mut (*dst_wp)
-                .zentry
-                .tqe_next;
-        } else {
+        let src_z_index = (*src_w)
+            .z_order
+            .iter()
+            .position(|key| *key == src_key)
+            .expect("source z entry missing");
+        let dst_z_index = (*dst_w)
+            .z_order
+            .iter()
+            .position(|key| *key == dst_key)
+            .expect("target z entry missing");
+        if src_w == dst_w {
             (*src_w)
-                .z_index
-                .tqh_last = &raw mut (*dst_wp)
-                .zentry
-                .tqe_next;
-        }
-        (*dst_wp)
-            .zentry
-            .tqe_prev = (*src_wp)
-            .zentry
-            .tqe_prev;
-        *(*dst_wp)
-            .zentry
-            .tqe_prev = dst_wp;
-        if tmp_wp == src_wp {
-            tmp_wp = dst_wp;
-        }
-        if tmp_wp.is_null() {
-            (*src_wp)
-                .zentry
-                .tqe_next = (*dst_w)
-                .z_index
-                .tqh_first;
-            if !(*src_wp)
-                .zentry
-                .tqe_next
-                .is_null()
-            {
-                (*(*dst_w)
-                    .z_index
-                    .tqh_first)
-                    .zentry
-                    .tqe_prev = &raw mut (*src_wp)
-                    .zentry
-                    .tqe_next;
-            } else {
-                (*dst_w)
-                    .z_index
-                    .tqh_last = &raw mut (*src_wp)
-                    .zentry
-                    .tqe_next;
-            }
-            (*dst_w)
-                .z_index
-                .tqh_first = src_wp;
-            (*src_wp)
-                .zentry
-                .tqe_prev = &raw mut (*dst_w)
-                .z_index
-                .tqh_first;
+                .z_order
+                .swap(src_z_index, dst_z_index);
         } else {
-            (*src_wp)
-                .zentry
-                .tqe_next = (*tmp_wp)
-                .zentry
-                .tqe_next;
-            if !(*src_wp)
-                .zentry
-                .tqe_next
-                .is_null()
-            {
-                (*(*src_wp)
-                    .zentry
-                    .tqe_next)
-                    .zentry
-                    .tqe_prev = &raw mut (*src_wp)
-                    .zentry
-                    .tqe_next;
-            } else {
-                (*dst_w)
-                    .z_index
-                    .tqh_last = &raw mut (*src_wp)
-                    .zentry
-                    .tqe_next;
-            }
-            (*tmp_wp)
-                .zentry
-                .tqe_next = src_wp;
-            (*src_wp)
-                .zentry
-                .tqe_prev = &raw mut (*tmp_wp)
-                .zentry
-                .tqe_next;
+            (&mut (*src_w).z_order)[src_z_index] = dst_key;
+            (&mut (*dst_w).z_order)[dst_z_index] = src_key;
         }
-        src_lc = (*src_wp).layout_cell as *mut layout_cell;
-        dst_lc = (*dst_wp).layout_cell as *mut layout_cell;
-        (*src_lc).wp = dst_wp;
-        (*dst_wp).layout_cell = src_lc as *mut layout_cell;
-        (*dst_lc).wp = src_wp;
-        (*src_wp).layout_cell = dst_lc as *mut layout_cell;
-        (*src_wp).window = dst_w as *mut window;
-        options_set_parent((*src_wp).options, (*dst_w).options);
-        (*src_wp).flags |= PANE_STYLECHANGED | PANE_THEMECHANGED;
-        (*dst_wp).window = src_w as *mut window;
-        options_set_parent((*dst_wp).options, (*src_w).options);
-        (*dst_wp).flags |= PANE_STYLECHANGED | PANE_THEMECHANGED;
+        source_cell = (*src_wp).layout_cell();
+        destination_cell = (*dst_wp).layout_cell();
+        (*src_wp).set_window(&*dst_w);
+        (*src_wp)
+            .flags
+            .insert(crate::mux::window::PaneFlags::STYLECHANGED | crate::mux::window::PaneFlags::THEMECHANGED);
+        (*dst_wp).set_window(&*src_w);
+        (*dst_wp)
+            .flags
+            .insert(crate::mux::window::PaneFlags::STYLECHANGED | crate::mux::window::PaneFlags::THEMECHANGED);
+        (*dst_wp).set_layout_cell(source_cell);
+        if let Some(cell) = source_cell {
+            (*src_w)
+                .layout
+                .set_pane(cell, Some(dst_key));
+        }
+        (*src_wp).set_layout_cell(destination_cell);
+        if let Some(cell) = destination_cell {
+            (*dst_w)
+                .layout
+                .set_pane(cell, Some(src_key));
+        }
         sx = (*src_wp).sx;
         sy = (*src_wp).sy;
-        xoff = (*src_wp).xoff as u_int;
-        yoff = (*src_wp).yoff as u_int;
+        xoff = (*src_wp).xoff as u32;
+        yoff = (*src_wp).yoff as u32;
         (*src_wp).xoff = (*dst_wp).xoff;
         (*src_wp).yoff = (*dst_wp).yoff;
         window_pane_resize(src_wp, (*dst_wp).sx, (*dst_wp).sy);
-        (*dst_wp).xoff = xoff as ::core::ffi::c_int;
-        (*dst_wp).yoff = yoff as ::core::ffi::c_int;
+        (*dst_wp).xoff = xoff as i32;
+        (*dst_wp).yoff = yoff as i32;
         window_pane_resize(dst_wp, sx, sy);
-        if args_has(args, 'd' as u_char) == 0 {
+        if args_has(args, b'd') == 0 {
             if src_w != dst_w {
-                window_set_active_pane(src_w, dst_wp, 1 as ::core::ffi::c_int);
-                window_set_active_pane(dst_w, src_wp, 1 as ::core::ffi::c_int);
+                window_set_active_pane(src_w, dst_wp, 1 as i32);
+                window_set_active_pane(dst_w, src_wp, 1 as i32);
             } else {
                 tmp_wp = dst_wp;
-                window_set_active_pane(src_w, tmp_wp, 1 as ::core::ffi::c_int);
+                window_set_active_pane(src_w, tmp_wp, 1 as i32);
             }
         } else {
-            if (*src_w).active == src_wp {
-                window_set_active_pane(src_w, dst_wp, 1 as ::core::ffi::c_int);
+            let source_active = {
+                let source_window = &*src_w;
+                source_window.active()
+            };
+            if source_active == src_wp {
+                window_set_active_pane(src_w, dst_wp, 1 as i32);
             }
-            if (*dst_w).active == dst_wp {
-                window_set_active_pane(dst_w, src_wp, 1 as ::core::ffi::c_int);
+            let destination_active = {
+                let destination_window = &*dst_w;
+                destination_window.active()
+            };
+            if destination_active == dst_wp {
+                window_set_active_pane(dst_w, src_wp, 1 as i32);
             }
         }
         if src_w != dst_w {
@@ -448,11 +265,11 @@ unsafe extern "C" fn cmd_swap_pane_exec(
             (*dst_wp)
                 .palette
                 .update_from_options((*dst_wp).options);
-            layout_fix_panes(src_w, ::core::ptr::null_mut::<window_pane>());
+            layout_fix_panes(&mut *src_w, None);
             redraw_invalidate_scene(src_w);
             server_redraw_window(src_w);
         }
-        layout_fix_panes(dst_w, ::core::ptr::null_mut::<window_pane>());
+        layout_fix_panes(&mut *dst_w, None);
         redraw_invalidate_scene(dst_w);
         server_redraw_window(dst_w);
         if src_w != dst_w {
@@ -470,5 +287,5 @@ unsafe extern "C" fn cmd_swap_pane_exec(
     if src_w != dst_w && window_pop_zoom(dst_w) != 0 {
         server_redraw_window(dst_w);
     }
-    return cmd_retval::CMD_RETURN_NORMAL;
+    Ok(CmdFlow::Normal)
 }

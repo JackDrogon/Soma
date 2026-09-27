@@ -6,6 +6,7 @@ use crate::platform::libc_bindings::{
 };
 use crate::process::ExecSignalState;
 use crate::process::exec::ChildExec;
+use std::mem;
 
 #[derive(Clone, Copy)]
 pub(crate) struct PaneSpawnData {
@@ -19,7 +20,7 @@ pub(crate) struct PaneSpawnData {
 // only reads its COW copy, and reaches exec or _exit before any owner can drop.
 #[inline(never)]
 pub(crate) unsafe fn pane_child_exec(spawn: &PaneSpawnData) -> ! {
-    let mut now = ::core::mem::zeroed::<termios>();
+    let mut now = mem::zeroed::<termios>();
     if tcgetattr(STDIN_FILENO, &raw mut now) != 0 {
         _exit(1);
     }
@@ -53,6 +54,7 @@ mod tests {
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
     use std::process::Command;
+    use std::ptr;
     use std::time::Instant;
 
     use core::ffi::c_int;
@@ -204,8 +206,8 @@ mod tests {
         let pid = crate::platform::compat::fdforkpty::fdforkpty(
             -1,
             &raw mut master,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
             &raw mut size,
         );
         if pid == 0 {
@@ -497,7 +499,7 @@ mod tests {
             assert_eq!(sigemptyset(&raw mut empty_mask), 0);
             assert_eq!(sigprocmask(SIG_SETMASK, &empty_mask, &raw mut original_mask), 0);
             let result = run_in_pty(spawn);
-            assert_eq!(sigprocmask(SIG_SETMASK, &original_mask, std::ptr::null_mut()), 0);
+            assert_eq!(sigprocmask(SIG_SETMASK, &original_mask, ptr::null_mut()), 0);
             assert_eq!(exit_code(result.status), Some(0), "probe output: {:?}", result.output);
         }
     }
@@ -529,7 +531,7 @@ mod tests {
             .chain([SIGTTIN, SIGTTOU])
         {
             if signal != SIGCHLD {
-                assert_eq!(libc_sigaction(signal, &action, std::ptr::null_mut()), 0);
+                assert_eq!(libc_sigaction(signal, &action, ptr::null_mut()), 0);
             }
         }
     }
@@ -554,7 +556,7 @@ mod tests {
                     continue;
                 }
                 let mut action = std::mem::zeroed::<sigaction>();
-                assert_eq!(libc_sigaction(signal, std::ptr::null(), &raw mut action), 0);
+                assert_eq!(libc_sigaction(signal, ptr::null(), &raw mut action), 0);
                 assert_eq!(
                     std::mem::transmute::<__sighandler_t, intptr_t>(
                         action
@@ -567,7 +569,7 @@ mod tests {
             }
             for signal in [SIGTTIN, SIGTTOU] {
                 let mut action = std::mem::zeroed::<sigaction>();
-                assert_eq!(libc_sigaction(signal, std::ptr::null(), &raw mut action), 0);
+                assert_eq!(libc_sigaction(signal, ptr::null(), &raw mut action), 0);
                 assert_eq!(
                     std::mem::transmute::<__sighandler_t, intptr_t>(
                         action
@@ -581,7 +583,7 @@ mod tests {
             let mut mask = sigset_t {
                 __val: [0; 16],
             };
-            assert_eq!(sigprocmask(SIG_SETMASK, std::ptr::null(), &raw mut mask), 0);
+            assert_eq!(sigprocmask(SIG_SETMASK, ptr::null(), &raw mut mask), 0);
             let mut empty = sigset_t {
                 __val: [0; 16],
             };
@@ -731,7 +733,7 @@ mod tests {
         let mut mask = sigset_t {
             __val: [0; 16],
         };
-        assert_eq!(sigprocmask(SIG_SETMASK, std::ptr::null(), &raw mut mask), 0);
+        assert_eq!(sigprocmask(SIG_SETMASK, ptr::null(), &raw mut mask), 0);
         mask
     }
 

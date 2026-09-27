@@ -95,9 +95,7 @@ macro_rules! byte_offset {
 
             pub(crate) fn checked_advance(self, bytes: usize) -> Option<Self> {
                 let bytes = u64::try_from(bytes).ok()?;
-                self.get()
-                    .checked_add(bytes)
-                    .map(Self)
+                self.get().checked_add(bytes).map(Self)
             }
         }
     };

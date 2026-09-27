@@ -1,7 +1,5 @@
 use std::io as std_io;
 
-use core::ffi::c_uint;
-
 use tokio::runtime::{Builder, Runtime};
 
 pub(crate) mod bootstrap;
@@ -33,7 +31,7 @@ pub(crate) use signal::RoleSignalReceivers;
 /// peer protocols still need the exact upstream end-of-line semantics.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(transparent)]
-pub struct evbuffer_eol_style(pub c_uint);
+pub struct evbuffer_eol_style(pub u32);
 
 impl evbuffer_eol_style {
     pub const EVBUFFER_EOL_ANY: Self = Self(0);

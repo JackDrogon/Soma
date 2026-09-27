@@ -141,7 +141,7 @@ impl RoleDriver {
 
     pub(crate) fn dispatch_signal_turn(
         &mut self,
-        mut dispatch: impl FnMut(&mut IoContext<'_>, core::ffi::c_int),
+        mut dispatch: impl FnMut(&mut IoContext<'_>, i32),
     ) -> io::Result<usize> {
         let Self {
             io,
@@ -406,7 +406,7 @@ impl RoleDriver {
     }
 
     #[cfg(test)]
-    fn signal_count_for_test(&self, signum: core::ffi::c_int) -> usize {
+    fn signal_count_for_test(&self, signum: i32) -> usize {
         self.signals
             .delivery_count_for_test(signum)
     }
@@ -2003,7 +2003,7 @@ mod tests {
 
     /// Deliver `count` signals and wait until the role receivers have counted
     /// every one, so a later dispatch total is exact rather than racy.
-    async fn deliver_counted_signals(driver: &RoleDriver, signum: core::ffi::c_int, count: usize) {
+    async fn deliver_counted_signals(driver: &RoleDriver, signum: i32, count: usize) {
         use crate::platform::libc_bindings::{getpid, kill};
 
         let mut expected = driver.signal_count_for_test(signum);

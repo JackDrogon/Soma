@@ -1,4 +1,5 @@
 use std::ffi::{CStr, CString};
+use std::ptr;
 
 use crate::platform::libc_bindings::{
     __errno_location, _PATH_BSHELL, close, environ as libc_environ, fork, free, memcpy, sigfillset, sigprocmask,
@@ -7,11 +8,10 @@ use crate::platform::libc_bindings::{
 use crate::process::exec::{ChildExec, PreparedExec};
 use crate::process::{ChildEnvp, PipePaneSpawnData, PreparedArgv, pipe_pane_child_exec};
 
-use crate::app::log::log_debug;
 use crate::app::server_fn::server_destroy_pane;
 use crate::command::arguments::{args_count, args_has, args_string};
 use crate::command::cmd::cmd_get_args;
-pub use crate::command::cmd::{cmd, cmd_retval};
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{
     cmdq_complete_pending, cmdq_defer_completion, cmdq_error_fmt, cmdq_get_client, cmdq_get_target,
@@ -32,17 +32,15 @@ use crate::app::driver::IoContext;
 use crate::app::endpoint::{EndpointEvent, EndpointHandle, NativeEndpoint};
 use crate::mux::model::PaneKey;
 use crate::mux::window::{
-    window_pane_destroy_ready, window_pane_pipe_endpoint, window_pane_request_pipe_close,
+    window_pane_destroy_ready, window_pane_pipe_endpoint, window_pane_pipe_fd, window_pane_request_pipe_close,
     window_pane_request_pipe_command, window_pane_write,
 };
 use crate::runtime::flow::ResourceEpoch;
 use crate::runtime::io::ModelLink;
 
-use crate::command::cmd::{CmdEntryFlags, legacy_exec};
-pub use crate::platform::libc_bindings::{
-    __socket_type, AF_UNIX, PF_UNSPEC, SIG_BLOCK, SIG_SETMASK, pid_t, sigset_t, u_char, u_int,
-};
-pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
+use crate::command::cmd::CmdEntryFlags;
+pub use crate::platform::libc_bindings::{__socket_type, AF_UNIX, PF_UNSPEC, SIG_BLOCK, SIG_SETMASK, sigset_t};
+pub const FORMAT_NONE: i32 = 0 as i32;
 pub static cmd_pipe_pane_entry: cmd_entry = cmd_entry {
     name: c"pipe-pane",
     alias: Some(c"pipep"),
@@ -60,44 +58,42 @@ pub static cmd_pipe_pane_entry: cmd_entry = cmd_entry {
         flags: FindFlags::empty(),
     },
     flags: CmdEntryFlags::AFTER_HOOK,
-    exec: legacy_exec!(cmd_pipe_pane_exec),
+    exec: cmd_pipe_pane_exec,
 };
-unsafe extern "C" fn cmd_pipe_pane_exec(
-    self_0: *mut cmd,
+unsafe fn cmd_pipe_pane_exec(
+    command: &Command,
     item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let args = cmd_get_args(self_0);
+) -> CmdResult {
+    let args = cmd_get_args((&raw const *command).cast_mut());
     let target = cmdq_get_target(item);
     let tc = cmdq_get_target_client(item);
-    let wp = (*target).wp;
-    let s = (*target).s;
-    let wl = (*target).wl;
+    let wp = target.pane();
+    let s = target.session();
+    let wl = target.winlink();
     if window_pane_exited(wp) != 0 {
         cmdq_error_fmt(item, |message| message.bytes(b"target pane has exited"));
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
 
-    let old_fd = (*wp).pipe_fd;
-    let empty_command = args_count(args) == 0 as u_int
-        || *args_string(args, 0 as u_int) as ::core::ffi::c_int == '\0' as ::core::ffi::c_int;
-    let close_only = empty_command || (args_has(args, 'o' as u_char) != 0 && old_fd != -1 as ::core::ffi::c_int);
-    if close_only && old_fd == -1 as ::core::ffi::c_int {
-        return cmd_retval::CMD_RETURN_NORMAL;
+    let old_pipe = window_pane_pipe_fd(wp).is_some();
+    let empty_command = args_count(args) == 0 as u32 || *args_string(args, 0 as u32) as i32 == '\0' as i32;
+    let close_only = empty_command || (args_has(args, 'o' as u8) != 0 && old_pipe);
+    if close_only && !old_pipe {
+        return Ok(CmdFlow::Normal);
     }
 
-    let (r#in, out) = if args_has(args, 'I' as u_char) != 0 {
-        (true, args_has(args, 'O' as u_char) != 0)
+    let (r#in, out) = if args_has(args, 'I' as u8) != 0 {
+        (true, args_has(args, 'O' as u8) != 0)
     } else {
         (false, true)
     };
     let command = if close_only {
         None
     } else {
-        let ft =
-            format_create(io.core_handle(), cmdq_get_client(item), item, FORMAT_NONE, 0 as ::core::ffi::c_int);
+        let ft = format_create(io.core_handle(), cmdq_get_client(item), item, FORMAT_NONE, 0 as i32);
         format_defaults(ft, tc, s, wl, wp);
-        let formatted = format_expand_time(ft, args_string(args, 0 as u_int));
+        let formatted = format_expand_time(ft, args_string(args, 0 as u32));
         format_free(ft);
         let command = CStr::from_ptr(formatted).to_owned();
         free(formatted.cast());
@@ -105,13 +101,13 @@ unsafe extern "C" fn cmd_pipe_pane_exec(
     };
     let request = prepare_pipe_pane_request(item, wp, command, out, r#in);
 
-    if old_fd != -1 as ::core::ffi::c_int {
+    if old_pipe {
         if !cmdq_defer_completion(item) {
             cmdq_error_fmt(item, |message| message.bytes(b"pipe-pane failed: command completion unavailable"));
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
         let _ = window_pane_request_pipe_command(wp, request);
-        return cmd_retval::CMD_RETURN_WAIT;
+        return Ok(CmdFlow::Wait);
     }
 
     commit_pipe_pane_request_now(request, wp, io)
@@ -147,27 +143,23 @@ unsafe fn run_pipe_pane_request(
     request: &OwnedPipePaneRequest,
     wp: *mut window_pane,
     io: &mut IoContext<'_>,
-) -> cmd_retval {
+) -> CmdResult {
     if (*wp).key != Some(request.pane) {
         cmdq_error_fmt(request.item, |message| message.bytes(b"pipe-pane failed: target no longer exists"));
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
     let Some(command) = request
         .command
         .as_ref()
     else {
-        return cmd_retval::CMD_RETURN_NORMAL;
+        return Ok(CmdFlow::Normal);
     };
 
-    let mut pipe_fd: [::core::ffi::c_int; 2] = [0; 2];
+    let mut pipe_fd: [i32; 2] = [0; 2];
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::spawn__start!(|| crate::runtime::trace::SPAWN_PIPE_PANE);
-    if socketpair(
-        AF_UNIX,
-        __socket_type::SOCK_STREAM.0 as ::core::ffi::c_int,
-        PF_UNSPEC,
-        &raw mut pipe_fd as *mut ::core::ffi::c_int,
-    ) != 0 as ::core::ffi::c_int
+    if socketpair(AF_UNIX, __socket_type::SOCK_STREAM.0 as i32, PF_UNSPEC, &raw mut pipe_fd as *mut i32)
+        != 0 as i32
     {
         let spawn_error = *__errno_location();
         #[cfg(feature = "usdt-probes")]
@@ -180,7 +172,7 @@ unsafe fn run_pipe_pane_request(
             message.bytes(b"socketpair error: ");
             message.c_str(strerror(spawn_error));
         });
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
     let mut exec_argv = [
         c"sh"
@@ -193,8 +185,7 @@ unsafe fn run_pipe_pane_request(
             .as_ptr()
             .cast_mut(),
     ];
-    let prepared_argv =
-        PreparedArgv::prepare(exec_argv.len() as ::core::ffi::c_int, exec_argv.as_mut_ptr()).ok();
+    let prepared_argv = PreparedArgv::prepare(exec_argv.len() as i32, exec_argv.as_mut_ptr()).ok();
     let argv_view = prepared_argv
         .as_ref()
         .map(PreparedArgv::child_view)
@@ -223,9 +214,10 @@ unsafe fn run_pipe_pane_request(
         request.pipe_to_stdin,
         request.pipe_from_stdout,
     );
-    (*wp).pipe_pid = fork() as pid_t;
-    match (*wp).pipe_pid {
+    let pipe_pid = fork();
+    match pipe_pid {
         -1 => {
+            (*wp).pipe_pid = None;
             let spawn_error = *__errno_location();
             #[cfg(feature = "usdt-probes")]
             crate::runtime::trace::probes::spawn__parent!(|| (
@@ -233,36 +225,36 @@ unsafe fn run_pipe_pane_request(
                 -1,
                 spawn_error,
             ));
-            sigprocmask(SIG_SETMASK, &raw mut oldset, ::core::ptr::null_mut::<sigset_t>());
+            sigprocmask(SIG_SETMASK, &raw mut oldset, ptr::null_mut());
             cmdq_error_fmt(request.item, |message| {
                 message.bytes(b"fork error: ");
                 message.c_str(strerror(spawn_error));
             });
             close(pipe_fd[0usize]);
             close(pipe_fd[1usize]);
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
         0 => pipe_pane_child_exec(&spawn_data),
         _ => {
+            (*wp).pipe_pid = Some(nix::unistd::Pid::from_raw(pipe_pid));
             #[cfg(feature = "usdt-probes")]
             crate::runtime::trace::probes::spawn__parent!(|| (
                 crate::runtime::trace::SPAWN_PIPE_PANE,
-                (*wp).pipe_pid,
+                pipe_pid,
                 0,
             ));
-            sigprocmask(SIG_SETMASK, &raw mut oldset, ::core::ptr::null_mut::<sigset_t>());
+            sigprocmask(SIG_SETMASK, &raw mut oldset, ptr::null_mut());
             close(pipe_fd[1usize]);
-            (*wp).pipe_fd = pipe_fd[0usize];
             let wpo = &raw mut (*wp).pipe_offset;
             memcpy(
                 wpo as *mut ::core::ffi::c_void,
                 &raw mut (*wp).offset as *const ::core::ffi::c_void,
-                ::core::mem::size_of::<window_pane_offset>(),
+                size_of::<window_pane_offset>(),
             );
             // `-O` enables writing pane output to the pipe, `-I` reading the
             // pipe into the pane (upstream EV_WRITE / EV_READ enables).
             (*wp).pipe_endpoint = EndpointHandle::new(NativeEndpoint::create(
-                OwnedFd::from_raw_fd((*wp).pipe_fd),
+                OwnedFd::from_raw_fd(pipe_fd[0usize]),
                 ModelLink::Pane((*wp).id),
                 request.pipe_from_stdout,
                 request.pipe_to_stdin,
@@ -270,7 +262,7 @@ unsafe fn run_pipe_pane_request(
             window_pane_pipe_endpoint(wp)
                 .expect("new pipe endpoint must be owner-visible")
                 .open(io);
-            return cmd_retval::CMD_RETURN_NORMAL;
+            return Ok(CmdFlow::Normal);
         }
     };
 }
@@ -279,7 +271,7 @@ pub(crate) unsafe fn commit_pipe_pane_request_now(
     request: OwnedPipePaneRequest,
     wp: *mut window_pane,
     io: &mut IoContext<'_>,
-) -> cmd_retval {
+) -> CmdResult {
     run_pipe_pane_request(&request, wp, io)
 }
 
@@ -291,27 +283,27 @@ pub(crate) unsafe fn commit_pipe_pane_request(
     let item = request.item;
     let retval = run_pipe_pane_request(&request, wp, io);
     drop(request);
-    cmdq_complete_pending(item, retval.into(), io)
+    cmdq_complete_pending(item, retval, io)
 }
 
 pub(crate) unsafe fn complete_pipe_pane_request(
     request: OwnedPipePaneRequest,
-    retval: cmd_retval,
+    retval: CmdResult,
     io: &mut IoContext<'_>,
 ) -> bool {
     let item = request.item;
     drop(request);
-    cmdq_complete_pending(item, retval.into(), io)
+    cmdq_complete_pending(item, retval, io)
 }
 
 pub(crate) unsafe fn cancel_pipe_pane_request(request: OwnedPipePaneRequest, io: &mut IoContext<'_>) -> bool {
     cmdq_error_fmt(request.item, |message| message.bytes(b"pipe-pane failed: target no longer exists"));
-    complete_pipe_pane_request(request, cmd_retval::CMD_RETURN_ERROR, io)
+    complete_pipe_pane_request(request, Err(CmdError), io)
 }
 
 pub(crate) unsafe fn fail_pipe_pane_close(request: OwnedPipePaneRequest, io: &mut IoContext<'_>) -> bool {
     cmdq_error_fmt(request.item, |message| message.bytes(b"pipe-pane failed: endpoint close failed"));
-    complete_pipe_pane_request(request, cmd_retval::CMD_RETURN_ERROR, io)
+    complete_pipe_pane_request(request, Err(CmdError), io)
 }
 /// Route an endpoint event to the pane whose pipe-pane owns `source`.
 /// Mirrors the upstream read/write/error bufferevent callbacks.
@@ -329,12 +321,12 @@ pub(crate) unsafe fn pipe_pane_endpoint_event(
         match event {
             EndpointEvent::Output => {
                 let bytes = std::mem::take(&mut pipe.ingress);
-                log_debug(
-                    b"%%%u pipe read %zu\0".as_ptr() as *const ::core::ffi::c_char,
+                crate::log_debug!(
+                    "%{} pipe read {}",
                     (*wp)
                         .id
                         .get(),
-                    bytes.len(),
+                    bytes.len()
                 );
                 window_pane_write(wp, &bytes);
             }
@@ -342,11 +334,11 @@ pub(crate) unsafe fn pipe_pane_endpoint_event(
                 ..
             } => {
                 if pipe.pending_write_bytes() == 0 {
-                    log_debug(
-                        b"%%%u pipe empty\0".as_ptr() as *const ::core::ffi::c_char,
+                    crate::log_debug!(
+                        "%{} pipe empty",
                         (*wp)
                             .id
-                            .get(),
+                            .get()
                     );
                     if window_pane_destroy_ready(wp) != 0 {
                         server_destroy_pane(wp, 1);
@@ -356,11 +348,11 @@ pub(crate) unsafe fn pipe_pane_endpoint_event(
             EndpointEvent::Terminal {
                 ..
             } => {
-                log_debug(
-                    b"%%%u pipe error\0".as_ptr() as *const ::core::ffi::c_char,
+                crate::log_debug!(
+                    "%{} pipe error",
                     (*wp)
                         .id
-                        .get(),
+                        .get()
                 );
                 let _ = window_pane_request_pipe_close(wp);
             }

@@ -1,22 +1,26 @@
 use crate::app::server_client::client;
 use crate::app::{core::CoreHandle, driver::IoContext};
-pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
 use crate::format::{format_create_no_jobs, format_defaults, format_expand, format_free, format_true};
 use crate::mux::model::MonitorKey;
 pub use crate::mux::session::session;
 use crate::mux::session::{session_add_ref, session_find_by_id, session_remove_ref, sessions_first};
+
 pub use crate::mux::window::{window, window_pane, winlink};
-use crate::mux::window::{window_find_by_id, window_pane_find_by_id, winlinks_first, winlinks_next};
+use crate::mux::window::{
+    window_find_by_id, window_pane_find_by_id, window_winlinks_first, window_winlinks_next, winlinks_first,
+    winlinks_next,
+};
 use crate::mux::{PaneId, WindowId};
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
+use std::{mem, ptr};
 
 use crate::app::log::{fatalx, log_debug};
 use crate::app::server::current_time;
 use crate::platform::libc_bindings::{free, sscanf, strchr, strcmp};
-pub use crate::platform::libc_bindings::{time_t, u_int};
 use crate::platform::xmalloc::xstrdup;
 use std::ffi::{CStr, CString};
+use std::rc::Rc;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -27,7 +31,7 @@ use super::{events_out_of_memory, events_own_c_string};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct monitor_type(pub ::core::ffi::c_uint);
+pub struct monitor_type(pub u32);
 impl monitor_type {
     pub const MONITOR_SESSION: Self = Self(0);
     pub const MONITOR_PANE: Self = Self(1);
@@ -46,7 +50,6 @@ pub struct monitor_change {
     pub wl: *mut winlink,
     pub wp: *mut window_pane,
 }
-pub type monitor_cb = Option<unsafe fn(*mut monitor_change, *mut ::core::ffi::c_void) -> ()>;
 /// One client's or session's subscriptions, and the timer that checks them.
 ///
 /// Outside this file a set is named by its [`MonitorKey`]; what it owns and
@@ -57,11 +60,10 @@ pub type monitor_cb = Option<unsafe fn(*mut monitor_change, *mut ::core::ffi::c_
 pub struct monitor_set {
     pub client: *mut client,
     pub session: *mut session,
-    pub cb: monitor_cb,
-    pub data: *mut ::core::ffi::c_void,
+    cb: Rc<dyn Fn(*mut monitor_change)>,
     items: MonitorItems,
     pub(crate) deadline_order: DeadlineDispatchOrder,
-    pub generation: u_int,
+    pub generation: u32,
 }
 
 /// The set `key` names, or `None` once it has been destroyed.
@@ -87,16 +89,16 @@ struct MonitorItem {
     name: CString,
     format: CString,
     r#type: monitor_type,
-    id: u_int,
-    flags: ::core::ffi::c_int,
+    id: u32,
+    flags: i32,
     /// Value a session subscription last reported. The pane and window kinds
     /// keep one of these per target instead, because they expand the format
     /// once for each.
     last: Option<CString>,
     panes: MonitorTargets,
     windows: MonitorTargets,
-    fire_count: u_int,
-    fire_time: time_t,
+    fire_count: u32,
+    fire_time: i64,
 }
 
 /// Which pane or window, in which winlink, a value was observed for.
@@ -105,8 +107,8 @@ struct MonitorItem {
 /// differed only in the name of the id, so both orders are this one.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct MonitorTargetKey {
-    id: u_int,
-    idx: u_int,
+    id: u32,
+    idx: u32,
 }
 
 /// One target a subscription is observing.
@@ -115,26 +117,28 @@ struct MonitorTarget {
     /// Value last reported for this target, absent until the first scan.
     last: Option<CString>,
     /// Scan that last refreshed this target; see [`MonitorTargets::sweep`].
-    generation: u_int,
+    generation: u32,
 }
 
-pub const MONITOR_NOTIFY_INITIAL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const MONITOR_NOTIFY_TRUE: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const FORMAT_NOJOBS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
+pub const MONITOR_NOTIFY_INITIAL: i32 = 0x1 as i32;
+pub const MONITOR_NOTIFY_TRUE: i32 = 0x2 as i32;
+pub const FORMAT_NOJOBS: i32 = 0x4 as i32;
 unsafe fn monitor_get_session(mut ms: *mut monitor_set) -> *mut session {
-    let mut s: *mut session = ::core::ptr::null_mut::<session>();
-    if !(*ms)
+    let mut s: *mut session = ptr::null_mut();
+    let monitor = &*ms;
+    if !monitor
         .client
         .is_null()
     {
-        return (*(*ms).client).session;
+        let client = &*monitor.client;
+        return client.session;
     }
-    s = (*ms).session;
+    s = monitor.session;
     if s.is_null() {
         return sessions_first();
     }
     if session_find_by_id((*s).id) != s {
-        return ::core::ptr::null_mut::<session>();
+        return ptr::null_mut();
     }
     return s;
 }
@@ -144,13 +148,8 @@ unsafe fn monitor_create_formats(
     mut wl: *mut winlink,
     mut wp: *mut window_pane,
 ) -> *mut format_tree {
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    ft = format_create_no_jobs(
-        ::core::ptr::null_mut::<client>(),
-        ::core::ptr::null_mut::<cmdq_item>(),
-        0 as ::core::ffi::c_int,
-        FORMAT_NOJOBS,
-    );
+    let mut ft: *mut format_tree = ptr::null_mut();
+    ft = format_create_no_jobs(ptr::null_mut(), ptr::null_mut(), 0 as i32, FORMAT_NOJOBS);
     format_defaults(ft, c, s, wl, wp);
     return ft;
 }
@@ -187,14 +186,14 @@ impl MonitorTargets {
                     .try_reserve(1)
                     .is_err()
                 {
-                    events_out_of_memory(::core::mem::size_of::<Box<MonitorTarget>>());
+                    events_out_of_memory(size_of::<Box<MonitorTarget>>());
                 }
                 let target = Box::try_new(MonitorTarget {
                     key,
                     last: None,
                     generation: 0,
                 })
-                .unwrap_or_else(|_| events_out_of_memory(::core::mem::size_of::<MonitorTarget>()));
+                .unwrap_or_else(|_| events_out_of_memory(size_of::<MonitorTarget>()));
                 self.entries
                     .insert(slot, target);
                 slot
@@ -205,7 +204,7 @@ impl MonitorTargets {
 
     /// Drops every target the scan `generation` did not refresh, which is how
     /// the all-panes and all-windows kinds forget what has gone away.
-    fn sweep(&mut self, generation: u_int) {
+    fn sweep(&mut self, generation: u32) {
         self.entries
             .retain(|target| target.generation == generation);
     }
@@ -267,7 +266,7 @@ impl MonitorItems {
                     .try_reserve(1)
                     .is_err()
                 {
-                    events_out_of_memory(::core::mem::size_of::<Box<MonitorItem>>());
+                    events_out_of_memory(size_of::<Box<MonitorItem>>());
                 }
                 self.entries
                     .insert(slot, item);
@@ -293,7 +292,7 @@ impl MonitorItems {
     /// Hands every subscription to the caller and leaves the registry empty,
     /// so teardown can release them before the set around them goes.
     fn take_all(&mut self) -> Vec<Box<MonitorItem>> {
-        ::core::mem::take(&mut self.entries)
+        mem::take(&mut self.entries)
     }
 }
 
@@ -330,13 +329,13 @@ unsafe fn monitor_report(
     mut last: *const ::core::ffi::c_char,
 ) {
     let mut change: monitor_change = monitor_change {
-        name: ::core::ptr::null::<::core::ffi::c_char>(),
-        value: ::core::ptr::null::<::core::ffi::c_char>(),
-        last: ::core::ptr::null::<::core::ffi::c_char>(),
-        c: ::core::ptr::null_mut::<client>(),
-        s: ::core::ptr::null_mut::<session>(),
-        wl: ::core::ptr::null_mut::<winlink>(),
-        wp: ::core::ptr::null_mut::<window_pane>(),
+        name: ptr::null(),
+        value: ptr::null(),
+        last: ptr::null(),
+        c: ptr::null_mut(),
+        s: ptr::null_mut(),
+        wl: ptr::null_mut(),
+        wp: ptr::null_mut(),
     };
     log_debug(
         b"%s: %s changed to %s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -346,9 +345,7 @@ unsafe fn monitor_report(
             .as_ptr(),
         value,
     );
-    (*me).fire_count = (*me)
-        .fire_count
-        .wrapping_add(1);
+    (*me).fire_count += 1;
     (*me).fire_time = current_time;
     change.name = (*me)
         .name
@@ -359,9 +356,9 @@ unsafe fn monitor_report(
     change.s = s;
     change.wl = wl;
     change.wp = wp;
-    (*ms)
-        .cb
-        .expect("non-null function pointer")(&raw mut change, (*ms).data);
+    // A report can remove its own subscription; keep the callback alive until it returns.
+    let callback = Rc::clone(&(*ms).cb);
+    callback(&raw mut change);
 }
 /// Records one expansion against the value `last` holds and reports a change.
 ///
@@ -402,48 +399,40 @@ unsafe fn monitor_check_value(
             current.as_ptr(),
             previous
                 .as_ref()
-                .map_or(::core::ptr::null(), |last| last.as_ptr()),
+                .map_or(ptr::null(), |last| last.as_ptr()),
         );
     }
 }
 unsafe fn monitor_check_session(mut ms: *mut monitor_set, mut me: *mut MonitorItem, mut ft: *mut format_tree) {
     let mut s: *mut session = monitor_get_session(ms);
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut value: *mut ::core::ffi::c_char = ptr::null_mut();
     value = format_expand(
         ft,
         (*me)
             .format
             .as_ptr(),
     );
-    monitor_check_value(
-        ms,
-        me,
-        s,
-        ::core::ptr::null_mut::<winlink>(),
-        ::core::ptr::null_mut::<window_pane>(),
-        value,
-        &raw mut (*me).last,
-    );
+    monitor_check_value(ms, me, s, ptr::null_mut(), ptr::null_mut(), value, &raw mut (*me).last);
 }
 unsafe fn monitor_check_pane(mut ms: *mut monitor_set, mut me: *mut MonitorItem) {
     let mut c: *mut client = (*ms).client;
     let mut s: *mut session = monitor_get_session(ms);
-    let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut w: *mut window = ::core::ptr::null_mut::<window>();
-    let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut mp: *mut MonitorTarget = ::core::ptr::null_mut::<MonitorTarget>();
+    let mut wp: *mut window_pane = ptr::null_mut();
+    let mut w: *mut window = ptr::null_mut();
+    let mut wl: *mut winlink = ptr::null_mut();
+    let mut ft: *mut format_tree = ptr::null_mut();
+    let mut value: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut mp: *mut MonitorTarget = ptr::null_mut();
     wp = window_pane_find_by_id(PaneId::new((*me).id));
-    if wp.is_null() || (*wp).fd == -1 as ::core::ffi::c_int {
+    if wp.is_null() || crate::mux::window::window_pane_fd(wp).is_none() {
         return;
     }
-    w = (*wp).window as *mut window;
-    wl = (*w)
-        .winlinks
-        .tqh_first as *mut winlink;
+    let pane = &*wp;
+    w = pane.window();
+    wl = window_winlinks_first(w);
     while !wl.is_null() {
-        if (*wl).session == s {
+        let winlink = &*wl;
+        if winlink.session() == s {
             ft = monitor_create_formats(c, s, wl, wp);
             value = format_expand(
                 ft,
@@ -458,13 +447,11 @@ unsafe fn monitor_check_pane(mut ms: *mut monitor_set, mut me: *mut MonitorItem)
                     id: (*wp)
                         .id
                         .get(),
-                    idx: (*wl).idx as u_int,
+                    idx: (*wl).idx as u32,
                 });
             monitor_check_value(ms, me, s, wl, wp, value, &raw mut (*mp).last);
         }
-        wl = (*wl)
-            .wentry
-            .tqe_next;
+        wl = window_winlinks_next(w, wl);
     }
 }
 unsafe fn monitor_check_all_panes_one(
@@ -475,8 +462,8 @@ unsafe fn monitor_check_all_panes_one(
     mut wp: *mut window_pane,
 ) {
     let mut s: *mut session = monitor_get_session(ms);
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut mp: *mut MonitorTarget = ::core::ptr::null_mut::<MonitorTarget>();
+    let mut value: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut mp: *mut MonitorTarget = ptr::null_mut();
     value = format_expand(
         ft,
         (*me)
@@ -489,7 +476,7 @@ unsafe fn monitor_check_all_panes_one(
             id: (*wp)
                 .id
                 .get(),
-            idx: (*wl).idx as u_int,
+            idx: (*wl).idx as u32,
         });
     (*mp).generation = (*ms).generation;
     monitor_check_value(ms, me, s, wl, wp, value, &raw mut (*mp).last);
@@ -497,21 +484,20 @@ unsafe fn monitor_check_all_panes_one(
 unsafe fn monitor_check_window(mut ms: *mut monitor_set, mut me: *mut MonitorItem) {
     let mut c: *mut client = (*ms).client;
     let mut s: *mut session = monitor_get_session(ms);
-    let mut w: *mut window = ::core::ptr::null_mut::<window>();
-    let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut mw: *mut MonitorTarget = ::core::ptr::null_mut::<MonitorTarget>();
+    let mut w: *mut window = ptr::null_mut();
+    let mut wl: *mut winlink = ptr::null_mut();
+    let mut ft: *mut format_tree = ptr::null_mut();
+    let mut value: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut mw: *mut MonitorTarget = ptr::null_mut();
     w = window_find_by_id(WindowId::new((*me).id));
     if w.is_null() {
         return;
     }
-    wl = (*w)
-        .winlinks
-        .tqh_first as *mut winlink;
+    wl = window_winlinks_first(w);
     while !wl.is_null() {
-        if (*wl).session == s {
-            ft = monitor_create_formats(c, s, wl, ::core::ptr::null_mut::<window_pane>());
+        let winlink = &*wl;
+        if winlink.session() == s {
+            ft = monitor_create_formats(c, s, wl, ptr::null_mut());
             value = format_expand(
                 ft,
                 (*me)
@@ -525,21 +511,11 @@ unsafe fn monitor_check_window(mut ms: *mut monitor_set, mut me: *mut MonitorIte
                     id: (*w)
                         .id
                         .get(),
-                    idx: (*wl).idx as u_int,
+                    idx: (*wl).idx as u32,
                 });
-            monitor_check_value(
-                ms,
-                me,
-                s,
-                wl,
-                ::core::ptr::null_mut::<window_pane>(),
-                value,
-                &raw mut (*mw).last,
-            );
+            monitor_check_value(ms, me, s, wl, ptr::null_mut(), value, &raw mut (*mw).last);
         }
-        wl = (*wl)
-            .wentry
-            .tqe_next;
+        wl = window_winlinks_next(w, wl);
     }
 }
 unsafe fn monitor_check_all_windows_one(
@@ -549,9 +525,10 @@ unsafe fn monitor_check_all_windows_one(
     mut wl: *mut winlink,
 ) {
     let mut s: *mut session = monitor_get_session(ms);
-    let mut w: *mut window = (*wl).window;
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut mw: *mut MonitorTarget = ::core::ptr::null_mut::<MonitorTarget>();
+    let winlink = &*wl;
+    let window = &*winlink.window();
+    let mut value: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut mw: *mut MonitorTarget = ptr::null_mut();
     value = format_expand(
         ft,
         (*me)
@@ -561,20 +538,19 @@ unsafe fn monitor_check_all_windows_one(
     mw = (*me)
         .windows
         .observe(MonitorTargetKey {
-            id: (*w)
+            id: window
                 .id
                 .get(),
-            idx: (*wl).idx as u_int,
+            idx: winlink.idx as u32,
         });
     (*mw).generation = (*ms).generation;
-    monitor_check_value(ms, me, s, wl, ::core::ptr::null_mut::<window_pane>(), value, &raw mut (*mw).last);
+    monitor_check_value(ms, me, s, wl, ptr::null_mut(), value, &raw mut (*mw).last);
 }
 unsafe fn monitor_check_sessions(mut ms: *mut monitor_set) {
     let mut c: *mut client = (*ms).client;
     let mut s: *mut session = monitor_get_session(ms);
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    ft =
-        monitor_create_formats(c, s, ::core::ptr::null_mut::<winlink>(), ::core::ptr::null_mut::<window_pane>());
+    let mut ft: *mut format_tree = ptr::null_mut();
+    ft = monitor_create_formats(c, s, ptr::null_mut(), ptr::null_mut());
     monitor_for_each_item(ms, |me| unsafe {
         if (*me).r#type == monitor_type::MONITOR_SESSION {
             monitor_check_session(ms, me, ft);
@@ -600,29 +576,29 @@ unsafe fn monitor_check_panes_windows(mut ms: *mut monitor_set) {
 }
 /// The scan every all-panes and all-windows subscription is stamped with next.
 ///
-/// Wrapping past zero skips it, because zero is what a target that no scan has
-/// reached yet carries.
-unsafe fn monitor_next_generation(ms: *mut monitor_set) -> u_int {
+/// A long-lived all-panes/all-windows monitor can exhaust u32 scans; zero is
+/// reserved for targets that no scan has reached yet.
+unsafe fn monitor_next_generation(ms: *mut monitor_set) -> u32 {
     (*ms).generation = (*ms)
         .generation
         .wrapping_add(1);
-    if (*ms).generation == 0 as u_int {
-        (*ms).generation = 1 as u_int;
+    if (*ms).generation == 0 {
+        (*ms).generation = 1;
     }
     (*ms).generation
 }
 unsafe fn monitor_check_all_panes(mut ms: *mut monitor_set) {
     let mut c: *mut client = (*ms).client;
     let mut s: *mut session = monitor_get_session(ms);
-    let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
+    let mut wp: *mut window_pane = ptr::null_mut();
+    let mut ft: *mut format_tree = ptr::null_mut();
+    let mut wl: *mut winlink = ptr::null_mut();
     let generation = monitor_next_generation(ms);
     wl = winlinks_first(&raw mut (*s).windows);
     while !wl.is_null() {
-        wp = (*(*wl).window)
-            .panes
-            .tqh_first;
+        let winlink = &*wl;
+        let window = winlink.window();
+        wp = crate::mux::window::window_pane_first(window);
         while !wp.is_null() {
             ft = monitor_create_formats(c, s, wl, wp);
             monitor_for_each_item(ms, |me| unsafe {
@@ -631,9 +607,7 @@ unsafe fn monitor_check_all_panes(mut ms: *mut monitor_set) {
                 }
             });
             format_free(ft);
-            wp = (*wp)
-                .entry
-                .tqe_next;
+            wp = crate::mux::window::window_pane_next(window, wp);
         }
         wl = winlinks_next(wl);
     }
@@ -648,12 +622,12 @@ unsafe fn monitor_check_all_panes(mut ms: *mut monitor_set) {
 unsafe fn monitor_check_all_windows(mut ms: *mut monitor_set) {
     let mut c: *mut client = (*ms).client;
     let mut s: *mut session = monitor_get_session(ms);
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
+    let mut ft: *mut format_tree = ptr::null_mut();
+    let mut wl: *mut winlink = ptr::null_mut();
     let generation = monitor_next_generation(ms);
     wl = winlinks_first(&raw mut (*s).windows);
     while !wl.is_null() {
-        ft = monitor_create_formats(c, s, wl, ::core::ptr::null_mut::<window_pane>());
+        ft = monitor_create_formats(c, s, wl, ptr::null_mut());
         monitor_for_each_item(ms, |me| unsafe {
             if (*me).r#type == monitor_type::MONITOR_ALL_WINDOWS {
                 monitor_check_all_windows_one(ms, me, ft, wl);
@@ -691,9 +665,9 @@ unsafe fn monitor_arm(core: CoreHandle, key: MonitorKey, ms: *mut monitor_set) {
 }
 
 unsafe fn monitor_timer(core: CoreHandle, key: MonitorKey, mut ms: *mut monitor_set) {
-    let mut have_session: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut have_all_panes: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut have_all_windows: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
+    let mut have_session = false;
+    let mut have_all_panes = false;
+    let mut have_all_windows = false;
     log_debug(
         b"%s: timer fired\0".as_ptr() as *const ::core::ffi::c_char,
         b"monitor_timer\0".as_ptr() as *const ::core::ffi::c_char,
@@ -705,25 +679,25 @@ unsafe fn monitor_timer(core: CoreHandle, key: MonitorKey, mut ms: *mut monitor_
     monitor_for_each_item(ms, |me| unsafe {
         match (*me).r#type {
             monitor_type::MONITOR_SESSION => {
-                have_session = 1 as ::core::ffi::c_int;
+                have_session = true;
             }
             monitor_type::MONITOR_ALL_PANES => {
-                have_all_panes = 1 as ::core::ffi::c_int;
+                have_all_panes = true;
             }
             monitor_type::MONITOR_ALL_WINDOWS => {
-                have_all_windows = 1 as ::core::ffi::c_int;
+                have_all_windows = true;
             }
             monitor_type::MONITOR_PANE | monitor_type::MONITOR_WINDOW | _ => {}
         }
     });
-    if have_session != 0 {
+    if have_session {
         monitor_check_sessions(ms);
     }
     monitor_check_panes_windows(ms);
-    if have_all_panes != 0 {
+    if have_all_panes {
         monitor_check_all_panes(ms);
     }
-    if have_all_windows != 0 {
+    if have_all_windows {
         monitor_check_all_windows(ms);
     }
 }
@@ -731,8 +705,7 @@ unsafe fn monitor_create(
     core: CoreHandle,
     client: *mut client,
     session: *mut session,
-    mut cb: monitor_cb,
-    mut data: *mut ::core::ffi::c_void,
+    cb: impl Fn(*mut monitor_change) + 'static,
 ) -> MonitorKey {
     let deadline_order = core
         .allocate_deadline_order()
@@ -743,16 +716,18 @@ unsafe fn monitor_create(
                     .cast(),
             )
         });
+    let callback_size = size_of_val(&cb);
+    let cb: Rc<dyn Fn(*mut monitor_change)> =
+        Rc::try_new(cb).unwrap_or_else(|_| events_out_of_memory(callback_size));
     let owner = Box::try_new(monitor_set {
         client,
         session,
         cb,
-        data,
         items: MonitorItems::new(),
         deadline_order,
         generation: 0,
     })
-    .unwrap_or_else(|_| events_out_of_memory(::core::mem::size_of::<monitor_set>()));
+    .unwrap_or_else(|_| events_out_of_memory(size_of::<monitor_set>()));
     core.with_registry(|registry| {
         registry
             .try_insert_monitor(owner)
@@ -766,25 +741,23 @@ unsafe fn monitor_create(
     })
 }
 pub(crate) unsafe fn monitor_create_client(
-    mut c: *mut client,
-    mut cb: monitor_cb,
-    mut data: *mut ::core::ffi::c_void,
+    c: *mut client,
+    cb: impl Fn(*mut monitor_change) + 'static,
 ) -> MonitorKey {
     let core = (*c)
         .core_handle
         .expect("monitor client missing core handle");
-    monitor_create(core, c, ::core::ptr::null_mut(), cb, data)
+    monitor_create(core, c, ptr::null_mut(), cb)
 }
 pub(crate) unsafe fn monitor_create_session(
-    mut s: *mut session,
+    s: *mut session,
     core: CoreHandle,
-    mut cb: monitor_cb,
-    mut data: *mut ::core::ffi::c_void,
+    cb: impl Fn(*mut monitor_change) + 'static,
 ) -> MonitorKey {
     if !s.is_null() {
         session_add_ref(s, b"monitor_create_session\0".as_ptr() as *const ::core::ffi::c_char);
     }
-    monitor_create(core, ::core::ptr::null_mut(), s, cb, data)
+    monitor_create(core, ptr::null_mut(), s, cb)
 }
 /// Releases the set `key` names; a key that has already been destroyed is
 /// nothing left to do.
@@ -829,14 +802,14 @@ pub unsafe extern "C" fn monitor_parse(
     mut value: *const ::core::ffi::c_char,
     mut name: *mut *mut ::core::ffi::c_char,
     mut r#type: *mut monitor_type,
-    mut id: *mut ::core::ffi::c_int,
+    mut id: *mut i32,
     mut format: *mut *mut ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut what: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut split: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+) -> i32 {
+    let mut copy: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut what: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut split: *mut ::core::ffi::c_char = ptr::null_mut();
     copy = xstrdup(value);
-    *id = -1 as ::core::ffi::c_int;
+    *id = -1 as i32;
     what = strchr(copy, ':' as ::core::ffi::c_int);
     '_fail: {
         if !what.is_null() {
@@ -852,7 +825,7 @@ pub unsafe extern "C" fn monitor_parse(
                     *r#type = monitor_type::MONITOR_ALL_PANES;
                 } else if sscanf(what, b"%%%d\0".as_ptr() as *const ::core::ffi::c_char, id)
                     == 1 as ::core::ffi::c_int
-                    && *id >= 0 as ::core::ffi::c_int
+                    && *id >= 0 as i32
                 {
                     *r#type = monitor_type::MONITOR_PANE;
                 } else if strcmp(what, b"@*\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
@@ -860,10 +833,10 @@ pub unsafe extern "C" fn monitor_parse(
                     *r#type = monitor_type::MONITOR_ALL_WINDOWS;
                 } else if sscanf(what, b"@%d\0".as_ptr() as *const ::core::ffi::c_char, id)
                     == 1 as ::core::ffi::c_int
-                    && *id >= 0 as ::core::ffi::c_int
+                    && *id >= 0 as i32
                 {
                     *r#type = monitor_type::MONITOR_WINDOW;
-                } else if *what as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
+                } else if *what as i32 == '\0' as i32 {
                     *r#type = monitor_type::MONITOR_SESSION;
                 } else {
                     break '_fail;
@@ -871,21 +844,21 @@ pub unsafe extern "C" fn monitor_parse(
                 *name = xstrdup(copy);
                 *format = xstrdup(split);
                 free(copy as *mut ::core::ffi::c_void);
-                return 0 as ::core::ffi::c_int;
+                return 0 as i32;
             }
         }
     }
     free(copy as *mut ::core::ffi::c_void);
-    return -1 as ::core::ffi::c_int;
+    return -1 as i32;
 }
 pub(crate) unsafe fn monitor_add(
     core: CoreHandle,
     key: MonitorKey,
     mut name: *const ::core::ffi::c_char,
     mut r#type: monitor_type,
-    mut id: ::core::ffi::c_int,
+    mut id: i32,
     mut format: *const ::core::ffi::c_char,
-    mut flags: ::core::ffi::c_int,
+    mut flags: i32,
 ) {
     let Some(ms) = monitor_resolve(core, key) else {
         return;
@@ -894,7 +867,7 @@ pub(crate) unsafe fn monitor_add(
         name: events_own_c_string(CStr::from_ptr(name)),
         format: events_own_c_string(CStr::from_ptr(format)),
         r#type,
-        id: id as u_int,
+        id: id as u32,
         flags,
         last: None,
         panes: MonitorTargets::new(),
@@ -902,7 +875,7 @@ pub(crate) unsafe fn monitor_add(
         fire_count: 0,
         fire_time: 0,
     })
-    .unwrap_or_else(|_| events_out_of_memory(::core::mem::size_of::<MonitorItem>()));
+    .unwrap_or_else(|_| events_out_of_memory(size_of::<MonitorItem>()));
     (*ms)
         .items
         .replace(me);
@@ -926,20 +899,20 @@ pub(crate) unsafe fn monitor_get_fire_count(
     core: CoreHandle,
     key: MonitorKey,
     mut name: *const ::core::ffi::c_char,
-) -> u_int {
+) -> u32 {
     match monitor_find_item(core, key, name) {
         Some(me) => (*me).fire_count,
-        None => 0 as u_int,
+        None => 0 as u32,
     }
 }
 pub(crate) unsafe fn monitor_get_fire_time(
     core: CoreHandle,
     key: MonitorKey,
     mut name: *const ::core::ffi::c_char,
-) -> time_t {
+) -> i64 {
     match monitor_find_item(core, key, name) {
         Some(me) => (*me).fire_time,
-        None => 0 as time_t,
+        None => 0 as i64,
     }
 }
 
@@ -1006,7 +979,7 @@ mod tests {
             names
         }
 
-        fn key(id: u_int, idx: u_int) -> MonitorTargetKey {
+        fn key(id: u32, idx: u32) -> MonitorTargetKey {
             MonitorTargetKey {
                 id,
                 idx,
@@ -1020,8 +993,8 @@ mod tests {
             last: Option<Vec<u8>>,
         }
 
-        unsafe fn record_report(change: *mut monitor_change, data: *mut core::ffi::c_void) {
-            let reports = &mut *data.cast::<Vec<Report>>();
+        unsafe fn record_report(change: *mut monitor_change, reports: *mut Vec<Report>) {
+            let reports = &mut *reports;
             reports.push(Report {
                 name: CStr::from_ptr((*change).name)
                     .to_bytes()
@@ -1061,12 +1034,10 @@ mod tests {
                 let core = Box::new(CoreState::new());
                 let mut reports = Box::new(Vec::new());
                 let key = unsafe {
-                    monitor_create_session(
-                        core::ptr::null_mut(),
-                        core.handle(),
-                        Some(record_report),
-                        (&raw mut *reports).cast(),
-                    )
+                    monitor_create_session(ptr::null_mut(), core.handle(), {
+                        let reports = &raw mut *reports;
+                        move |change| record_report(change, reports)
+                    })
                 };
                 Self {
                     core,
@@ -1121,9 +1092,9 @@ mod tests {
                 monitor_check_value(
                     self.set(),
                     item,
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
                     xstrdup(value.as_ptr()),
                     &raw mut (*item).last,
                 );
@@ -1406,7 +1377,7 @@ mod tests {
             let item = fixture.add(c"targets", MONITOR_NOTIFY_INITIAL);
             unsafe {
                 (*item).r#type = monitor_type::MONITOR_ALL_PANES;
-                (*fixture.set()).generation = u_int::MAX;
+                (*fixture.set()).generation = u32::MAX;
                 let generation = monitor_next_generation(fixture.set());
                 assert_eq!(generation, 1, "zero is reserved for an unseen target");
 
@@ -1417,16 +1388,16 @@ mod tests {
                 monitor_check_value(
                     fixture.set(),
                     item,
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
                     xstrdup(c"remembered".as_ptr()),
                     &raw mut (*current).last,
                 );
                 let stale = (*item)
                     .panes
                     .observe(key(2, 0));
-                (*stale).generation = u_int::MAX;
+                (*stale).generation = u32::MAX;
 
                 (*item)
                     .panes
@@ -1707,7 +1678,7 @@ mod tests {
                 run_child(run_root, CHILD_ENV, site.child_test(), site.fail_size(), preload)
             }
 
-            unsafe fn idle_monitor_cb(_change: *mut monitor_change, _data: *mut core::ffi::c_void) {}
+            unsafe fn idle_monitor_cb(_change: *mut monitor_change) {}
 
             fn run_item_site() {
                 if std::env::var_os(CHILD_ENV).is_none() {
@@ -1722,12 +1693,8 @@ mod tests {
                 unsafe {
                     log_add_level();
                     log_open(c"events-monitor-allocation".as_ptr());
-                    let key = monitor_create_session(
-                        core::ptr::null_mut(),
-                        core.handle(),
-                        Some(idle_monitor_cb),
-                        core::ptr::null_mut(),
-                    );
+                    let key =
+                        monitor_create_session(ptr::null_mut(), core.handle(), |change| idle_monitor_cb(change));
                     arm_interposer();
                     monitor_add(
                         core.handle(),

@@ -30,7 +30,7 @@ pub(crate) enum ModelLink {
     Window(WindowId),
     Pane(PaneId),
     Job(JobId),
-    File(core::ffi::c_int),
+    File(i32),
     Control(ClientKey),
 }
 

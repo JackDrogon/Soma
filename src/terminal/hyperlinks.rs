@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char};
 use std::marker::PhantomData;
 use std::num::{NonZeroU32, TryFromIntError};
+use std::ptr;
 
 /// Adding the link that brings the total, across every registry, to this many
 /// evicts the oldest one.
@@ -278,7 +279,7 @@ impl HyperlinkStore {
 
 /// `text` escaped (`VIS_OCTAL | VIS_CSTYLE`) as tmux stores link strings.
 fn escaped(text: &CStr) -> CString {
-    let mut visible: *mut c_char = std::ptr::null_mut();
+    let mut visible: *mut c_char = ptr::null_mut();
     // SAFETY: `text` is NUL-terminated; utf8_stravis always sets `visible` to a
     // fresh malloc'd NUL-terminated string, which is freed once copied.
     unsafe {
@@ -291,7 +292,7 @@ fn escaped(text: &CStr) -> CString {
 
 /// The one store, as tmux's globals were. Mutable process-global state, so it
 /// stays a `static mut` reached only through [`store`] until the server state
-/// takes over the globals (plan B10, M8).
+/// takes over the globals.
 static mut HYPERLINK_STORE: HyperlinkStore = HyperlinkStore::new();
 
 /// # Safety

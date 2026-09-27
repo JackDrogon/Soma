@@ -531,6 +531,7 @@ mod tests {
         use std::io::{ErrorKind, Read};
         use std::os::fd::OwnedFd;
         use std::os::unix::net::UnixStream as StdUnixStream;
+        use std::ptr;
         use std::time::Duration;
 
         use nix::fcntl::{FcntlArg, OFlag, fcntl};
@@ -1253,7 +1254,7 @@ mod tests {
                 fcntl(&writer, FcntlArg::F_SETPIPE_SZ(4096)).expect("failed to size the census test pipe");
                 while nix::unistd::write(&writer, b"x").is_ok() {}
 
-                let start = write_path_report(None, std::ptr::null_mut());
+                let start = write_path_report(None, ptr::null_mut());
                 let mut state = IoState::default();
                 // No reads: the endpoint under test is the writing end of a pipe.
                 let endpoint =

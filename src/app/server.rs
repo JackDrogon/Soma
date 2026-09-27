@@ -20,6 +20,7 @@ use std::collections::VecDeque;
 use std::ffi::CString;
 use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixListener as StdUnixListener;
+use std::ptr;
 use tokio::net::UnixListener;
 use tokio::sync::watch;
 
@@ -54,12 +55,12 @@ use crate::control::notify::control_build_events;
 pub use crate::platform::libc_bindings::{
     __CONST_SOCKADDR_ARG, __mode_t, __socket_type, AF_UNIX, ECHILD, EINVAL, ENAMETOOLONG, ENOMEM, S_IRGRP,
     S_IROTH, S_IRUSR, S_IRWXG, S_IRWXO, S_IXGRP, S_IXOTH, S_IXUSR, SIGCHLD, SIGCONT, SIGINT, SIGTERM, SIGTTIN,
-    SIGTTOU, SIGUSR1, SIGUSR2, WAIT_ANY, WNOHANG, WUNTRACED, mode_t, pid_t, sa_family_t, size_t, sockaddr,
-    sockaddr_un, socklen_t, stat, time_t, timespec, timeval, u_int, uint64_t,
+    SIGTTOU, SIGUSR1, SIGUSR2, WAIT_ANY, WNOHANG, WUNTRACED, sa_family_t, sockaddr, sockaddr_un, socklen_t,
+    stat, time_t, timespec, timeval, uint64_t,
 };
 use crate::platform::libc_bindings::{
     __errno_location, bind, chmod, close, exit, fprintf, free, gettimeofday, kill, killpg, libc_stat as stat,
-    listen, malloc_trim, memset, socket, stderr, strerror, strlcpy, strsignal, time, umask, unlink, waitpid,
+    listen, malloc_trim, socket, stderr, strerror, strlcpy, strsignal, time, umask, unlink, waitpid,
 };
 use crate::platform::xmalloc::{xasprintf, xstrdup};
 use crate::terminal::input_keys::input_key_build;
@@ -73,7 +74,7 @@ use crate::ui::prompt_history::prompt_save_history;
 /// number and timestamp are the other two fields `show-messages` exposes.
 pub(crate) struct MessageEntry {
     pub(crate) text: CString,
-    pub(crate) number: u_int,
+    pub(crate) number: u32,
     pub(crate) time: timeval,
 }
 #[derive(Copy, Clone)]
@@ -84,40 +85,41 @@ pub struct clients {
 }
 pub use crate::platform::libc_bindings::ACCESSPERMS;
 pub use crate::platform::libc_bindings::NULL;
-pub const PANE_EXITED: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
-pub const PANE_STATUSREADY: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
-pub const CLIENT_EXIT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const CLIENT_SUSPENDED: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const CLIENT_IDENTIFIED: ::core::ffi::c_int = 0x40000 as ::core::ffi::c_int;
-pub const CLIENT_DEFAULTSOCKET: ::core::ffi::c_int = 0x8000000 as ::core::ffi::c_int;
-pub const CLIENT_NOFORK: ::core::ffi::c_int = 0x40000000 as ::core::ffi::c_int;
+pub const CLIENT_EXIT: i32 = 0x4 as i32;
+pub const CLIENT_SUSPENDED: i32 = 0x40 as i32;
+pub const CLIENT_IDENTIFIED: i32 = 0x40000 as i32;
+pub const CLIENT_DEFAULTSOCKET: i32 = 0x8000000 as i32;
+pub const CLIENT_NOFORK: i32 = 0x40000000 as i32;
 #[unsafe(no_mangle)]
 pub static mut clients: clients = clients {
-    tqh_first: ::core::ptr::null_mut::<client>(),
-    tqh_last: ::core::ptr::null_mut::<*mut client>(),
+    tqh_first: ptr::null_mut(),
+    tqh_last: ptr::null_mut(),
 };
 #[unsafe(no_mangle)]
-pub static mut server_proc: *mut tmuxproc = ::core::ptr::null_mut::<tmuxproc>();
+pub static mut server_proc: *mut tmuxproc = ptr::null_mut();
 static mut server_fd: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 static mut server_client_flags: uint64_t = 0;
 static mut server_exit: ::core::ffi::c_int = 0;
-#[unsafe(no_mangle)]
-pub static mut marked_pane: cmd_find_state = cmd_find_state {
-    flags: FindFlags::empty(),
-    current: ::core::ptr::null_mut::<cmd_find_state>(),
-    s: ::core::ptr::null_mut::<session>(),
-    wl: ::core::ptr::null_mut::<winlink>(),
-    w: ::core::ptr::null_mut::<window>(),
-    wp: ::core::ptr::null_mut::<window_pane>(),
-    idx: 0,
-};
+static mut marked_pane: cmd_find_state = cmd_find_state::EMPTY;
+
+/// The marked pane's state, reached only through here.
+///
+/// # Safety
+///
+/// Call on the server role thread and do not keep the reference across a
+/// call that may reach the marked pane again.
+pub(crate) unsafe fn marked_pane_state<'a>() -> &'a mut cmd_find_state {
+    // SAFETY: the server is single-threaded and each caller holds the
+    // reference for one step only, so no second one is live.
+    &mut *(&raw mut marked_pane)
+}
 /// The kept messages, oldest first, and the number the next one will take.
 ///
 /// This is the process-wide state `message_log` and `message_next` held; only
 /// its representation changed. The number keeps counting across trims, so it is
 /// what the eviction rule below compares against, not a position in the log.
 static mut MESSAGE_LOG: VecDeque<MessageEntry> = VecDeque::new();
-static mut MESSAGE_NEXT: u_int = 0;
+static mut MESSAGE_NEXT: u32 = 0;
 
 struct ServerListenerState {
     active: Option<(ResourceId, ResourceEpoch, watch::Sender<bool>)>,
@@ -132,7 +134,7 @@ impl ServerListenerState {
         }
     }
 
-    unsafe fn install(&mut self, fd: core::ffi::c_int, driver: &mut RoleDriver) {
+    unsafe fn install(&mut self, fd: i32, driver: &mut RoleDriver) {
         let listener = StdUnixListener::from_raw_fd(fd);
         listener
             .set_nonblocking(true)
@@ -225,7 +227,7 @@ impl ServerListenerState {
             );
         }
         if server_fd == -2 {
-            let fd = server_create_socket(server_client_flags, core::ptr::null_mut());
+            let fd = server_create_socket(server_client_flags, ptr::null_mut());
             if fd != -1 {
                 self.install(fd, driver);
                 server_update_socket();
@@ -250,7 +252,7 @@ impl ServerListenerState {
             if server_acl_join(c) == 0 {
                 (*c).exit_message = xstrdup(b"access not allowed\0".as_ptr() as *const core::ffi::c_char);
                 (*c).retval = 1;
-                (*c).flags |= CLIENT_EXIT as uint64_t;
+                (*c).flags |= CLIENT_EXIT as u64;
             }
             accepted_count += 1;
         }
@@ -283,40 +285,36 @@ impl ServerListenerState {
 }
 #[unsafe(no_mangle)]
 pub static mut current_time: time_t = 0;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_set_marked(mut s: *mut session, mut wl: *mut winlink, mut wp: *mut window_pane) {
-    cmd_find_clear_state(&raw mut marked_pane, FindFlags::empty());
-    marked_pane.s = s;
-    marked_pane.wl = wl;
-    if !wl.is_null() {
-        marked_pane.w = (*wl).window;
+pub unsafe fn server_set_marked(session: *mut session, winlink: *mut winlink, pane: *mut window_pane) {
+    let marked = marked_pane_state();
+    cmd_find_clear_state(marked, FindFlags::empty());
+    marked.set_session(session.as_ref());
+    let winlink = winlink.as_ref();
+    marked.set_winlink(winlink);
+    if let Some(winlink) = winlink {
+        marked.set_window(
+            winlink
+                .window()
+                .as_ref(),
+        );
     }
-    marked_pane.wp = wp;
+    marked.set_pane(pane.as_ref());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_clear_marked() {
-    cmd_find_clear_state(&raw mut marked_pane, FindFlags::empty());
+pub unsafe fn server_clear_marked() {
+    cmd_find_clear_state(marked_pane_state(), FindFlags::empty());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_is_marked(
-    mut s: *mut session,
-    mut wl: *mut winlink,
-    mut wp: *mut window_pane,
-) -> ::core::ffi::c_int {
-    if s.is_null() || wl.is_null() || wp.is_null() {
-        return 0 as ::core::ffi::c_int;
+pub unsafe fn server_is_marked(session: *mut session, winlink: *mut winlink, pane: *mut window_pane) -> i32 {
+    if session.is_null() || winlink.is_null() || pane.is_null() {
+        return 0;
     }
-    if marked_pane.s != s || marked_pane.wl != wl {
-        return 0 as ::core::ffi::c_int;
+    let marked = marked_pane_state();
+    if marked.session() != session || marked.winlink() != winlink || marked.pane() != pane {
+        return 0;
     }
-    if marked_pane.wp != wp {
-        return 0 as ::core::ffi::c_int;
-    }
-    return server_check_marked();
+    server_check_marked()
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_check_marked() -> ::core::ffi::c_int {
-    return cmd_find_valid_state(&raw mut marked_pane);
+pub unsafe fn server_check_marked() -> i32 {
+    cmd_find_valid_state(marked_pane_state())
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_create_socket(
@@ -327,39 +325,34 @@ pub unsafe extern "C" fn server_create_socket(
         sun_family: 0,
         sun_path: [0; 108],
     };
-    let mut size: size_t = 0;
-    let mut mask: mode_t = 0;
-    let mut fd: ::core::ffi::c_int = 0;
-    let mut saved_errno: ::core::ffi::c_int = 0;
-    memset(
-        &raw mut sa as *mut ::core::ffi::c_void,
-        0 as ::core::ffi::c_int,
-        ::core::mem::size_of::<sockaddr_un>(),
-    );
+    let mut size: usize = 0;
+    let mut mask: u32 = 0;
+    let mut fd: i32 = 0;
+    let mut saved_errno: i32 = 0;
     sa.sun_family = AF_UNIX as sa_family_t;
     size = strlcpy(
         &raw mut sa.sun_path as *mut ::core::ffi::c_char,
         socket_path,
-        ::core::mem::size_of::<[::core::ffi::c_char; 108]>(),
-    ) as size_t;
-    if size >= ::core::mem::size_of::<[::core::ffi::c_char; 108]>() {
+        size_of::<[::core::ffi::c_char; 108]>(),
+    ) as usize;
+    if size >= size_of::<[::core::ffi::c_char; 108]>() {
         *__errno_location() = ENAMETOOLONG;
     } else {
         unlink(&raw mut sa.sun_path as *mut ::core::ffi::c_char);
-        fd = socket(AF_UNIX, __socket_type::SOCK_STREAM.0 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
-        if fd != -1 as ::core::ffi::c_int {
-            if flags & CLIENT_DEFAULTSOCKET as uint64_t != 0 {
-                mask = umask((S_IXUSR | S_IXGRP | S_IRWXO) as __mode_t) as mode_t;
+        fd = socket(AF_UNIX, __socket_type::SOCK_STREAM.0 as i32, 0 as i32);
+        if fd != -1 as i32 {
+            if flags & CLIENT_DEFAULTSOCKET as u64 != 0 {
+                mask = umask((S_IXUSR | S_IXGRP | S_IRWXO) as __mode_t) as u32;
             } else {
-                mask = umask((S_IXUSR | S_IRWXG | S_IRWXO) as __mode_t) as mode_t;
+                mask = umask((S_IXUSR | S_IRWXG | S_IRWXO) as __mode_t) as u32;
             }
             if bind(
                 fd,
                 __CONST_SOCKADDR_ARG {
                     __sockaddr__: &raw mut sa as *mut sockaddr as *const sockaddr,
                 },
-                ::core::mem::size_of::<sockaddr_un>() as socklen_t,
-            ) == -1 as ::core::ffi::c_int
+                size_of::<sockaddr_un>() as socklen_t,
+            ) == -1 as i32
             {
                 saved_errno = *__errno_location();
                 umask(mask);
@@ -367,12 +360,12 @@ pub unsafe extern "C" fn server_create_socket(
                 *__errno_location() = saved_errno;
             } else {
                 umask(mask);
-                if listen(fd, 128 as ::core::ffi::c_int) == -1 as ::core::ffi::c_int {
+                if listen(fd, 128 as i32) == -1 as i32 {
                     saved_errno = *__errno_location();
                     close(fd);
                     *__errno_location() = saved_errno;
                 } else {
-                    setblocking(fd, 0 as ::core::ffi::c_int);
+                    setblocking(fd, 0 as i32);
                     return fd;
                 }
             }
@@ -386,7 +379,7 @@ pub unsafe extern "C" fn server_create_socket(
             strerror(*__errno_location()),
         );
     }
-    return -1 as ::core::ffi::c_int;
+    return -1 as i32;
 }
 unsafe fn server_arm_tidy(core: crate::app::core::CoreHandle) {
     use crate::runtime::deadline::{DeadlineKind, DeadlineOwner};
@@ -415,13 +408,14 @@ unsafe fn server_arm_tidy(core: crate::app::core::CoreHandle) {
 }
 
 pub(crate) unsafe fn server_handle_tidy_due(core: crate::app::core::CoreHandle) {
-    let mut t: uint64_t = get_timer();
+    let mut t: u64 = get_timer();
     format_tidy_jobs(core);
-    malloc_trim(0 as size_t);
+    malloc_trim(0 as usize);
     log_debug(
         b"%s: took %llu milliseconds\0".as_ptr() as *const ::core::ffi::c_char,
         b"server_tidy_event\0".as_ptr() as *const ::core::ffi::c_char,
-        get_timer().wrapping_sub(t) as ::core::ffi::c_ulonglong,
+        // Wraps like C: a stepped-back clock subtracts modulo 2^64.
+        get_timer().wrapping_sub(t) as u64,
     );
     server_arm_tidy(core);
 }
@@ -432,28 +426,23 @@ pub unsafe extern "C" fn server_start(
     mut lockfd: ::core::ffi::c_int,
     mut lockfile: *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut fd: ::core::ffi::c_int = 0;
-    if !flags & CLIENT_NOFORK as uint64_t != 0 {
-        if proc_fork_and_daemon(&raw mut fd) != 0 as ::core::ffi::c_int {
+    let mut fd: i32 = 0;
+    if !flags & CLIENT_NOFORK as u64 != 0 {
+        if proc_fork_and_daemon(&raw mut fd) != 0 as i32 {
             return fd;
         }
     }
-    proc_clear_signals(client, 0 as ::core::ffi::c_int);
+    proc_clear_signals(client, 0 as i32);
     if let Err(error) = run_role(|| server_role_main(fd, flags, lockfd, lockfile)) {
         *__errno_location() = error
             .raw_os_error()
             .unwrap_or(EINVAL);
         fatal(b"creating Tokio server runtime failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
-    exit(0 as ::core::ffi::c_int);
+    exit(0 as i32);
 }
 
-async unsafe fn server_role_main(
-    fd: ::core::ffi::c_int,
-    flags: uint64_t,
-    lockfd: ::core::ffi::c_int,
-    lockfile: *mut ::core::ffi::c_char,
-) {
+async unsafe fn server_role_main(fd: i32, flags: u64, lockfd: i32, lockfile: *mut ::core::ffi::c_char) {
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__start!(|| crate::runtime::trace::ROLE_SERVER);
     let mut driver = match RoleDriver::start() {
@@ -481,17 +470,17 @@ async unsafe fn server_role_main(
     }
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__ready!(|| crate::runtime::trace::ROLE_SERVER);
-    if log_get_level() > 1 as ::core::ffi::c_int {
+    if log_get_level() > 1 as i32 {
         tty_create_log();
     }
-    if 0 as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
+    if 0 as i32 != 0 as i32 {
         fatal(b"pledge failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
     input_key_build();
     utf8_update_width_cache();
     windows_clear();
     all_window_panes_clear();
-    clients.tqh_first = ::core::ptr::null_mut::<client>();
+    clients.tqh_first = ptr::null_mut();
     clients.tqh_last = &raw mut clients.tqh_first;
     sessions_clear();
     key_bindings_init();
@@ -502,24 +491,20 @@ async unsafe fn server_role_main(
     (*(&raw mut MESSAGE_LOG)).clear();
     gettimeofday(&raw mut start_time, NULL);
 
-    let mut cause = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut cause = ptr::null_mut();
     let listener_fd = server_create_socket(flags, &raw mut cause);
     let mut listener = ServerListenerState::empty();
-    if listener_fd != -1 as ::core::ffi::c_int {
+    if listener_fd != -1 as i32 {
         listener.install(listener_fd, &mut driver);
         server_update_socket();
     }
-    let c = if !flags & CLIENT_NOFORK as uint64_t != 0 {
+    let c = if !flags & CLIENT_NOFORK as u64 != 0 {
         server_client_create(fd, &mut driver)
     } else {
-        options_set_number(
-            global_options,
-            b"exit-empty\0".as_ptr() as *const ::core::ffi::c_char,
-            0 as ::core::ffi::c_longlong,
-        );
-        ::core::ptr::null_mut()
+        options_set_number(global_options, b"exit-empty\0".as_ptr() as *const ::core::ffi::c_char, 0 as i64);
+        ptr::null_mut()
     };
-    if lockfd >= 0 as ::core::ffi::c_int {
+    if lockfd >= 0 as i32 {
         unlink(lockfile);
         free(lockfile as *mut ::core::ffi::c_void);
         close(lockfd);
@@ -527,11 +512,11 @@ async unsafe fn server_role_main(
     if !cause.is_null() {
         if !c.is_null() {
             (*c).exit_message = cause;
-            (*c).retval = 1 as ::core::ffi::c_int;
-            (*c).flags |= CLIENT_EXIT as uint64_t;
+            (*c).retval = 1 as i32;
+            (*c).flags |= CLIENT_EXIT as u64;
         } else {
             fprintf(stderr, b"%s\n\0".as_ptr() as *const ::core::ffi::c_char, cause);
-            exit(1 as ::core::ffi::c_int);
+            exit(1 as i32);
         }
     }
 
@@ -595,20 +580,20 @@ async unsafe fn server_role_main(
         fatal(b"joining Tokio server tasks failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
     crate::process::proc::proc_free(server_proc);
-    server_proc = core::ptr::null_mut();
+    server_proc = ptr::null_mut();
     crate::app::driver::record_shutdown_completed();
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__stop!(|| ());
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__stopped!(|| ());
 }
-unsafe fn server_loop(driver: &mut RoleDriver) -> ::core::ffi::c_int {
+unsafe fn server_loop(driver: &mut RoleDriver) -> i32 {
     let mut format_remaining = driver.format_start_turn_cutoff();
     let mut file_remaining = driver.file_done_turn_cutoff();
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut items: u_int = 0;
+    let mut c: *mut client = ptr::null_mut();
+    let mut items: u32 = 0;
     server_dispatch_deferred_frees(driver);
-    current_time = time(::core::ptr::null_mut::<time_t>());
+    current_time = time(ptr::null_mut());
     server_client_dispatch_tty(driver);
     job_dispatch(driver);
     endpoint_dispatch(driver);
@@ -616,17 +601,17 @@ unsafe fn server_loop(driver: &mut RoleDriver) -> ::core::ffi::c_int {
     format_job_dispatch(driver, &mut format_remaining);
     file_dispatch(driver, &mut file_remaining);
     loop {
-        items = cmdq_next(::core::ptr::null_mut::<client>(), &mut driver.io_context());
+        items = cmdq_next(ptr::null_mut(), &mut driver.io_context());
         c = clients.tqh_first;
         while !c.is_null() {
-            if (*c).flags & CLIENT_IDENTIFIED as uint64_t != 0 && (*c).flags & CLIENT_DEAD as uint64_t == 0 {
-                items = items.wrapping_add(cmdq_next(c, &mut driver.io_context()));
+            if (*c).flags & CLIENT_IDENTIFIED as u64 != 0 && (*c).flags & CLIENT_DEAD as u64 == 0 {
+                items += cmdq_next(c, &mut driver.io_context());
             }
             c = (*c)
                 .entry
                 .tqe_next;
         }
-        if items == 0 as u_int {
+        if items == 0 as u32 {
             break;
         }
     }
@@ -642,11 +627,11 @@ unsafe fn server_loop(driver: &mut RoleDriver) -> ::core::ffi::c_int {
     if options_get_number(global_options, b"exit-empty\0".as_ptr() as *const ::core::ffi::c_char) == 0
         && server_exit == 0
     {
-        return 0 as ::core::ffi::c_int;
+        return 0 as i32;
     }
     if options_get_number(global_options, b"exit-unattached\0".as_ptr() as *const ::core::ffi::c_char) == 0 {
         if sessions_empty() == 0 {
-            return 0 as ::core::ffi::c_int;
+            return 0 as i32;
         }
     }
     c = clients.tqh_first;
@@ -655,7 +640,7 @@ unsafe fn server_loop(driver: &mut RoleDriver) -> ::core::ffi::c_int {
             .session
             .is_null()
         {
-            return 0 as ::core::ffi::c_int;
+            return 0 as i32;
         }
         c = (*c)
             .entry
@@ -666,18 +651,18 @@ unsafe fn server_loop(driver: &mut RoleDriver) -> ::core::ffi::c_int {
         .tqh_first
         .is_null()
     {
-        return 0 as ::core::ffi::c_int;
+        return 0 as i32;
     }
     if job_still_running(&driver.io_context()) != 0 {
-        return 0 as ::core::ffi::c_int;
+        return 0 as i32;
     }
     if driver.has_pending_file_done() || driver.has_pending_format_start() {
-        return 0 as ::core::ffi::c_int;
+        return 0 as i32;
     }
     if driver.has_deferred_frees() {
-        return 0 as ::core::ffi::c_int;
+        return 0 as i32;
     }
-    return 1 as ::core::ffi::c_int;
+    return 1 as i32;
 }
 
 unsafe fn server_dispatch_deferred_frees(driver: &mut RoleDriver) {
@@ -703,50 +688,52 @@ unsafe fn server_dispatch_deferred_frees(driver: &mut RoleDriver) {
                     crate::mux::session::session_free_deferred(session);
                 }
             }
+            crate::app::core::DeferredFree::WinLink(key) => {
+                let owner = io
+                    .core_handle()
+                    .with_registry(|registry| registry.remove_winlink(key));
+                drop(owner);
+            }
         }
     });
 }
 unsafe extern "C" fn server_send_exit() {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut c1: *mut client = ::core::ptr::null_mut::<client>();
-    let mut s: *mut session = ::core::ptr::null_mut::<session>();
-    let mut s1: *mut session = ::core::ptr::null_mut::<session>();
+    let mut c: *mut client = ptr::null_mut();
+    let mut c1: *mut client = ptr::null_mut();
+    let mut s: *mut session = ptr::null_mut();
+    let mut s1: *mut session = ptr::null_mut();
     cmd_wait_for_flush();
     c = clients.tqh_first;
     while !c.is_null() && {
         c1 = (*c)
             .entry
             .tqe_next;
-        1 as ::core::ffi::c_int != 0
+        1 as i32 != 0
     } {
-        if (*c).flags & CLIENT_SUSPENDED as uint64_t != 0 {
+        if (*c).flags & CLIENT_SUSPENDED as u64 != 0 {
             server_client_lost(c);
         } else {
-            (*c).flags |= CLIENT_EXIT as uint64_t;
+            (*c).flags |= CLIENT_EXIT as u64;
             (*c).exit_type = crate::app::server_client::C2Rust_Unnamed_34::CLIENT_EXIT_SHUTDOWN;
         }
-        (*c).session = ::core::ptr::null_mut::<session>();
+        (*c).session = ptr::null_mut();
         c = c1;
     }
     s = sessions_first();
     while !s.is_null() && {
         s1 = sessions_next(s);
-        1 as ::core::ffi::c_int != 0
+        1 as i32 != 0
     } {
-        session_destroy(
-            s,
-            1 as ::core::ffi::c_int,
-            b"server_send_exit\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        session_destroy(s, 1 as i32, b"server_send_exit\0".as_ptr() as *const ::core::ffi::c_char);
         s = s1;
     }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_update_socket() {
-    let mut s: *mut session = ::core::ptr::null_mut::<session>();
-    static mut last: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-    let mut n: ::core::ffi::c_int = 0;
-    let mut mode: ::core::ffi::c_int = 0;
+    let mut s: *mut session = ptr::null_mut();
+    static mut last: i32 = -1 as i32;
+    let mut n: i32 = 0;
+    let mut mode: i32 = 0;
     let mut sb: stat = stat {
         st_dev: 0,
         st_ino: 0,
@@ -773,10 +760,10 @@ pub unsafe extern "C" fn server_update_socket() {
         },
         __glibc_reserved: [0; 3],
     };
-    n = 0 as ::core::ffi::c_int;
+    n = 0 as i32;
     s = sessions_first();
     while !s.is_null() {
-        if (*s).attached != 0 as u_int {
+        if (*s).attached != 0 as u32 {
             n += 1;
             break;
         } else {
@@ -785,11 +772,11 @@ pub unsafe extern "C" fn server_update_socket() {
     }
     if n != last {
         last = n;
-        if stat(socket_path, &raw mut sb) != 0 as ::core::ffi::c_int {
+        if stat(socket_path, &raw mut sb) != 0 as i32 {
             return;
         }
-        mode = (sb.st_mode & ACCESSPERMS as __mode_t) as ::core::ffi::c_int;
-        if n != 0 as ::core::ffi::c_int {
+        mode = (sb.st_mode & ACCESSPERMS as __mode_t) as i32;
+        if n != 0 as i32 {
             if mode & S_IRUSR != 0 {
                 mode |= S_IXUSR;
             }
@@ -805,7 +792,7 @@ pub unsafe extern "C" fn server_update_socket() {
         chmod(socket_path, mode as __mode_t);
     }
 }
-unsafe fn server_signal(mut sig: ::core::ffi::c_int, io: &mut crate::app::driver::IoContext<'_>) {
+unsafe fn server_signal(mut sig: i32, io: &mut crate::app::driver::IoContext<'_>) {
     log_debug(
         b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
         b"server_signal\0".as_ptr() as *const ::core::ffi::c_char,
@@ -813,7 +800,7 @@ unsafe fn server_signal(mut sig: ::core::ffi::c_int, io: &mut crate::app::driver
     );
     match sig {
         SIGINT | SIGTERM => {
-            server_exit = 1 as ::core::ffi::c_int;
+            server_exit = 1 as i32;
             server_send_exit();
         }
         SIGCHLD => {
@@ -829,10 +816,10 @@ unsafe fn server_signal(mut sig: ::core::ffi::c_int, io: &mut crate::app::driver
     };
 }
 unsafe fn server_child_signal(io: &mut crate::app::driver::IoContext<'_>) {
-    let mut status: ::core::ffi::c_int = 0;
-    let mut pid: pid_t = 0;
+    let mut status: i32 = 0;
+    let mut pid: i32 = 0;
     loop {
-        pid = waitpid(WAIT_ANY, &raw mut status, WNOHANG | WUNTRACED) as pid_t;
+        pid = waitpid(WAIT_ANY, &raw mut status, WNOHANG | WUNTRACED) as i32;
         match pid {
             -1 => {
                 if *__errno_location() == ECHILD {
@@ -843,87 +830,74 @@ unsafe fn server_child_signal(io: &mut crate::app::driver::IoContext<'_>) {
             0 => return,
             _ => {}
         }
-        if status & 0xff as ::core::ffi::c_int == 0x7f as ::core::ffi::c_int {
+        if status & 0xff as i32 == 0x7f as i32 {
             server_child_stopped(pid, status, io);
-        } else if status & 0x7f as ::core::ffi::c_int == 0 as ::core::ffi::c_int
-            || ((status & 0x7f as ::core::ffi::c_int) + 1 as ::core::ffi::c_int) as ::core::ffi::c_schar
-                as ::core::ffi::c_int
-                >> 1 as ::core::ffi::c_int
-                > 0 as ::core::ffi::c_int
+        } else if status & 0x7f as i32 == 0 as i32
+            // C `WIFSIGNALED`: truncate to i8 so bit 7 of the 7-bit status becomes the sign.
+            || ((status & 0x7f) + 1) as i8
+                as i32
+                >> 1 as i32
+                > 0 as i32
         {
             server_child_exited(pid, status, io);
         }
     }
 }
-unsafe fn server_child_exited(
-    mut pid: pid_t,
-    mut status: ::core::ffi::c_int,
-    io: &mut crate::app::driver::IoContext<'_>,
-) {
-    let mut w: *mut window = ::core::ptr::null_mut::<window>();
-    let mut w1: *mut window = ::core::ptr::null_mut::<window>();
-    let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
+unsafe fn server_child_exited(mut pid: i32, mut status: i32, io: &mut crate::app::driver::IoContext<'_>) {
+    let mut w: *mut window = ptr::null_mut();
+    let mut w1: *mut window = ptr::null_mut();
+    let mut wp: *mut window_pane = ptr::null_mut();
     w = windows_first();
     while !w.is_null() && {
         w1 = windows_next(w);
-        1 as ::core::ffi::c_int != 0
+        1 as i32 != 0
     } {
-        wp = (*w)
-            .panes
-            .tqh_first;
+        wp = crate::mux::window::window_pane_first(w);
         while !wp.is_null() {
             if (*wp).pid == pid {
                 (*wp).status = status;
-                (*wp).flags |= PANE_STATUSREADY;
+                (*wp)
+                    .flags
+                    .insert(crate::mux::window::PaneFlags::STATUSREADY);
                 log_debug(
                     b"%%%u exited\0".as_ptr() as *const ::core::ffi::c_char,
                     (*wp)
                         .id
                         .get(),
                 );
-                (*wp).flags |= PANE_EXITED;
+                (*wp)
+                    .flags
+                    .insert(crate::mux::window::PaneFlags::EXITED);
                 window_pane_wait_finish(wp);
                 spawn_editor_finish(wp);
                 if window_pane_destroy_ready(wp) != 0 {
-                    server_destroy_pane(wp, 1 as ::core::ffi::c_int);
+                    server_destroy_pane(wp, 1 as i32);
                 }
                 break;
             } else {
-                wp = (*wp)
-                    .entry
-                    .tqe_next;
+                wp = crate::mux::window::window_pane_next(w, wp);
             }
         }
         w = w1;
     }
     job_check_died(io, pid, status);
 }
-unsafe fn server_child_stopped(
-    mut pid: pid_t,
-    mut status: ::core::ffi::c_int,
-    io: &mut crate::app::driver::IoContext<'_>,
-) {
-    let mut w: *mut window = ::core::ptr::null_mut::<window>();
-    let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    if (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int == SIGTTIN
-        || (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int == SIGTTOU
-    {
+unsafe fn server_child_stopped(mut pid: i32, mut status: i32, io: &mut crate::app::driver::IoContext<'_>) {
+    let mut w: *mut window = ptr::null_mut();
+    let mut wp: *mut window_pane = ptr::null_mut();
+    if (status & 0xff00 as i32) >> 8 as i32 == SIGTTIN || (status & 0xff00 as i32) >> 8 as i32 == SIGTTOU {
         return;
     }
     w = windows_first();
     while !w.is_null() {
-        wp = (*w)
-            .panes
-            .tqh_first;
+        wp = crate::mux::window::window_pane_first(w);
         while !wp.is_null() {
             if (*wp).pid == pid {
-                if killpg(pid, SIGCONT) != 0 as ::core::ffi::c_int {
+                if killpg(pid, SIGCONT) != 0 as i32 {
                     kill(pid, SIGCONT);
                 }
             }
-            wp = (*wp)
-                .entry
-                .tqe_next;
+            wp = crate::mux::window::window_pane_next(w, wp);
         }
         w = windows_next(w);
     }
@@ -948,6 +922,7 @@ pub(crate) unsafe fn server_add_message(build: impl FnOnce(&mut ByteWriter)) {
     gettimeofday(&raw mut time, NULL);
 
     let number = MESSAGE_NEXT;
+    // Wraps like C: message numbers are a u_int serial, and the trim below uses that wrap.
     MESSAGE_NEXT = MESSAGE_NEXT.wrapping_add(1);
 
     let log = &mut *(&raw mut MESSAGE_LOG);
@@ -960,7 +935,7 @@ pub(crate) unsafe fn server_add_message(build: impl FnOnce(&mut ByteWriter)) {
         *__errno_location() = ENOMEM;
         fatal(
             b"xcalloc: allocating %zu bytes\0".as_ptr() as *const ::core::ffi::c_char,
-            ::core::mem::size_of::<MessageEntry>(),
+            size_of::<MessageEntry>(),
         );
     }
     log.push_back(MessageEntry {
@@ -986,11 +961,12 @@ pub(crate) unsafe fn server_add_message(build: impl FnOnce(&mut ByteWriter)) {
 /// the sweep.
 unsafe fn server_trim_messages(log: &mut VecDeque<MessageEntry>) {
     let limit =
-        options_get_number(global_options, b"message-limit\0".as_ptr() as *const ::core::ffi::c_char) as u_int;
+        options_get_number(global_options, b"message-limit\0".as_ptr() as *const ::core::ffi::c_char) as u32;
 
     while let Some(oldest) = log.front() {
         if oldest
             .number
+            // Wraps like C: message-limit added to a serial number empties the log at overflow.
             .wrapping_add(limit)
             >= MESSAGE_NEXT
         {
@@ -1068,11 +1044,11 @@ pub(crate) mod tests {
         }
 
         impl MessageLog {
-            pub(crate) unsafe fn new(limit: ::core::ffi::c_longlong, first_number: u_int) -> Self {
+            pub(crate) unsafe fn new(limit: i64, first_number: u32) -> Self {
                 let guard = global_options_guard();
 
                 assert!(global_options.is_null(), "another test left server options behind",);
-                global_options = options_create(::core::ptr::null_mut());
+                global_options = options_create(None);
                 let entry = options_search(c"message-limit".as_ptr());
                 assert!(!entry.is_null(), "message-limit is not a known option");
                 assert!(!options_default(global_options, entry).is_null());
@@ -1087,12 +1063,12 @@ pub(crate) mod tests {
                 log
             }
 
-            fn set_limit(&self, limit: ::core::ffi::c_longlong) {
+            fn set_limit(&self, limit: i64) {
                 unsafe { options_set_number(global_options, c"message-limit".as_ptr(), limit) };
             }
 
             /// The stored messages as the bytes and numbers a reader sees, oldest first.
-            pub(crate) fn stored(&self) -> Vec<(Vec<u8>, u_int)> {
+            pub(crate) fn stored(&self) -> Vec<(Vec<u8>, u32)> {
                 unsafe { &*(&raw const MESSAGE_LOG) }
                     .iter()
                     .map(|message| {
@@ -1108,7 +1084,7 @@ pub(crate) mod tests {
             }
 
             /// The same messages in the order `show-messages` prints them.
-            fn newest_first(&self) -> Vec<(Vec<u8>, u_int)> {
+            fn newest_first(&self) -> Vec<(Vec<u8>, u32)> {
                 unsafe { server_messages_newest_first() }
                     .map(|message| {
                         (
@@ -1133,12 +1109,12 @@ pub(crate) mod tests {
                     (*(&raw mut MESSAGE_LOG)).clear();
                     MESSAGE_NEXT = 0;
                     options_free(global_options);
-                    global_options = ::core::ptr::null_mut();
+                    global_options = ptr::null_mut();
                 }
             }
         }
 
-        fn owned(text: &[u8], number: u_int) -> (Vec<u8>, u_int) {
+        fn owned(text: &[u8], number: u32) -> (Vec<u8>, u32) {
             (text.to_vec(), number)
         }
 
@@ -1220,7 +1196,7 @@ pub(crate) mod tests {
         /// here rather than quietly corrected.
         #[test]
         fn the_limit_comparison_wraps_with_the_counter() {
-            let log = unsafe { MessageLog::new(3, u_int::MAX - 1) };
+            let log = unsafe { MessageLog::new(3, u32::MAX - 1) };
 
             // (MAX - 1) + 3 wraps to 1, which is not >= MAX, so the new message goes.
             log.add(b"before wrap");
@@ -1232,10 +1208,10 @@ pub(crate) mod tests {
 
             // Now the counter itself wraps to 0 and the sum lands ahead of it again.
             log.add(b"at wrap");
-            assert_eq!(log.stored(), vec![owned(b"at wrap", u_int::MAX)]);
+            assert_eq!(log.stored(), vec![owned(b"at wrap", u32::MAX)]);
 
             log.add(b"after wrap");
-            assert_eq!(log.stored(), vec![owned(b"at wrap", u_int::MAX), owned(b"after wrap", 0)],);
+            assert_eq!(log.stored(), vec![owned(b"at wrap", u32::MAX), owned(b"after wrap", 0)],);
         }
 
         /// The message is an arbitrary byte string: it reached the log through `%s`,
@@ -1300,10 +1276,7 @@ pub(crate) mod tests {
             probe
                 .try_reserve(1)
                 .expect("probe reserve for the empty message log");
-            probe
-                .capacity()
-                .checked_mul(size_of::<MessageEntry>())
-                .expect("message log reserve size overflow")
+            probe.capacity() * size_of::<MessageEntry>()
         }
 
         #[test]

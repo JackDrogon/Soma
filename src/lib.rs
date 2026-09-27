@@ -6,9 +6,8 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 #![allow(unused_assignments)]
 #![allow(unused_mut)]
-#![feature(c_variadic)]
 #![feature(extern_types)]
-#![feature(allocator_api)]
+#![feature(allocator_ext)]
 
 extern crate c2rust_bitfields;
 

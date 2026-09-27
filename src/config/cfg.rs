@@ -1,7 +1,8 @@
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
+use std::mem;
 use std::os::unix::ffi::OsStrExt;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 use std::rc::Rc;
 
 use nix::errno::Errno;
@@ -18,13 +19,13 @@ use crate::command::cmd_queue::{
     cmdq_get_client, cmdq_get_command, cmdq_get_state, cmdq_insert_after, cmdq_new_state, cmdq_print_data,
 };
 use crate::control::control_notify_fmt;
+
 use crate::mux::window::window_pane_set_mode;
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
 use crate::platform::libc_bindings::strerror;
 use crate::ui::prompt_history::prompt_load_history;
 use crate::ui::window_copy::{window_copy_add, window_view_mode};
 
-use crate::command::arguments::Args;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::mux::session::session;
 use crate::mux::session::sessions_first;
@@ -32,14 +33,13 @@ pub use crate::mux::window::window_mode_entry;
 pub use crate::mux::window::window_pane;
 
 pub use crate::platform::libc_bindings::ENOENT;
-pub use crate::platform::libc_bindings::{u_int, uint64_t};
-pub const CMD_PARSE_QUIET: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const CMD_PARSE_PARSEONLY: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-// Process-wide config state stays global, as in C, until B10 moves it into the
+pub const CMD_PARSE_QUIET: i32 = 0x1;
+pub const CMD_PARSE_PARSEONLY: i32 = 0x2;
+pub const CLIENT_CONTROL: u64 = 0x2000;
+// Process-wide config state stays global, as in C, until it moves into the
 // server's state.
-pub static mut cfg_client: *mut client = ::core::ptr::null_mut::<client>();
-pub static mut cfg_finished: ::core::ffi::c_int = 0;
+pub static mut cfg_client: *mut client = ptr::null_mut();
+pub static mut cfg_finished: i32 = 0;
 /// Config load errors waiting for somewhere to be shown.
 ///
 /// This stays one process-wide collection, exactly as the `cfg_causes` array and
@@ -48,36 +48,28 @@ pub static mut cfg_finished: ::core::ffi::c_int = 0;
 /// owns its messages, so its length is the only count and dropping it releases
 /// both the messages and the array.
 static mut CFG_CAUSES: Vec<CString> = Vec::new();
-static mut cfg_item: *mut cmdq_item = ::core::ptr::null_mut::<cmdq_item>();
-pub static mut cfg_quiet: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub static mut cfg_files: *mut *mut ::core::ffi::c_char = ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
-pub static mut cfg_nfiles: u_int = 0;
+static mut cfg_item: *mut cmdq_item = ptr::null_mut();
+pub static mut cfg_quiet: i32 = 1;
+pub static mut cfg_files: *mut *mut ::core::ffi::c_char = ptr::null_mut();
+pub static mut cfg_nfiles: u32 = 0;
 
 /// Why loading config commands failed. The reason itself was already queued with
 /// [`cfg_add_cause`], where every config error waits to be shown.
 #[derive(Debug)]
 pub(crate) struct ConfigLoadFailed;
 
-unsafe fn cfg_client_done(
-    _item: *mut cmdq_item,
-    _data: *mut ::core::ffi::c_void,
-    _io: &mut crate::app::driver::IoContext<'_>,
-) -> CmdResult {
+unsafe fn cfg_client_done(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
     if cfg_finished == 0 {
         return Ok(CmdFlow::Wait);
     }
     Ok(CmdFlow::Normal)
 }
-unsafe fn cfg_done(
-    _item: *mut cmdq_item,
-    _data: *mut ::core::ffi::c_void,
-    _io: &mut crate::app::driver::IoContext<'_>,
-) -> CmdResult {
+unsafe fn cfg_done(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
     if cfg_finished != 0 {
         return Ok(CmdFlow::Normal);
     }
-    cfg_finished = 1 as ::core::ffi::c_int;
-    cfg_show_causes(::core::ptr::null_mut::<session>());
+    cfg_finished = 1 as i32;
+    cfg_show_causes(ptr::null_mut());
     if !cfg_item.is_null() {
         cmdq_continue(cfg_item);
     }
@@ -93,7 +85,7 @@ pub unsafe fn start_cfg() {
     let first_client = server_clients.tqh_first;
     cfg_client = first_client;
     if !first_client.is_null() {
-        cfg_item = cmdq_get_callback1(c"cfg_client_done".as_ptr(), cfg_client_done, ::core::ptr::null_mut());
+        cfg_item = cmdq_get_callback1(c"cfg_client_done".as_ptr(), |item, io| cfg_client_done(item, io));
         cmdq_append(first_client, cfg_item);
     }
 
@@ -103,17 +95,14 @@ pub unsafe fn start_cfg() {
         let _ = load_cfg(CStr::from_ptr(*cfg_files.add(index)), first_client, flags);
     }
 
-    cmdq_append(
-        ::core::ptr::null_mut(),
-        cmdq_get_callback1(c"cfg_done".as_ptr(), cfg_done, ::core::ptr::null_mut()),
-    );
+    cmdq_append(ptr::null_mut(), cmdq_get_callback1(c"cfg_done".as_ptr(), |item, io| cfg_done(item, io)));
 }
 
 /// Loads one config file and queues its commands in the global queue.
 ///
 /// Under `CMD_PARSE_QUIET` a missing file is not an error, which is how the
 /// default config paths may be absent.
-unsafe fn load_cfg(path: &CStr, client: *mut client, flags: ::core::ffi::c_int) -> Result<(), ConfigLoadFailed> {
+unsafe fn load_cfg(path: &CStr, client: *mut client, flags: i32) -> Result<(), ConfigLoadFailed> {
     crate::log_debug!("loading {}", LogBytes(path.to_bytes()));
     let file = match File::open(OsStr::from_bytes(path.to_bytes())) {
         Ok(file) => file,
@@ -134,9 +123,9 @@ unsafe fn load_cfg(path: &CStr, client: *mut client, flags: ::core::ffi::c_int) 
         }
     };
 
-    let mut input = config_parse_input(path, client, ::core::ptr::null_mut(), flags);
+    let mut input = config_parse_input(path, client, ptr::null_mut(), flags);
     let result = cmd_parse_from_file(file, &raw mut input);
-    queue_config_commands(result, &input, ::core::ptr::null_mut(), ::core::ptr::null_mut()).map(|_queued| ())
+    queue_config_commands(result, &input, ptr::null_mut(), ptr::null()).map(|_queued| ())
 }
 
 /// Loads config text read on a client's behalf (`source-file`) and queues its
@@ -149,8 +138,8 @@ pub(crate) unsafe fn load_cfg_from_buffer(
     path: &CStr,
     client: *mut client,
     item: *mut cmdq_item,
-    current: *mut cmd_find_state,
-    flags: ::core::ffi::c_int,
+    current: *const cmd_find_state,
+    flags: i32,
 ) -> Result<Option<NonNull<cmdq_item>>, ConfigLoadFailed> {
     crate::log_debug!("loading {}", LogBytes(path.to_bytes()));
     let mut input = config_parse_input(path, client, item, flags);
@@ -160,12 +149,7 @@ pub(crate) unsafe fn load_cfg_from_buffer(
 
 /// Parser input for config text: its name for error locations and
 /// `current_file`, lines counted from 1, and the client and item it runs for.
-fn config_parse_input(
-    path: &CStr,
-    client: *mut client,
-    item: *mut cmdq_item,
-    flags: ::core::ffi::c_int,
-) -> cmd_parse_input {
+fn config_parse_input(path: &CStr, client: *mut client, item: *mut cmdq_item, flags: i32) -> cmd_parse_input {
     cmd_parse_input {
         flags,
         file: path.as_ptr(),
@@ -185,7 +169,7 @@ unsafe fn queue_config_commands(
     result: Result<Rc<CmdList>, ParseError>,
     input: &cmd_parse_input,
     item: *mut cmdq_item,
-    current: *mut cmd_find_state,
+    current: *const cmd_find_state,
 ) -> Result<Option<NonNull<cmdq_item>>, ConfigLoadFailed> {
     let list = match result {
         Ok(list) => list,
@@ -205,14 +189,14 @@ unsafe fn queue_config_commands(
     }
 
     let state = if item.is_null() {
-        cmdq_new_state(::core::ptr::null_mut(), ::core::ptr::null_mut(), QueueStateFlags::empty())
+        cmdq_new_state(ptr::null_mut(), ptr::null_mut(), QueueStateFlags::empty())
     } else {
         cmdq_copy_state(cmdq_get_state(item), current)
     };
     cmdq_add_format(state, c"current_file".as_ptr(), |value| value.c_str(input.file));
     let commands = cmdq_get_command(Rc::as_ptr(&list).cast_mut(), state);
     let last_queued = if item.is_null() {
-        cmdq_append(::core::ptr::null_mut(), commands)
+        cmdq_append(ptr::null_mut(), commands)
     } else {
         cmdq_insert_after(item, commands)
     };
@@ -246,8 +230,7 @@ pub(crate) fn cfg_add_cause(build: impl FnOnce(&mut ByteWriter)) {
         crate::fatal!(
             Errno::ENOMEM,
             "xreallocarray: allocating {} bytes",
-            // Wraps like C: the diagnostic is nmemb * sizeof, which wraps.
-            size_of::<*mut ::core::ffi::c_char>().wrapping_mul(causes.len() + 1)
+            size_of::<*mut ::core::ffi::c_char>() * (causes.len() + 1)
         );
     }
     causes.push(cause);
@@ -266,11 +249,11 @@ unsafe fn cfg_notify_cause(c: *mut client, cause: &CStr) {
 /// control client, otherwise as command output.
 pub unsafe fn cfg_print_causes(mut item: *mut cmdq_item) {
     let c: *mut client = cmdq_get_client(item);
-    let to_control = !c.is_null() && (*c).flags & CLIENT_CONTROL as uint64_t != 0;
+    let to_control = !c.is_null() && (*c).flags & CLIENT_CONTROL != 0;
 
     // Taking the list hands every message to this loop, so they are all released
     // once it ends whether or not a sink kept anything.
-    for cause in ::core::mem::take(&mut *(&raw mut CFG_CAUSES)) {
+    for cause in mem::take(&mut *(&raw mut CFG_CAUSES)) {
         if to_control {
             cfg_notify_cause(c, &cause);
         } else {
@@ -286,8 +269,8 @@ pub unsafe fn cfg_show_causes(mut s: *mut session) {
         return;
     }
 
-    if !c.is_null() && (*c).flags & CLIENT_CONTROL as uint64_t != 0 {
-        for cause in ::core::mem::take(&mut *(&raw mut CFG_CAUSES)) {
+    if !c.is_null() && (*c).flags & CLIENT_CONTROL != 0 {
+        for cause in mem::take(&mut *(&raw mut CFG_CAUSES)) {
             cfg_notify_cause(c, &cause);
         }
         return;
@@ -307,26 +290,27 @@ pub unsafe fn cfg_show_causes(mut s: *mut session) {
             s = sessions_first();
         }
     }
-    if s.is_null() || (*s).attached == 0 as u_int {
+    if s.is_null() || (*s).attached == 0 as u32 {
         return;
     }
 
-    let wp: *mut window_pane = (*(*(*s).curw).window).active;
-    let wme: *mut window_mode_entry = (*wp)
-        .modes
-        .tqh_first;
-    if wme.is_null() || (*wme).mode != &raw const window_view_mode {
+    let session = &*s;
+    let current_winlink = &*session.current();
+    let window = &*current_winlink.window();
+    let wp: *mut window_pane = window.active();
+    let wme: *mut window_mode_entry = (*wp).current_mode();
+    if wme.is_null() || !ptr::eq((*wme).mode, &window_view_mode) {
         window_pane_set_mode(
             wp,
-            ::core::ptr::null_mut::<window_pane>(),
+            ptr::null_mut(),
             &raw const window_view_mode,
-            ::core::ptr::null_mut::<cmdq_item>(),
-            ::core::ptr::null_mut::<cmd_find_state>(),
-            ::core::ptr::null_mut::<Args>(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
         );
     }
-    for cause in ::core::mem::take(&mut *(&raw mut CFG_CAUSES)) {
-        window_copy_add(wp, 0 as ::core::ffi::c_int, |line| line.bytes(cause.to_bytes()));
+    for cause in mem::take(&mut *(&raw mut CFG_CAUSES)) {
+        window_copy_add(wp, 0 as i32, |line| line.bytes(cause.to_bytes()));
     }
 }
 
@@ -391,18 +375,18 @@ mod tests {
     }
 
     /// Loads `path` only to parse it, so nothing reaches the command queue.
-    fn parse_only(path: &CStr, flags: ::core::ffi::c_int) -> Result<(), ConfigLoadFailed> {
-        unsafe { load_cfg(path, ::core::ptr::null_mut(), flags | CMD_PARSE_PARSEONLY) }
+    fn parse_only(path: &CStr, flags: i32) -> Result<(), ConfigLoadFailed> {
+        unsafe { load_cfg(path, ptr::null_mut(), flags | CMD_PARSE_PARSEONLY) }
     }
 
-    fn strerror_text(errno: ::core::ffi::c_int) -> Vec<u8> {
+    fn strerror_text(errno: i32) -> Vec<u8> {
         unsafe { CStr::from_ptr(strerror(errno)) }
             .to_bytes()
             .to_vec()
     }
 
     /// `path: <strerror text>`, the cause C recorded for a file it could not use.
-    fn open_failure_cause(path: &CStr, errno: ::core::ffi::c_int) -> Vec<u8> {
+    fn open_failure_cause(path: &CStr, errno: i32) -> Vec<u8> {
         let mut expected = path
             .to_bytes()
             .to_vec();
@@ -519,7 +503,7 @@ mod tests {
         // An unqueued item has no client, which is the branch that prints causes
         // as ordinary command output.
         unsafe {
-            let item = cmdq_get_callback1(c"cfg-print-causes".as_ptr(), cfg_done, ::core::ptr::null_mut());
+            let item = cmdq_get_callback1(c"cfg-print-causes".as_ptr(), |item, io| cfg_done(item, io));
             cfg_print_causes(item);
             drop(Box::from_raw(item));
         }
@@ -535,7 +519,7 @@ mod tests {
         assert!(unsafe { server_clients.tqh_first }.is_null(), "this case needs a server with no clients",);
         cfg_add_cause(|cause| cause.bytes(b"kept"));
 
-        unsafe { cfg_show_causes(::core::ptr::null_mut::<session>()) };
+        unsafe { cfg_show_causes(ptr::null_mut()) };
 
         assert_eq!(stored_causes(), vec![b"kept".to_vec()]);
     }
@@ -554,8 +538,7 @@ mod tests {
     /// This is the C diagnostic total, not the native `CString` element and not
     /// the allocator reservation the interposer actually refuses.
     fn cfg_causes_diagnostic_bytes(new_count: usize) -> usize {
-        // Wraps like C: the diagnostic is nmemb * sizeof, which wraps.
-        size_of::<*mut ::core::ffi::c_char>().wrapping_mul(new_count)
+        size_of::<*mut ::core::ffi::c_char>() * new_count
     }
 
     /// Bytes the interposer refuses to make the empty-list reservation fail. An
@@ -566,10 +549,7 @@ mod tests {
         probe
             .try_reserve(1)
             .expect("probe reserve for the empty cause list");
-        probe
-            .capacity()
-            .checked_mul(size_of::<CString>())
-            .expect("cause list reserve size overflow")
+        probe.capacity() * size_of::<CString>()
     }
 
     /// Growing a full list: the allocator reservation, and the C diagnostic total
@@ -598,10 +578,7 @@ mod tests {
         probe
             .try_reserve(1)
             .expect("probe reserve for nonempty expansion");
-        let malloc_size = probe
-            .capacity()
-            .checked_mul(size_of::<CString>())
-            .expect("cause list growth size overflow");
+        let malloc_size = probe.capacity() * size_of::<CString>();
         (malloc_size, cfg_causes_diagnostic_bytes(new_count))
     }
 

@@ -6,7 +6,7 @@
 //! `POSIXLY_CORRECT` and the default permutation only matter to `getopt_long`;
 //! plain `getopt` always stops at the first operand, as here.
 
-use core::ffi::{CStr, c_int};
+use core::ffi::CStr;
 
 use crate::platform::libc_bindings::warnx;
 
@@ -158,7 +158,8 @@ impl<'a> GetOpt<'a> {
             != Some(&b':')
         {
             // SAFETY: `message` has exactly one `%c` conversion, given an `int`.
-            unsafe { warnx(message.as_ptr(), c_int::from(optchar)) };
+            // warnx's `%c` takes a C int.
+            unsafe { warnx(message.as_ptr(), ::core::ffi::c_int::from(optchar)) };
         }
     }
 }
@@ -216,9 +217,12 @@ mod tests {
             attached
                 .unwrap()
                 .as_ptr(),
-            args[1]
-                .as_ptr()
-                .wrapping_add(2)
+            // `-cls` is long enough that the option argument starts two bytes in.
+            unsafe {
+                args[1]
+                    .as_ptr()
+                    .add(2)
+            }
         );
         let (_, detached) = getopt
             .next_opt()

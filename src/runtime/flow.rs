@@ -40,9 +40,7 @@ macro_rules! sequence_type {
             }
 
             fn checked_next(self) -> Option<Self> {
-                self.0
-                    .checked_add(1)
-                    .map(Self)
+                self.0.checked_add(1).map(Self)
             }
         }
     };

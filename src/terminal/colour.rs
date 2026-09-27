@@ -1695,6 +1695,7 @@ impl ColourPalette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ptr;
 
     fn parse(name: &str) -> Result<Colour, InvalidColour> {
         Colour::try_from(name.as_bytes())
@@ -2005,8 +2006,7 @@ mod tests {
 
         #[test]
         fn escapes_without_a_client() {
-            let escape =
-                |colour, background| unsafe { colour_toescape(core::ptr::null_mut(), colour, background) };
+            let escape = |colour, background| unsafe { colour_toescape(ptr::null_mut(), colour, background) };
             let theme = Colour::Theme(ThemeColour::Green);
             assert_eq!(escape(theme, false).as_deref(), Some("\x1b[32m"));
             assert_eq!(escape(Colour::Default, true).as_deref(), Some("\x1b[49m"));

@@ -2,14 +2,12 @@ use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::RawFd;
 
-use core::ffi::c_uint;
-
 use crate::platform::libc_bindings::{__S_IFMT, S_IFCHR, S_IFREG, fstat, gnu_dev_major, gnu_dev_minor, stat};
 
-const LINUX_MEMORY_DEVICE_MAJOR: c_uint = 1;
-const LINUX_NULL_MINOR: c_uint = 3;
-const LINUX_ZERO_MINOR: c_uint = 5;
-const LINUX_FULL_MINOR: c_uint = 7;
+const LINUX_MEMORY_DEVICE_MAJOR: u32 = 1;
+const LINUX_NULL_MINOR: u32 = 3;
+const LINUX_ZERO_MINOR: u32 = 5;
+const LINUX_FULL_MINOR: u32 = 7;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FdClass {
@@ -34,12 +32,13 @@ pub(crate) fn classify(fd: RawFd) -> io::Result<FdClass> {
     }
     // SAFETY: fstat returned success, so the complete stat object is initialized.
     let metadata = unsafe { metadata.assume_init() };
-    let file_type = (metadata.st_mode as core::ffi::c_int) & __S_IFMT;
+    // Only the file-type bits are relevant; fstat's mode_t includes other bits.
+    let file_type = metadata.st_mode & (__S_IFMT as u32);
 
-    if file_type == S_IFREG {
+    if file_type == S_IFREG as u32 {
         return Ok(FdClass::Immediate(ImmediateKind::RegularFile));
     }
-    if file_type != S_IFCHR {
+    if file_type != S_IFCHR as u32 {
         return Ok(FdClass::Pollable);
     }
 
@@ -60,6 +59,7 @@ pub(crate) fn classify(fd: RawFd) -> io::Result<FdClass> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ptr;
 
     use std::fs::{File, OpenOptions};
     use std::io::{self, Read, Write};
@@ -135,7 +135,7 @@ mod tests {
         let mut master = -1;
         // SAFETY: the parent receives exclusive ownership of master. The child
         // performs only the async-signal-safe _exit call after forkpty returns.
-        let pid = unsafe { forkpty(&raw mut master, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) };
+        let pid = unsafe { forkpty(&raw mut master, ptr::null_mut(), ptr::null(), ptr::null()) };
         if pid == 0 {
             unsafe { _exit(0) };
         }

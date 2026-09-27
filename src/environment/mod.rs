@@ -9,6 +9,7 @@ use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
 use crate::platform::libc_bindings::fnmatch;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
+use std::ptr;
 
 /// Environment variables kept by the server, a session, a client or a child being spawned.
 ///
@@ -187,7 +188,7 @@ pub unsafe fn environ_free(env: *mut Environment) {
     drop(Box::from_raw(env));
 }
 pub unsafe fn environ_copy(source: *mut Environment, destination: *mut Environment) {
-    if std::ptr::eq(source, destination) {
+    if ptr::eq(source, destination) {
         return;
     }
     (*destination).copy_from(&*source);
@@ -270,7 +271,7 @@ pub unsafe fn environ_update(
             ) == 0
             {
                 let value = match variable.value() {
-                    EnvironmentValue::Cleared => ::core::ptr::null(),
+                    EnvironmentValue::Cleared => ptr::null(),
                     EnvironmentValue::Value(value) => value.as_ptr(),
                 };
                 set_value(
@@ -297,7 +298,11 @@ pub unsafe fn environ_for_session(s: *mut session, include_term: bool) -> *mut E
     let env = environ_create();
     environ_copy(global_environ, env);
     if !s.is_null() {
-        environ_copy((*s).environ, env);
+        environ_copy(
+            (*s).environ
+                .as_mut(),
+            env,
+        );
     }
 
     if include_term {
@@ -313,7 +318,7 @@ pub unsafe fn environ_for_session(s: *mut session, include_term: bool) -> *mut E
         -1
     } else {
         (*s).id
-            .get() as ::core::ffi::c_int
+            .get() as i32
     };
     environ_set(env, c"TMUX".as_ptr(), false, |formatted| {
         formatted.c_str(socket_path);
@@ -492,7 +497,7 @@ mod tests {
             environ_copy(env, env);
             assert_eq!(listed(&*env), [(b"NAME".to_vec(), value(b"value"), true)]);
             environ_free(env);
-            environ_free(::core::ptr::null_mut());
+            environ_free(ptr::null_mut());
         }
     }
 
@@ -504,7 +509,7 @@ mod tests {
 
         let _guard = global_options_guard();
         unsafe {
-            let options = options_create(::core::ptr::null_mut());
+            let options = options_create(None);
             let table = OPTIONS_TABLE
                 .iter()
                 .find(|entry| entry.name == c"update-environment")
@@ -559,7 +564,7 @@ mod tests {
     fn a_cleared_source_value_formats_as_linux_null() {
         unsafe {
             let env = environ_create();
-            set_value(env, c"PATH".as_ptr(), ::core::ptr::null(), false);
+            set_value(env, c"PATH".as_ptr(), ptr::null(), false);
             assert_eq!(found(&*env, c"PATH"), (value(b"(null)"), false));
             environ_free(env);
         }

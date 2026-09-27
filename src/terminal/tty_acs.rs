@@ -2,6 +2,7 @@ use crate::app::server_client::CLIENT_UTF8;
 use crate::terminal::tty::{tty, tty_code_code};
 use crate::terminal::tty_term::{tty_term_has, tty_term_number};
 use crate::terminal::utf8::Utf8Char;
+use std::slice;
 
 /// The UTF-8 drawing of each VT100 alternate character set character, for a
 /// terminal that is sent UTF-8 instead. Sorted by character.
@@ -136,21 +137,21 @@ static ROUNDED_BORDERS: [Utf8Char; 13] = [
 /// The double-line border piece for a `CELL_*` cell type.
 #[inline]
 #[must_use]
-pub fn tty_acs_double_borders(cell_type: ::core::ffi::c_int) -> &'static Utf8Char {
+pub fn tty_acs_double_borders(cell_type: i32) -> &'static Utf8Char {
     &DOUBLE_BORDERS[cell_type as usize]
 }
 
 /// The heavy-line border piece for a `CELL_*` cell type.
 #[inline]
 #[must_use]
-pub fn tty_acs_heavy_borders(cell_type: ::core::ffi::c_int) -> &'static Utf8Char {
+pub fn tty_acs_heavy_borders(cell_type: i32) -> &'static Utf8Char {
     &HEAVY_BORDERS[cell_type as usize]
 }
 
 /// The rounded border piece for a `CELL_*` cell type.
 #[inline]
 #[must_use]
-pub fn tty_acs_rounded_borders(cell_type: ::core::ffi::c_int) -> &'static Utf8Char {
+pub fn tty_acs_rounded_borders(cell_type: i32) -> &'static Utf8Char {
     &ROUNDED_BORDERS[cell_type as usize]
 }
 
@@ -161,12 +162,13 @@ pub unsafe fn tty_acs_needed(tty: *mut tty) -> bool {
     if tty.is_null() {
         return false;
     }
-    if tty_term_has((*tty).term, tty_code_code::TTYC_U8) != 0
-        && tty_term_number((*tty).term, tty_code_code::TTYC_U8) == 0
-    {
+    let terminal = &*tty;
+    let term = terminal.term;
+    if tty_term_has(term, tty_code_code::TTYC_U8) != 0 && tty_term_number(term, tty_code_code::TTYC_U8) == 0 {
         return true;
     }
-    (*(*tty).client).flags & CLIENT_UTF8 as u64 == 0
+    let client = &*terminal.client;
+    client.flags & CLIENT_UTF8 as u64 == 0
 }
 
 /// What to send for alternate character set character `character`: the
@@ -179,8 +181,10 @@ pub unsafe fn tty_acs_needed(tty: *mut tty) -> bool {
 /// description.
 pub unsafe fn tty_acs_get<'a>(tty: *mut tty, character: u8) -> Option<&'a [u8]> {
     if tty_acs_needed(tty) {
-        let mapped = &(*(*tty).term).acs[character as usize];
-        return (*mapped != 0).then(|| ::core::slice::from_ref(mapped));
+        let terminal = &*tty;
+        let term = &*terminal.term;
+        let mapped = &term.acs[character as usize];
+        return (*mapped != 0).then(|| slice::from_ref(mapped));
     }
     ACS_UTF8
         .binary_search_by_key(&character, |&(key, _)| key)
@@ -220,6 +224,7 @@ pub fn tty_acs_reverse_get(character: &Utf8Char) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ptr;
 
     #[test]
     fn tables_are_sorted_for_binary_search() {
@@ -245,10 +250,10 @@ mod tests {
                 .find(|(key, _)| *key == character)
                 .map(|(_, bytes)| *bytes);
             // A null tty never needs the terminal's own mapping.
-            let actual = unsafe { tty_acs_get(::core::ptr::null_mut(), character) };
+            let actual = unsafe { tty_acs_get(ptr::null_mut(), character) };
             assert_eq!(actual, expected, "{character:#x}");
         }
-        assert_eq!(unsafe { tty_acs_get(::core::ptr::null_mut(), b'q') }, Some(&b"\xE2\x94\x80"[..]));
+        assert_eq!(unsafe { tty_acs_get(ptr::null_mut(), b'q') }, Some(&b"\xE2\x94\x80"[..]));
     }
 
     #[test]

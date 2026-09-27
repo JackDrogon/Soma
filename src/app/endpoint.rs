@@ -14,7 +14,8 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Wake, Waker, ready};
@@ -270,7 +271,7 @@ pub(crate) struct NativeEndpoint {
 pub struct EndpointHandle(*mut core::ffi::c_void);
 
 impl EndpointHandle {
-    pub const NULL: Self = Self(std::ptr::null_mut());
+    pub const NULL: Self = Self(ptr::null_mut());
 
     pub(crate) fn new(endpoint: *mut NativeEndpoint) -> Self {
         Self(endpoint.cast())
@@ -288,6 +289,25 @@ impl EndpointHandle {
 }
 
 impl NativeEndpoint {
+    /// Borrow the descriptor while this endpoint still owns or registers it.
+    pub(crate) fn descriptor(&self) -> Option<BorrowedFd<'_>> {
+        match &self.state {
+            EndpointState::Pending {
+                fd,
+                ..
+            } => Some(
+                fd.get()
+                    .as_fd(),
+            ),
+            EndpointState::Open(endpoint) => Some(
+                endpoint
+                    .registration
+                    .as_fd(),
+            ),
+            _ => None,
+        }
+    }
+
     /// Take ownership of `fd`; the endpoint is opened by the next server loop
     /// turn. Writes before that are queued.
     pub(crate) unsafe fn create(

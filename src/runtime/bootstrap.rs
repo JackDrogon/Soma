@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 use std::io;
+use std::ptr;
 
 use crate::platform::libc_bindings::{SIG_BLOCK, SIG_SETMASK, sigfillset, sigprocmask, sigset_t};
 
@@ -43,7 +44,7 @@ pub(crate) fn restore_signals() -> io::Result<()> {
         let previous = saved
             .get()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "bootstrap mask was not saved"))?;
-        if unsafe { sigprocmask(SIG_SETMASK, &previous, std::ptr::null_mut()) } == -1 {
+        if unsafe { sigprocmask(SIG_SETMASK, &previous, ptr::null_mut()) } == -1 {
             return Err(io::Error::last_os_error());
         }
         saved.set(None);

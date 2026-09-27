@@ -25,6 +25,7 @@
 | `src/runtime/signal.rs`、`src/app/driver.rs` 的 `mod tests` | fresh bwrap 子场景核对已完成交付计数、POSIX pending 合并、残留 wake、SIGCHLD 不计数、溢出及 close/在途 unregister；driver 场景另核对真实 role signal 的计数、固定顺序、跨 turn 余量和 signal backlog 下 LegacyTail 继续服务。同 signum 一次性构造与首次注册顺序是明确前提，不外推为任意 bootstrap 保证。 |
 | `e2e/cli-smoke.sh` | CLI/server smoke：版本、创建私有 session、列出 session/pane、无效命令和私有 `kill-server`。每条命令分别保存 stdout、stderr、exit status。 |
 | `e2e/run-pty.sh` | bwrap 入口；调用 `e2e/check-pty.py` 完成真实 PTY attach、resize、suspend/resume、detach/reattach、SIGTERM/SIGHUP、termios 恢复和 session/pane 存活检查。当前报告包含 41 个 facts。 |
+| `e2e/lifecycle-contracts.sh`、`e2e/check-lifecycle-contracts.py` | bwrap 私有 socket 下的对象生命周期合约：跨 session 的 window link、group、公开 ID、销毁期间的等待命令、job/pipe、hook、copy-mode、真实 PTY client detach 与 pane SIGHUP。可通过 `--binary`、`--ld-library-path` 对同一脚本运行固定 C 基准，逐项结果保存在 `evidence/observations.json`。 |
 | `upstream/run-regress.sh` | 参数化上游回归 driver；保留 151 个原始 case identity，支持指定 case 或显式 `--all`，每项独立限制时间并传播失败。 |
 | `upstream/adapt_tty_keys.py`、`upstream/test_adapt_tty_keys.py` | 用户授权的 `tty-keys.sh` disposable-copy 同步适配及单元测试；以当前唯一 prompt marker 的可见性替代固定 50ms 等待。 |
 | `upstream/adapt_prompt_history.py`、`upstream/test_adapt_prompt_history.py` | 用户授权的 prompt history 同步适配：在一次性副本中等待 Escape 清除旧 prompt，再继续 M-r；保存并恢复正常 status format，保留原按键、断言与 case deadline。与 tty-keys 共用 `frozen_adapter.py` 的 source hash/唯一块校验。 |
@@ -131,7 +132,7 @@ just verify
 且运行时阶段只会 `SKIP`，不会回退到 target 或旧 binary。`config.txt` 分别记录原 build path、
 快照路径和哈希。准备通过后，并行运行
 全部 Cargo targets（包含 libc ABI）、upstream runner 的
-Python 结构与失败传播测试、CLI/server smoke、32-fact 真实 PTY 生命周期检查，
+Python 结构与失败传播测试、CLI/server smoke、真实 PTY 生命周期检查、对象生命周期合约，
 以及四项明确的代表性上游回归：`control-client-sanity`、`pane-ops`、
 `format-modifiers`、`new-session-environment`。这四项分别覆盖 control mode、
 pane/session 操作、格式展开和受控环境传递；**quick scope 不是完整 151 项回归**。

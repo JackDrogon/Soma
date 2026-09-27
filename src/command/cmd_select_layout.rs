@@ -1,9 +1,9 @@
 pub use crate::app::server_client::client;
-pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::libc_bindings::free;
+use std::ptr;
 
 use crate::command::arguments::Args;
-pub use crate::command::cmd::{cmd, cmd_retval};
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::cmdq_get_target_client;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::mux::window::{window, window_pane, winlink};
@@ -14,18 +14,16 @@ pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
 use crate::app::server_fn::{server_redraw_window, server_unzoom_window};
 use crate::command::arguments::{args_count, args_has, args_string};
-use crate::command::cmd::{CMD_TARGET_WINDOW_USAGE, CmdEntryFlags, legacy_exec};
-use crate::command::cmd::{cmd_get_args, cmd_get_entry};
+use crate::command::cmd::{CMD_TARGET_WINDOW_USAGE, CmdEntryFlags, cmd_get_args};
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target};
 use crate::events::events_fire_window;
 use crate::mux::layout::layout_spread_out;
 use crate::mux::layout_custom::{layout_dump, layout_parse};
 use crate::mux::layout_set::{layout_set_lookup, layout_set_next, layout_set_previous, layout_set_select};
 use crate::mux::resize::recalculate_sizes;
-pub use crate::platform::libc_bindings::{u_char, u_int, uint64_t};
-pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-pub const CLIENT_CONTROL_NEWLAYOUTS: ::core::ffi::c_ulonglong = 0x800000000 as ::core::ffi::c_ulonglong;
-pub const LAYOUT_CUSTOM_OLD_FORMAT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
+pub const CLIENT_CONTROL: i32 = 0x2000 as i32;
+pub const CLIENT_CONTROL_NEWLAYOUTS: u64 = 0x800000000 as u64;
+pub const LAYOUT_CUSTOM_OLD_FORMAT: i32 = 0x1 as i32;
 pub static cmd_select_layout_entry: cmd_entry = cmd_entry {
     name: c"select-layout",
     alias: Some(c"selectl"),
@@ -43,7 +41,7 @@ pub static cmd_select_layout_entry: cmd_entry = cmd_entry {
         flags: FindFlags::empty(),
     },
     flags: CmdEntryFlags::AFTER_HOOK,
-    exec: legacy_exec!(cmd_select_layout_exec),
+    exec: cmd_select_layout_exec,
 };
 pub static cmd_next_layout_entry: cmd_entry = cmd_entry {
     name: c"next-layout",
@@ -62,7 +60,7 @@ pub static cmd_next_layout_entry: cmd_entry = cmd_entry {
         flags: FindFlags::empty(),
     },
     flags: CmdEntryFlags::AFTER_HOOK,
-    exec: legacy_exec!(cmd_select_layout_exec),
+    exec: cmd_select_layout_exec,
 };
 pub static cmd_previous_layout_entry: cmd_entry = cmd_entry {
     name: c"previous-layout",
@@ -81,43 +79,47 @@ pub static cmd_previous_layout_entry: cmd_entry = cmd_entry {
         flags: FindFlags::empty(),
     },
     flags: CmdEntryFlags::AFTER_HOOK,
-    exec: legacy_exec!(cmd_select_layout_exec),
+    exec: cmd_select_layout_exec,
 };
-unsafe extern "C" fn cmd_select_layout_exec(
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
+unsafe fn cmd_select_layout_exec(
+    command: &Command,
+    item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let mut args: *mut Args = cmd_get_args(self_0);
-    let mut target: *mut cmd_find_state = cmdq_get_target(item);
+) -> CmdResult {
+    let args: *mut Args = cmd_get_args((&raw const *command).cast_mut());
+    let target = cmdq_get_target(item);
     let mut c: *mut client = cmdq_get_target_client(item);
-    let mut wl: *mut winlink = (*target).wl;
-    let mut w: *mut window = (*wl).window;
-    let mut wp: *mut window_pane = (*target).wp;
-    let mut layoutname: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut oldlayout: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut next: ::core::ffi::c_int = 0;
-    let mut previous: ::core::ffi::c_int = 0;
-    let mut layout: ::core::ffi::c_int = 0;
-    let mut flags: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
+    let mut wl: *mut winlink = target.winlink();
+    let winlink = &*wl;
+    let mut w: *mut window = winlink.window();
+    let mut wp: *mut window_pane = target.pane();
+    let mut layoutname: *const ::core::ffi::c_char = ptr::null();
+    let mut oldlayout: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut next: i32 = 0;
+    let mut previous: i32 = 0;
+    let mut layout: i32 = 0;
+    let mut flags: i32 = 0 as i32;
     server_unzoom_window(w);
-    next = (cmd_get_entry(self_0) == &raw const cmd_next_layout_entry) as ::core::ffi::c_int;
-    if args_has(args, 'n' as u_char) != 0 {
-        next = 1 as ::core::ffi::c_int;
+    next = (ptr::eq(command.entry(), &cmd_next_layout_entry)) as i32;
+    if args_has(args, 'n' as u8) != 0 {
+        next = 1 as i32;
     }
-    previous = (cmd_get_entry(self_0) == &raw const cmd_previous_layout_entry) as ::core::ffi::c_int;
-    if args_has(args, 'p' as u_char) != 0 {
-        previous = 1 as ::core::ffi::c_int;
+    previous = (ptr::eq(command.entry(), &cmd_previous_layout_entry)) as i32;
+    if args_has(args, 'p' as u8) != 0 {
+        previous = 1 as i32;
     }
     if !c.is_null()
-        && (*c).flags & CLIENT_CONTROL as uint64_t != 0
-        && !(*c).flags as ::core::ffi::c_ulonglong & CLIENT_CONTROL_NEWLAYOUTS != 0
+        && (*c).flags & CLIENT_CONTROL as u64 != 0
+        && !(*c).flags as u64 & CLIENT_CONTROL_NEWLAYOUTS != 0
     {
         flags |= LAYOUT_CUSTOM_OLD_FORMAT;
     }
     oldlayout = (*w).old_layout;
-    (*w).old_layout = layout_dump(w, (*w).layout_root, flags);
+    // SAFETY: the target winlink keeps the window live for this command.
+    let window = &mut *w;
+    let root = window.layout_root();
+    window.old_layout = layout_dump(&mut window.layout, root, flags);
     '_changed: {
         if next != 0 || previous != 0 {
             if next != 0 {
@@ -125,29 +127,29 @@ unsafe extern "C" fn cmd_select_layout_exec(
             } else {
                 layout_set_previous(w);
             }
-        } else if args_has(args, 'E' as u_char) != 0 {
-            layout_spread_out(wp);
+        } else if args_has(args, 'E' as u8) != 0 {
+            layout_spread_out(&*wp);
         } else {
-            if args_count(args) != 0 as u_int {
-                layoutname = args_string(args, 0 as u_int);
-            } else if args_has(args, 'o' as u_char) != 0 {
+            if args_count(args) != 0 as u32 {
+                layoutname = args_string(args, 0 as u32);
+            } else if args_has(args, 'o' as u8) != 0 {
                 layoutname = oldlayout;
             } else {
-                layoutname = ::core::ptr::null::<::core::ffi::c_char>();
+                layoutname = ptr::null();
             }
-            if args_has(args, 'o' as u_char) == 0 {
+            if args_has(args, 'o' as u8) == 0 {
                 if layoutname.is_null() {
                     layout = (*w).lastlayout;
                 } else {
                     layout = layout_set_lookup(layoutname);
                 }
-                if layout != -1 as ::core::ffi::c_int {
-                    layout_set_select(w, layout as u_int);
+                if layout != -1 as i32 {
+                    layout_set_select(w, layout as u32);
                     break '_changed;
                 }
             }
             if !layoutname.is_null() {
-                if layout_parse(w, layoutname, &raw mut cause) == -1 as ::core::ffi::c_int {
+                if layout_parse(w, layoutname, &raw mut cause) == -1 as i32 {
                     cmdq_error_fmt(item, |message| {
                         message.c_str(cause);
                         message.bytes(b": ");
@@ -156,11 +158,11 @@ unsafe extern "C" fn cmd_select_layout_exec(
                     free(cause as *mut ::core::ffi::c_void);
                     free((*w).old_layout as *mut ::core::ffi::c_void);
                     (*w).old_layout = oldlayout;
-                    return cmd_retval::CMD_RETURN_ERROR;
+                    return Err(CmdError);
                 }
             } else {
                 free(oldlayout as *mut ::core::ffi::c_void);
-                return cmd_retval::CMD_RETURN_NORMAL;
+                return Ok(CmdFlow::Normal);
             }
         }
     }
@@ -168,5 +170,5 @@ unsafe extern "C" fn cmd_select_layout_exec(
     recalculate_sizes();
     server_redraw_window(w);
     events_fire_window(b"window-layout-changed\0".as_ptr() as *const ::core::ffi::c_char, w);
-    return cmd_retval::CMD_RETURN_NORMAL;
+    Ok(CmdFlow::Normal)
 }

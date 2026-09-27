@@ -4,6 +4,7 @@
 //! compatibility modules as identified below.
 
 use ::c2rust_bitfields;
+use std::{mem, ptr};
 
 unsafe extern "C" {
     pub type _IO_wide_data;
@@ -1021,7 +1022,7 @@ pub struct glob_t {
     pub gl_stat: Option<unsafe extern "C" fn(*const ::core::ffi::c_char, *mut stat) -> ::core::ffi::c_int>,
 }
 
-pub const NULL: *mut ::core::ffi::c_void = ::core::ptr::null_mut::<::core::ffi::c_void>();
+pub const NULL: *mut ::core::ffi::c_void = ptr::null_mut();
 
 pub const SIG_DFL: __sighandler_t = None;
 pub const SIGHUP: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
@@ -1104,19 +1105,19 @@ pub const LC_TIME: ::core::ffi::c_int = __LC_TIME;
 pub const PATH_MAX: ::core::ffi::c_int = 4096 as ::core::ffi::c_int;
 pub const MAXPATHLEN: ::core::ffi::c_int = PATH_MAX;
 pub const _PATH_BSHELL: [::core::ffi::c_char; 8] =
-    unsafe { ::core::mem::transmute::<[u8; 8], [::core::ffi::c_char; 8]>(*b"/bin/sh\0") };
+    unsafe { mem::transmute::<[u8; 8], [::core::ffi::c_char; 8]>(*b"/bin/sh\0") };
 pub const _PATH_DEFPATH: [::core::ffi::c_char; 14] =
-    unsafe { ::core::mem::transmute::<[u8; 14], [::core::ffi::c_char; 14]>(*b"/usr/bin:/bin\0") };
+    unsafe { mem::transmute::<[u8; 14], [::core::ffi::c_char; 14]>(*b"/usr/bin:/bin\0") };
 pub const _PATH_DEV: [::core::ffi::c_char; 6] =
-    unsafe { ::core::mem::transmute::<[u8; 6], [::core::ffi::c_char; 6]>(*b"/dev/\0") };
+    unsafe { mem::transmute::<[u8; 6], [::core::ffi::c_char; 6]>(*b"/dev/\0") };
 pub const _PATH_DEVNULL: [::core::ffi::c_char; 10] =
-    unsafe { ::core::mem::transmute::<[u8; 10], [::core::ffi::c_char; 10]>(*b"/dev/null\0") };
+    unsafe { mem::transmute::<[u8; 10], [::core::ffi::c_char; 10]>(*b"/dev/null\0") };
 pub const _PATH_TMP: [::core::ffi::c_char; 6] =
-    unsafe { ::core::mem::transmute::<[u8; 6], [::core::ffi::c_char; 6]>(*b"/tmp/\0") };
+    unsafe { mem::transmute::<[u8; 6], [::core::ffi::c_char; 6]>(*b"/tmp/\0") };
 pub const _PATH_TTY: [::core::ffi::c_char; 9] =
-    unsafe { ::core::mem::transmute::<[u8; 9], [::core::ffi::c_char; 9]>(*b"/dev/tty\0") };
+    unsafe { mem::transmute::<[u8; 9], [::core::ffi::c_char; 9]>(*b"/dev/tty\0") };
 pub const _PATH_VI: [::core::ffi::c_char; 12] =
-    unsafe { ::core::mem::transmute::<[u8; 12], [::core::ffi::c_char; 12]>(*b"/usr/bin/vi\0") };
+    unsafe { mem::transmute::<[u8; 12], [::core::ffi::c_char; 12]>(*b"/usr/bin/vi\0") };
 pub const __S_IFMT: ::core::ffi::c_int = 0o170000 as ::core::ffi::c_int;
 pub const S_IFCHR: ::core::ffi::c_int = 0o20000 as ::core::ffi::c_int;
 pub const S_IFREG: ::core::ffi::c_int = 0o100000 as ::core::ffi::c_int;
@@ -1163,18 +1164,14 @@ pub const USHRT_MAX: ::core::ffi::c_int = __SHRT_MAX__ * 2 as ::core::ffi::c_int
 pub const __INT_MAX__: ::core::ffi::c_int = 2147483647 as ::core::ffi::c_int;
 pub const INT_MAX: ::core::ffi::c_int = __INT_MAX__;
 pub const INT_MIN: ::core::ffi::c_int = -__INT_MAX__ - 1 as ::core::ffi::c_int;
-pub const UINT_MAX: ::core::ffi::c_uint = (__INT_MAX__ as ::core::ffi::c_uint)
-    .wrapping_mul(2 as ::core::ffi::c_uint)
-    .wrapping_add(1 as ::core::ffi::c_uint);
+pub const UINT_MAX: ::core::ffi::c_uint = (__INT_MAX__ as ::core::ffi::c_uint) * 2 + 1;
 pub const __WCHAR_MAX__: ::core::ffi::c_int = 2147483647 as ::core::ffi::c_int;
 pub const __WCHAR_MAX: ::core::ffi::c_int = __WCHAR_MAX__;
 pub const WCHAR_MAX: ::core::ffi::c_int = __WCHAR_MAX;
 pub const __LONG_LONG_MAX__: ::core::ffi::c_longlong = 9223372036854775807 as ::core::ffi::c_longlong;
 pub const LLONG_MAX: ::core::ffi::c_longlong = __LONG_LONG_MAX__;
 pub const LLONG_MIN: ::core::ffi::c_longlong = -__LONG_LONG_MAX__ - 1 as ::core::ffi::c_longlong;
-pub const ULLONG_MAX: ::core::ffi::c_ulonglong = (__LONG_LONG_MAX__ as ::core::ffi::c_ulonglong)
-    .wrapping_mul(2 as ::core::ffi::c_ulonglong)
-    .wrapping_add(1 as ::core::ffi::c_ulonglong);
+pub const ULLONG_MAX: ::core::ffi::c_ulonglong = (__LONG_LONG_MAX__ as ::core::ffi::c_ulonglong) * 2 + 1;
 pub const INT64_MAX: ::core::ffi::c_long = 9223372036854775807 as ::core::ffi::c_long;
 pub const MB_LEN_MAX: ::core::ffi::c_int = 16 as ::core::ffi::c_int;
 pub const UINT8_MAX: ::core::ffi::c_int = 255 as ::core::ffi::c_int;
@@ -1445,12 +1442,6 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     pub(crate) fn prctl(__option: ::core::ffi::c_int, ...) -> ::core::ffi::c_int;
     pub(crate) fn printf(__format: *const ::core::ffi::c_char, ...) -> ::core::ffi::c_int;
-    pub(crate) fn qsort(
-        __base: *mut ::core::ffi::c_void,
-        __nmemb: size_t,
-        __size: size_t,
-        __compar: __compar_fn_t,
-    );
     pub(crate) fn readlink(
         __path: *const ::core::ffi::c_char,
         __buf: *mut ::core::ffi::c_char,

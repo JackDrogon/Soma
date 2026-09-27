@@ -1,5 +1,6 @@
-use core::ffi::{c_char, c_int};
+use core::ffi::c_char;
 use std::ffi::{CStr, CString};
+use std::ptr;
 
 use crate::platform::libc_bindings::{__errno_location, ENAMETOOLONG, ENOENT};
 
@@ -8,12 +9,12 @@ use super::{ChildArgv, ChildEnvp, PreparationError, try_reserve};
 const DEFAULT_PATH: &[u8] = b"/bin:/usr/bin";
 const GNU_NAME_MAX: usize = 255;
 const GNU_PATH_MAX: usize = 4096;
-const EXEC_EACCES: c_int = nix::errno::Errno::EACCES as c_int;
-const EXEC_ENODEV: c_int = nix::errno::Errno::ENODEV as c_int;
-const EXEC_ENOEXEC: c_int = nix::errno::Errno::ENOEXEC as c_int;
-const EXEC_ENOTDIR: c_int = nix::errno::Errno::ENOTDIR as c_int;
-const EXEC_ESTALE: c_int = nix::errno::Errno::ESTALE as c_int;
-const EXEC_ETIMEDOUT: c_int = nix::errno::Errno::ETIMEDOUT as c_int;
+const EXEC_EACCES: i32 = nix::errno::Errno::EACCES as i32;
+const EXEC_ENODEV: i32 = nix::errno::Errno::ENODEV as i32;
+const EXEC_ENOEXEC: i32 = nix::errno::Errno::ENOEXEC as i32;
+const EXEC_ENOTDIR: i32 = nix::errno::Errno::ENOTDIR as i32;
+const EXEC_ESTALE: i32 = nix::errno::Errno::ESTALE as i32;
+const EXEC_ETIMEDOUT: i32 = nix::errno::Errno::ETIMEDOUT as i32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchErrorAction {
@@ -22,7 +23,7 @@ pub(crate) enum SearchErrorAction {
     Return,
 }
 
-pub(crate) const fn classify_execvp_search_error(errno: c_int) -> SearchErrorAction {
+pub(crate) const fn classify_execvp_search_error(errno: i32) -> SearchErrorAction {
     match errno {
         EXEC_EACCES => SearchErrorAction::ContinueAfterAccessDenied,
         ENOENT | EXEC_ESTALE | EXEC_ENOTDIR | EXEC_ENODEV | EXEC_ETIMEDOUT => SearchErrorAction::Continue,
@@ -32,7 +33,7 @@ pub(crate) const fn classify_execvp_search_error(errno: c_int) -> SearchErrorAct
 
 pub(crate) struct PreparedPath {
     candidates: Vec<CString>,
-    immediate_error: Option<c_int>,
+    immediate_error: Option<i32>,
 }
 
 impl PreparedPath {
@@ -105,7 +106,7 @@ pub(crate) struct PreparedExec<'a> {
     envp: ChildEnvp<'a>,
     shell: &'a CStr,
     candidates: Vec<PreparedCandidate<'a>>,
-    immediate_error: Option<c_int>,
+    immediate_error: Option<i32>,
 }
 
 impl<'a> PreparedExec<'a> {
@@ -134,9 +135,7 @@ impl<'a> PreparedExec<'a> {
         )?;
         for pathname in &prepared_path.candidates {
             let tail_count = raw_pointer_count(argv.pointers(), 1)?;
-            let pointer_count = tail_count
-                .checked_add(3)
-                .ok_or(PreparationError)?;
+            let pointer_count = tail_count + 3;
             let mut shell_argv = Vec::new();
             try_reserve(&mut shell_argv, pointer_count)?;
             shell_argv.push(shell.as_ptr());
@@ -155,7 +154,7 @@ impl<'a> PreparedExec<'a> {
                 );
                 index += 1;
             }
-            shell_argv.push(core::ptr::null());
+            shell_argv.push(ptr::null());
             candidates.push(PreparedCandidate {
                 pathname: pathname.as_c_str(),
                 shell_argv,
@@ -201,7 +200,7 @@ impl<'a> PreparedExec<'a> {
 
     /// Uses only prebuilt borrowed state. The caller must immediately `_exit`
     /// when this returns so no parent-owned value is dropped in the child.
-    pub(crate) unsafe fn exec_in_child(&self) -> c_int {
+    pub(crate) unsafe fn exec_in_child(&self) -> i32 {
         if let Some(errno) = self.immediate_error {
             *__errno_location() = errno;
             return errno;
@@ -261,7 +260,7 @@ impl ChildExec {
 
     pub(crate) fn failed() -> Self {
         Self {
-            prepared: core::ptr::null(),
+            prepared: ptr::null(),
         }
     }
 
@@ -325,12 +324,7 @@ fn try_copy_cstr(value: &CStr) -> Result<CString, PreparationError> {
 
 fn try_join_path(directory: &[u8], program: &[u8]) -> Result<CString, PreparationError> {
     let separator = usize::from(!directory.is_empty());
-    let length = directory
-        .len()
-        .checked_add(separator)
-        .and_then(|length| length.checked_add(program.len()))
-        .and_then(|length| length.checked_add(1))
-        .ok_or(PreparationError)?;
+    let length = directory.len() + separator + program.len() + 1;
     let mut bytes = Vec::new();
     try_reserve(&mut bytes, length)?;
     bytes.extend_from_slice(directory);
@@ -350,7 +344,7 @@ fn try_join_path(directory: &[u8], program: &[u8]) -> Result<CString, Preparatio
 /// immutable, NUL-terminated pointer tables whose strings remain alive for the
 /// call. The parent establishes those invariants before fork, and the child
 /// must call this without allocating and then immediately exec or `_exit`.
-unsafe fn execve(pathname: &CStr, argv: *const *const c_char, envp: *const *const c_char) -> c_int {
+unsafe fn execve(pathname: &CStr, argv: *const *const c_char, envp: *const *const c_char) -> i32 {
     if nix::libc::execve(pathname.as_ptr(), argv, envp) == -1 {
         *__errno_location()
     } else {
@@ -361,6 +355,7 @@ unsafe fn execve(pathname: &CStr, argv: *const *const c_char, envp: *const *cons
 #[cfg(test)]
 mod tests {
     use std::ffi::{CStr, CString};
+    use std::ptr;
 
     use crate::platform::libc_bindings::{__errno_location, _PATH_BSHELL, EIO};
     use crate::process::{ChildEnvp, PreparedArgv};
@@ -383,7 +378,7 @@ mod tests {
                 path_entry
                     .as_ptr()
                     .cast_mut(),
-                core::ptr::null_mut(),
+                ptr::null_mut(),
             ];
             let envp = ChildEnvp::borrowed(raw_envp.as_mut_ptr());
 

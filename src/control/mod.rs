@@ -2,12 +2,10 @@ pub mod notify;
 
 use crate::app::log::{fatal, fatalx, log_debug};
 use crate::app::server::clients as server_clients;
-pub use crate::app::server_client::{client, key_event};
+pub use crate::app::server_client::client;
 use crate::app::server_client::{client_identified, server_client_control_closed};
 use crate::app::tmux::get_timer;
-pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_parse::cmd_parse_and_append;
-pub use crate::command::cmd_parse::cmd_parse_input;
 use crate::command::cmd_queue::cmdq_get_callback1;
 use crate::command::cmd_queue::{
     QueueStateFlags, cmdq_append, cmdq_free_state, cmdq_get_client, cmdq_guard, cmdq_new_state,
@@ -18,12 +16,14 @@ use crate::platform::opaque::OpaqueBox;
 use crate::platform::xmalloc::xstrdup;
 use std::collections::VecDeque;
 use std::ffi::CStr;
+use std::{mem, ptr};
 
 use crate::command::cmd::{CmdFlow, CmdResult};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::mux::PaneId;
 pub use crate::mux::session::session;
-pub use crate::mux::window::{window, window_pane, window_pane_offset, winlink};
+
+pub use crate::mux::window::{window_pane, window_pane_offset, winlink};
 use crate::mux::window::{
     window_pane_find_by_id, window_pane_get_new_data, window_pane_update_used_data, winlink_find_by_window,
 };
@@ -43,7 +43,7 @@ use crate::app::driver::{CoreStep, IoContext};
 use crate::app::endpoint::{
     EndpointCloseError, EndpointEvent, EndpointHandle, NativeEndpoint, begin_close_set, poll_close_set,
 };
-pub use crate::platform::libc_bindings::{nfds_t, pollfd, size_t, u_char, u_int, uint64_t};
+pub use crate::platform::libc_bindings::{nfds_t, pollfd};
 use crate::runtime::buffer::Buffer;
 pub use crate::runtime::evbuffer_eol_style;
 use crate::runtime::fd::{FdClass, classify};
@@ -55,24 +55,24 @@ pub struct control_state {
     panes: OpaqueBox<ControlPanes>,
     windows: OpaqueBox<ControlWindows>,
     pub pending_list: C2Rust_Unnamed_40,
-    pub pending_count: u_int,
+    pub pending_count: u32,
     pub all_blocks: C2Rust_Unnamed_37,
-    pub queued_reply_bytes: size_t,
+    pub queued_reply_bytes: usize,
     // Native endpoints (WP7). With CLIENT_CONTROLCONTROL both handles are the
     // same endpoint. Encoding of pending pane output is demand driven: it runs
     // when output is queued while nothing is in flight, and on write progress.
     pub read_endpoint: EndpointHandle,
     pub write_endpoint: EndpointHandle,
     write_immediate: *mut ::core::ffi::c_void,
-    pub encode_requested: ::core::ffi::c_int,
-    read_ready: ::core::ffi::c_int,
-    read_eof_pending: ::core::ffi::c_int,
-    pub lifecycle: ::core::ffi::c_int,
-    pub close_failure_reported: ::core::ffi::c_int,
+    pub encode_requested: i32,
+    read_ready: i32,
+    read_eof_pending: i32,
+    pub lifecycle: i32,
+    pub close_failure_reported: i32,
     /// The monitor set this client's `%subscribe` requests go through, taken
     /// when it is torn down so no later teardown destroys it twice.
     subs: Option<MonitorKey>,
-    pub guard_depth: ::core::ffi::c_int,
+    pub guard_depth: i32,
     deferred: OpaqueBox<DeferredLines>,
 }
 
@@ -101,13 +101,13 @@ pub struct C2Rust_Unnamed_37 {
 }
 #[repr(C)]
 pub struct control_block {
-    pub size: size_t,
+    pub size: usize,
     /// The reply line this block carries, owned like the deferred queue is:
     /// declared behind an [`OpaqueBox`] because the block is still reached by
     /// pointer from generated `extern` declarations. `None` on a `%output`
     /// block, which carries pane data counted by `size` instead.
     line: Option<OpaqueBox<Vec<u8>>>,
-    pub t: uint64_t,
+    pub t: u64,
     pub entry: C2Rust_Unnamed_39,
     pub all_entry: C2Rust_Unnamed_38,
 }
@@ -132,11 +132,11 @@ pub struct C2Rust_Unnamed_40 {
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct control_pane {
-    pub pane: u_int,
+    pub pane: u32,
     pub offset: window_pane_offset,
     pub queued: window_pane_offset,
-    pub flags: ::core::ffi::c_int,
-    pub pending_flag: ::core::ffi::c_int,
+    pub flags: i32,
+    pub pending_flag: i32,
     pub pending_entry: C2Rust_Unnamed_43,
     pub blocks: C2Rust_Unnamed_42,
 }
@@ -155,47 +155,45 @@ pub struct C2Rust_Unnamed_43 {
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct control_window {
-    pub window: u_int,
-    pub sx: u_int,
-    pub sy: u_int,
+    pub window: u32,
+    pub sx: u32,
+    pub sy: u32,
 }
-pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::{EAGAIN, EINTR, INFTIM, POLLIN, SIZE_MAX};
-pub const CLIENT_EXIT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const CLIENT_SUSPENDED: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const CLIENT_DEAD: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
-pub const CLIENT_CONTROLCONTROL: ::core::ffi::c_int = 0x4000 as ::core::ffi::c_int;
-pub const CLIENT_CONTROL_NOOUTPUT: ::core::ffi::c_int = 0x4000000 as ::core::ffi::c_int;
-pub const CLIENT_CONTROL_PAUSEAFTER: ::core::ffi::c_ulonglong = 0x100000000 as ::core::ffi::c_ulonglong;
-pub const CLIENT_CONTROL_DISCARD: ::core::ffi::c_ulonglong = 0x1000000000 as ::core::ffi::c_ulonglong;
-pub const CLIENT_UNATTACHEDFLAGS: ::core::ffi::c_int = CLIENT_DEAD | CLIENT_SUSPENDED | CLIENT_EXIT;
-pub const MONITOR_NOTIFY_INITIAL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const CONTROL_PANE_OFF: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const CONTROL_PANE_PAUSED: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const CONTROL_BUFFER_LOW: ::core::ffi::c_int = 512 as ::core::ffi::c_int;
-pub const CONTROL_BUFFER_HIGH: ::core::ffi::c_int = 8192 as ::core::ffi::c_int;
-pub const CONTROL_WRITE_MINIMUM: ::core::ffi::c_int = 32 as ::core::ffi::c_int;
-pub const CONTROL_MAXIMUM_AGE: ::core::ffi::c_int = 300000 as ::core::ffi::c_int;
-pub const CONTROL_MAXIMUM_REPLY_BUFFER: ::core::ffi::c_int =
-    64 as ::core::ffi::c_int * 1024 as ::core::ffi::c_int * 1024 as ::core::ffi::c_int;
-pub const CONTROL_IGNORE_FLAGS: ::core::ffi::c_int = CLIENT_CONTROL_NOOUTPUT | CLIENT_UNATTACHEDFLAGS;
+pub const CLIENT_EXIT: i32 = 0x4;
+pub const CLIENT_SUSPENDED: i32 = 0x40;
+pub const CLIENT_DEAD: i32 = 0x200;
+pub const CLIENT_CONTROLCONTROL: i32 = 0x4000;
+pub const CLIENT_CONTROL_NOOUTPUT: i32 = 0x4000000;
+pub const CLIENT_CONTROL_PAUSEAFTER: u64 = 0x100000000;
+pub const CLIENT_CONTROL_DISCARD: u64 = 0x1000000000;
+pub const CLIENT_UNATTACHEDFLAGS: i32 = CLIENT_DEAD | CLIENT_SUSPENDED | CLIENT_EXIT;
+pub const MONITOR_NOTIFY_INITIAL: i32 = 0x1;
+pub const CONTROL_PANE_OFF: i32 = 0x1;
+pub const CONTROL_PANE_PAUSED: i32 = 0x2;
+pub const CONTROL_BUFFER_LOW: i32 = 512;
+pub const CONTROL_BUFFER_HIGH: i32 = 8192;
+pub const CONTROL_WRITE_MINIMUM: i32 = 32;
+pub const CONTROL_MAXIMUM_AGE: i32 = 300000;
+pub const CONTROL_MAXIMUM_REPLY_BUFFER: i32 = 64 * 1024 * 1024;
+pub const CONTROL_IGNORE_FLAGS: i32 = CLIENT_CONTROL_NOOUTPUT | CLIENT_UNATTACHEDFLAGS;
 
 /// The id a control object is registered under.
 ///
 /// The id stays in the object, as it was upstream, so a registry never holds a
 /// second copy of it that could disagree.
 trait ControlId {
-    fn control_id(&self) -> u_int;
+    fn control_id(&self) -> u32;
 }
 
 impl ControlId for Box<control_pane> {
-    fn control_id(&self) -> u_int {
+    fn control_id(&self) -> u32 {
         self.pane
     }
 }
 
 impl ControlId for control_window {
-    fn control_id(&self) -> u_int {
+    fn control_id(&self) -> u32 {
         self.window
     }
 }
@@ -223,12 +221,12 @@ impl<T: ControlId> ControlRegistry<T> {
         }
     }
 
-    fn slot(&self, id: u_int) -> Result<usize, usize> {
+    fn slot(&self, id: u32) -> Result<usize, usize> {
         self.entries
             .binary_search_by_key(&id, T::control_id)
     }
 
-    fn get(&mut self, id: u_int) -> Option<&mut T> {
+    fn get(&mut self, id: u32) -> Option<&mut T> {
         let slot = self
             .slot(id)
             .ok()?;
@@ -268,7 +266,7 @@ impl<T: ControlId> ControlRegistry<T> {
     }
 
     /// Releases the entry held under `id`, if there is one.
-    fn forget(&mut self, id: u_int) {
+    fn forget(&mut self, id: u32) {
         if let Ok(slot) = self.slot(id) {
             drop(
                 self.entries
@@ -280,7 +278,7 @@ impl<T: ControlId> ControlRegistry<T> {
     /// Hands every entry to the caller and leaves the registry empty, so the
     /// objects can be taken apart in a definite order before they are released.
     fn take_all(&mut self) -> Vec<T> {
-        ::core::mem::take(&mut self.entries)
+        mem::take(&mut self.entries)
     }
 }
 
@@ -292,13 +290,13 @@ type ControlWindows = ControlRegistry<control_window>;
 /// The pane `pane` is registered under, or null when the client has recorded
 /// none. The pointer borrows from the registry, which owns the pane until the
 /// client releases it.
-unsafe fn control_find_pane(cs: *mut control_state, pane: u_int) -> *mut control_pane {
+unsafe fn control_find_pane(cs: *mut control_state, pane: u32) -> *mut control_pane {
     match (*cs)
         .panes
         .get(pane)
     {
         Some(cp) => &raw mut **cp,
-        None => ::core::ptr::null_mut(),
+        None => ptr::null_mut(),
     }
 }
 
@@ -316,38 +314,39 @@ unsafe extern "C" fn control_free_block(mut cs: *mut control_state, mut cb: *mut
     // A block still holding an unwritten reply gives its charge back; a
     // partially written one already had `size` decremented to zero elsewhere,
     // so only a whole line is ever refunded.
-    if let Some(line) = line.filter(|_| (*cb).size == 0 as size_t) {
+    if let Some(line) = line.filter(|_| (*cb).size == 0 as usize) {
         let size = control_reply_charge(&line);
         if (*cs).queued_reply_bytes > size {
-            (*cs).queued_reply_bytes = (*cs)
-                .queued_reply_bytes
-                .wrapping_sub(size);
+            (*cs).queued_reply_bytes -= size;
         } else {
-            (*cs).queued_reply_bytes = 0 as size_t;
+            (*cs).queued_reply_bytes = 0 as usize;
         }
     }
-    if !(*cb)
+    let control_block = &mut *cb;
+    if !control_block
         .all_entry
         .tqe_next
         .is_null()
     {
-        (*(*cb)
+        let next_block = &mut *control_block
             .all_entry
-            .tqe_next)
+            .tqe_next;
+        next_block
             .all_entry
-            .tqe_prev = (*cb)
+            .tqe_prev = control_block
             .all_entry
             .tqe_prev;
     } else {
-        (*cs)
+        let control_state = &mut *cs;
+        control_state
             .all_blocks
-            .tqh_last = (*cb)
+            .tqh_last = control_block
             .all_entry
             .tqe_prev;
     }
-    *(*cb)
+    *control_block
         .all_entry
-        .tqe_prev = (*cb)
+        .tqe_prev = control_block
         .all_entry
         .tqe_next;
     drop(Box::from_raw(cb));
@@ -362,7 +361,7 @@ unsafe extern "C" fn control_get_pane(mut c: *mut client, mut wp: *mut window_pa
 }
 unsafe extern "C" fn control_add_pane(mut c: *mut client, mut wp: *mut window_pane) -> *mut control_pane {
     let mut cs: *mut control_state = (*c).control_state;
-    let mut cp: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
+    let mut cp: *mut control_pane = ptr::null_mut();
     cp = control_get_pane(c, wp);
     if !cp.is_null() {
         return cp;
@@ -378,12 +377,12 @@ unsafe extern "C" fn control_add_pane(mut c: *mut client, mut wp: *mut window_pa
         flags: 0,
         pending_flag: 0,
         pending_entry: C2Rust_Unnamed_43 {
-            tqe_next: ::core::ptr::null_mut::<control_pane>(),
-            tqe_prev: ::core::ptr::null_mut::<*mut control_pane>(),
+            tqe_next: ptr::null_mut(),
+            tqe_prev: ptr::null_mut(),
         },
         blocks: C2Rust_Unnamed_42 {
-            tqh_first: ::core::ptr::null_mut::<control_block>(),
-            tqh_last: ::core::ptr::null_mut::<*mut control_block>(),
+            tqh_first: ptr::null_mut(),
+            tqh_last: ptr::null_mut(),
         },
     });
     // The block list is headed inside the pane, so it can only be linked once
@@ -396,28 +395,23 @@ unsafe extern "C" fn control_add_pane(mut c: *mut client, mut wp: *mut window_pa
         .panes
         .register(pane);
 }
-unsafe extern "C" fn control_get_window(mut c: *mut client, mut window: u_int) -> *mut control_window {
+unsafe extern "C" fn control_get_window(mut c: *mut client, mut window: u32) -> *mut control_window {
     let mut cs: *mut control_state = (*c).control_state;
     if cs.is_null() {
-        return ::core::ptr::null_mut::<control_window>();
+        return ptr::null_mut();
     }
     return match (*cs)
         .windows
         .get(window)
     {
         Some(cw) => &raw mut *cw,
-        None => ::core::ptr::null_mut::<control_window>(),
+        None => ptr::null_mut(),
     };
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_set_window_size(
-    mut c: *mut client,
-    mut window: u_int,
-    mut sx: u_int,
-    mut sy: u_int,
-) {
+pub unsafe extern "C" fn control_set_window_size(mut c: *mut client, mut window: u32, mut sx: u32, mut sy: u32) {
     let mut cs: *mut control_state = (*c).control_state;
-    let mut cw: *mut control_window = ::core::ptr::null_mut::<control_window>();
+    let mut cw: *mut control_window = ptr::null_mut();
     if cs.is_null() {
         return;
     }
@@ -437,21 +431,21 @@ pub unsafe extern "C" fn control_set_window_size(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_get_window_size(
     mut c: *mut client,
-    mut window: u_int,
-    mut sx: *mut u_int,
-    mut sy: *mut u_int,
-) -> ::core::ffi::c_int {
-    let mut cw: *mut control_window = ::core::ptr::null_mut::<control_window>();
+    mut window: u32,
+    mut sx: *mut u32,
+    mut sy: *mut u32,
+) -> i32 {
+    let mut cw: *mut control_window = ptr::null_mut();
     cw = control_get_window(c, window);
     if cw.is_null() {
-        return 0 as ::core::ffi::c_int;
+        return 0 as i32;
     }
     *sx = (*cw).sx;
     *sy = (*cw).sy;
-    return 1 as ::core::ffi::c_int;
+    return 1 as i32;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_clear_window_size(mut c: *mut client, mut window: u_int) {
+pub unsafe extern "C" fn control_clear_window_size(mut c: *mut client, mut window: u32) {
     let mut cs: *mut control_state = (*c).control_state;
     if cs.is_null() {
         return;
@@ -462,8 +456,8 @@ pub unsafe extern "C" fn control_clear_window_size(mut c: *mut client, mut windo
 }
 unsafe extern "C" fn control_discard_pane(mut c: *mut client, mut cp: *mut control_pane) {
     let mut cs: *mut control_state = (*c).control_state;
-    let mut cb: *mut control_block = ::core::ptr::null_mut::<control_block>();
-    let mut cb1: *mut control_block = ::core::ptr::null_mut::<control_block>();
+    let mut cb: *mut control_block = ptr::null_mut();
+    let mut cb1: *mut control_block = ptr::null_mut();
     cb = (*cp)
         .blocks
         .tqh_first;
@@ -471,50 +465,54 @@ unsafe extern "C" fn control_discard_pane(mut c: *mut client, mut cp: *mut contr
         cb1 = (*cb)
             .entry
             .tqe_next;
-        1 as ::core::ffi::c_int != 0
+        1 as i32 != 0
     } {
-        if !(*cb)
+        let control_block = &mut *cb;
+        if !control_block
             .entry
             .tqe_next
             .is_null()
         {
-            (*(*cb)
+            let next_block = &mut *control_block
                 .entry
-                .tqe_next)
+                .tqe_next;
+            next_block
                 .entry
-                .tqe_prev = (*cb)
+                .tqe_prev = control_block
                 .entry
                 .tqe_prev;
         } else {
-            (*cp)
+            let control_pane = &mut *cp;
+            control_pane
                 .blocks
-                .tqh_last = (*cb)
+                .tqh_last = control_block
                 .entry
                 .tqe_prev;
         }
-        *(*cb)
+        *control_block
             .entry
-            .tqe_prev = (*cb)
+            .tqe_prev = control_block
             .entry
             .tqe_next;
         control_free_block(cs, cb);
         cb = cb1;
     }
 }
-unsafe extern "C" fn control_window_pane(mut c: *mut client, mut pane: u_int) -> *mut window_pane {
-    let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
+unsafe extern "C" fn control_window_pane(mut c: *mut client, mut pane: u32) -> *mut window_pane {
+    let mut wp: *mut window_pane = ptr::null_mut();
     if (*c)
         .session
         .is_null()
     {
-        return ::core::ptr::null_mut::<window_pane>();
+        return ptr::null_mut();
     }
     wp = window_pane_find_by_id(PaneId::new(pane));
-    if wp.is_null() {
-        return ::core::ptr::null_mut::<window_pane>();
-    }
-    if winlink_find_by_window(&raw mut (*(*c).session).windows, (*wp).window).is_null() {
-        return ::core::ptr::null_mut::<window_pane>();
+    let Some(found) = wp.as_ref() else {
+        return ptr::null_mut();
+    };
+    let session = (*c).session;
+    if winlink_find_by_window(&raw mut (*session).windows, found.window()).is_null() {
+        return ptr::null_mut();
     }
     return wp;
 }
@@ -532,26 +530,26 @@ pub unsafe extern "C" fn control_reset_offsets(mut c: *mut client) {
     }
     (*cs)
         .pending_list
-        .tqh_first = ::core::ptr::null_mut::<control_pane>();
+        .tqh_first = ptr::null_mut();
     (*cs)
         .pending_list
         .tqh_last = &raw mut (*cs)
         .pending_list
         .tqh_first;
-    (*cs).pending_count = 0 as u_int;
+    (*cs).pending_count = 0 as u32;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_pane_offset(
     mut c: *mut client,
     mut wp: *mut window_pane,
-    mut off: *mut ::core::ffi::c_int,
+    mut off: *mut i32,
 ) -> *mut window_pane_offset {
     let mut cs: *mut control_state = (*c).control_state;
-    let mut cp: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
+    let mut cp: *mut control_pane = ptr::null_mut();
     #[cfg(soma_internal_resource_probe)]
     let probe_queue = control_write_queue(cs);
-    if (*c).flags & CLIENT_CONTROL_NOOUTPUT as uint64_t != 0 {
-        *off = 0 as ::core::ffi::c_int;
+    if (*c).flags & CLIENT_CONTROL_NOOUTPUT as u64 != 0 {
+        *off = 0;
         #[cfg(soma_internal_resource_probe)]
         crate::runtime::probe::observe_control_decision(
             (*wp)
@@ -562,11 +560,11 @@ pub unsafe extern "C" fn control_pane_offset(
             false,
             crate::runtime::probe::ControlDecisionReason::NoOutput,
         );
-        return ::core::ptr::null_mut::<window_pane_offset>();
+        return ptr::null_mut();
     }
     cp = control_get_pane(c, wp);
     if cp.is_null() || (*cp).flags & CONTROL_PANE_PAUSED != 0 {
-        *off = 0 as ::core::ffi::c_int;
+        *off = 0;
         #[cfg(soma_internal_resource_probe)]
         crate::runtime::probe::observe_control_decision(
             (*wp)
@@ -581,10 +579,10 @@ pub unsafe extern "C" fn control_pane_offset(
                 crate::runtime::probe::ControlDecisionReason::Paused
             },
         );
-        return ::core::ptr::null_mut::<window_pane_offset>();
+        return ptr::null_mut();
     }
     if (*cp).flags & CONTROL_PANE_OFF != 0 {
-        *off = 1 as ::core::ffi::c_int;
+        *off = 1;
         #[cfg(soma_internal_resource_probe)]
         crate::runtime::probe::observe_control_decision(
             (*wp)
@@ -595,9 +593,9 @@ pub unsafe extern "C" fn control_pane_offset(
             true,
             crate::runtime::probe::ControlDecisionReason::PaneOff,
         );
-        return ::core::ptr::null_mut::<window_pane_offset>();
+        return ptr::null_mut();
     }
-    *off = (control_write_queue(cs) >= CONTROL_BUFFER_LOW as size_t) as ::core::ffi::c_int;
+    *off = (control_write_queue(cs) >= CONTROL_BUFFER_LOW as usize) as i32;
     #[cfg(soma_internal_resource_probe)]
     crate::runtime::probe::observe_control_decision(
         (*wp)
@@ -616,54 +614,54 @@ pub unsafe extern "C" fn control_pane_offset(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_set_pane_on(mut c: *mut client, mut wp: *mut window_pane) {
-    let mut cp: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
+    let mut cp: *mut control_pane = ptr::null_mut();
     cp = control_get_pane(c, wp);
     if !cp.is_null() && (*cp).flags & CONTROL_PANE_OFF != 0 {
         (*cp).flags &= !CONTROL_PANE_OFF;
         memcpy(
             &raw mut (*cp).offset as *mut ::core::ffi::c_void,
             &raw mut (*wp).offset as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<window_pane_offset>(),
+            size_of::<window_pane_offset>(),
         );
         memcpy(
             &raw mut (*cp).queued as *mut ::core::ffi::c_void,
             &raw mut (*wp).offset as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<window_pane_offset>(),
+            size_of::<window_pane_offset>(),
         );
     }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_set_pane_off(mut c: *mut client, mut wp: *mut window_pane) {
-    let mut cp: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
+    let mut cp: *mut control_pane = ptr::null_mut();
     cp = control_add_pane(c, wp);
     control_discard_pane(c, cp);
     memcpy(
         &raw mut (*cp).offset as *mut ::core::ffi::c_void,
         &raw mut (*wp).offset as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<window_pane_offset>(),
+        size_of::<window_pane_offset>(),
     );
     memcpy(
         &raw mut (*cp).queued as *mut ::core::ffi::c_void,
         &raw mut (*wp).offset as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<window_pane_offset>(),
+        size_of::<window_pane_offset>(),
     );
     (*cp).flags |= CONTROL_PANE_OFF;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_continue_pane(mut c: *mut client, mut wp: *mut window_pane) {
-    let mut cp: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
+    let mut cp: *mut control_pane = ptr::null_mut();
     cp = control_get_pane(c, wp);
     if !cp.is_null() && (*cp).flags & CONTROL_PANE_PAUSED != 0 {
         (*cp).flags &= !CONTROL_PANE_PAUSED;
         memcpy(
             &raw mut (*cp).offset as *mut ::core::ffi::c_void,
             &raw mut (*wp).offset as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<window_pane_offset>(),
+            size_of::<window_pane_offset>(),
         );
         memcpy(
             &raw mut (*cp).queued as *mut ::core::ffi::c_void,
             &raw mut (*wp).offset as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<window_pane_offset>(),
+            size_of::<window_pane_offset>(),
         );
         control_notify_fmt(c, |line| {
             write!(
@@ -678,7 +676,7 @@ pub unsafe extern "C" fn control_continue_pane(mut c: *mut client, mut wp: *mut 
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_pause_pane(mut c: *mut client, mut wp: *mut window_pane) {
-    let mut cp: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
+    let mut cp: *mut control_pane = ptr::null_mut();
     cp = control_add_pane(c, wp);
     if !(*cp).flags & CONTROL_PANE_PAUSED != 0 {
         (*cp).flags |= CONTROL_PANE_PAUSED;
@@ -696,7 +694,7 @@ pub unsafe extern "C" fn control_pause_pane(mut c: *mut client, mut wp: *mut win
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_reset_pane(mut c: *mut client, mut wp: *mut window_pane) {
-    let mut cp: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
+    let mut cp: *mut control_pane = ptr::null_mut();
     if (*c)
         .control_state
         .is_null()
@@ -711,25 +709,24 @@ pub unsafe extern "C" fn control_reset_pane(mut c: *mut client, mut wp: *mut win
     memcpy(
         &raw mut (*cp).offset as *mut ::core::ffi::c_void,
         &raw mut (*wp).offset as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<window_pane_offset>(),
+        size_of::<window_pane_offset>(),
     );
     memcpy(
         &raw mut (*cp).queued as *mut ::core::ffi::c_void,
         &raw mut (*wp).offset as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<window_pane_offset>(),
+        size_of::<window_pane_offset>(),
     );
 }
-unsafe extern "C" fn control_check_reply_buffer(mut c: *mut client, mut added: size_t) -> ::core::ffi::c_int {
+unsafe extern "C" fn control_check_reply_buffer(mut c: *mut client, mut added: usize) -> i32 {
     let mut cs: *mut control_state = (*c).control_state;
-    let mut size: size_t = 0;
-    if (*c).flags as ::core::ffi::c_ulonglong & CLIENT_CONTROL_DISCARD != 0 {
-        return 1 as ::core::ffi::c_int;
+    if (*c).flags & CLIENT_CONTROL_DISCARD != 0 {
+        return 1;
     }
-    size = control_write_queue(cs);
-    size = size.wrapping_add((*cs).queued_reply_bytes);
-    size = size.wrapping_add(added);
-    if size < CONTROL_MAXIMUM_REPLY_BUFFER as size_t {
-        return 0 as ::core::ffi::c_int;
+    let mut size = control_write_queue(cs);
+    size += (*cs).queued_reply_bytes;
+    size += added;
+    if size < CONTROL_MAXIMUM_REPLY_BUFFER as usize {
+        return 0;
     }
     log_debug(
         b"%s: %s: %zu bytes of replies buffered\0".as_ptr() as *const ::core::ffi::c_char,
@@ -737,22 +734,21 @@ unsafe extern "C" fn control_check_reply_buffer(mut c: *mut client, mut added: s
         (*c).name,
         size,
     );
-    if !(*c).flags & CLIENT_EXIT as uint64_t != 0 {
+    if !(*c).flags & CLIENT_EXIT as u64 != 0 {
         (*c).exit_message = xstrdup(b"too far behind\0".as_ptr() as *const ::core::ffi::c_char);
-        (*c).flags |= CLIENT_EXIT as uint64_t;
+        (*c).flags |= CLIENT_EXIT as u64;
         control_discard(c);
     }
-    (*c).flags = ((*c).flags as ::core::ffi::c_ulonglong | CLIENT_CONTROL_DISCARD) as uint64_t;
-    return 1 as ::core::ffi::c_int;
+    (*c).flags |= CLIENT_CONTROL_DISCARD;
+    1
 }
 /// Bytes one queued reply line costs against the client's reply budget.
 ///
 /// Upstream measured the `xvasprintf` string including its NUL terminator, and
 /// `CONTROL_MAXIMUM_REPLY_BUFFER` is calibrated against that, so the extra byte
 /// stays in the charge even though the line no longer carries a terminator.
-fn control_reply_charge(line: &[u8]) -> size_t {
-    line.len()
-        .wrapping_add(1) as size_t
+fn control_reply_charge(line: &[u8]) -> usize {
+    line.len() + 1
 }
 
 /// Reclaims the reply line a block carries, leaving the block without one.
@@ -787,8 +783,10 @@ unsafe fn control_alloc<T>(value: T) -> Box<T> {
 /// would make `printf` run on to a NUL terminator these buffers do not carry.
 /// A line too long to express is therefore logged truncated rather than read
 /// out of bounds.
-fn control_log_precision(length: usize) -> ::core::ffi::c_int {
-    length.min(::core::ffi::c_int::MAX as usize) as ::core::ffi::c_int
+fn control_log_precision(length: usize) -> i32 {
+    let max_precision = i32::MAX as usize;
+    let capped = length.min(max_precision);
+    capped as i32
 }
 
 /// Reply payload one control client still owns, and the storage behind it.
@@ -864,7 +862,7 @@ pub(crate) fn census(io: &mut IoContext<'_>, census: &mut crate::runtime::census
 /// they are encoded.
 unsafe fn control_append_block(
     cs: *mut control_state,
-    size: size_t,
+    size: usize,
     line: Option<Vec<u8>>,
 ) -> *mut control_block {
     let line = line
@@ -874,11 +872,11 @@ unsafe fn control_append_block(
         line,
         t: get_timer(),
         entry: C2Rust_Unnamed_39 {
-            tqe_next: ::core::ptr::null_mut::<control_block>(),
-            tqe_prev: ::core::ptr::null_mut::<*mut control_block>(),
+            tqe_next: ptr::null_mut(),
+            tqe_prev: ptr::null_mut(),
         },
         all_entry: C2Rust_Unnamed_38 {
-            tqe_next: ::core::ptr::null_mut::<control_block>(),
+            tqe_next: ptr::null_mut(),
             tqe_prev: (*cs)
                 .all_blocks
                 .tqh_last,
@@ -940,10 +938,8 @@ unsafe fn control_write_line(c: *mut client, line: Vec<u8>) {
         control_log_precision(line.len()),
         line.as_ptr(),
     );
-    control_append_block(cs, 0 as size_t, Some(line));
-    (*cs).queued_reply_bytes = (*cs)
-        .queued_reply_bytes
-        .wrapping_add(charge);
+    control_append_block(cs, 0 as usize, Some(line));
+    (*cs).queued_reply_bytes += charge;
     #[cfg(soma_internal_resource_probe)]
     crate::runtime::probe::observe_control_queue(
         (*c).pid,
@@ -960,7 +956,7 @@ unsafe fn control_write_line(c: *mut client, line: Vec<u8>) {
 /// batch it belongs to; that matches the snapshot upstream's list walk took.
 unsafe fn control_flush_deferred(c: *mut client) {
     let cs: *mut control_state = (*c).control_state;
-    for line in ::core::mem::take(&mut *(*cs).deferred) {
+    for line in mem::take(&mut *(*cs).deferred) {
         control_write_line(c, line);
     }
 }
@@ -984,12 +980,7 @@ fn control_build_line(build: impl FnOnce(&mut ByteWriter)) -> Vec<u8> {
 
 /// One guard line exactly as the control protocol spells it: the guard word
 /// behind a literal `%`, then the command's time, number and flags.
-fn control_guard_line(
-    guard: &[u8],
-    t: ::core::ffi::c_long,
-    number: u_int,
-    flags: ::core::ffi::c_int,
-) -> Vec<u8> {
+fn control_guard_line(guard: &[u8], t: i64, number: u32, flags: i32) -> Vec<u8> {
     control_build_line(|line| {
         line.bytes(b"%");
         line.bytes(guard);
@@ -1020,9 +1011,9 @@ pub(crate) unsafe fn control_write_fmt(c: *mut client, build: impl FnOnce(&mut B
 pub unsafe extern "C" fn control_write_guard(
     c: *mut client,
     guard: *const ::core::ffi::c_char,
-    t: ::core::ffi::c_long,
-    number: u_int,
-    flags: ::core::ffi::c_int,
+    t: i64,
+    number: u32,
+    flags: i32,
 ) {
     let cs: *mut control_state = (*c).control_state;
     if cs.is_null() {
@@ -1035,9 +1026,9 @@ pub unsafe extern "C" fn control_write_guard(
         (*cs).guard_depth += 1;
     }
     control_write_line(c, control_guard_line(guard, t, number, flags));
-    if !opens_block && (*cs).guard_depth > 0 as ::core::ffi::c_int {
+    if !opens_block && (*cs).guard_depth > 0 as i32 {
         (*cs).guard_depth -= 1;
-        if (*cs).guard_depth == 0 as ::core::ffi::c_int {
+        if (*cs).guard_depth == 0 as i32 {
             control_flush_deferred(c);
         }
     }
@@ -1052,7 +1043,7 @@ pub(crate) unsafe fn control_notify_fmt(c: *mut client, build: impl FnOnce(&mut 
         return;
     }
     let line = control_build_line(build);
-    if (*cs).guard_depth == 0 as ::core::ffi::c_int {
+    if (*cs).guard_depth == 0 as i32 {
         control_write_line(c, line);
         return;
     }
@@ -1082,21 +1073,21 @@ unsafe extern "C" fn control_check_age(
     mut c: *mut client,
     mut wp: *mut window_pane,
     mut cp: *mut control_pane,
-) -> ::core::ffi::c_int {
-    let mut cb: *mut control_block = ::core::ptr::null_mut::<control_block>();
-    let mut t: uint64_t = 0;
-    let mut age: uint64_t = 0;
+) -> i32 {
+    let mut cb: *mut control_block = ptr::null_mut();
+    let mut t: u64 = 0;
+    let mut age: u64 = 0;
     cb = (*cp)
         .blocks
         .tqh_first;
     if cb.is_null() {
-        return 0 as ::core::ffi::c_int;
+        return 0 as i32;
     }
     t = get_timer();
     if (*cb).t >= t {
-        return 0 as ::core::ffi::c_int;
+        return 0 as i32;
     }
-    age = t.wrapping_sub((*cb).t);
+    age = t - (*cb).t;
     log_debug(
         b"%s: %s: %%%u is %llu behind\0".as_ptr() as *const ::core::ffi::c_char,
         b"control_check_age\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1104,11 +1095,11 @@ unsafe extern "C" fn control_check_age(
         (*wp)
             .id
             .get(),
-        age as ::core::ffi::c_ulonglong,
+        age as u64,
     );
-    if (*c).flags as ::core::ffi::c_ulonglong & CLIENT_CONTROL_PAUSEAFTER != 0 {
-        if age < (*c).pause_age as uint64_t {
-            return 0 as ::core::ffi::c_int;
+    if (*c).flags as u64 & CLIENT_CONTROL_PAUSEAFTER != 0 {
+        if age < (*c).pause_age as u64 {
+            return 0 as i32;
         }
         (*cp).flags |= CONTROL_PANE_PAUSED;
         control_discard_pane(c, cp);
@@ -1122,25 +1113,27 @@ unsafe extern "C" fn control_check_age(
             )
         });
     } else {
-        if age < CONTROL_MAXIMUM_AGE as uint64_t {
-            return 0 as ::core::ffi::c_int;
+        if age < CONTROL_MAXIMUM_AGE as u64 {
+            return 0 as i32;
         }
         (*c).exit_message = xstrdup(b"too far behind\0".as_ptr() as *const ::core::ffi::c_char);
-        (*c).flags |= CLIENT_EXIT as uint64_t;
+        (*c).flags |= CLIENT_EXIT as u64;
         control_discard(c);
     }
-    return 1 as ::core::ffi::c_int;
+    return 1 as i32;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_write_output(mut c: *mut client, mut wp: *mut window_pane) {
     let mut cs: *mut control_state = (*c).control_state;
-    let mut cp: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
-    let mut cb: *mut control_block = ::core::ptr::null_mut::<control_block>();
-    let mut new_size: size_t = 0;
-    if winlink_find_by_window(&raw mut (*(*c).session).windows, (*wp).window).is_null() {
+    let mut cp: *mut control_pane = ptr::null_mut();
+    let mut cb: *mut control_block = ptr::null_mut();
+    let mut new_size: usize = 0;
+    let session = (*c).session;
+    let pane = &*wp;
+    if winlink_find_by_window(&raw mut (*session).windows, pane.window()).is_null() {
         return;
     }
-    if (*c).flags & (CONTROL_IGNORE_FLAGS | CLIENT_EXIT) as uint64_t != 0 {
+    if (*c).flags & (CONTROL_IGNORE_FLAGS | CLIENT_EXIT) as u64 != 0 {
         cp = control_get_pane(c, wp);
         if cp.is_null() {
             return;
@@ -1152,14 +1145,14 @@ pub unsafe extern "C" fn control_write_output(mut c: *mut client, mut wp: *mut w
                 return;
             }
             window_pane_get_new_data(wp, &raw mut (*cp).queued, &raw mut new_size);
-            if new_size == 0 as size_t {
+            if new_size == 0 as usize {
                 return;
             }
             window_pane_update_used_data(wp, &raw mut (*cp).queued, new_size);
             cb = control_append_block(cs, new_size, None);
             (*cb)
                 .entry
-                .tqe_next = ::core::ptr::null_mut::<control_block>();
+                .tqe_next = ptr::null_mut();
             (*cb)
                 .entry
                 .tqe_prev = (*cp)
@@ -1193,7 +1186,7 @@ pub unsafe extern "C" fn control_write_output(mut c: *mut client, mut wp: *mut w
                 );
                 (*cp)
                     .pending_entry
-                    .tqe_next = ::core::ptr::null_mut::<control_pane>();
+                    .tqe_next = ptr::null_mut();
                 (*cp)
                     .pending_entry
                     .tqe_prev = (*cs)
@@ -1207,10 +1200,8 @@ pub unsafe extern "C" fn control_write_output(mut c: *mut client, mut wp: *mut w
                     .tqh_last = &raw mut (*cp)
                     .pending_entry
                     .tqe_next;
-                (*cp).pending_flag = 1 as ::core::ffi::c_int;
-                (*cs).pending_count = (*cs)
-                    .pending_count
-                    .wrapping_add(1);
+                (*cp).pending_flag = 1 as i32;
+                (*cs).pending_count += 1;
             }
             control_request_encode(c);
             return;
@@ -1224,26 +1215,24 @@ pub unsafe extern "C" fn control_write_output(mut c: *mut client, mut wp: *mut w
             .id
             .get(),
     );
-    window_pane_update_used_data(wp, &raw mut (*cp).offset, SIZE_MAX as size_t);
-    window_pane_update_used_data(wp, &raw mut (*cp).queued, SIZE_MAX as size_t);
+    window_pane_update_used_data(wp, &raw mut (*cp).offset, SIZE_MAX as usize);
+    window_pane_update_used_data(wp, &raw mut (*cp).queued, SIZE_MAX as usize);
 }
 unsafe fn control_error(
     mut item: *mut cmdq_item,
-    mut data: *mut ::core::ffi::c_void,
+    error: &std::ffi::CStr,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
     let mut c: *mut client = cmdq_get_client(item);
-    let mut error: *mut ::core::ffi::c_char = data as *mut ::core::ffi::c_char;
-    cmdq_guard(item, b"begin\0".as_ptr() as *const ::core::ffi::c_char, 1 as ::core::ffi::c_int);
+    cmdq_guard(item, b"begin\0".as_ptr() as *const ::core::ffi::c_char, 1 as i32);
     control_write_fmt(c, |line| {
         line.bytes(b"parse error: ");
-        line.c_str(error);
+        line.c_str(error.as_ptr());
     });
-    cmdq_guard(item, b"error\0".as_ptr() as *const ::core::ffi::c_char, 1 as ::core::ffi::c_int);
-    free(error as *mut ::core::ffi::c_void);
+    cmdq_guard(item, b"error\0".as_ptr() as *const ::core::ffi::c_char, 1 as i32);
     return Ok(CmdFlow::Normal);
 }
-unsafe fn control_write_queue(cs: *mut control_state) -> size_t {
+unsafe fn control_write_queue(cs: *mut control_state) -> usize {
     let endpoint = (*cs)
         .write_endpoint
         .get();
@@ -1287,7 +1276,7 @@ unsafe fn control_create_write_target(
         });
         return (EndpointHandle::NULL, Box::into_raw(output).cast());
     }
-    (EndpointHandle::new(NativeEndpoint::create(fd, model, false, true)), ::core::ptr::null_mut())
+    (EndpointHandle::new(NativeEndpoint::create(fd, model, false, true)), ptr::null_mut())
 }
 
 // Upstream enabled EV_WRITE and let the low-watermark write callback encode
@@ -1315,16 +1304,16 @@ unsafe fn control_request_encode(c: *mut client) {
 /// keeps it near CONTROL_BUFFER_HIGH, moves a pane's oldest blocks out before
 /// their age is checked, and delays or skips `%pause`.
 unsafe fn control_encode_at_low_watermark(c: *mut client) {
-    if control_write_queue((*c).control_state) <= CONTROL_BUFFER_LOW as size_t {
+    if control_write_queue((*c).control_state) <= CONTROL_BUFFER_LOW as usize {
         control_encode(c);
     }
 }
 
-const CONTROL_LIFECYCLE_OPEN_PENDING: ::core::ffi::c_int = 0;
-const CONTROL_LIFECYCLE_ACTIVE: ::core::ffi::c_int = 1;
-const CONTROL_LIFECYCLE_CLOSE_REQUESTED: ::core::ffi::c_int = 2;
-const CONTROL_LIFECYCLE_CLOSING: ::core::ffi::c_int = 3;
-const CONTROL_LIFECYCLE_CLOSE_UNOPENED: ::core::ffi::c_int = 4;
+const CONTROL_LIFECYCLE_OPEN_PENDING: i32 = 0;
+const CONTROL_LIFECYCLE_ACTIVE: i32 = 1;
+const CONTROL_LIFECYCLE_CLOSE_REQUESTED: i32 = 2;
+const CONTROL_LIFECYCLE_CLOSING: i32 = 3;
+const CONTROL_LIFECYCLE_CLOSE_UNOPENED: i32 = 4;
 
 unsafe fn unique_control_endpoints(cs: *mut control_state) -> Vec<*mut NativeEndpoint> {
     let read = (*cs)
@@ -1350,16 +1339,20 @@ pub(crate) unsafe fn control_dispatch() {
             .entry
             .tqe_next;
         let cs = (*c).control_state;
-        if !cs.is_null()
-            && !(*cs)
+        let immediate_failed = if cs.is_null()
+            || (*cs)
                 .write_immediate
                 .is_null()
-            && (*(*cs)
-                .write_immediate
-                .cast::<ImmediateControlOutput>())
-            .failed
         {
-            (*c).flags |= CLIENT_EXIT as uint64_t;
+            false
+        } else {
+            let output = &*(*cs)
+                .write_immediate
+                .cast::<ImmediateControlOutput>();
+            output.failed
+        };
+        if immediate_failed {
+            (*c).flags |= CLIENT_EXIT as u64;
         }
         if !cs.is_null() && (*cs).encode_requested != 0 {
             (*cs).encode_requested = 0;
@@ -1367,7 +1360,7 @@ pub(crate) unsafe fn control_dispatch() {
         }
         if !cs.is_null() && (*cs).read_eof_pending != 0 {
             (*cs).read_eof_pending = 0;
-            (*c).flags |= CLIENT_EXIT as uint64_t;
+            (*c).flags |= CLIENT_EXIT as u64;
         }
         c = next;
     }
@@ -1410,7 +1403,7 @@ pub(crate) unsafe fn control_lifecycle_dispatch(io: &mut IoContext<'_>) {
                     })
                 {
                     eprintln!("control endpoint open failed");
-                    (*c).flags |= CLIENT_EXIT as uint64_t;
+                    (*c).flags |= CLIENT_EXIT as u64;
                 }
             }
             CONTROL_LIFECYCLE_ACTIVE => {
@@ -1433,7 +1426,7 @@ pub(crate) unsafe fn control_lifecycle_dispatch(io: &mut IoContext<'_>) {
                         .is_some()
                     {
                         eprintln!("control endpoint open failed");
-                        (*c).flags |= CLIENT_EXIT as uint64_t;
+                        (*c).flags |= CLIENT_EXIT as u64;
                     }
                 }
             }
@@ -1508,15 +1501,15 @@ pub(crate) unsafe fn control_endpoint_event(
                     EndpointEvent::Terminal {
                         ..
                     } if is_read => {
-                        if (*c).flags & CLIENT_DEAD as uint64_t == 0 {
+                        if (*c).flags & CLIENT_DEAD as u64 == 0 {
                             (*cs).read_eof_pending = 1;
                         }
                     }
                     EndpointEvent::Terminal {
                         ..
                     } => {
-                        if (*c).flags & CLIENT_DEAD as uint64_t == 0 {
-                            (*c).flags |= CLIENT_EXIT as uint64_t;
+                        if (*c).flags & CLIENT_DEAD as u64 == 0 {
+                            (*c).flags |= CLIENT_EXIT as u64;
                         }
                     }
                 }
@@ -1537,8 +1530,8 @@ unsafe fn control_read_lines(io: &mut IoContext<'_>, c: *mut client) {
     let read = (*cs)
         .read_endpoint
         .get();
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut state: *mut cmdq_state = ::core::ptr::null_mut::<cmdq_state>();
+    let mut line: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut state: *mut cmdq_state = ptr::null_mut();
     loop {
         let Some(newline) = (*read)
             .ingress
@@ -1569,9 +1562,9 @@ unsafe fn control_read_lines(io: &mut IoContext<'_>, c: *mut client) {
             (*c).name,
             line,
         );
-        if *line as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
+        if *line as i32 == '\0' as i32 {
             free(line as *mut ::core::ffi::c_void);
-            (*c).flags |= CLIENT_EXIT as uint64_t;
+            (*c).flags |= CLIENT_EXIT as u64;
             break;
         } else {
             #[cfg(soma_internal_resource_probe)]
@@ -1596,24 +1589,16 @@ unsafe fn control_read_lines(io: &mut IoContext<'_>, c: *mut client) {
                 free(line as *mut ::core::ffi::c_void);
                 continue;
             }
-            state = cmdq_new_state(
-                ::core::ptr::null_mut::<cmd_find_state>(),
-                ::core::ptr::null_mut::<key_event>(),
-                QueueStateFlags::CONTROL,
-            );
-            if let Err(error) = cmd_parse_and_append(line, ::core::ptr::null_mut::<cmd_parse_input>(), c, state)
-            {
-                // `control_error` frees the message with the item.
+            state = cmdq_new_state(ptr::null_mut(), ptr::null_mut(), QueueStateFlags::CONTROL);
+            if let Err(error) = cmd_parse_and_append(line, ptr::null_mut(), c, state) {
+                let error = error
+                    .message()
+                    .to_owned();
                 cmdq_append(
                     c,
                     cmdq_get_callback1(
                         b"control_error\0".as_ptr() as *const ::core::ffi::c_char,
-                        control_error,
-                        xstrdup(
-                            error
-                                .message()
-                                .as_ptr(),
-                        ) as *mut ::core::ffi::c_void,
+                        move |item, io| control_error(item, &error, io),
                     ),
                 );
             }
@@ -1623,16 +1608,16 @@ unsafe fn control_read_lines(io: &mut IoContext<'_>, c: *mut client) {
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_all_done(mut c: *mut client) -> ::core::ffi::c_int {
+pub unsafe extern "C" fn control_all_done(mut c: *mut client) -> i32 {
     let mut cs: *mut control_state = (*c).control_state;
     if !(*cs)
         .all_blocks
         .tqh_first
         .is_null()
     {
-        return 0 as ::core::ffi::c_int;
+        return 0 as i32;
     }
-    return (control_write_queue(cs) == 0 as size_t) as ::core::ffi::c_int;
+    return (control_write_queue(cs) == 0 as usize) as i32;
 }
 
 fn control_wait_exit_line(buffer: &mut Buffer) -> Result<bool, std::collections::TryReserveError> {
@@ -1645,7 +1630,7 @@ fn control_wait_exit_line(buffer: &mut Buffer) -> Result<bool, std::collections:
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_wait_exit(mut fd: ::core::ffi::c_int) {
+pub unsafe extern "C" fn control_wait_exit(mut fd: i32) {
     let mut pfd: pollfd = pollfd {
         fd: 0,
         events: 0,
@@ -1690,8 +1675,8 @@ pub unsafe extern "C" fn control_wait_exit(mut fd: ::core::ffi::c_int) {
 }
 unsafe extern "C" fn control_flush_all_blocks(mut c: *mut client) {
     let mut cs: *mut control_state = (*c).control_state;
-    let mut cb: *mut control_block = ::core::ptr::null_mut::<control_block>();
-    let mut cb1: *mut control_block = ::core::ptr::null_mut::<control_block>();
+    let mut cb: *mut control_block = ptr::null_mut();
+    let mut cb1: *mut control_block = ptr::null_mut();
     #[cfg(soma_internal_resource_probe)]
     let probe_before = control_write_queue(cs);
     cb = (*cs)
@@ -1701,9 +1686,9 @@ unsafe extern "C" fn control_flush_all_blocks(mut c: *mut client) {
         cb1 = (*cb)
             .all_entry
             .tqe_next;
-        1 as ::core::ffi::c_int != 0
+        1 as i32 != 0
     } {
-        if (*cb).size != 0 as size_t {
+        if (*cb).size != 0 as usize {
             break;
         }
         // Reached only while `size` is zero, which marks a reply block; those
@@ -1747,7 +1732,7 @@ fn append_control_output_bytes(message: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
-fn new_control_output_message(pane: u_int, age: uint64_t, extended: bool) -> Vec<u8> {
+fn new_control_output_message(pane: u32, age: u64, extended: bool) -> Vec<u8> {
     let mut message = Vec::new();
     if extended {
         write!(&mut message, "%extended-output %{pane} {age} : ").expect("writing to a byte vector cannot fail");
@@ -1760,23 +1745,23 @@ fn new_control_output_message(pane: u_int, age: uint64_t, extended: bool) -> Vec
 unsafe fn control_append_data(
     mut c: *mut client,
     mut cp: *mut control_pane,
-    mut age: uint64_t,
+    mut age: u64,
     message: Option<Vec<u8>>,
     mut wp: *mut window_pane,
-    mut size: size_t,
+    mut size: usize,
 ) -> Vec<u8> {
-    let mut new_data: *mut u_char = ::core::ptr::null_mut::<u_char>();
-    let mut new_size: size_t = 0;
+    let mut new_data: *mut u8 = ptr::null_mut();
+    let mut new_size: usize = 0;
     let mut message = message.unwrap_or_else(|| {
         new_control_output_message(
             (*wp)
                 .id
                 .get(),
             age,
-            (*c).flags as ::core::ffi::c_ulonglong & CLIENT_CONTROL_PAUSEAFTER != 0,
+            (*c).flags as u64 & CLIENT_CONTROL_PAUSEAFTER != 0,
         )
     });
-    new_data = window_pane_get_new_data(wp, &raw mut (*cp).offset, &raw mut new_size) as *mut u_char;
+    new_data = window_pane_get_new_data(wp, &raw mut (*cp).offset, &raw mut new_size) as *mut u8;
     if new_size < size {
         fatalx(b"not enough data: %zu < %zu\0".as_ptr() as *const ::core::ffi::c_char, new_size, size);
     }
@@ -1808,57 +1793,54 @@ unsafe fn control_write_data(mut c: *mut client, mut message: Vec<u8>) {
 unsafe extern "C" fn control_write_pending(
     mut c: *mut client,
     mut cp: *mut control_pane,
-    mut limit: size_t,
-) -> ::core::ffi::c_int {
+    mut limit: usize,
+) -> i32 {
     let mut cs: *mut control_state = (*c).control_state;
-    let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
+    let t = get_timer();
+    let wp = control_window_pane(c, (*cp).pane);
     let mut message: Option<Vec<u8>> = None;
-    let mut used: size_t = 0 as size_t;
-    let mut size: size_t = 0;
-    let mut cb: *mut control_block = ::core::ptr::null_mut::<control_block>();
-    let mut cb1: *mut control_block = ::core::ptr::null_mut::<control_block>();
-    let mut age: uint64_t = 0;
-    let mut t: uint64_t = get_timer();
-    wp = control_window_pane(c, (*cp).pane);
-    if wp.is_null() || (*wp).fd == -1 as ::core::ffi::c_int {
+    let mut used: usize = 0;
+    let mut cb: *mut control_block = ptr::null_mut();
+    if wp.is_null() || crate::mux::window::window_pane_fd(wp).is_none() {
         cb = (*cp)
             .blocks
             .tqh_first;
-        while !cb.is_null() && {
-            cb1 = (*cb)
+        while !cb.is_null() {
+            let next = (*cb)
                 .entry
                 .tqe_next;
-            1 as ::core::ffi::c_int != 0
-        } {
-            if !(*cb)
+            let control_block = &mut *cb;
+            if !control_block
                 .entry
                 .tqe_next
                 .is_null()
             {
-                (*(*cb)
+                let next_block = &mut *control_block
                     .entry
-                    .tqe_next)
+                    .tqe_next;
+                next_block
                     .entry
-                    .tqe_prev = (*cb)
+                    .tqe_prev = control_block
                     .entry
                     .tqe_prev;
             } else {
-                (*cp)
+                let control_pane = &mut *cp;
+                control_pane
                     .blocks
-                    .tqh_last = (*cb)
+                    .tqh_last = control_block
                     .entry
                     .tqe_prev;
             }
-            *(*cb)
+            *control_block
                 .entry
-                .tqe_prev = (*cb)
+                .tqe_prev = control_block
                 .entry
                 .tqe_next;
             control_free_block(cs, cb);
-            cb = cb1;
+            cb = next;
         }
         control_flush_all_blocks(c);
-        return 0 as ::core::ffi::c_int;
+        return 0;
     }
     while used != limit
         && !(*cp)
@@ -1873,61 +1855,58 @@ unsafe extern "C" fn control_write_pending(
             cb = (*cp)
                 .blocks
                 .tqh_first;
-            if (*cb).t < t {
-                age = t.wrapping_sub((*cb).t);
-            } else {
-                age = 0 as uint64_t;
-            }
+            let age = if (*cb).t < t { t - (*cb).t } else { 0 };
             log_debug(
                 b"%s: %s: output block %zu (age %llu) for %%%u (used %zu/%zu)\0".as_ptr()
                     as *const ::core::ffi::c_char,
                 b"control_write_pending\0".as_ptr() as *const ::core::ffi::c_char,
                 (*c).name,
                 (*cb).size,
-                age as ::core::ffi::c_ulonglong,
+                age,
                 (*cp).pane,
                 used,
                 limit,
             );
-            size = (*cb).size;
-            if size > limit.wrapping_sub(used) {
-                size = limit.wrapping_sub(used);
-            }
-            used = used.wrapping_add(size);
-            message = Some(control_append_data(c, cp, age, message, wp, size));
-            (*cb).size = (*cb)
+            let room = limit - used;
+            let size = (*cb)
                 .size
-                .wrapping_sub(size);
-            if (*cb).size == 0 as size_t {
-                if !(*cb)
+                .min(room);
+            used += size;
+            message = Some(control_append_data(c, cp, age, message, wp, size));
+            (*cb).size -= size;
+            if (*cb).size == 0 {
+                let control_block = &mut *cb;
+                if !control_block
                     .entry
                     .tqe_next
                     .is_null()
                 {
-                    (*(*cb)
+                    let next_block = &mut *control_block
                         .entry
-                        .tqe_next)
+                        .tqe_next;
+                    next_block
                         .entry
-                        .tqe_prev = (*cb)
+                        .tqe_prev = control_block
                         .entry
                         .tqe_prev;
                 } else {
-                    (*cp)
+                    let control_pane = &mut *cp;
+                    control_pane
                         .blocks
-                        .tqh_last = (*cb)
+                        .tqh_last = control_block
                         .entry
                         .tqe_prev;
                 }
-                *(*cb)
+                *control_block
                     .entry
-                    .tqe_prev = (*cb)
+                    .tqe_prev = control_block
                     .entry
                     .tqe_next;
                 control_free_block(cs, cb);
                 cb = (*cs)
                     .all_blocks
                     .tqh_first;
-                if !cb.is_null() && (*cb).size == 0 as size_t {
+                if !cb.is_null() && (*cb).size == 0 {
                     if !wp.is_null() {
                         if let Some(message) = message.take() {
                             control_write_data(c, message);
@@ -1944,25 +1923,22 @@ unsafe extern "C" fn control_write_pending(
     return !(*cp)
         .blocks
         .tqh_first
-        .is_null() as ::core::ffi::c_int;
+        .is_null() as i32;
 }
 /// Encode pending pane output up to CONTROL_BUFFER_HIGH bytes in flight
 /// (upstream control_write_callback, minus the EV_WRITE enable/disable).
 unsafe fn control_encode(c: *mut client) {
     let mut cs: *mut control_state = (*c).control_state;
-    let mut cp: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
-    let mut cp1: *mut control_pane = ::core::ptr::null_mut::<control_pane>();
-    let mut space: size_t = 0;
-    let mut limit: size_t = 0;
+    let mut cp: *mut control_pane = ptr::null_mut();
     if cs.is_null() {
         return;
     }
     control_flush_all_blocks(c);
-    while control_write_queue(cs) < CONTROL_BUFFER_HIGH as size_t {
-        if (*cs).pending_count == 0 as u_int {
+    while control_write_queue(cs) < CONTROL_BUFFER_HIGH as usize {
+        if (*cs).pending_count == 0 {
             break;
         }
-        space = (CONTROL_BUFFER_HIGH as size_t).wrapping_sub(control_write_queue(cs));
+        let space = CONTROL_BUFFER_HIGH as usize - control_write_queue(cs);
         log_debug(
             b"%s: %s: %zu bytes available, %u panes\0".as_ptr() as *const ::core::ffi::c_char,
             b"control_write_callback\0".as_ptr() as *const ::core::ffi::c_char,
@@ -1970,59 +1946,56 @@ unsafe fn control_encode(c: *mut client) {
             space,
             (*cs).pending_count,
         );
-        limit = space
-            .wrapping_div((*cs).pending_count as size_t)
-            .wrapping_div(3 as size_t);
-        if limit < CONTROL_WRITE_MINIMUM as size_t {
-            limit = CONTROL_WRITE_MINIMUM as size_t;
+        let mut limit = space / (*cs).pending_count as usize / 3;
+        if limit < CONTROL_WRITE_MINIMUM as usize {
+            limit = CONTROL_WRITE_MINIMUM as usize;
         }
         cp = (*cs)
             .pending_list
             .tqh_first;
-        while !cp.is_null() && {
-            cp1 = (*cp)
+        while !cp.is_null() {
+            let next = (*cp)
                 .pending_entry
                 .tqe_next;
-            1 as ::core::ffi::c_int != 0
-        } {
-            if control_write_queue(cs) >= CONTROL_BUFFER_HIGH as size_t {
+            if control_write_queue(cs) >= CONTROL_BUFFER_HIGH as usize {
                 break;
             }
             if control_write_pending(c, cp, limit) == 0 {
-                if !(*cp)
+                let control_pane = &mut *cp;
+                if !control_pane
                     .pending_entry
                     .tqe_next
                     .is_null()
                 {
-                    (*(*cp)
+                    let next_pane = &mut *control_pane
                         .pending_entry
-                        .tqe_next)
+                        .tqe_next;
+                    next_pane
                         .pending_entry
-                        .tqe_prev = (*cp)
+                        .tqe_prev = control_pane
                         .pending_entry
                         .tqe_prev;
                 } else {
-                    (*cs)
+                    let control_state = &mut *cs;
+                    control_state
                         .pending_list
-                        .tqh_last = (*cp)
+                        .tqh_last = control_pane
                         .pending_entry
                         .tqe_prev;
                 }
-                *(*cp)
+                *control_pane
                     .pending_entry
-                    .tqe_prev = (*cp)
+                    .tqe_prev = control_pane
                     .pending_entry
                     .tqe_next;
-                (*cp).pending_flag = 0 as ::core::ffi::c_int;
-                (*cs).pending_count = (*cs)
-                    .pending_count
-                    .wrapping_sub(1);
+                control_pane.pending_flag = 0;
+                (*cs).pending_count -= 1;
             }
-            cp = cp1;
+            cp = next;
         }
     }
 }
-unsafe fn control_sub_change(mut change: *mut monitor_change, _data: *mut ::core::ffi::c_void) {
+unsafe fn control_sub_change(mut change: *mut monitor_change) {
     let mut c: *mut client = (*change).c;
     let mut s: *mut session = (*change).s;
     let mut wl: *mut winlink = (*change).wl;
@@ -2038,26 +2011,28 @@ unsafe fn control_sub_change(mut change: *mut monitor_change, _data: *mut ::core
         );
         // The target is reported as far as it is known; the unknown parts of a
         // window/pane triple are held open with "-".
-        if !wp.is_null() {
-            let w: *mut window = (*wp).window as *mut window;
+        if let Some(pane) = wp.as_ref() {
+            let window = &*pane.window();
+            let winlink = &*wl;
             write!(
                 line,
                 "@{} {} %{}",
-                (*w).id
-                    .get(),
-                (*wl).idx,
-                (*wp)
+                window
                     .id
+                    .get(),
+                winlink.idx,
+                pane.id
                     .get()
             );
-        } else if !wl.is_null() {
-            let w: *mut window = (*wl).window;
+        } else if let Some(winlink) = wl.as_ref() {
+            let window = &*winlink.window();
             write!(
                 line,
                 "@{} {} -",
-                (*w).id
+                window
+                    .id
                     .get(),
-                (*wl).idx
+                winlink.idx
             );
         } else {
             line.bytes(b"- - -");
@@ -2093,18 +2068,18 @@ unsafe fn control_state_new() -> *mut control_state {
         panes,
         windows,
         pending_list: C2Rust_Unnamed_40 {
-            tqh_first: ::core::ptr::null_mut::<control_pane>(),
-            tqh_last: ::core::ptr::null_mut::<*mut control_pane>(),
+            tqh_first: ptr::null_mut(),
+            tqh_last: ptr::null_mut(),
         },
         pending_count: 0,
         all_blocks: C2Rust_Unnamed_37 {
-            tqh_first: ::core::ptr::null_mut::<control_block>(),
-            tqh_last: ::core::ptr::null_mut::<*mut control_block>(),
+            tqh_first: ptr::null_mut(),
+            tqh_last: ptr::null_mut(),
         },
-        queued_reply_bytes: 0 as size_t,
+        queued_reply_bytes: 0 as usize,
         read_endpoint: EndpointHandle::NULL,
         write_endpoint: EndpointHandle::NULL,
-        write_immediate: ::core::ptr::null_mut(),
+        write_immediate: ptr::null_mut(),
         encode_requested: 0,
         read_ready: 0,
         read_eof_pending: 0,
@@ -2129,8 +2104,8 @@ unsafe fn control_state_new() -> *mut control_state {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_start(mut c: *mut client) {
-    let mut cs: *mut control_state = ::core::ptr::null_mut::<control_state>();
-    let controlcontrol = (*c).flags & CLIENT_CONTROLCONTROL as uint64_t != 0;
+    let mut cs: *mut control_state = ptr::null_mut();
+    let controlcontrol = (*c).flags & CLIENT_CONTROLCONTROL as u64 != 0;
     let identified = client_identified(c);
     let stdin = identified
         .stdin
@@ -2145,7 +2120,7 @@ pub unsafe extern "C" fn control_start(mut c: *mut client) {
     }
     cs = control_state_new();
     (*c).control_state = cs;
-    (*cs).subs = Some(monitor_create_client(c, Some(control_sub_change), NULL));
+    (*cs).subs = Some(monitor_create_client(c, |change| control_sub_change(change)));
     let key = (*c)
         .model_key
         .expect("control client missing model key");
@@ -2204,8 +2179,8 @@ pub unsafe extern "C" fn control_discard(mut c: *mut client) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_discard_all(mut c: *mut client) {
     let mut cs: *mut control_state = (*c).control_state;
-    let mut cb: *mut control_block = ::core::ptr::null_mut::<control_block>();
-    let mut cb1: *mut control_block = ::core::ptr::null_mut::<control_block>();
+    let mut cb: *mut control_block = ptr::null_mut();
+    let mut cb1: *mut control_block = ptr::null_mut();
     control_discard(c);
     cb = (*cs)
         .all_blocks
@@ -2214,12 +2189,12 @@ pub unsafe extern "C" fn control_discard_all(mut c: *mut client) {
         cb1 = (*cb)
             .all_entry
             .tqe_next;
-        1 as ::core::ffi::c_int != 0
+        1 as i32 != 0
     } {
         control_free_block(cs, cb);
         cb = cb1;
     }
-    (*cs).queued_reply_bytes = 0 as size_t;
+    (*cs).queued_reply_bytes = 0 as usize;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_stop(mut c: *mut client) {
@@ -2254,8 +2229,8 @@ pub unsafe extern "C" fn control_stop(mut c: *mut client) {
 
 unsafe fn control_finalize(c: *mut client, endpoints: Vec<*mut NativeEndpoint>) {
     let cs: *mut control_state = (*c).control_state;
-    let mut cb: *mut control_block = ::core::ptr::null_mut::<control_block>();
-    let mut cb1: *mut control_block = ::core::ptr::null_mut::<control_block>();
+    let mut cb: *mut control_block = ptr::null_mut();
+    let mut cb1: *mut control_block = ptr::null_mut();
     if cs.is_null() {
         return;
     }
@@ -2283,12 +2258,12 @@ unsafe fn control_finalize(c: *mut client, endpoints: Vec<*mut NativeEndpoint>) 
         cb1 = (*cb)
             .all_entry
             .tqe_next;
-        1 as ::core::ffi::c_int != 0
+        1 as i32 != 0
     } {
         control_free_block(cs, cb);
         cb = cb1;
     }
-    (*c).control_state = ::core::ptr::null_mut::<control_state>();
+    (*c).control_state = ptr::null_mut();
     // Releases the state and, with it, the notifications that were still
     // waiting on a guard block when the client died.
     drop(Box::from_raw(cs));
@@ -2306,7 +2281,7 @@ pub unsafe extern "C" fn control_add_sub(
     mut c: *mut client,
     mut name: *const ::core::ffi::c_char,
     mut r#type: monitor_type,
-    mut id: ::core::ffi::c_int,
+    mut id: i32,
     mut format: *const ::core::ffi::c_char,
 ) {
     let mut cs: *mut control_state = (*c).control_state;
@@ -2328,7 +2303,7 @@ mod tests {
 
     use super::{
         CONTROL_BUFFER_LOW, EndpointHandle, control_append_block, control_create_write_target,
-        control_encode_at_low_watermark, control_write_queue, size_t,
+        control_encode_at_low_watermark, control_write_queue,
     };
     use crate::runtime::io::ModelLink;
     use allocation::control_client;
@@ -2345,7 +2320,7 @@ mod tests {
         unsafe {
             (*state.0).write_endpoint = endpoint;
             (*endpoint.get()).write(&vec![b'o'; queued]);
-            control_append_block(state.0, 0 as size_t, Some(b"%pause %7".to_vec()));
+            control_append_block(state.0, 0 as usize, Some(b"%pause %7".to_vec()));
 
             control_encode_at_low_watermark(control_client(state.0));
 
@@ -2483,17 +2458,17 @@ mod tests {
                 .as_mut_ptr()
                 .cast::<client>();
             unsafe {
-                std::ptr::write(
+                ptr::write(
                     &raw mut (*c).name,
                     b"control-subs\0"
                         .as_ptr()
                         .cast::<core::ffi::c_char>(),
                 );
-                std::ptr::write(&raw mut (*c).control_state, cs);
-                std::ptr::write(&raw mut (*c).core_handle, Some(core.handle()));
+                ptr::write(&raw mut (*c).control_state, cs);
+                ptr::write(&raw mut (*c).core_handle, Some(core.handle()));
                 // `control_start` stores the key it gets back here; everything it does
                 // around that is about descriptors, which no teardown path consults.
-                (*cs).subs = Some(monitor_create_client(c, Some(control_sub_change), NULL));
+                (*cs).subs = Some(monitor_create_client(c, |change| control_sub_change(change)));
             }
             storage
         }
@@ -2545,7 +2520,7 @@ mod tests {
         use super::super::{
             DeferredLines, OpaqueBox, control_append_block, control_block, control_build_line,
             control_free_block, control_guard_line, control_log_precision, control_owned_payload,
-            control_reply_charge, control_state, control_state_new, control_take_block_line, size_t,
+            control_reply_charge, control_state, control_state_new, control_take_block_line,
         };
         use std::mem::size_of;
 
@@ -2604,10 +2579,8 @@ mod tests {
             unsafe fn push_reply(&self, line: Vec<u8>) -> *mut control_block {
                 let cs = self.0;
                 let charge = control_reply_charge(&line);
-                let cb = control_append_block(cs, 0 as size_t, Some(line));
-                (*cs).queued_reply_bytes = (*cs)
-                    .queued_reply_bytes
-                    .wrapping_add(charge);
+                let cb = control_append_block(cs, 0 as usize, Some(line));
+                (*cs).queued_reply_bytes += charge;
                 cb
             }
         }
@@ -2643,7 +2616,7 @@ mod tests {
         fn an_output_block_carries_no_line() {
             let state = OwnedControlState::new();
             unsafe {
-                let cb = control_append_block(state.0, 12 as size_t, None);
+                let cb = control_append_block(state.0, 12 as usize, None);
                 assert_eq!((*cb).size, 12);
                 assert!(
                     (*cb)
@@ -2760,7 +2733,7 @@ mod tests {
         fn an_output_block_leaves_its_bytes_to_the_pane_that_still_holds_them() {
             let state = OwnedControlState::new();
             unsafe {
-                control_append_block(state.0, 4096 as size_t, None);
+                control_append_block(state.0, 4096 as usize, None);
 
                 assert_eq!(control_owned_payload(state.0), (0, 0));
             }
@@ -2791,7 +2764,7 @@ mod tests {
             assert_eq!(control_log_precision(0), 0);
             assert_eq!(control_log_precision(14), 14);
             // A length no `int` can hold truncates instead of wrapping negative.
-            assert_eq!(control_log_precision(usize::MAX), core::ffi::c_int::MAX);
+            assert_eq!(control_log_precision(usize::MAX), i32::MAX);
         }
     }
 
@@ -2814,6 +2787,7 @@ mod tests {
         use std::mem::{ManuallyDrop, MaybeUninit, size_of};
         use std::path::{Path, PathBuf};
         use std::process::{Command, Output};
+        use std::ptr;
 
         use crate::app::log::{log_add_level, log_open};
         use crate::app::server_client::client;
@@ -2823,7 +2797,7 @@ mod tests {
         use super::super::{
             DeferredLines, control_add_pane, control_append_block, control_block, control_get_window_size,
             control_notify_fmt, control_pane, control_set_window_size, control_state, control_state_new,
-            control_window, size_t, u_int, window_pane, window_pane_offset,
+            control_window, window_pane, window_pane_offset,
         };
 
         const CHILD_ENV: &str = "SOMA_CONTROL_ALLOC_FAILURE_CHILD";
@@ -3203,10 +3177,7 @@ mod tests {
             probe
                 .try_reserve(1)
                 .expect("probe reserve for the empty deferred queue");
-            probe
-                .capacity()
-                .checked_mul(size_of::<Vec<u8>>())
-                .expect("deferred reserve size overflow")
+            probe.capacity() * size_of::<Vec<u8>>()
         }
 
         /// Bytes the allocator sees when an empty registry takes its first entry. The
@@ -3217,10 +3188,7 @@ mod tests {
             probe
                 .try_reserve(1)
                 .expect("probe reserve for an empty registry");
-            probe
-                .capacity()
-                .checked_mul(size_of::<T>())
-                .expect("registry reserve size overflow")
+            probe.capacity() * size_of::<T>()
         }
 
         fn mark_proceeded() {
@@ -3236,13 +3204,13 @@ mod tests {
                 .as_mut_ptr()
                 .cast::<client>();
             unsafe {
-                std::ptr::write(
+                ptr::write(
                     &raw mut (*c).name,
                     b"control-alloc\0"
                         .as_ptr()
                         .cast::<core::ffi::c_char>(),
                 );
-                std::ptr::write(&raw mut (*c).control_state, cs);
+                ptr::write(&raw mut (*c).control_state, cs);
             }
             let _ = ManuallyDrop::new(storage);
             c
@@ -3259,14 +3227,14 @@ mod tests {
         /// A `window_pane` the pane registration path can read without constructing the
         /// rest of one. Only `id` and `offset` are written; the box is leaked for the
         /// same reason [`control_client`]'s is.
-        fn registration_pane(id: u_int) -> *mut window_pane {
+        fn registration_pane(id: u32) -> *mut window_pane {
             let mut storage = Box::new(MaybeUninit::<window_pane>::uninit());
             let wp = storage
                 .as_mut_ptr()
                 .cast::<window_pane>();
             unsafe {
-                std::ptr::write(&raw mut (*wp).id, PaneId::new(id));
-                std::ptr::write(
+                ptr::write(&raw mut (*wp).id, PaneId::new(id));
+                ptr::write(
                     &raw mut (*wp).offset,
                     window_pane_offset {
                         used: 0,
@@ -3298,7 +3266,7 @@ mod tests {
                         .as_bytes()
                         .to_vec();
                     arm_interposer();
-                    let cb = unsafe { control_append_block(cs, 0 as size_t, Some(line)) };
+                    let cb = unsafe { control_append_block(cs, 0 as usize, Some(line)) };
                     assert!(!cb.is_null(), "line holder was not linked");
                     assert!(
                         unsafe {
@@ -3313,7 +3281,7 @@ mod tests {
                 Site::Block => {
                     let cs = unsafe { control_state_new() };
                     arm_interposer();
-                    let cb = unsafe { control_append_block(cs, 12 as size_t, None) };
+                    let cb = unsafe { control_append_block(cs, 12 as usize, None) };
                     assert!(!cb.is_null(), "block was not linked");
                     assert!(
                         unsafe {
@@ -3362,8 +3330,8 @@ mod tests {
                     let c = control_client(cs);
                     arm_interposer();
                     unsafe { control_set_window_size(c, 3, 80, 24) };
-                    let mut sx: u_int = 0;
-                    let mut sy: u_int = 0;
+                    let mut sx: u32 = 0;
+                    let mut sy: u32 = 0;
                     assert_eq!(
                         unsafe { control_get_window_size(c, 3, &raw mut sx, &raw mut sy) },
                         1,

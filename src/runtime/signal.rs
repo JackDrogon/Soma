@@ -12,15 +12,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
-use core::ffi::c_int;
-
 use signal_hook_registry::{SigId, register, unregister};
 use tokio::net::UnixStream;
 
 use crate::platform::libc_bindings::{SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH};
 
 static CLAIMED_SIGNALS: AtomicU64 = AtomicU64::new(0);
-pub(crate) const ROLE_SIGNALS: [c_int; 8] =
+pub(crate) const ROLE_SIGNALS: [i32; 8] =
     [SIGHUP, SIGINT, SIGUSR1, SIGUSR2, SIGTERM, SIGCHLD, SIGCONT, SIGWINCH];
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -58,7 +56,7 @@ pub(super) struct SignalWake {
 }
 
 struct RoleSignalSource {
-    signum: c_int,
+    signum: i32,
     receiver: SignalReceiver,
 }
 
@@ -162,7 +160,7 @@ impl RoleSignalReceivers {
     }
 
     /// Dispatches at most `limit` facts, retaining the remainder in role order.
-    pub(crate) fn dispatch_bounded(&mut self, limit: usize, mut dispatch: impl FnMut(c_int)) -> usize {
+    pub(crate) fn dispatch_bounded(&mut self, limit: usize, mut dispatch: impl FnMut(i32)) -> usize {
         let mut dispatched = 0;
         while dispatched < limit {
             let Some(index) = self
@@ -197,7 +195,7 @@ impl RoleSignalReceivers {
     }
 
     #[cfg(test)]
-    pub(crate) fn delivery_count_for_test(&self, signum: c_int) -> usize {
+    pub(crate) fn delivery_count_for_test(&self, signum: i32) -> usize {
         let index = self
             .sources
             .iter()
@@ -333,17 +331,17 @@ impl SignalReceiver {
     /// is closed: the registry never restores the disposition it replaced. A
     /// failed construction also consumes the claim because registry
     /// registration errors do not specify whether the action was installed.
-    pub(super) fn new(signum: c_int, wake: &SignalWake) -> io::Result<Self> {
+    pub(super) fn new(signum: i32, wake: &SignalWake) -> io::Result<Self> {
         Self::new_inner(signum, wake, None)
     }
 
     #[cfg(test)]
-    fn new_with_probe(signum: c_int, wake: &SignalWake, probe: HandlerProbe) -> io::Result<Self> {
+    fn new_with_probe(signum: i32, wake: &SignalWake, probe: HandlerProbe) -> io::Result<Self> {
         Self::new_inner(signum, wake, Some(probe))
     }
 
     fn new_inner(
-        signum: c_int,
+        signum: i32,
         wake: &SignalWake,
         #[cfg(test)] probe: Option<HandlerProbe>,
         #[cfg(not(test))] _probe: Option<()>,
@@ -420,7 +418,7 @@ impl Drop for SignalReceiver {
     }
 }
 
-fn claim_signal(signum: c_int) -> io::Result<()> {
+fn claim_signal(signum: i32) -> io::Result<()> {
     if !matches!(signum, SIGHUP | SIGINT | SIGUSR1 | SIGUSR2 | SIGTERM | SIGCHLD | SIGCONT | SIGWINCH) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "signal is not in the tmux role set"));
     }
@@ -456,6 +454,7 @@ mod tests {
     use std::io;
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitStatus};
+    use std::ptr;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, RecvTimeoutError};
@@ -529,7 +528,7 @@ mod tests {
                 return;
             }
             assert_eq!(
-                unsafe { sigprocmask(SIG_SETMASK, &self.previous, std::ptr::null_mut()) },
+                unsafe { sigprocmask(SIG_SETMASK, &self.previous, ptr::null_mut()) },
                 0,
                 "failed to restore signal mask"
             );
@@ -540,7 +539,7 @@ mod tests {
     impl Drop for SignalMaskGuard {
         fn drop(&mut self) {
             if self.active {
-                let _result = unsafe { sigprocmask(SIG_SETMASK, &self.previous, std::ptr::null_mut()) };
+                let _result = unsafe { sigprocmask(SIG_SETMASK, &self.previous, ptr::null_mut()) };
             }
         }
     }
@@ -670,11 +669,11 @@ mod tests {
         }
     }
 
-    fn raise_self(signum: c_int) {
+    fn raise_self(signum: i32) {
         assert_eq!(unsafe { kill(getpid(), signum) }, 0, "failed to deliver signal {signum} to private child");
     }
 
-    fn deliver_counted(receiver: &SignalReceiver, signum: c_int, expected_count: usize) -> io::Result<()> {
+    fn deliver_counted(receiver: &SignalReceiver, signum: i32, expected_count: usize) -> io::Result<()> {
         raise_self(signum);
         let deadline = Instant::now() + CHILD_TIMEOUT;
         // kill targets the process and can return before another harness thread has
@@ -738,7 +737,7 @@ mod tests {
             };
             assert_eq!(unsafe { sigemptyset(&raw mut empty) }, 0, "sigemptyset failed");
             assert_eq!(
-                unsafe { sigprocmask(SIG_SETMASK, &empty, std::ptr::null_mut()) },
+                unsafe { sigprocmask(SIG_SETMASK, &empty, ptr::null_mut()) },
                 0,
                 "failed to release the inherited blocked signal"
             );
@@ -893,7 +892,7 @@ mod tests {
             };
             assert_eq!(unsafe { sigemptyset(&raw mut empty) }, 0, "sigemptyset failed");
             assert_eq!(
-                unsafe { sigprocmask(SIG_SETMASK, &empty, std::ptr::null_mut()) },
+                unsafe { sigprocmask(SIG_SETMASK, &empty, ptr::null_mut()) },
                 0,
                 "sender failed to unblock signals"
             );

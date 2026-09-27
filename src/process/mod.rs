@@ -13,18 +13,17 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
     use std::process::Command;
+    use std::ptr;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier};
     use std::time::{Duration, Instant};
-
-    use core::ffi::c_int;
 
     mod exec_conformance {
         use std::ffi::{CString, OsString};
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
         use std::path::{Path, PathBuf};
 
-        use core::ffi::{c_char, c_int};
+        use core::ffi::c_char;
 
         use crate::app::driver::{RoleDriver, run_role};
         use crate::environment::{Environment, environ_create, environ_free};
@@ -49,7 +48,7 @@ mod tests {
                 arguments: &[CString],
                 environment: *mut Environment,
                 cwd: *const c_char,
-            ) -> (Vec<u8>, c_int);
+            ) -> (Vec<u8>, i32);
         }
 
         struct CandidateJob;
@@ -80,7 +79,7 @@ mod tests {
                 arguments: &[CString],
                 environment: *mut Environment,
                 cwd: *const c_char,
-            ) -> (Vec<u8>, c_int) {
+            ) -> (Vec<u8>, i32) {
                 run_raw_job(driver, arguments, environment, cwd).await
             }
         }
@@ -363,19 +362,19 @@ mod tests {
             cwd: &CString,
         ) {
             assert_eq!(
-                classify_execvp_search_error(nix::errno::Errno::EACCES as c_int),
+                classify_execvp_search_error(nix::errno::Errno::EACCES as i32),
                 SearchErrorAction::ContinueAfterAccessDenied
             );
             for errno in [
-                nix::errno::Errno::ENOENT as c_int,
-                nix::errno::Errno::ESTALE as c_int,
-                nix::errno::Errno::ENOTDIR as c_int,
-                nix::errno::Errno::ENODEV as c_int,
-                nix::errno::Errno::ETIMEDOUT as c_int,
+                nix::errno::Errno::ENOENT as i32,
+                nix::errno::Errno::ESTALE as i32,
+                nix::errno::Errno::ENOTDIR as i32,
+                nix::errno::Errno::ENODEV as i32,
+                nix::errno::Errno::ETIMEDOUT as i32,
             ] {
                 assert_eq!(classify_execvp_search_error(errno), SearchErrorAction::Continue);
             }
-            assert_eq!(classify_execvp_search_error(nix::errno::Errno::EIO as c_int), SearchErrorAction::Return);
+            assert_eq!(classify_execvp_search_error(nix::errno::Errno::EIO as i32), SearchErrorAction::Return);
 
             let not_directory = fixture
                 .root
@@ -457,7 +456,7 @@ mod tests {
             cwd: &CString,
             arguments: &[&[u8]],
             expected_output: &[u8],
-            expected_exit: c_int,
+            expected_exit: i32,
             contract: &str,
         ) {
             let environment = fixture.environment(path, &[(b"RAW_ENV", b"raw-env-\xfe")]);
@@ -488,8 +487,8 @@ mod tests {
     };
     use crate::process::exec::{ChildExec, PreparedExec};
     use crate::process::job::{
-        JOB_PTY, JOB_SHOWSTDERR, job as TmuxJob, job_check_died, job_dispatch, job_get_status, job_run,
-        job_take_output, job_transfer, job_write,
+        JOB_PTY, JOB_SHOWSTDERR, JobCallbacks, job as TmuxJob, job_check_died, job_dispatch, job_get_status,
+        job_run, job_take_output, job_transfer, job_write,
     };
     use crate::process::{
         ChildEnvp, PipePaneSpawnData, PreparedArgv, PreparedEnvironment, PwdMode,
@@ -500,19 +499,19 @@ mod tests {
 
     const CHILD_TEST: &str = "process::tests::process_spawn_contract_child";
     pub(crate) const CHILD_DEADLINE: Duration = Duration::from_secs(2);
-    const SIGKILL: c_int = 9;
-    const SIGSTOP: c_int = 19;
-    pub(crate) const ALLOCATOR_FAILURE: c_int = 90;
+    const SIGKILL: i32 = 9;
+    const SIGSTOP: i32 = 19;
+    pub(crate) const ALLOCATOR_FAILURE: i32 = 90;
     // Command argv pointers are allocation 0, base environment bytes and pointers
     // are 1 and 2, then requested-cwd PWD backing and pointers are 3 and 4.
     const JOB_BASE_ENV_BYTES_ALLOCATION: usize = 1;
     const JOB_BASE_ENV_POINTER_ALLOCATION: usize = 2;
     const JOB_REQUESTED_PWD_BACKING_ALLOCATION: usize = 3;
     const JOB_REQUESTED_PWD_POINTER_ALLOCATION: usize = 4;
-    const F_DUPFD: c_int = 0;
-    const F_GETFD: c_int = 1;
-    const INHERITED_FD_MINIMUM: c_int = 200;
-    const EXPECTED_RESET_SIGNALS: [c_int; 11] =
+    const F_DUPFD: i32 = 0;
+    const F_GETFD: i32 = 1;
+    const INHERITED_FD_MINIMUM: i32 = 200;
+    const EXPECTED_RESET_SIGNALS: [i32; 11] =
         [SIGPIPE, SIGTSTP, SIGINT, SIGQUIT, SIGHUP, SIGCHLD, SIGCONT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH];
 
     static FORBID_CHILD_ALLOCATIONS: AtomicBool = AtomicBool::new(false);
@@ -571,7 +570,7 @@ mod tests {
     }
 
     pub(crate) struct OwnedChild {
-        pid: c_int,
+        pid: i32,
         reaped: bool,
     }
 
@@ -587,14 +586,14 @@ mod tests {
     }
 
     impl OwnedChild {
-        pub(crate) fn new(pid: c_int) -> Self {
+        pub(crate) fn new(pid: i32) -> Self {
             Self {
                 pid,
                 reaped: false,
             }
         }
 
-        pub(crate) fn pid(&self) -> c_int {
+        pub(crate) fn pid(&self) -> i32 {
             self.pid
         }
 
@@ -610,7 +609,7 @@ mod tests {
             }
         }
 
-        pub(crate) fn wait_exited(&mut self) -> c_int {
+        pub(crate) fn wait_exited(&mut self) -> i32 {
             self.wait_for(WaitTarget::Exited)
         }
 
@@ -618,7 +617,7 @@ mod tests {
             self.wait_for(WaitTarget::Stopped);
         }
 
-        fn wait_for(&mut self, target: WaitTarget) -> c_int {
+        fn wait_for(&mut self, target: WaitTarget) -> i32 {
             let deadline = Instant::now() + CHILD_DEADLINE;
             let options = WNOHANG
                 | match target {
@@ -825,7 +824,7 @@ mod tests {
                 return;
             }
             assert_eq!(
-                unsafe { sigprocmask(SIG_SETMASK, &self.previous, std::ptr::null_mut()) },
+                unsafe { sigprocmask(SIG_SETMASK, &self.previous, ptr::null_mut()) },
                 0,
                 "failed to restore signal mask, errno {}",
                 last_errno()
@@ -836,13 +835,13 @@ mod tests {
 
     impl Drop for SignalMaskGuard {
         fn drop(&mut self) {
-            if self.active && unsafe { sigprocmask(SIG_SETMASK, &self.previous, std::ptr::null_mut()) } == -1 {
+            if self.active && unsafe { sigprocmask(SIG_SETMASK, &self.previous, ptr::null_mut()) } == -1 {
                 eprintln!("[wp3 pipe] failed to restore signal mask during cleanup, errno {}", last_errno());
             }
         }
     }
 
-    pub(crate) fn last_errno() -> c_int {
+    pub(crate) fn last_errno() -> i32 {
         unsafe { *__errno_location() }
     }
 
@@ -1043,7 +1042,7 @@ mod tests {
         command: &[u8],
         pipe_to_stdin: bool,
         pipe_from_stdout: bool,
-        child_fd_override: Option<c_int>,
+        child_fd_override: Option<i32>,
     ) -> SpawnedChild {
         let command = CString::new(command).expect("test command contains NUL");
         let (parent_pipe, child_pipe) = UnixStream::pair().expect("failed to create test socketpair");
@@ -1068,7 +1067,7 @@ mod tests {
                 .cast_mut(),
         ];
         let prepared_argv = unsafe {
-            PreparedArgv::prepare(exec_argv.len() as c_int, exec_argv.as_mut_ptr())
+            PreparedArgv::prepare(exec_argv.len() as i32, exec_argv.as_mut_ptr())
                 .expect("failed to prepare pipe-pane argv")
         };
         let environment = ChildEnvp::borrowed(unsafe { crate::platform::libc_bindings::environ });
@@ -1293,7 +1292,7 @@ mod tests {
         };
         for signal in EXPECTED_RESET_SIGNALS {
             assert_eq!(
-                unsafe { libc_sigaction(signal, &ignore_action, std::ptr::null_mut()) },
+                unsafe { libc_sigaction(signal, &ignore_action, ptr::null_mut()) },
                 0,
                 "failed to install ignored disposition for signal {signal}, errno {}",
                 last_errno()
@@ -1301,7 +1300,7 @@ mod tests {
         }
         for signal in [SIGTTIN, SIGTTOU] {
             assert_eq!(
-                unsafe { libc_sigaction(signal, &ignore_action, std::ptr::null_mut()) },
+                unsafe { libc_sigaction(signal, &ignore_action, ptr::null_mut()) },
                 0,
                 "failed to install preserved disposition for signal {signal}, errno {}",
                 last_errno()
@@ -1314,7 +1313,7 @@ mod tests {
             __val: [0; 16],
         };
         assert_eq!(
-            unsafe { sigprocmask(SIG_SETMASK, std::ptr::null(), &raw mut blocked_mask) },
+            unsafe { sigprocmask(SIG_SETMASK, ptr::null(), &raw mut blocked_mask) },
             0,
             "failed to inspect blocked signal mask, errno {}",
             last_errno()
@@ -1352,7 +1351,7 @@ mod tests {
             sa_flags: SA_RESTART,
             sa_restorer: None,
         };
-        unsafe { libc_sigaction(SIGCHLD, &default_action, std::ptr::null_mut()) };
+        unsafe { libc_sigaction(SIGCHLD, &default_action, ptr::null_mut()) };
         child.wait_stopped();
         assert_eq!(
             unsafe { kill(child.pid(), SIGCONT) },
@@ -1366,10 +1365,10 @@ mod tests {
         assert_eq!(exit_code(status), Some(0), "signal state status {status:#x}");
     }
 
-    unsafe fn inspect_exec_signal_state(expected_mask: &sigset_t, ignored: __sighandler_t) -> c_int {
+    unsafe fn inspect_exec_signal_state(expected_mask: &sigset_t, ignored: __sighandler_t) -> i32 {
         let mut signal_index = 0;
         while signal_index < EXPECTED_RESET_SIGNALS.len() {
-            let failure_base = 10 + signal_index as c_int * 5;
+            let failure_base = 10 + signal_index as i32 * 5;
             let mut action = sigaction {
                 __sigaction_handler: sigaction_handler {
                     sa_handler: ignored,
@@ -1380,7 +1379,7 @@ mod tests {
                 sa_flags: 0,
                 sa_restorer: None,
             };
-            if libc_sigaction(EXPECTED_RESET_SIGNALS[signal_index], std::ptr::null(), &raw mut action) == -1 {
+            if libc_sigaction(EXPECTED_RESET_SIGNALS[signal_index], ptr::null(), &raw mut action) == -1 {
                 return failure_base;
             }
             if action
@@ -1414,7 +1413,7 @@ mod tests {
                 sa_flags: 0,
                 sa_restorer: None,
             };
-            if libc_sigaction(signal, std::ptr::null(), &raw mut action) == -1
+            if libc_sigaction(signal, ptr::null(), &raw mut action) == -1
                 || std::mem::transmute::<__sighandler_t, intptr_t>(
                     action
                         .__sigaction_handler
@@ -1428,7 +1427,7 @@ mod tests {
         let mut current_mask = sigset_t {
             __val: [0; 16],
         };
-        if sigprocmask(SIG_SETMASK, std::ptr::null(), &raw mut current_mask) == -1
+        if sigprocmask(SIG_SETMASK, ptr::null(), &raw mut current_mask) == -1
             || current_mask.__val != expected_mask.__val
         {
             return 80;
@@ -1609,9 +1608,9 @@ mod tests {
                     .cast_mut(),
             ];
             fail_preparation_allocation_at(0);
-            assert!(PreparedArgv::prepare(raw.len() as c_int, raw.as_mut_ptr()).is_err());
+            assert!(PreparedArgv::prepare(raw.len() as i32, raw.as_mut_ptr()).is_err());
             clear_preparation_allocation_failure();
-            let prepared_argv = PreparedArgv::prepare(raw.len() as c_int, raw.as_mut_ptr()).unwrap();
+            let prepared_argv = PreparedArgv::prepare(raw.len() as i32, raw.as_mut_ptr()).unwrap();
             let child_argv = prepared_argv.child_view();
             assert!(!child_argv.prep_failed());
             assert_eq!(CStr::from_ptr(*child_argv.pointers()).to_bytes(), b"raw-\xff");
@@ -1680,7 +1679,7 @@ mod tests {
     }
 
     unsafe fn release_job_globals(environment: *mut Environment) {
-        crate::app::tmux::global_environ = std::ptr::null_mut();
+        crate::app::tmux::global_environ = ptr::null_mut();
         environ_free(environment);
     }
 
@@ -1689,7 +1688,7 @@ mod tests {
         arguments: &[CString],
         environment: *mut Environment,
         cwd: *const std::ffi::c_char,
-    ) -> (Vec<u8>, c_int) {
+    ) -> (Vec<u8>, i32) {
         let mut argv: Vec<*mut std::ffi::c_char> = arguments
             .iter()
             .map(|argument| {
@@ -1701,16 +1700,13 @@ mod tests {
         let parent_environment = parent_environment_snapshot();
         let job = job_run(
             &mut driver.io_context(),
-            std::ptr::null(),
-            argv.len() as c_int,
+            ptr::null(),
+            argv.len() as i32,
             argv.as_mut_ptr(),
             environment,
-            std::ptr::null_mut(),
+            ptr::null_mut(),
             cwd,
-            None,
-            None,
-            None,
-            std::ptr::null_mut(),
+            JobCallbacks::default(),
             0,
             80,
             24,
@@ -1724,21 +1720,18 @@ mod tests {
     async unsafe fn run_command_job(
         driver: &mut RoleDriver,
         command: &CStr,
-        flags: c_int,
+        flags: i32,
         input: Option<&[u8]>,
-    ) -> (Vec<u8>, c_int) {
+    ) -> (Vec<u8>, i32) {
         let job = job_run(
             &mut driver.io_context(),
             command.as_ptr(),
             0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            None,
-            None,
-            None,
-            std::ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null(),
+            JobCallbacks::default(),
             flags,
             80,
             24,
@@ -1750,7 +1743,7 @@ mod tests {
         transferred_job_output(driver, job).await
     }
 
-    async unsafe fn transferred_job_output(driver: &mut RoleDriver, job: *mut TmuxJob) -> (Vec<u8>, c_int) {
+    async unsafe fn transferred_job_output(driver: &mut RoleDriver, job: *mut TmuxJob) -> (Vec<u8>, i32) {
         let transfer = loop {
             if let Some(transfer) = job_transfer(&mut driver.io_context(), job).expect("job handoff failed") {
                 break transfer;
@@ -1813,8 +1806,7 @@ mod tests {
                     CString::new("sh").unwrap(),
                     CString::new(b"raw-\xff".as_slice()).unwrap(),
                 ];
-                let (output, status) =
-                    run_raw_job(&mut driver, &arguments, std::ptr::null_mut(), std::ptr::null()).await;
+                let (output, status) = run_raw_job(&mut driver, &arguments, ptr::null_mut(), ptr::null()).await;
                 assert_eq!(exit_code(status), Some(0));
                 assert_eq!(output, b"raw-\xff");
 
@@ -1877,14 +1869,11 @@ mod tests {
             io,
             c"printf unselected-candidate-ok".as_ptr(),
             0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
             cwd.as_ptr(),
-            None,
-            None,
-            None,
-            std::ptr::null_mut(),
+            JobCallbacks::default(),
             0,
             80,
             24,
@@ -1942,14 +1931,14 @@ mod tests {
                     &mut driver.io_context(),
                     c"printf selected-command-ran".as_ptr(),
                     0,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
                     c"/".as_ptr(),
-                    None,
-                    Some(record_job_completion),
-                    None,
-                    std::ptr::null_mut(),
+                    JobCallbacks {
+                        complete: Some(Box::new(|job, io| record_job_completion(job, io))),
+                        ..JobCallbacks::default()
+                    },
                     0,
                     80,
                     24,
@@ -1977,7 +1966,7 @@ mod tests {
             })
             .expect("failed to create selected OOM runtime");
             assert!(JOB_COMPLETED.load(Ordering::SeqCst), "job EOF completion did not run");
-            assert_eq!(exit_code(JOB_COMPLETION_STATUS.load(Ordering::SeqCst) as c_int), Some(1));
+            assert_eq!(exit_code(JOB_COMPLETION_STATUS.load(Ordering::SeqCst) as i32), Some(1));
             assert_eq!(JOB_COMPLETION_OUTPUT_LENGTH.load(Ordering::SeqCst), 0);
             assert_parent_environment_unchanged(parent_environment);
             release_job_globals(global);
@@ -1998,16 +1987,13 @@ mod tests {
                 let _allocator_trap = ForkAllocatorTrapGuard::enable();
                 let job = job_run(
                     &mut driver.io_context(),
-                    std::ptr::null(),
-                    argv.len() as c_int,
+                    ptr::null(),
+                    argv.len() as i32,
                     argv.as_mut_ptr(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                    None,
-                    None,
-                    None,
-                    std::ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null(),
+                    JobCallbacks::default(),
                     0,
                     80,
                     24,
@@ -2085,7 +2071,7 @@ mod tests {
         }
     }
 
-    unsafe fn run_child_exec(exec: ChildExec) -> c_int {
+    unsafe fn run_child_exec(exec: ChildExec) -> i32 {
         let _allocator_trap = ForkAllocatorTrapGuard::enable();
         let pid = fork();
         if pid == 0 {
@@ -2140,14 +2126,11 @@ mod tests {
                     &mut driver.io_context(),
                     c"printf pty-output".as_ptr(),
                     0,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                    None,
-                    None,
-                    None,
-                    std::ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null(),
+                    JobCallbacks::default(),
                     JOB_PTY,
                     80,
                     24,
@@ -2213,7 +2196,7 @@ mod tests {
         }
     }
 
-    fn exit_code(status: c_int) -> Option<c_int> {
+    fn exit_code(status: i32) -> Option<i32> {
         ((status & 0x7f) == 0).then_some((status >> 8) & 0xff)
     }
 
@@ -2223,9 +2206,10 @@ mod tests {
     };
 }
 
-use core::ffi::{c_char, c_int};
+use core::ffi::c_char;
 use core::marker::PhantomData;
 use std::ffi::CStr;
+use std::ptr;
 
 use crate::app::tmux::shell_argv0_name;
 use crate::environment::{self as environment, Environment, EnvironmentEntryView, EnvironmentValue};
@@ -2317,7 +2301,7 @@ impl ExecSignalState {
     }
 
     pub(crate) unsafe fn restore_mask(&self) {
-        sigprocmask(SIG_SETMASK, &self.old_mask, ::core::ptr::null_mut::<sigset_t>());
+        sigprocmask(SIG_SETMASK, &self.old_mask, ptr::null_mut());
     }
 }
 
@@ -2382,11 +2366,7 @@ pub(crate) struct PreparedShellArgv0 {
 impl PreparedShellArgv0 {
     pub(crate) unsafe fn prepare(shell: *const c_char, is_login: bool) -> Result<Self, PreparationError> {
         let name = CStr::from_ptr(shell_argv0_name(shell)).to_bytes();
-        let length = name
-            .len()
-            .checked_add(usize::from(is_login))
-            .and_then(|length| length.checked_add(1))
-            .ok_or(PreparationError)?;
+        let length = name.len() + usize::from(is_login) + 1;
         let mut bytes = Vec::new();
         try_reserve(&mut bytes, length)?;
         if is_login {
@@ -2418,7 +2398,7 @@ pub(crate) struct ChildArgv<'a> {
 impl<'a> ChildArgv<'a> {
     pub(crate) fn failed() -> Self {
         Self {
-            pointers: ::core::ptr::null(),
+            pointers: ptr::null(),
             prep_failed: true,
             storage: PhantomData,
         }
@@ -2438,19 +2418,15 @@ pub(crate) struct PreparedArgv {
 }
 
 impl PreparedArgv {
-    pub(crate) unsafe fn prepare(argc: c_int, argv: *mut *mut c_char) -> Result<Self, PreparationError> {
+    pub(crate) unsafe fn prepare(argc: i32, argv: *mut *mut c_char) -> Result<Self, PreparationError> {
         let count = usize::try_from(argc).map_err(|_| PreparationError)?;
-        let capacity = count
-            .checked_add(1)
-            .ok_or(PreparationError)?;
+        let capacity = count + 1;
         let mut pointers = Vec::new();
         try_reserve(&mut pointers, capacity)?;
-        let mut index = 0;
-        while index < count {
+        for index in 0..count {
             pointers.push(*argv.add(index));
-            index += 1;
         }
-        pointers.push(::core::ptr::null_mut());
+        pointers.push(ptr::null_mut());
         Ok(Self {
             pointers,
         })
@@ -2477,7 +2453,7 @@ pub(crate) struct ChildEnvp<'a> {
 impl<'a> ChildEnvp<'a> {
     pub(crate) fn failed() -> Self {
         Self {
-            pointers: ::core::ptr::null_mut(),
+            pointers: ptr::null_mut(),
             prep_failed: true,
             storage: PhantomData,
         }
@@ -2556,21 +2532,12 @@ impl PreparedEnvironment {
                     .name()
                     .to_bytes();
                 let value = value.to_bytes();
-                byte_count = byte_count
-                    .checked_add(name.len())
-                    .and_then(|count| count.checked_add(1))
-                    .and_then(|count| count.checked_add(value.len()))
-                    .and_then(|count| count.checked_add(1))
-                    .ok_or(PreparationError)?;
-                entry_count = entry_count
-                    .checked_add(1)
-                    .ok_or(PreparationError)?;
+                byte_count += name.len() + 1 + value.len() + 1;
+                entry_count += 1;
             }
         }
 
-        let pointer_count = entry_count
-            .checked_add(1)
-            .ok_or(PreparationError)?;
+        let pointer_count = entry_count + 1;
         let mut bytes = Vec::new();
         let mut pointers = Vec::new();
         try_reserve(&mut bytes, byte_count)?;
@@ -2600,7 +2567,7 @@ impl PreparedEnvironment {
                 .add(*pointer as usize)
                 .cast();
         }
-        pointers.push(::core::ptr::null_mut());
+        pointers.push(ptr::null_mut());
         Ok(Self {
             bytes,
             pointers,
@@ -2688,12 +2655,7 @@ unsafe fn prepare_environment_variant(
         return Err(PreparationError);
     }
     let value = CStr::from_ptr(value).to_bytes();
-    let backing_length = name
-        .len()
-        .checked_add(1)
-        .and_then(|length| length.checked_add(value.len()))
-        .and_then(|length| length.checked_add(1))
-        .ok_or(PreparationError)?;
+    let backing_length = name.len() + 1 + value.len() + 1;
     let mut backing = Vec::new();
     try_reserve(&mut backing, backing_length)?;
     backing.extend_from_slice(name);
@@ -2706,18 +2668,12 @@ unsafe fn prepare_environment_variant(
 
     let source_count = environment_pointer_count(source.pointers());
     let existing = environment_name_index(source.pointers(), name);
-    let result_count = source_count
-        .checked_add(usize::from(existing.is_none()))
-        .ok_or(PreparationError)?;
-    let capacity = result_count
-        .checked_add(1)
-        .ok_or(PreparationError)?;
+    let capacity = source_count + usize::from(existing.is_none()) + 1;
     let mut pointers = Vec::new();
     try_reserve(&mut pointers, capacity)?;
 
     let mut inserted = false;
-    let mut index = 0;
-    while index < source_count {
+    for index in 0..source_count {
         let pointer = *source
             .pointers()
             .add(index);
@@ -2732,16 +2688,15 @@ unsafe fn prepare_environment_variant(
             }
             pointers.push(pointer);
         }
-        index += 1;
     }
     if !inserted {
         pointers.push(replacement);
     }
-    pointers.push(::core::ptr::null_mut());
+    pointers.push(ptr::null_mut());
     Ok(PreparedEnvironmentVariant {
         backing,
         pointers,
-        borrowed_pointers: ::core::ptr::null_mut(),
+        borrowed_pointers: ptr::null_mut(),
     })
 }
 
@@ -2756,12 +2711,10 @@ unsafe fn environment_pointer_count(mut pointers: *mut *mut c_char) -> usize {
 
 unsafe fn environment_name_index(pointers: *mut *mut c_char, wanted: &[u8]) -> Option<usize> {
     let count = environment_pointer_count(pointers);
-    let mut index = 0;
-    while index < count {
+    for index in 0..count {
         if environment_name(*pointers.add(index)) == wanted {
             return Some(index);
         }
-        index += 1;
     }
     None
 }
@@ -2806,8 +2759,8 @@ pub(crate) struct JobEnvironmentCandidates {
 // through fork. The child must terminate with exec or _exit, never via Drop.
 pub(crate) struct JobSpawnData {
     signal_state: ExecSignalState,
-    parent_fd: c_int,
-    child_fd: c_int,
+    parent_fd: i32,
+    child_fd: i32,
     pty: bool,
     show_stderr: bool,
     cwd: *const c_char,
@@ -2818,7 +2771,7 @@ pub(crate) struct JobSpawnData {
 impl JobSpawnData {
     pub(crate) fn prepare(
         signal_state: ExecSignalState,
-        socket_fds: [c_int; 2],
+        socket_fds: [i32; 2],
         pty: bool,
         show_stderr: bool,
         cwd: *const c_char,
@@ -2933,8 +2886,8 @@ pub(crate) unsafe fn job_child_exec(spawn: &JobSpawnData) -> ! {
 pub(crate) struct PipePaneSpawnData {
     exec: ChildExec,
     signal_state: ExecSignalState,
-    parent_pipe_fd: c_int,
-    child_pipe_fd: c_int,
+    parent_pipe_fd: i32,
+    child_pipe_fd: i32,
     pipe_to_stdin: bool,
     pipe_from_stdout: bool,
 }
@@ -2943,7 +2896,7 @@ impl PipePaneSpawnData {
     pub(crate) fn prepare(
         exec: ChildExec,
         old_mask: sigset_t,
-        pipe_fds: [c_int; 2],
+        pipe_fds: [i32; 2],
         pipe_to_stdin: bool,
         pipe_from_stdout: bool,
     ) -> Self {

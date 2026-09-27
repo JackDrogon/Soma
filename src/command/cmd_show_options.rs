@@ -1,9 +1,9 @@
 use crate::app::core::CoreHandle;
-pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::libc_bindings::free;
+use std::{mem, ptr};
 
 use crate::command::arguments::Args;
-pub use crate::command::cmd::{cmd, cmd_retval};
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::events::monitor::monitor_type;
 pub use crate::format::format_tree;
@@ -17,7 +17,7 @@ pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
 use crate::command::arguments::{args_count, args_get, args_has, args_string};
-use crate::command::cmd::{CmdEntryFlags, legacy_exec};
+use crate::command::cmd::CmdEntryFlags;
 use crate::command::cmd::{cmd_get_args, cmd_get_entry};
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target, cmdq_print_c_str};
 use crate::config::options::{
@@ -32,11 +32,11 @@ use crate::events::hooks::{
     hooks_is_event, hooks_monitor_get, hooks_monitor_get_fire_count, hooks_monitor_get_fire_time,
     hooks_monitor_to_string,
 };
-pub use crate::platform::libc_bindings::{time_t, u_char, u_int};
+
 use crate::platform::xmalloc::{xasprintf, xstrdup};
 use std::ffi::{CStr, CString};
 pub const SHOW_OPTIONS_TEMPLATE: [::core::ffi::c_char; 202] = unsafe {
-    ::core::mem::transmute::<
+    mem::transmute::<
         [u8; 202],
         [::core::ffi::c_char; 202],
     >(
@@ -44,7 +44,7 @@ pub const SHOW_OPTIONS_TEMPLATE: [::core::ffi::c_char; 202] = unsafe {
     )
 };
 pub const SHOW_HOOKS_MONITOR_TEMPLATE: [::core::ffi::c_char; 61] = unsafe {
-    ::core::mem::transmute::<[u8; 61], [::core::ffi::c_char; 61]>(
+    mem::transmute::<[u8; 61], [::core::ffi::c_char; 61]>(
         *b"#{option_name}:#{hook_monitor_target}:#{hook_monitor_format}\0",
     )
 };
@@ -65,7 +65,7 @@ pub static cmd_show_options_entry: cmd_entry = cmd_entry {
         flags: FindFlags::CAN_FAIL,
     },
     flags: CmdEntryFlags::AFTER_HOOK,
-    exec: legacy_exec!(cmd_show_options_exec),
+    exec: cmd_show_options_exec,
 };
 pub static cmd_show_window_options_entry: cmd_entry = cmd_entry {
     name: c"show-window-options",
@@ -84,7 +84,7 @@ pub static cmd_show_window_options_entry: cmd_entry = cmd_entry {
         flags: FindFlags::CAN_FAIL,
     },
     flags: CmdEntryFlags::AFTER_HOOK,
-    exec: legacy_exec!(cmd_show_options_exec),
+    exec: cmd_show_options_exec,
 };
 pub static cmd_show_hooks_entry: cmd_entry = cmd_entry {
     name: c"show-hooks",
@@ -103,27 +103,28 @@ pub static cmd_show_hooks_entry: cmd_entry = cmd_entry {
         flags: FindFlags::CAN_FAIL,
     },
     flags: CmdEntryFlags::AFTER_HOOK,
-    exec: legacy_exec!(cmd_show_options_exec),
+    exec: cmd_show_options_exec,
 };
-unsafe extern "C" fn cmd_show_options_exec(
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
+unsafe fn cmd_show_options_exec(
+    command: &Command,
+    item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let mut args: *mut Args = cmd_get_args(self_0);
-    let mut target: *mut cmd_find_state = cmdq_get_target(item);
-    let mut argument: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut window: ::core::ffi::c_int = 0;
-    let mut parent: ::core::ffi::c_int = 0;
-    let mut print_parent: ::core::ffi::c_int = 0;
-    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
-    window = (cmd_get_entry(self_0) == &raw const cmd_show_window_options_entry) as ::core::ffi::c_int;
-    if args_count(args) == 0 as u_int {
+) -> CmdResult {
+    let self_0 = (command as *const Command).cast_mut();
+    let args: *mut Args = cmd_get_args(self_0);
+    let target = cmdq_get_target(item);
+    let mut argument: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut window: i32 = 0;
+    let mut parent: i32 = 0;
+    let mut print_parent: i32 = 0;
+    let mut o: *mut OptionEntry = ptr::null_mut();
+    window = (cmd_get_entry(self_0) == &raw const cmd_show_window_options_entry) as i32;
+    if args_count(args) == 0 as u32 {
         let (scope, oo) = match options_scope_from_flags(args, window != 0, target) {
             Ok(found) => found,
             Err(error) => {
-                if args_has(args, 'q' as u_char) != 0 {
-                    return cmd_retval::CMD_RETURN_NORMAL;
+                if args_has(args, 'q' as u8) != 0 {
+                    return Ok(CmdFlow::Normal);
                 }
                 cmdq_error_fmt(item, |message| {
                     message.bytes(
@@ -132,24 +133,24 @@ unsafe extern "C" fn cmd_show_options_exec(
                             .to_bytes(),
                     )
                 });
-                return cmd_retval::CMD_RETURN_ERROR;
+                return Err(CmdError);
             }
         };
-        if cmd_get_entry(self_0) == &raw const cmd_show_hooks_entry && args_has(args, 'B' as u_char) != 0 {
+        if cmd_get_entry(self_0) == &raw const cmd_show_hooks_entry && args_has(args, 'B' as u8) != 0 {
             o = options_first(oo);
             while !o.is_null() {
                 cmd_show_hooks_print_monitor(io.core_handle(), self_0, item, o);
                 o = options_next(o);
             }
-            return cmd_retval::CMD_RETURN_NORMAL;
+            return Ok(CmdFlow::Normal);
         }
         return cmd_show_options_all(io.core_handle(), self_0, item, scope, oo);
     }
-    argument = format_single_from_target(io.core_handle(), item, args_string(args, 0 as u_int));
+    argument = format_single_from_target(io.core_handle(), item, args_string(args, 0 as u32));
     let (option_name, array_key) = match options_match_name(CStr::from_ptr(argument)) {
         Ok(matched) => matched,
         Err(error) => {
-            let quiet = args_has(args, 'q' as u_char) != 0;
+            let quiet = args_has(args, 'q' as u8) != 0;
             if !quiet {
                 let what: &[u8] = if error == OptionMatchError::Ambiguous {
                     b"ambiguous option: "
@@ -162,21 +163,17 @@ unsafe extern "C" fn cmd_show_options_exec(
                 });
             }
             free(argument as *mut ::core::ffi::c_void);
-            return if quiet {
-                cmd_retval::CMD_RETURN_NORMAL
-            } else {
-                cmd_retval::CMD_RETURN_ERROR
-            };
+            return if quiet { Ok(CmdFlow::Normal) } else { Err(CmdError) };
         }
     };
     let name = option_name.as_ptr();
     let array_key = array_key
         .as_deref()
-        .map_or(::core::ptr::null(), CStr::as_ptr);
+        .map_or(ptr::null(), CStr::as_ptr);
     '_fail: {
         match options_scope_from_name(args, window != 0, name, target) {
             Err(error) => {
-                if args_has(args, 'q' as u_char) == 0 {
+                if args_has(args, 'q' as u8) == 0 {
                     cmdq_error_fmt(item, |message| {
                         message.bytes(
                             error
@@ -189,26 +186,25 @@ unsafe extern "C" fn cmd_show_options_exec(
             }
             Ok((_, oo)) => {
                 o = options_get_only(oo, name);
-                if args_has(args, 'A' as u_char) != 0 && o.is_null() {
+                if args_has(args, 'A' as u8) != 0 && o.is_null() {
                     o = options_get(oo, name);
-                    parent = 1 as ::core::ffi::c_int;
+                    parent = 1 as i32;
                 } else {
-                    parent = 0 as ::core::ffi::c_int;
+                    parent = 0 as i32;
                 }
                 if !o.is_null() {
-                    if cmd_get_entry(self_0) == &raw const cmd_show_hooks_entry
-                        && args_has(args, 'B' as u_char) != 0
+                    if cmd_get_entry(self_0) == &raw const cmd_show_hooks_entry && args_has(args, 'B' as u8) != 0
                     {
                         cmd_show_hooks_print_monitor(io.core_handle(), self_0, item, o);
                     } else {
                         print_parent = parent;
                         if array_key.is_null() && options_is_array(o) != 0 && options_array_first(o).is_null() {
-                            print_parent = 0 as ::core::ffi::c_int;
+                            print_parent = 0 as i32;
                         }
                         cmd_show_options_print(io.core_handle(), self_0, item, o, array_key, print_parent);
                     }
-                } else if *name as ::core::ffi::c_int == '@' as ::core::ffi::c_int {
-                    if args_has(args, 'q' as u_char) == 0 {
+                } else if *name as i32 == '@' as i32 {
+                    if args_has(args, 'q' as u8) == 0 {
                         cmdq_error_fmt(item, |message| {
                             message.bytes(b"invalid option: ");
                             message.c_str(argument);
@@ -219,10 +215,10 @@ unsafe extern "C" fn cmd_show_options_exec(
             }
         }
         free(argument as *mut ::core::ffi::c_void);
-        return cmd_retval::CMD_RETURN_NORMAL;
+        return Ok(CmdFlow::Normal);
     }
     free(argument as *mut ::core::ffi::c_void);
-    return cmd_retval::CMD_RETURN_ERROR;
+    Err(CmdError)
 }
 unsafe extern "C" fn cmd_show_options_print(
     core: CoreHandle,
@@ -230,23 +226,23 @@ unsafe extern "C" fn cmd_show_options_print(
     mut item: *mut cmdq_item,
     mut o: *mut OptionEntry,
     mut array_key: *const ::core::ffi::c_char,
-    mut parent: ::core::ffi::c_int,
+    mut parent: i32,
 ) {
     let mut args: *mut Args = cmd_get_args(self_0);
-    let mut a: *mut OptionArrayItem = ::core::ptr::null_mut::<OptionArrayItem>();
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
+    let mut a: *mut OptionArrayItem = ptr::null_mut();
+    let mut ft: *mut format_tree = ptr::null_mut();
     let mut name: *const ::core::ffi::c_char = options_name(o);
-    let mut template: *const ::core::ffi::c_char = args_get(args, 'F' as u_char);
+    let mut template: *const ::core::ffi::c_char = args_get(args, b'F');
     let value: CString;
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut fire_count: u_int = 0;
-    let mut fire_time: time_t = 0;
-    let mut is_hook: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut is_user: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut has_value: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
+    let mut line: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut fire_count: u32 = 0;
+    let mut fire_time: i64 = 0;
+    let mut is_hook: i32 = 0 as i32;
+    let mut is_user: i32 = 0 as i32;
+    let mut has_value: i32 = 1 as i32;
     let mut oe: *const OptionDef = options_table_entry(o);
     if !array_key.is_null() {
-        value = options_to_string(o, array_key, 0 as ::core::ffi::c_int);
+        value = options_to_string(o, array_key, 0 as i32);
     } else if options_is_array(o) != 0 {
         a = options_array_first(o);
         if !a.is_null() {
@@ -257,15 +253,15 @@ unsafe extern "C" fn cmd_show_options_print(
             }
             return;
         }
-        if template.is_null() && args_has(args, 'v' as u_char) != 0 {
+        if template.is_null() && args_has(args, 'v' as u8) != 0 {
             return;
         }
         // An array with no elements prints the same empty value as any other
         // option, so it joins the same owned representation here.
         value = options_copied_string(b"\0".as_ptr() as *const ::core::ffi::c_char);
-        has_value = 0 as ::core::ffi::c_int;
+        has_value = 0 as i32;
     } else {
-        value = options_to_string(o, ::core::ptr::null::<::core::ffi::c_char>(), 0 as ::core::ffi::c_int);
+        value = options_to_string(o, ptr::null(), 0 as i32);
     }
     if template.is_null() {
         template = SHOW_OPTIONS_TEMPLATE.as_ptr();
@@ -275,27 +271,29 @@ unsafe extern "C" fn cmd_show_options_print(
             .flags
             .contains(OptionFlags::HOOK)
     {
-        is_hook = 1 as ::core::ffi::c_int;
+        is_hook = 1 as i32;
     } else if oe.is_null() {
-        is_user = 1 as ::core::ffi::c_int;
+        is_user = 1 as i32;
     }
     ft = format_create_from_target(core, item);
     format_add(ft, c"option_name".as_ptr(), |message| message.c_str(name));
     format_add(ft, c"option_value".as_ptr(), |message| message.bytes(value.as_bytes()));
-    format_add(ft, c"option_value_only".as_ptr(), |message| {
-        write!(message, "{}", args_has(args, 'v' as u_char))
-    });
-    format_add(ft, c"option_is_parent".as_ptr(), |message| write!(message, "{parent}"));
-    format_add(ft, c"option_is_array".as_ptr(), |message| write!(message, "{}", options_is_array(o)));
-    format_add(ft, c"option_is_string".as_ptr(), |message| write!(message, "{}", options_is_string(o)));
-    format_add(ft, c"option_is_hook".as_ptr(), |message| write!(message, "{is_hook}"));
-    format_add(ft, c"option_is_user".as_ptr(), |message| write!(message, "{is_user}"));
-    format_add(ft, c"option_has_value".as_ptr(), |message| write!(message, "{has_value}"));
+    for (field, field_value) in [
+        (c"option_value_only", args_has(args, b'v')),
+        (c"option_is_parent", parent),
+        (c"option_is_array", options_is_array(o)),
+        (c"option_is_string", options_is_string(o)),
+        (c"option_is_hook", is_hook),
+        (c"option_is_user", is_user),
+        (c"option_has_value", has_value),
+    ] {
+        format_add(ft, field.as_ptr(), |message| write!(message, "{field_value}"));
+    }
     if cmd_get_entry(self_0) == &raw const cmd_show_hooks_entry {
         fire_count = options_get_fire_count(o);
         format_add(ft, c"hook_fire_count".as_ptr(), |message| write!(message, "{fire_count}"));
         fire_time = options_get_fire_time(o);
-        if fire_time != 0 as time_t {
+        if fire_time != 0 {
             format_add_time(ft, b"hook_fire_time\0".as_ptr() as *const ::core::ffi::c_char, fire_time);
         }
     }
@@ -320,16 +318,16 @@ unsafe extern "C" fn cmd_show_hooks_print_monitor(
     mut o: *mut OptionEntry,
 ) {
     let mut args: *mut Args = cmd_get_args(self_0);
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
+    let mut ft: *mut format_tree = ptr::null_mut();
     let mut r#type: monitor_type = monitor_type::MONITOR_SESSION;
-    let mut template: *const ::core::ffi::c_char = args_get(args, 'F' as u_char);
-    let mut format: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut value: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut target: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut fire_count: u_int = 0;
-    let mut fire_time: time_t = 0;
-    let mut id: ::core::ffi::c_int = 0;
+    let mut template: *const ::core::ffi::c_char = args_get(args, b'F');
+    let mut format: *const ::core::ffi::c_char = ptr::null();
+    let mut value: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut target: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut line: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut fire_count: u32 = 0;
+    let mut fire_time: i64 = 0;
+    let mut id: i32 = 0;
     value = hooks_monitor_to_string(o);
     if value.is_null() {
         return;
@@ -362,13 +360,17 @@ unsafe extern "C" fn cmd_show_hooks_print_monitor(
     ft = format_create_from_target(core, item);
     format_add(ft, c"option_name".as_ptr(), |message| message.c_str(options_name(o)));
     format_add(ft, c"option_value".as_ptr(), |message| message.c_str(value));
-    format_add(ft, c"option_value_only".as_ptr(), |message| write!(message, "{}", 0 as ::core::ffi::c_int));
-    format_add(ft, c"option_is_parent".as_ptr(), |message| write!(message, "{}", 0 as ::core::ffi::c_int));
-    format_add(ft, c"option_is_array".as_ptr(), |message| write!(message, "{}", 0 as ::core::ffi::c_int));
-    format_add(ft, c"option_is_string".as_ptr(), |message| write!(message, "{}", 1 as ::core::ffi::c_int));
-    format_add(ft, c"option_is_hook".as_ptr(), |message| write!(message, "{}", 1 as ::core::ffi::c_int));
-    format_add(ft, c"option_is_user".as_ptr(), |message| write!(message, "{}", 1 as ::core::ffi::c_int));
-    format_add(ft, c"option_has_value".as_ptr(), |message| write!(message, "{}", 1 as ::core::ffi::c_int));
+    for (field, field_value) in [
+        (c"option_value_only", 0),
+        (c"option_is_parent", 0),
+        (c"option_is_array", 0),
+        (c"option_is_string", 1),
+        (c"option_is_hook", 1),
+        (c"option_is_user", 1),
+        (c"option_has_value", 1),
+    ] {
+        format_add(ft, field.as_ptr(), |message| write!(message, "{field_value}"));
+    }
     format_add(ft, c"option_array_key".as_ptr(), |message| {
         message.c_str(b"\0".as_ptr() as *const ::core::ffi::c_char)
     });
@@ -378,7 +380,7 @@ unsafe extern "C" fn cmd_show_hooks_print_monitor(
     fire_count = hooks_monitor_get_fire_count(o);
     format_add(ft, c"hook_fire_count".as_ptr(), |message| write!(message, "{fire_count}"));
     fire_time = hooks_monitor_get_fire_time(o);
-    if fire_time != 0 as time_t {
+    if fire_time != 0 {
         format_add_time(ft, b"hook_fire_time\0".as_ptr() as *const ::core::ffi::c_char, fire_time);
     }
     line = format_expand(ft, template);
@@ -394,98 +396,69 @@ unsafe fn cmd_show_options_all(
     mut item: *mut cmdq_item,
     scope: OptionScope,
     mut oo: *mut OptionStore,
-) -> cmd_retval {
+) -> CmdResult {
     let mut args: *mut Args = cmd_get_args(self_0);
-    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut parent: ::core::ffi::c_int = 0;
-    let mut is_user_hook: ::core::ffi::c_int = 0;
+    let mut o: *mut OptionEntry = ptr::null_mut();
+    let mut name: *const ::core::ffi::c_char = ptr::null();
+    let mut parent: i32 = 0;
+    let mut is_user_hook: i32 = 0;
     o = options_first(oo);
     while !o.is_null() {
         if options_table_entry(o).is_null() {
             name = options_name(o);
-            is_user_hook = 0 as ::core::ffi::c_int;
-            if *name as ::core::ffi::c_int == '@' as ::core::ffi::c_int {
+            is_user_hook = 0 as i32;
+            if *name as i32 == '@' as i32 {
                 if hooks_is_event(name) != 0 || !options_get_monitor_data(o).is_null() {
-                    is_user_hook = 1 as ::core::ffi::c_int;
+                    is_user_hook = 1 as i32;
                 }
             }
             if cmd_get_entry(self_0) != &raw const cmd_show_hooks_entry {
-                if is_user_hook == 0 || args_has(args, 'H' as u_char) != 0 {
-                    cmd_show_options_print(
-                        core,
-                        self_0,
-                        item,
-                        o,
-                        ::core::ptr::null::<::core::ffi::c_char>(),
-                        0 as ::core::ffi::c_int,
-                    );
+                if is_user_hook == 0 || args_has(args, 'H' as u8) != 0 {
+                    cmd_show_options_print(core, self_0, item, o, ptr::null(), 0 as i32);
                 }
             } else if is_user_hook != 0 {
-                cmd_show_options_print(
-                    core,
-                    self_0,
-                    item,
-                    o,
-                    ::core::ptr::null::<::core::ffi::c_char>(),
-                    0 as ::core::ffi::c_int,
-                );
+                cmd_show_options_print(core, self_0, item, o, ptr::null(), 0 as i32);
             }
         }
         o = options_next(o);
     }
     for oe in OPTIONS_TABLE {
-        's_96: {
-            if (*oe)
-                .scope
-                .contains(scope)
-            {
-                if !(cmd_get_entry(self_0) != &raw const cmd_show_hooks_entry
-                    && args_has(args, 'H' as u_char) == 0
-                    && (*oe)
-                        .flags
-                        .contains(OptionFlags::HOOK)
-                    || cmd_get_entry(self_0) == &raw const cmd_show_hooks_entry
-                        && !(*oe)
-                            .flags
-                            .contains(OptionFlags::HOOK))
-                {
-                    o = options_get_only(
-                        oo,
-                        (*oe)
-                            .name
-                            .as_ptr(),
-                    );
-                    if o.is_null() {
-                        if args_has(args, 'A' as u_char) == 0 {
-                            break 's_96;
-                        } else {
-                            o = options_get(
-                                oo,
-                                (*oe)
-                                    .name
-                                    .as_ptr(),
-                            );
-                            if o.is_null() {
-                                break 's_96;
-                            } else {
-                                parent = 1 as ::core::ffi::c_int;
-                            }
-                        }
-                    } else {
-                        parent = 0 as ::core::ffi::c_int;
-                    }
-                    cmd_show_options_print(
-                        core,
-                        self_0,
-                        item,
-                        o,
-                        ::core::ptr::null::<::core::ffi::c_char>(),
-                        parent,
-                    );
-                }
-            }
+        if !(*oe)
+            .scope
+            .contains(scope)
+        {
+            continue;
         }
+        let showing_hooks = cmd_get_entry(self_0) == &raw const cmd_show_hooks_entry;
+        let is_hook = (*oe)
+            .flags
+            .contains(OptionFlags::HOOK);
+        if (showing_hooks && !is_hook) || (!showing_hooks && args_has(args, b'H') == 0 && is_hook) {
+            continue;
+        }
+        o = options_get_only(
+            oo,
+            (*oe)
+                .name
+                .as_ptr(),
+        );
+        parent = 0;
+        if o.is_null() {
+            if args_has(args, b'A') == 0 {
+                continue;
+            }
+            o = options_get(
+                oo,
+                (*oe)
+                    .name
+                    .as_ptr(),
+            );
+            if o.is_null() {
+                continue;
+            }
+            parent = 1;
+        }
+        cmd_show_options_print(core, self_0, item, o, ptr::null(), parent);
     }
-    return cmd_retval::CMD_RETURN_NORMAL;
+    Ok(CmdFlow::Normal)
 }

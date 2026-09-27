@@ -1,20 +1,20 @@
 use crate::command::arguments::Args;
 use crate::command::arguments::args_get;
-pub use crate::command::cmd::{cmd, cmd_retval};
-use crate::command::cmd::{cmd_get_args, cmd_get_entry};
+use crate::command::cmd::cmd_get_args;
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_print_data, cmdq_print_fmt};
 pub use crate::ui::prompt::prompt_type;
 use crate::ui::prompt::{prompt_type_0, prompt_type_string};
 use crate::ui::prompt_history::{prompt_history_clear, prompt_history_get, prompt_history_size};
+use std::ptr;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::cmd_entry_flag;
 
-use crate::command::cmd::{CmdEntryFlags, legacy_exec};
-pub use crate::platform::libc_bindings::{u_char, u_int};
-pub const PROMPT_NTYPES: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
+use crate::command::cmd::CmdEntryFlags;
+pub const PROMPT_NTYPES: i32 = 2 as i32;
 pub static cmd_show_prompt_history_entry: cmd_entry = cmd_entry {
     name: c"show-prompt-history",
     alias: Some(c"showphist"),
@@ -28,7 +28,7 @@ pub static cmd_show_prompt_history_entry: cmd_entry = cmd_entry {
     source: cmd_entry_flag::NONE,
     target: cmd_entry_flag::NONE,
     flags: CmdEntryFlags::AFTER_HOOK,
-    exec: legacy_exec!(cmd_show_prompt_history_exec),
+    exec: cmd_show_prompt_history_exec,
 };
 pub static cmd_clear_prompt_history_entry: cmd_entry = cmd_entry {
     name: c"clear-prompt-history",
@@ -43,25 +43,25 @@ pub static cmd_clear_prompt_history_entry: cmd_entry = cmd_entry {
     source: cmd_entry_flag::NONE,
     target: cmd_entry_flag::NONE,
     flags: CmdEntryFlags::AFTER_HOOK,
-    exec: legacy_exec!(cmd_show_prompt_history_exec),
+    exec: cmd_show_prompt_history_exec,
 };
-unsafe extern "C" fn cmd_show_prompt_history_exec(
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
+unsafe fn cmd_show_prompt_history_exec(
+    command: &Command,
+    item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let mut args: *mut Args = cmd_get_args(self_0);
-    let mut typestr: *const ::core::ffi::c_char = args_get(args, 'T' as u_char);
+) -> CmdResult {
+    let mut args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
+    let mut typestr: *const ::core::ffi::c_char = args_get(args, 'T' as u8);
     let mut r#type: prompt_type = prompt_type::PROMPT_TYPE_COMMAND;
-    let mut t: u_int = 0;
-    let mut h: u_int = 0;
-    let mut v: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    if cmd_get_entry(self_0) == &raw const cmd_clear_prompt_history_entry {
+    let mut t: u32 = 0;
+    let mut h: u32 = 0;
+    let mut v: *const ::core::ffi::c_char = ptr::null();
+    if ptr::eq(command.entry(), &cmd_clear_prompt_history_entry) {
         if typestr.is_null() {
-            t = 0 as u_int;
-            while t < PROMPT_NTYPES as u_int {
+            t = 0 as u32;
+            while t < PROMPT_NTYPES as u32 {
                 prompt_history_clear(prompt_type(t));
-                t = t.wrapping_add(1);
+                t += 1;
             }
         } else {
             r#type = prompt_type_0(typestr);
@@ -70,25 +70,25 @@ unsafe extern "C" fn cmd_show_prompt_history_exec(
                     message.bytes(b"invalid type: ");
                     message.c_str(typestr);
                 });
-                return cmd_retval::CMD_RETURN_ERROR;
+                return Err(CmdError);
             }
             prompt_history_clear(r#type);
         }
-        return cmd_retval::CMD_RETURN_NORMAL;
+        return Ok(CmdFlow::Normal);
     }
     if typestr.is_null() {
-        t = 0 as u_int;
-        while t < PROMPT_NTYPES as u_int {
+        t = 0 as u32;
+        while t < PROMPT_NTYPES as u32 {
             typestr = prompt_type_string(prompt_type(t));
             print_history_heading(item, typestr);
-            h = 0 as u_int;
+            h = 0 as u32;
             while h < prompt_history_size(prompt_type(t)) {
                 v = prompt_history_get(prompt_type(t), h);
-                print_history_entry(item, h.wrapping_add(1 as u_int), v);
-                h = h.wrapping_add(1);
+                print_history_entry(item, h + 1, v);
+                h += 1;
             }
             cmdq_print_data(item, b"");
-            t = t.wrapping_add(1);
+            t += 1;
         }
     } else {
         r#type = prompt_type_0(typestr);
@@ -97,18 +97,18 @@ unsafe extern "C" fn cmd_show_prompt_history_exec(
                 message.bytes(b"invalid type: ");
                 message.c_str(typestr);
             });
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
         print_history_heading(item, prompt_type_string(r#type));
-        h = 0 as u_int;
+        h = 0 as u32;
         while h < prompt_history_size(r#type) {
             v = prompt_history_get(r#type, h);
-            print_history_entry(item, h.wrapping_add(1 as u_int), v);
-            h = h.wrapping_add(1);
+            print_history_entry(item, h + 1, v);
+            h += 1;
         }
         cmdq_print_data(item, b"");
     }
-    return cmd_retval::CMD_RETURN_NORMAL;
+    Ok(CmdFlow::Normal)
 }
 
 unsafe fn print_history_heading(item: *mut cmdq_item, typestr: *const ::core::ffi::c_char) {
@@ -119,11 +119,11 @@ unsafe fn print_history_heading(item: *mut cmdq_item, typestr: *const ::core::ff
     });
 }
 
-unsafe fn print_history_entry(item: *mut cmdq_item, position: u_int, value: *const ::core::ffi::c_char) {
+unsafe fn print_history_entry(item: *mut cmdq_item, position: u32, value: *const ::core::ffi::c_char) {
     cmdq_print_fmt(item, |message| {
         // The history position was printed with `%d`, so it keeps its signed
         // reading of the unsigned counter.
-        write!(message, "{}: ", position as ::core::ffi::c_int);
+        write!(message, "{}: ", position as i32);
         message.c_str(value);
     });
 }

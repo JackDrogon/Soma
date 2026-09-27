@@ -44,9 +44,9 @@ Cargo 直接依赖为 `c2rust-bitfields`、`nix`（仅 `fs`、`ioctl`、`term`�
 `signal-hook-registry`、`terminfokit`、Rust 惯用化迁移使用的 `bitflags`、`bstr`（仅 `std`）、
 `smallvec` 与 `tokio`（仅 `rt`、`net`、`time`、`sync`、`macros`；角色信号由
 `signal-hook-registry` 计数并经一个共享 socket 唤醒，不使用 Tokio 的信号驱动），
-版本在 `Cargo.lock` 中锁定。process 域在父侧复用已准备的 null-terminated argv/envp 指针表，
+`Cargo.toml` 只写兼容版本下限（caret 语义，跟随最新兼容版本），实际解析版本由 `Cargo.lock` 锁定。process 域在父侧复用已准备的 null-terminated argv/envp 指针表，
 仅为 `ENOEXEC` shell fallback 可失败地预建候选参数；fork 后唯一新增 OS 调用边界是现有 `nix`
-公开重导出的 `libc::execve`，没有手写 `extern "C"` 声明或额外 exec 依赖。`terminfokit =0.1.0`
+公开重导出的 `libc::execve`，没有手写 `extern "C"` 声明或额外 exec 依赖。`terminfokit`
 关闭 default features，仅复用二进制解码和能力元数据，
 不采用其数据库搜索或参数解释器；该早期版本的 API 通过私有适配隔离。`default` feature 为空；
 唯一可选 feature 是观测用的 `usdt-probes`，普通构建不启用它，也不存在选择事件后端的 feature。

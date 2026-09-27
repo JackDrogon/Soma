@@ -6,11 +6,12 @@ use crate::config::options::{options_get_number, options_get_string};
 use crate::mux::layout::layout_resize;
 pub use crate::mux::session::session;
 use crate::mux::session::{session_has, sessions_first, sessions_next};
-pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::mux::window::{window, window_pane};
 use crate::mux::window::{
     window_has_pane, window_resize, window_unzoom, window_zoom, window_zoomed_pane, windows_first, windows_next,
 };
 use crate::terminal::tty::tty_update_window_offset;
+use std::ptr;
 
 use crate::app::server::clients as server_clients;
 use crate::control::control_get_window_size;
@@ -25,38 +26,29 @@ use crate::app::log::log_debug;
 use crate::app::tmux::global_w_options;
 pub use crate::platform::libc_bindings::UINT_MAX;
 use crate::platform::libc_bindings::sscanf;
-pub use crate::platform::libc_bindings::{u_int, uint64_t};
-pub const PANE_MINIMUM: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const WINDOW_MINIMUM: ::core::ffi::c_int = PANE_MINIMUM;
-pub const WINDOW_MAXIMUM: ::core::ffi::c_int = 10000 as ::core::ffi::c_int;
-pub const WINDOW_RESIZE: ::core::ffi::c_int = 0x20 as ::core::ffi::c_int;
-pub const WINDOW_SIZE_LARGEST: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const WINDOW_SIZE_MANUAL: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-pub const WINDOW_SIZE_LATEST: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
-pub const CLIENT_EXIT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const CLIENT_SUSPENDED: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const CLIENT_DEAD: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
-pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-pub const CLIENT_IGNORESIZE: ::core::ffi::c_int = 0x20000 as ::core::ffi::c_int;
-pub const CLIENT_SIZECHANGED: ::core::ffi::c_int = 0x400000 as ::core::ffi::c_int;
-pub const CLIENT_STATUSOFF: ::core::ffi::c_int = 0x800000 as ::core::ffi::c_int;
-pub const CLIENT_WINDOWSIZECHANGED: ::core::ffi::c_ulonglong = 0x400000000 as ::core::ffi::c_ulonglong;
-pub const CLIENT_UNATTACHEDFLAGS: ::core::ffi::c_int = CLIENT_DEAD | CLIENT_SUSPENDED | CLIENT_EXIT;
-pub const CLIENT_NOSIZEFLAGS: ::core::ffi::c_int = CLIENT_DEAD | CLIENT_SUSPENDED | CLIENT_EXIT;
-unsafe extern "C" fn resize_fire_window_resized(mut w: *mut window, mut old_sx: u_int, mut old_sy: u_int) {
-    let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
-    let mut fs: cmd_find_state = cmd_find_state {
-        flags: FindFlags::empty(),
-        current: ::core::ptr::null_mut::<cmd_find_state>(),
-        s: ::core::ptr::null_mut::<session>(),
-        wl: ::core::ptr::null_mut::<winlink>(),
-        w: ::core::ptr::null_mut::<window>(),
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        idx: 0,
-    };
+pub const PANE_MINIMUM: i32 = 1;
+pub const WINDOW_MINIMUM: i32 = PANE_MINIMUM;
+pub const WINDOW_MAXIMUM: i32 = 10000;
+pub const WINDOW_RESIZE: i32 = 0x20;
+pub const WINDOW_SIZE_LARGEST: i32 = 0;
+pub const WINDOW_SIZE_MANUAL: i32 = 2;
+pub const WINDOW_SIZE_LATEST: i32 = 3;
+pub const CLIENT_EXIT: i32 = 0x4;
+pub const CLIENT_SUSPENDED: i32 = 0x40;
+pub const CLIENT_DEAD: i32 = 0x200;
+pub const CLIENT_CONTROL: i32 = 0x2000;
+pub const CLIENT_IGNORESIZE: i32 = 0x20000;
+pub const CLIENT_SIZECHANGED: i32 = 0x400000;
+pub const CLIENT_STATUSOFF: i32 = 0x800000;
+pub const CLIENT_WINDOWSIZECHANGED: u64 = 0x400000000;
+pub const CLIENT_UNATTACHEDFLAGS: i32 = CLIENT_DEAD | CLIENT_SUSPENDED | CLIENT_EXIT;
+pub const CLIENT_NOSIZEFLAGS: i32 = CLIENT_DEAD | CLIENT_SUSPENDED | CLIENT_EXIT;
+unsafe extern "C" fn resize_fire_window_resized(mut w: *mut window, mut old_sx: u32, mut old_sy: u32) {
+    let mut ep: *mut event_payload = ptr::null_mut();
+    let mut target = cmd_find_state::default();
     ep = event_payload_create();
-    cmd_find_from_window(&raw mut fs, w, FindFlags::empty());
-    event_payload_set_target(ep, &raw mut fs);
+    cmd_find_from_window(&mut target, w, FindFlags::empty());
+    event_payload_set_target(ep, &target);
     event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, w);
     event_payload_set_uint(ep, b"width\0".as_ptr() as *const ::core::ffi::c_char, (*w).sx);
     event_payload_set_uint(ep, b"height\0".as_ptr() as *const ::core::ffi::c_char, (*w).sy);
@@ -67,48 +59,43 @@ unsafe extern "C" fn resize_fire_window_resized(mut w: *mut window, mut old_sx: 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn resize_window(
     mut w: *mut window,
-    mut sx: u_int,
-    mut sy: u_int,
-    mut xpixel: ::core::ffi::c_int,
-    mut ypixel: ::core::ffi::c_int,
+    mut sx: u32,
+    mut sy: u32,
+    mut xpixel: i32,
+    mut ypixel: i32,
 ) {
-    let mut zwp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut old_sx: u_int = (*w).sx;
-    let mut old_sy: u_int = (*w).sy;
-    if sx < WINDOW_MINIMUM as u_int {
-        sx = WINDOW_MINIMUM as u_int;
+    let mut zwp: *mut window_pane = ptr::null_mut();
+    let mut old_sx: u32 = (*w).sx;
+    let mut old_sy: u32 = (*w).sy;
+    if sx < WINDOW_MINIMUM as u32 {
+        sx = WINDOW_MINIMUM as u32;
     }
-    if sx > WINDOW_MAXIMUM as u_int {
-        sx = WINDOW_MAXIMUM as u_int;
+    if sx > WINDOW_MAXIMUM as u32 {
+        sx = WINDOW_MAXIMUM as u32;
     }
-    if sy < WINDOW_MINIMUM as u_int {
-        sy = WINDOW_MINIMUM as u_int;
+    if sy < WINDOW_MINIMUM as u32 {
+        sy = WINDOW_MINIMUM as u32;
     }
-    if sy > WINDOW_MAXIMUM as u_int {
-        sy = WINDOW_MAXIMUM as u_int;
+    if sy > WINDOW_MAXIMUM as u32 {
+        sy = WINDOW_MAXIMUM as u32;
     }
     zwp = window_zoomed_pane(w);
     if !zwp.is_null() {
-        window_unzoom(w, 1 as ::core::ffi::c_int);
+        window_unzoom(w, 1 as i32);
     }
-    layout_resize(w, sx, sy);
-    if sx
-        < (*(*w).layout_root)
-            .g
-            .sx
-    {
-        sx = (*(*w).layout_root)
-            .g
-            .sx;
+    layout_resize(&mut *w, sx, sy);
+    let window = &*w;
+    let root = window
+        .layout_root()
+        .expect("layout window must have a root");
+    let root_geometry = window
+        .layout
+        .geometry(root);
+    if sx < root_geometry.sx {
+        sx = root_geometry.sx;
     }
-    if sy
-        < (*(*w).layout_root)
-            .g
-            .sy
-    {
-        sy = (*(*w).layout_root)
-            .g
-            .sy;
+    if sy < root_geometry.sy {
+        sy = root_geometry.sy;
     }
     window_resize(w, sx, sy, xpixel, ypixel);
     log_debug(
@@ -118,12 +105,8 @@ pub unsafe extern "C" fn resize_window(
             .get(),
         sx,
         sy,
-        (*(*w).layout_root)
-            .g
-            .sx,
-        (*(*w).layout_root)
-            .g
-            .sy,
+        root_geometry.sx,
+        root_geometry.sy,
     );
     if !zwp.is_null() && window_has_pane(w, zwp) != 0 {
         window_zoom(zwp);
@@ -134,27 +117,27 @@ pub unsafe extern "C" fn resize_window(
     resize_fire_window_resized(w, old_sx, old_sy);
     (*w).flags &= !WINDOW_RESIZE;
 }
-unsafe extern "C" fn ignore_client_size(mut c: *mut client) -> ::core::ffi::c_int {
-    let mut r#loop: *mut client = ::core::ptr::null_mut::<client>();
+unsafe extern "C" fn ignore_client_size(mut c: *mut client) -> i32 {
+    let mut r#loop: *mut client = ptr::null_mut();
     if (*c)
         .session
         .is_null()
     {
-        return 1 as ::core::ffi::c_int;
+        return 1 as i32;
     }
-    if (*c).flags & CLIENT_NOSIZEFLAGS as uint64_t != 0 {
-        return 1 as ::core::ffi::c_int;
+    if (*c).flags & CLIENT_NOSIZEFLAGS as u64 != 0 {
+        return 1 as i32;
     }
-    if (*c).flags & CLIENT_IGNORESIZE as uint64_t != 0 {
+    if (*c).flags & CLIENT_IGNORESIZE as u64 != 0 {
         r#loop = server_clients.tqh_first;
         while !r#loop.is_null() {
             if !(*r#loop)
                 .session
                 .is_null()
             {
-                if (*r#loop).flags & CLIENT_NOSIZEFLAGS as uint64_t == 0 {
-                    if !(*r#loop).flags & CLIENT_IGNORESIZE as uint64_t != 0 {
-                        return 1 as ::core::ffi::c_int;
+                if (*r#loop).flags & CLIENT_NOSIZEFLAGS as u64 == 0 {
+                    if !(*r#loop).flags & CLIENT_IGNORESIZE as u64 != 0 {
+                        return 1 as i32;
                     }
                 }
             }
@@ -163,22 +146,22 @@ unsafe extern "C" fn ignore_client_size(mut c: *mut client) -> ::core::ffi::c_in
                 .tqe_next;
         }
     }
-    if (*c).flags & CLIENT_CONTROL as uint64_t != 0
-        && !(*c).flags & CLIENT_SIZECHANGED as uint64_t != 0
-        && !(*c).flags as ::core::ffi::c_ulonglong & CLIENT_WINDOWSIZECHANGED != 0
+    if (*c).flags & CLIENT_CONTROL as u64 != 0
+        && !(*c).flags & CLIENT_SIZECHANGED as u64 != 0
+        && !(*c).flags as u64 & CLIENT_WINDOWSIZECHANGED != 0
     {
-        return 1 as ::core::ffi::c_int;
+        return 1 as i32;
     }
-    return 0 as ::core::ffi::c_int;
+    return 0 as i32;
 }
-unsafe extern "C" fn clients_with_window(mut w: *mut window) -> u_int {
-    let mut r#loop: *mut client = ::core::ptr::null_mut::<client>();
-    let mut n: u_int = 0 as u_int;
+unsafe extern "C" fn clients_with_window(mut w: *mut window) -> u32 {
+    let mut r#loop: *mut client = ptr::null_mut();
+    let mut n: u32 = 0 as u32;
     r#loop = server_clients.tqh_first;
     while !r#loop.is_null() {
         if !(ignore_client_size(r#loop) != 0 || session_has((*r#loop).session, w) == 0) {
-            n = n.wrapping_add(1);
-            if n > 1 as u_int {
+            n += 1;
+            if n > 1 as u32 {
                 break;
             }
         }
@@ -189,32 +172,24 @@ unsafe extern "C" fn clients_with_window(mut w: *mut window) -> u_int {
     return n;
 }
 unsafe extern "C" fn clients_calculate_size(
-    mut r#type: ::core::ffi::c_int,
-    mut current: ::core::ffi::c_int,
+    mut r#type: i32,
+    mut current: i32,
     mut c: *mut client,
     mut s: *mut session,
     mut w: *mut window,
-    mut skip_client: Option<
-        unsafe extern "C" fn(
-            *mut client,
-            ::core::ffi::c_int,
-            ::core::ffi::c_int,
-            *mut session,
-            *mut window,
-        ) -> ::core::ffi::c_int,
-    >,
-    mut sx: *mut u_int,
-    mut sy: *mut u_int,
-    mut xpixel: *mut u_int,
-    mut ypixel: *mut u_int,
-) -> ::core::ffi::c_int {
-    let mut r#loop: *mut client = ::core::ptr::null_mut::<client>();
-    let mut cx: u_int = 0;
-    let mut cy: u_int = 0;
-    let mut n: u_int = 0 as u_int;
+    mut skip_client: Option<unsafe extern "C" fn(*mut client, i32, i32, *mut session, *mut window) -> i32>,
+    mut sx: *mut u32,
+    mut sy: *mut u32,
+    mut xpixel: *mut u32,
+    mut ypixel: *mut u32,
+) -> i32 {
+    let mut r#loop: *mut client = ptr::null_mut();
+    let mut cx: u32 = 0;
+    let mut cy: u32 = 0;
+    let mut n: u32 = 0 as u32;
     if r#type == WINDOW_SIZE_LARGEST {
-        *sx = 0 as u_int;
-        *sy = 0 as u_int;
+        *sx = 0 as u32;
+        *sy = 0 as u32;
     } else if !w.is_null() && r#type == WINDOW_SIZE_MANUAL {
         *sx = (*w).manual_sx;
         *sy = (*w).manual_sy;
@@ -225,10 +200,10 @@ unsafe extern "C" fn clients_calculate_size(
             *sy,
         );
     } else {
-        *sx = UINT_MAX as u_int;
-        *sy = UINT_MAX as u_int;
+        *sx = UINT_MAX as u32;
+        *sy = UINT_MAX as u32;
     }
-    *ypixel = 0 as u_int;
+    *ypixel = 0 as u32;
     *xpixel = *ypixel;
     if r#type == WINDOW_SIZE_LATEST && !w.is_null() {
         n = clients_with_window(w);
@@ -250,7 +225,7 @@ unsafe extern "C" fn clients_calculate_size(
                     b"clients_calculate_size\0".as_ptr() as *const ::core::ffi::c_char,
                     (*r#loop).name,
                 );
-            } else if r#type == WINDOW_SIZE_LATEST && n > 1 as u_int && r#loop != (*w).latest as *mut client {
+            } else if r#type == WINDOW_SIZE_LATEST && n > 1 as u32 && r#loop != (*w).latest as *mut client {
                 log_debug(
                     b"%s: %s is not latest\0".as_ptr() as *const ::core::ffi::c_char,
                     b"clients_calculate_size\0".as_ptr() as *const ::core::ffi::c_char,
@@ -265,16 +240,18 @@ unsafe extern "C" fn clients_calculate_size(
                         &raw mut cx,
                         &raw mut cy,
                     ) == 0
-                    || cx == 0 as u_int
-                    || cy == 0 as u_int
+                    || cx == 0 as u32
+                    || cy == 0 as u32
                 {
                     cx = (*r#loop)
                         .tty
                         .width;
-                    cy = (*r#loop)
+                    let status_lines = status_line_size(r#loop);
+                    let tty_height = (*r#loop)
                         .tty
-                        .height
-                        .wrapping_sub(status_line_size(r#loop));
+                        .height;
+                    // A terminal size reply can be shorter than its status lines.
+                    cy = tty_height.wrapping_sub(status_lines);
                 }
                 if r#type == WINDOW_SIZE_LARGEST {
                     if cx > *sx {
@@ -342,7 +319,7 @@ unsafe extern "C" fn clients_calculate_size(
                 if !(r#loop != c
                     && skip_client.expect("non-null function pointer")(r#loop, r#type, current, s, w) != 0)
                 {
-                    if !(*r#loop).flags as ::core::ffi::c_ulonglong & CLIENT_WINDOWSIZECHANGED == 0 {
+                    if !(*r#loop).flags as u64 & CLIENT_WINDOWSIZECHANGED == 0 {
                         if control_get_window_size(
                             r#loop,
                             (*w).id
@@ -360,10 +337,10 @@ unsafe extern "C" fn clients_calculate_size(
                                 cx,
                                 cy,
                             );
-                            if cx != 0 as u_int && *sx > cx {
+                            if cx != 0 as u32 && *sx > cx {
                                 *sx = cx;
                             }
-                            if cy != 0 as u_int && *sy > cy {
+                            if cy != 0 as u32 && *sy > cy {
                                 *sy = cy;
                             }
                         }
@@ -393,14 +370,14 @@ unsafe extern "C" fn clients_calculate_size(
             b"%s: type is manual\0".as_ptr() as *const ::core::ffi::c_char,
             b"clients_calculate_size\0".as_ptr() as *const ::core::ffi::c_char,
         );
-        return !w.is_null() as ::core::ffi::c_int;
+        return !w.is_null() as i32;
     }
     if r#type == WINDOW_SIZE_LARGEST {
         log_debug(
             b"%s: type is largest\0".as_ptr() as *const ::core::ffi::c_char,
             b"clients_calculate_size\0".as_ptr() as *const ::core::ffi::c_char,
         );
-        return (*sx != 0 as u_int && *sy != 0 as u_int) as ::core::ffi::c_int;
+        return (*sx != 0 as u32 && *sy != 0 as u32) as i32;
     }
     if r#type == WINDOW_SIZE_LATEST {
         log_debug(
@@ -413,47 +390,49 @@ unsafe extern "C" fn clients_calculate_size(
             b"clients_calculate_size\0".as_ptr() as *const ::core::ffi::c_char,
         );
     }
-    return (*sx != UINT_MAX && *sy != UINT_MAX) as ::core::ffi::c_int;
+    return (*sx != UINT_MAX && *sy != UINT_MAX) as i32;
 }
 unsafe extern "C" fn default_window_size_skip_client(
     mut r#loop: *mut client,
-    _type: ::core::ffi::c_int,
-    _current: ::core::ffi::c_int,
+    _type: i32,
+    _current: i32,
     mut s: *mut session,
     mut w: *mut window,
-) -> ::core::ffi::c_int {
+) -> i32 {
     if !w.is_null() && session_has((*r#loop).session, w) == 0 {
-        return 1 as ::core::ffi::c_int;
+        return 1 as i32;
     }
     if w.is_null() && (*r#loop).session != s {
-        return 1 as ::core::ffi::c_int;
+        return 1 as i32;
     }
-    return 0 as ::core::ffi::c_int;
+    return 0 as i32;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn default_window_size(
     mut c: *mut client,
     mut s: *mut session,
     mut w: *mut window,
-    mut sx: *mut u_int,
-    mut sy: *mut u_int,
-    mut xpixel: *mut u_int,
-    mut ypixel: *mut u_int,
-    mut r#type: ::core::ffi::c_int,
+    mut sx: *mut u32,
+    mut sy: *mut u32,
+    mut xpixel: *mut u32,
+    mut ypixel: *mut u32,
+    mut r#type: i32,
 ) {
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    if r#type == -1 as ::core::ffi::c_int {
-        r#type = options_get_number(global_w_options, b"window-size\0".as_ptr() as *const ::core::ffi::c_char)
-            as ::core::ffi::c_int;
+    let mut value: *const ::core::ffi::c_char = ptr::null();
+    if r#type == -1 as i32 {
+        r#type =
+            options_get_number(global_w_options, b"window-size\0".as_ptr() as *const ::core::ffi::c_char) as i32;
     }
     if r#type == WINDOW_SIZE_LATEST && !c.is_null() && ignore_client_size(c) == 0 {
         *sx = (*c)
             .tty
             .width;
-        *sy = (*c)
+        let status_lines = status_line_size(c);
+        let tty_height = (*c)
             .tty
-            .height
-            .wrapping_sub(status_line_size(c));
+            .height;
+        // A terminal size reply can be shorter than its status lines.
+        *sy = tty_height.wrapping_sub(status_lines);
         *xpixel = (*c)
             .tty
             .xpixel;
@@ -468,24 +447,18 @@ pub unsafe extern "C" fn default_window_size(
             (*c).name,
         );
     } else {
-        if !c.is_null() && (*c).flags & CLIENT_CONTROL as uint64_t != 0 {
-            c = ::core::ptr::null_mut::<client>();
+        if !c.is_null() && (*c).flags & CLIENT_CONTROL as u64 != 0 {
+            c = ptr::null_mut();
         }
         if clients_calculate_size(
             r#type,
-            0 as ::core::ffi::c_int,
+            0 as i32,
             c,
             s,
             w,
             Some(
                 default_window_size_skip_client
-                    as unsafe extern "C" fn(
-                        *mut client,
-                        ::core::ffi::c_int,
-                        ::core::ffi::c_int,
-                        *mut session,
-                        *mut window,
-                    ) -> ::core::ffi::c_int,
+                    as unsafe extern "C" fn(*mut client, i32, i32, *mut session, *mut window) -> i32,
             ),
             sx,
             sy,
@@ -494,11 +467,9 @@ pub unsafe extern "C" fn default_window_size(
         ) == 0
         {
             value = options_get_string((*s).options, b"default-size\0".as_ptr() as *const ::core::ffi::c_char);
-            if sscanf(value, b"%ux%u\0".as_ptr() as *const ::core::ffi::c_char, sx, sy)
-                != 2 as ::core::ffi::c_int
-            {
-                *sx = 80 as u_int;
-                *sy = 24 as u_int;
+            if sscanf(value, b"%ux%u\0".as_ptr() as *const ::core::ffi::c_char, sx, sy) != 2 as i32 {
+                *sx = 80 as u32;
+                *sy = 24 as u32;
             }
             log_debug(
                 b"%s: using %ux%u from default-size\0".as_ptr() as *const ::core::ffi::c_char,
@@ -508,17 +479,17 @@ pub unsafe extern "C" fn default_window_size(
             );
         }
     }
-    if *sx < WINDOW_MINIMUM as u_int {
-        *sx = WINDOW_MINIMUM as u_int;
+    if *sx < WINDOW_MINIMUM as u32 {
+        *sx = WINDOW_MINIMUM as u32;
     }
-    if *sx > WINDOW_MAXIMUM as u_int {
-        *sx = WINDOW_MAXIMUM as u_int;
+    if *sx > WINDOW_MAXIMUM as u32 {
+        *sx = WINDOW_MAXIMUM as u32;
     }
-    if *sy < WINDOW_MINIMUM as u_int {
-        *sy = WINDOW_MINIMUM as u_int;
+    if *sy < WINDOW_MINIMUM as u32 {
+        *sy = WINDOW_MINIMUM as u32;
     }
-    if *sy > WINDOW_MAXIMUM as u_int {
-        *sy = WINDOW_MAXIMUM as u_int;
+    if *sy > WINDOW_MAXIMUM as u32 {
+        *sy = WINDOW_MAXIMUM as u32;
     }
     log_debug(
         b"%s: resulting size is %ux%u\0".as_ptr() as *const ::core::ffi::c_char,
@@ -529,33 +500,36 @@ pub unsafe extern "C" fn default_window_size(
 }
 unsafe extern "C" fn recalculate_size_skip_client(
     mut r#loop: *mut client,
-    _type: ::core::ffi::c_int,
-    mut current: ::core::ffi::c_int,
+    _type: i32,
+    mut current: i32,
     _s: *mut session,
     mut w: *mut window,
-) -> ::core::ffi::c_int {
-    if (*(*r#loop).session)
-        .curw
-        .is_null()
-    {
-        return 1 as ::core::ffi::c_int;
-    }
+) -> i32 {
+    let client = &*r#loop;
+    let session = &*client.session;
+    let Some(current_winlink) = session
+        .current()
+        .as_ref()
+    else {
+        return 1 as i32;
+    };
     if current != 0 {
-        return ((*(*(*r#loop).session).curw).window != w) as ::core::ffi::c_int;
+        return (current_winlink.window() != w) as i32;
     }
-    return (session_has((*r#loop).session, w) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
+    return (session_has(client.session, w) == 0 as i32) as i32;
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn recalculate_size(mut w: *mut window, mut now: ::core::ffi::c_int) {
-    let mut sx: u_int = 0;
-    let mut sy: u_int = 0;
-    let mut xpixel: u_int = 0 as u_int;
-    let mut ypixel: u_int = 0 as u_int;
-    let mut r#type: ::core::ffi::c_int = 0;
-    let mut current: ::core::ffi::c_int = 0;
-    let mut changed: ::core::ffi::c_int = 0;
-    if (*w)
-        .active
+pub unsafe extern "C" fn recalculate_size(mut w: *mut window, mut now: i32) {
+    let mut sx: u32 = 0;
+    let mut sy: u32 = 0;
+    let mut xpixel: u32 = 0 as u32;
+    let mut ypixel: u32 = 0 as u32;
+    let mut r#type: i32 = 0;
+    let mut current: i32 = 0;
+    let mut changed: i32 = 0;
+    let window = &*w;
+    if window
+        .active()
         .is_null()
     {
         return;
@@ -563,30 +537,24 @@ pub unsafe extern "C" fn recalculate_size(mut w: *mut window, mut now: ::core::f
     log_debug(
         b"%s: @%u is %ux%u\0".as_ptr() as *const ::core::ffi::c_char,
         b"recalculate_size\0".as_ptr() as *const ::core::ffi::c_char,
-        (*w).id
+        window
+            .id
             .get(),
-        (*w).sx,
-        (*w).sy,
+        window.sx,
+        window.sy,
     );
-    r#type = options_get_number((*w).options, b"window-size\0".as_ptr() as *const ::core::ffi::c_char)
-        as ::core::ffi::c_int;
-    current = options_get_number((*w).options, b"aggressive-resize\0".as_ptr() as *const ::core::ffi::c_char)
-        as ::core::ffi::c_int;
+    r#type = options_get_number((*w).options, b"window-size\0".as_ptr() as *const ::core::ffi::c_char) as i32;
+    current =
+        options_get_number((*w).options, b"aggressive-resize\0".as_ptr() as *const ::core::ffi::c_char) as i32;
     changed = clients_calculate_size(
         r#type,
         current,
-        ::core::ptr::null_mut::<client>(),
-        ::core::ptr::null_mut::<session>(),
+        ptr::null_mut(),
+        ptr::null_mut(),
         w,
         Some(
             recalculate_size_skip_client
-                as unsafe extern "C" fn(
-                    *mut client,
-                    ::core::ffi::c_int,
-                    ::core::ffi::c_int,
-                    *mut session,
-                    *mut window,
-                ) -> ::core::ffi::c_int,
+                as unsafe extern "C" fn(*mut client, i32, i32, *mut session, *mut window) -> i32,
         ),
         &raw mut sx,
         &raw mut sy,
@@ -595,10 +563,10 @@ pub unsafe extern "C" fn recalculate_size(mut w: *mut window, mut now: ::core::f
     );
     if (*w).flags & WINDOW_RESIZE != 0 {
         if now == 0 && changed != 0 && (*w).new_sx == sx && (*w).new_sy == sy {
-            changed = 0 as ::core::ffi::c_int;
+            changed = 0 as i32;
         }
     } else if now == 0 && changed != 0 && (*w).sx == sx && (*w).sy == sy {
-        changed = 0 as ::core::ffi::c_int;
+        changed = 0 as i32;
     }
     if changed == 0 {
         log_debug(
@@ -619,7 +587,7 @@ pub unsafe extern "C" fn recalculate_size(mut w: *mut window, mut now: ::core::f
         sy,
     );
     if now != 0 || r#type == WINDOW_SIZE_MANUAL {
-        resize_window(w, sx, sy, xpixel as ::core::ffi::c_int, ypixel as ::core::ffi::c_int);
+        resize_window(w, sx, sy, xpixel as i32, ypixel as i32);
     } else {
         (*w).new_sx = sx;
         (*w).new_sy = sy;
@@ -631,37 +599,35 @@ pub unsafe extern "C" fn recalculate_size(mut w: *mut window, mut now: ::core::f
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn recalculate_sizes() {
-    recalculate_sizes_now(0 as ::core::ffi::c_int);
+    recalculate_sizes_now(0 as i32);
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn recalculate_sizes_now(mut now: ::core::ffi::c_int) {
-    let mut s: *mut session = ::core::ptr::null_mut::<session>();
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut w: *mut window = ::core::ptr::null_mut::<window>();
+pub unsafe extern "C" fn recalculate_sizes_now(mut now: i32) {
+    let mut s: *mut session = ptr::null_mut();
+    let mut c: *mut client = ptr::null_mut();
+    let mut w: *mut window = ptr::null_mut();
     s = sessions_first();
     while !s.is_null() {
-        (*s).attached = 0 as u_int;
+        (*s).attached = 0 as u32;
         status_update_cache(s);
         s = sessions_next(s);
     }
     c = server_clients.tqh_first;
     while !c.is_null() {
         s = (*c).session;
-        if !s.is_null() && (*c).flags & CLIENT_UNATTACHEDFLAGS as uint64_t == 0 {
-            (*s).attached = (*s)
-                .attached
-                .wrapping_add(1);
+        if !s.is_null() && (*c).flags & CLIENT_UNATTACHEDFLAGS as u64 == 0 {
+            (*s).attached += 1;
         }
         if ignore_client_size(c) == 0 {
             if (*c)
                 .tty
                 .height
                 <= (*s).statuslines
-                || (*c).flags & CLIENT_CONTROL as uint64_t != 0
+                || (*c).flags & CLIENT_CONTROL as u64 != 0
             {
-                (*c).flags |= CLIENT_STATUSOFF as uint64_t;
+                (*c).flags |= CLIENT_STATUSOFF as u64;
             } else {
-                (*c).flags &= !CLIENT_STATUSOFF as uint64_t;
+                (*c).flags &= !CLIENT_STATUSOFF as u64;
             }
         }
         c = (*c)

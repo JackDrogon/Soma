@@ -1,12 +1,8 @@
 use crate::app::core::CoreHandle;
 use crate::app::log::LogBytes;
-use crate::app::server_client::client;
-use crate::command::cmd_queue::cmdq_item;
 use crate::config::options::OptionStore;
 use crate::config::options::{options_get, options_get_string, options_string_to_style, options_table_entry};
 use crate::format::{FORMAT_NOJOBS, format_create_no_jobs, format_free, format_single};
-use crate::mux::session::session;
-use crate::mux::window::{window_pane, winlink};
 use crate::platform::compat::strtonum::strtonum_bytes;
 use crate::platform::libc_bindings::free;
 use crate::terminal::attributes::InvalidAttributes;
@@ -16,6 +12,7 @@ use crate::terminal::hyperlinks::{Hyperlink, Hyperlinks, LinkId, hyperlinks_get,
 use crate::terminal::utf8::Utf8Char;
 use core::ffi::{CStr, c_char};
 use std::ffi::CString;
+use std::{mem, ptr};
 
 pub use crate::format::draw::{style_line_entry, style_range, style_ranges};
 pub use crate::format::format_tree;
@@ -83,15 +80,17 @@ impl Style {
     /// The scrollbar width a pane's resolved scrollbar style gives, as the C `int`
     /// the layout arithmetic uses. [`pane_scrollbar_style`] always sets it; 0 is
     /// the width of a style never resolved, as in a zeroed tmux pane.
-    pub fn scrollbar_width(&self) -> ::core::ffi::c_int {
+    pub fn scrollbar_width(&self) -> i32 {
+        // Layout arithmetic takes a C `int`; widths past `i32::MAX` keep the low bits.
         self.width
-            .map_or(0, |width| width as ::core::ffi::c_int)
+            .map_or(0, |width| width as i32)
     }
 
     /// The scrollbar padding, as [`Style::scrollbar_width`] gives the width.
-    pub fn scrollbar_pad(&self) -> ::core::ffi::c_int {
+    pub fn scrollbar_pad(&self) -> i32 {
+        // Same narrowing as [`Style::scrollbar_width`].
         self.pad
-            .map_or(0, |pad| pad as ::core::ffi::c_int)
+            .map_or(0, |pad| pad as i32)
     }
 }
 impl Default for Style {
@@ -114,7 +113,7 @@ impl From<Cell> for Style {
 // Reading the counts of an all-zero style fails to compile if `None` is not the
 // all-zero `Option<u32>`, which the `xcalloc`'d options entries depend on.
 const _: () = {
-    let zeroed: Style = unsafe { ::core::mem::zeroed() };
+    let zeroed: Style = unsafe { mem::zeroed() };
     assert!(
         zeroed
             .width
@@ -277,7 +276,7 @@ const PANE_SCROLLBARS_CHARACTER: u8 = b' ';
 
 /// The registry `link=` URIs are stored in, created on first use. Mutable
 /// process-global state, as in tmux; it moves into the server state with the
-/// other globals (plan B10, M8).
+/// other globals.
 static mut STYLE_HYPERLINKS: Option<Hyperlinks> = None;
 
 /// Applies the directives in `text` to `style` (tmux `style_parse`); `default`
@@ -496,18 +495,14 @@ fn keyword_name<T: PartialEq>(keywords: &[(T, &'static [u8])], value: T) -> Opti
 
 /// A decimal count in `0..=max`, read as tmux's `strtonum` reads it.
 fn parse_count(digits: &[u8], max: u32) -> Result<u32, InvalidStyle> {
-    strtonum_bytes(digits, 0, i64::from(max))
-        .ok()
-        .and_then(|count| u32::try_from(count).ok())
-        .ok_or(InvalidStyle)
+    let count = strtonum_bytes(digits, 0, i64::from(max)).map_err(|_| InvalidStyle)?;
+    Ok(count as u32)
 }
 
 /// A `width=` or `pad=` count as tmux stores it: in an `int`, where counts above
 /// `INT_MAX` turn negative and so read as unset.
 fn stored_count(count: u32) -> Option<u32> {
-    i32::try_from(count)
-        .is_ok()
-        .then_some(count)
+    (count <= i32::MAX as u32).then_some(count)
 }
 
 /// `colour`, or the base's colour when it is `default`.
@@ -637,14 +632,9 @@ pub unsafe fn style_add(
     name: *const c_char,
     mut formats: *mut format_tree,
 ) -> Style {
-    let mut own_formats: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
+    let mut own_formats: *mut format_tree = ptr::null_mut();
     if formats.is_null() {
-        own_formats = format_create_no_jobs(
-            ::core::ptr::null_mut::<client>(),
-            ::core::ptr::null_mut::<cmdq_item>(),
-            0 as ::core::ffi::c_int,
-            FORMAT_NOJOBS,
-        );
+        own_formats = format_create_no_jobs(ptr::null_mut(), ptr::null_mut(), 0, FORMAT_NOJOBS);
         formats = own_formats;
     }
     let style = options_string_to_style(options, name, formats)
@@ -707,7 +697,7 @@ pub unsafe fn style_apply(
 /// As for [`style_add`].
 pub unsafe fn style_cursor_colour(oo: *mut OptionStore, name: *const ::core::ffi::c_char) -> Colour {
     let mut gc = grid_default_cell;
-    style_apply(&raw mut gc, oo, name, ::core::ptr::null_mut::<format_tree>());
+    style_apply(&raw mut gc, oo, name, ptr::null_mut());
     gc.foreground
 }
 /// Sets `style` to the colour option text `text` over `base` (tmux
@@ -742,14 +732,14 @@ pub(crate) unsafe fn pane_scrollbar_style(core: CoreHandle, options: *mut Option
     }
     let default_text = format_single(
         core,
-        ::core::ptr::null_mut::<cmdq_item>(),
+        ptr::null_mut(),
         (*options_table_entry(entry))
             .default_text()
             .as_ptr(),
-        ::core::ptr::null_mut::<client>(),
-        ::core::ptr::null_mut::<session>(),
-        ::core::ptr::null_mut::<winlink>(),
-        ::core::ptr::null_mut::<window_pane>(),
+        ptr::null_mut(),
+        ptr::null_mut(),
+        ptr::null_mut(),
+        ptr::null_mut(),
     );
     let default_style = CStr::from_ptr(default_text).to_bytes();
     let mut style = Style::from(grid_default_cell);
@@ -763,12 +753,12 @@ pub(crate) unsafe fn pane_scrollbar_style(core: CoreHandle, options: *mut Option
     if !value.is_null() {
         let expanded = format_single(
             core,
-            ::core::ptr::null_mut::<cmdq_item>(),
+            ptr::null_mut(),
             value,
-            ::core::ptr::null_mut::<client>(),
-            ::core::ptr::null_mut::<session>(),
-            ::core::ptr::null_mut::<winlink>(),
-            ::core::ptr::null_mut::<window_pane>(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
         );
         if style_parse(&mut style, grid_default_cell, CStr::from_ptr(expanded).to_bytes()).is_err() {
             let _ = style_parse(&mut style, grid_default_cell, default_style);
@@ -796,18 +786,18 @@ pub(crate) unsafe fn pane_scrollbar_style(core: CoreHandle, options: *mut Option
     style
 }
 pub unsafe fn style_ranges_init(mut srs: *mut style_ranges) {
-    (*srs).tqh_first = ::core::ptr::null_mut::<style_range>();
+    (*srs).tqh_first = ptr::null_mut();
     (*srs).tqh_last = &raw mut (*srs).tqh_first;
 }
 pub unsafe fn style_ranges_free(mut srs: *mut style_ranges) {
-    let mut sr: *mut style_range = ::core::ptr::null_mut::<style_range>();
-    let mut sr1: *mut style_range = ::core::ptr::null_mut::<style_range>();
+    let mut sr: *mut style_range = ptr::null_mut();
+    let mut sr1: *mut style_range = ptr::null_mut();
     sr = (*srs).tqh_first;
     while !sr.is_null() && {
         sr1 = (*sr)
             .entry
             .tqe_next;
-        1 as ::core::ffi::c_int != 0
+        true
     } {
         if !(*sr)
             .entry
@@ -836,9 +826,9 @@ pub unsafe fn style_ranges_free(mut srs: *mut style_ranges) {
     }
 }
 pub unsafe fn style_ranges_get_range(mut srs: *mut style_ranges, mut x: u32) -> *mut style_range {
-    let mut sr: *mut style_range = ::core::ptr::null_mut::<style_range>();
+    let mut sr: *mut style_range = ptr::null_mut();
     if srs.is_null() {
-        return ::core::ptr::null_mut::<style_range>();
+        return ptr::null_mut();
     }
     sr = (*srs).tqh_first;
     while !sr.is_null() {
@@ -849,7 +839,7 @@ pub unsafe fn style_ranges_get_range(mut srs: *mut style_ranges, mut x: u32) -> 
             .entry
             .tqe_next;
     }
-    return ::core::ptr::null_mut::<style_range>();
+    return ptr::null_mut();
 }
 
 #[cfg(test)]

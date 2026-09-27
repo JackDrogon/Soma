@@ -2,11 +2,12 @@ use crate::app::server::clients as server_clients;
 pub use crate::app::server_client::client;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::cmdq_print_fmt;
-pub use crate::platform::libc_bindings::{__uid_t, gid_t, group, id_t, passwd, uid_t, uint64_t};
+pub use crate::platform::libc_bindings::{__uid_t, group, id_t, passwd};
 use crate::platform::libc_bindings::{getgrgid, getpwuid, getuid};
 use crate::platform::xmalloc::xstrdup;
 use crate::process::proc::{proc_get_peer_gid, proc_get_peer_uid};
 use std::collections::BTreeMap;
+use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Copy, Clone)]
@@ -15,10 +16,10 @@ pub struct server_acl_entry {
     pub id: id_t,
     pub flags: ::core::ffi::c_int,
 }
-pub const CLIENT_EXIT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const CLIENT_READONLY: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
-pub const SERVER_ACL_READONLY: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const SERVER_ACL_IS_GROUP: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
+pub const CLIENT_EXIT: i32 = 0x4 as i32;
+pub const CLIENT_READONLY: i32 = 0x800 as i32;
+pub const SERVER_ACL_READONLY: i32 = 0x1 as i32;
+pub const SERVER_ACL_IS_GROUP: i32 = 0x2 as i32;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct ServerAclKey {
@@ -26,7 +27,7 @@ struct ServerAclKey {
     id: id_t,
 }
 
-fn server_acl_key(id: id_t, flags: ::core::ffi::c_int) -> ServerAclKey {
+fn server_acl_key(id: id_t, flags: i32) -> ServerAclKey {
     ServerAclKey {
         is_group: flags & SERVER_ACL_IS_GROUP != 0,
         id,
@@ -49,21 +50,21 @@ fn server_acl_lock_entry(entry: &Mutex<server_acl_entry>) -> MutexGuard<'_, serv
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn server_acl_entry_find(id: id_t, flags: ::core::ffi::c_int) -> Option<Arc<Mutex<server_acl_entry>>> {
+fn server_acl_entry_find(id: id_t, flags: i32) -> Option<Arc<Mutex<server_acl_entry>>> {
     server_acl_map()
         .get(&server_acl_key(id, flags))
         .cloned()
 }
 unsafe fn server_acl_check(c: *mut client) -> Option<Arc<Mutex<server_acl_entry>>> {
     let uid = proc_get_peer_uid((*c).peer);
-    if uid == -1 as ::core::ffi::c_int as uid_t {
+    if uid == -1 as i32 as u32 {
         return None;
     }
-    if let Some(entry) = server_acl_entry_find(uid, 0 as ::core::ffi::c_int) {
+    if let Some(entry) = server_acl_entry_find(uid, 0 as i32) {
         return Some(entry);
     }
     let gid = proc_get_peer_gid((*c).peer);
-    if gid == -1 as ::core::ffi::c_int as gid_t {
+    if gid == -1 as i32 as u32 {
         return None;
     }
     server_acl_entry_find(gid, SERVER_ACL_IS_GROUP)
@@ -74,13 +75,13 @@ unsafe fn server_acl_update() {
         match server_acl_check(c) {
             None => {
                 (*c).exit_message = xstrdup(b"access not allowed\0".as_ptr() as *const ::core::ffi::c_char);
-                (*c).flags |= CLIENT_EXIT as uint64_t;
+                (*c).flags |= CLIENT_EXIT as u64;
             }
             Some(entry) => {
                 if server_acl_lock_entry(&entry).flags & SERVER_ACL_READONLY != 0 {
-                    (*c).flags |= CLIENT_READONLY as uint64_t;
+                    (*c).flags |= CLIENT_READONLY as u64;
                 } else {
-                    (*c).flags &= !CLIENT_READONLY as uint64_t;
+                    (*c).flags &= !CLIENT_READONLY as u64;
                 }
             }
         }
@@ -92,19 +93,19 @@ unsafe fn server_acl_update() {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_acl_init() {
     if getuid() != 0 as __uid_t {
-        server_acl_allow(0 as id_t, 0 as ::core::ffi::c_int);
+        server_acl_allow(0 as id_t, 0 as i32);
     }
-    server_acl_allow(getuid(), 0 as ::core::ffi::c_int);
+    server_acl_allow(getuid(), 0 as i32);
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_acl_find(mut id: id_t, mut flags: ::core::ffi::c_int) -> ::core::ffi::c_int {
-    return server_acl_entry_find(id, flags).is_some() as ::core::ffi::c_int;
+    return server_acl_entry_find(id, flags).is_some() as i32;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_acl_display(mut item: *mut cmdq_item) {
-    let mut pw: *mut passwd = ::core::ptr::null_mut::<passwd>();
-    let mut gr: *mut group = ::core::ptr::null_mut::<group>();
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut pw: *mut passwd = ptr::null_mut();
+    let mut gr: *mut group = ptr::null_mut();
+    let mut name: *const ::core::ffi::c_char = ptr::null();
     let mut r#type: ::core::ffi::c_char = 0;
     let entries: Vec<Arc<Mutex<server_acl_entry>>> = server_acl_map()
         .values()
@@ -142,7 +143,7 @@ pub unsafe extern "C" fn server_acl_display(mut item: *mut cmdq_item) {
             cmdq_print_fmt(item, |message| {
                 message.c_str(name);
                 message.bytes(b" (");
-                message.narrow_char(r#type as ::core::ffi::c_int);
+                message.narrow_char(r#type as i32);
                 message.bytes(b",");
                 message.bytes(access);
                 message.bytes(b")");
@@ -190,10 +191,10 @@ pub unsafe extern "C" fn server_acl_deny_write(mut id: id_t, mut flags: ::core::
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn server_acl_join(mut c: *mut client) -> ::core::ffi::c_int {
     let Some(entry) = server_acl_check(c) else {
-        return 0 as ::core::ffi::c_int;
+        return 0 as i32;
     };
     if server_acl_lock_entry(&entry).flags & SERVER_ACL_READONLY != 0 {
-        (*c).flags |= CLIENT_READONLY as uint64_t;
+        (*c).flags |= CLIENT_READONLY as u64;
     }
-    return 1 as ::core::ffi::c_int;
+    return 1 as i32;
 }

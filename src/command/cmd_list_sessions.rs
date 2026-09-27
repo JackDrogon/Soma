@@ -2,25 +2,23 @@ pub use crate::app::server_client::client;
 use crate::command::arguments::Args;
 use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::cmd_get_args;
-pub use crate::command::cmd::{cmd, cmd_retval};
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_print_c_str};
 pub use crate::format::format_tree;
 use crate::format::{format_add, format_create, format_defaults, format_expand, format_free, format_true};
-pub use crate::mux::session::session;
-pub use crate::mux::window::{window_pane, winlink};
 use crate::ui::sort::{sort_criteria, sort_get_sessions, sort_order, sort_order_from_string};
+use std::{mem, ptr};
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::cmd_entry_flag;
 
-use crate::command::cmd::{CmdEntryFlags, legacy_exec};
+use crate::command::cmd::CmdEntryFlags;
 use crate::platform::libc_bindings::free;
-pub use crate::platform::libc_bindings::{u_char, u_int};
-pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
+pub const FORMAT_NONE: i32 = 0 as i32;
 pub const LIST_SESSIONS_TEMPLATE: [::core::ffi::c_char; 175] = unsafe {
-    ::core::mem::transmute::<
+    mem::transmute::<
         [u8; 175],
         [::core::ffi::c_char; 175],
     >(
@@ -40,63 +38,56 @@ pub static cmd_list_sessions_entry: cmd_entry = cmd_entry {
     source: cmd_entry_flag::NONE,
     target: cmd_entry_flag::NONE,
     flags: CmdEntryFlags::AFTER_HOOK,
-    exec: legacy_exec!(cmd_list_sessions_exec),
+    exec: cmd_list_sessions_exec,
 };
-unsafe extern "C" fn cmd_list_sessions_exec(
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
+unsafe fn cmd_list_sessions_exec(
+    command: &Command,
+    item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let mut args: *mut Args = cmd_get_args(self_0);
+) -> CmdResult {
+    let args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
     let mut c: *mut client = cmdq_get_client(item);
-    let mut l: *mut *mut session = ::core::ptr::null_mut::<*mut session>();
-    let mut n: u_int = 0;
-    let mut i: u_int = 0;
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut filter: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut line: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut flag: ::core::ffi::c_int = 0;
+    let mut ft: *mut format_tree = ptr::null_mut();
+    let mut template: *const ::core::ffi::c_char = ptr::null();
+    let mut filter: *const ::core::ffi::c_char = ptr::null();
+    let mut line: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut flag: i32 = 0;
     let mut sort_crit: sort_criteria = sort_criteria {
         order: sort_order::SORT_ACTIVITY,
         reversed: 0,
-        order_seq: ::core::ptr::null_mut::<sort_order>(),
+        order_seq: ptr::null_mut(),
     };
-    template = args_get(args, 'F' as u_char);
+    template = args_get(args, b'F');
     if template.is_null() {
         template = LIST_SESSIONS_TEMPLATE.as_ptr();
     }
-    filter = args_get(args, 'f' as u_char);
-    sort_crit.order = sort_order_from_string(args_get(args, 'O' as u_char));
+    filter = args_get(args, 'f' as u8);
+    sort_crit.order = sort_order_from_string(args_get(args, 'O' as u8));
     if sort_crit
         .order
         .0
         == sort_order::SORT_END.0
-        && args_has(args, 'O' as u_char) != 0
+        && args_has(args, 'O' as u8) != 0
     {
         cmdq_error_fmt(item, |message| message.bytes(b"invalid sort order"));
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
-    sort_crit.reversed = args_has(args, 'r' as u_char);
-    l = sort_get_sessions(&raw mut n, &raw mut sort_crit);
-    i = 0 as u_int;
-    while i < n {
-        ft = format_create(io.core_handle(), cmdq_get_client(item), item, FORMAT_NONE, 0 as ::core::ffi::c_int);
+    sort_crit.reversed = args_has(args, 'r' as u8);
+    let sessions = sort_get_sessions(&raw mut sort_crit);
+    for (i, session) in sessions
+        .into_iter()
+        .enumerate()
+    {
+        ft = format_create(io.core_handle(), cmdq_get_client(item), item, FORMAT_NONE, 0 as i32);
         format_add(ft, c"line".as_ptr(), |value| write!(value, "{i}"));
-        format_defaults(
-            ft,
-            c,
-            *l.offset(i as isize),
-            ::core::ptr::null_mut::<winlink>(),
-            ::core::ptr::null_mut::<window_pane>(),
-        );
+        format_defaults(ft, c, session, ptr::null_mut(), ptr::null_mut());
         if !filter.is_null() {
             expanded = format_expand(ft, filter);
             flag = format_true(expanded);
             free(expanded as *mut ::core::ffi::c_void);
         } else {
-            flag = 1 as ::core::ffi::c_int;
+            flag = 1 as i32;
         }
         if flag != 0 {
             line = format_expand(ft, template);
@@ -104,7 +95,6 @@ unsafe extern "C" fn cmd_list_sessions_exec(
             free(line as *mut ::core::ffi::c_void);
         }
         format_free(ft);
-        i = i.wrapping_add(1);
     }
-    return cmd_retval::CMD_RETURN_NORMAL;
+    Ok(CmdFlow::Normal)
 }

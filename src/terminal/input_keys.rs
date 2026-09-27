@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ptr;
 use std::sync::LazyLock;
 
 use crate::app::log::LogBytes;
@@ -787,8 +788,9 @@ pub fn input_key_get_mouse(screen: &Screen, mouse: &MouseEvent, x: u32, y: u32) 
     // release does not say which button it was; then UTF-8 (1005) if asked
     // for, else the legacy encoding.
     if from_sgr && mode.contains(ScreenMode::MOUSE_SGR) {
-        // Wraps like C: a position left of or above a popup arrives wrapped.
-        let (column, row) = (x.wrapping_add(1), y.wrapping_add(1));
+        // A position left of or above a popup arrives as u32::MAX.
+        let column = x.wrapping_add(1);
+        let row = y.wrapping_add(1);
         let mut sequence = format!("\x1b[<{};{column};{row}", mouse.sgr_button).into_bytes();
         // C's `%c`: the event's type byte as it is.
         sequence.push(mouse.sgr_type as u8);
@@ -807,15 +809,14 @@ pub fn input_key_get_mouse(screen: &Screen, mouse: &MouseEvent, x: u32, y: u32) 
         }
         return Some(sequence);
     }
-    // Wraps like C: an SGR button number or a popup position can be near
-    // u32::MAX, and the wrapped value is what the range check sees.
+    // A hostile SGR button near u32::MAX wraps before the legacy range check.
     let button = mouse
         .button
         .wrapping_add(MOUSE_PARAM_BTN_OFF);
     if button > MOUSE_PARAM_MAX {
         return None;
     }
-    // A position the encoding cannot carry is clamped to its last one.
+    // A popup coordinate near u32::MAX wraps before the legacy clamp.
     let position = |value: u32| {
         value
             .wrapping_add(MOUSE_PARAM_POS_OFF)
@@ -847,7 +848,7 @@ unsafe fn input_key_mouse(pane: *mut window_pane, mouse: &MouseEvent) {
     }
     let (mut x, mut y) = (0, 0);
     // `cmd_mouse_at` only reads the event.
-    let event = core::ptr::from_ref(mouse).cast_mut();
+    let event = ptr::from_ref(mouse).cast_mut();
     if cmd_mouse_at(pane, event, &raw mut x, &raw mut y, 0) != 0 {
         return;
     }
@@ -919,7 +920,7 @@ mod tests {
     mod encoding_snapshot {
         //! The bytes every screen mode sends for a wide set of keys and mouse
         //! events. The transcript hashes were recorded from the C-shaped
-        //! encoders before B3.F2 rewrote them.
+        //! encoders before they were rewritten.
 
         use std::fmt::Write as _;
 
@@ -941,6 +942,7 @@ mod tests {
             bytes
                 .iter()
                 .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                    // FNV-1a mix is modular by definition.
                     (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
                 })
         }
@@ -1049,7 +1051,7 @@ mod tests {
             let mut transcript = String::new();
             unsafe {
                 assert!(global_options.is_null(), "another test left server options behind");
-                global_options = options_create(core::ptr::null_mut());
+                global_options = options_create(None);
                 for name in [c"backspace", c"extended-keys-format"] {
                     assert!(!options_default(global_options, options_search(name.as_ptr())).is_null());
                 }
@@ -1085,7 +1087,7 @@ mod tests {
                     }
                 }
                 options_free(global_options);
-                global_options = core::ptr::null_mut();
+                global_options = ptr::null_mut();
             }
             keep("keys.txt", &transcript);
             assert_eq!(fnv1a(transcript.as_bytes()), EXPECTED_KEY_HASH, "key transcript changed");

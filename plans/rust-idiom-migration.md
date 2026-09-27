@@ -148,6 +148,24 @@ v1 的验证分层（V0–V6）、验证纪律、证据路径约定和提交策�
     `checked_*`/`saturating_*` 或 `Option`，行为须与 C 相同；来自外部输入（转义序列参数、选项数值、协议字段）的
     运算用 `checked_*` 并按 C 的截断/回绕规则显式处理。dev/test 保留 overflow-checks 作为安全网，release 不变。
     不做全仓机械替换；B0–B2、B4 已完成第一遍的文件由专门的清理切片补做。
+    判定顺序（2026-09-27 用户纠正后补充）：① 能证明有上界 → 普通运算符；② 回绕来自哨兵、零尺寸等状态 → 在
+    **生产方**改为 `Option`/提前返回，使用方随之写普通运算；③ 既证明不了上界、生产方又不在本切片 → 保留
+    `wrapping_*` 并注释原因。**禁止伪装回绕**：扩宽到 `i64` 再 `rem_euclid(1 << 32)`、`try_from` 失败后再截断、
+    扩宽后 `as u32` 截回等写法与 `wrapping_*` 语义相同但更难读，一律不用。目标是可读性，不是 `wrapping_` 计数。
+15. **Rust 原生标量类型**（2026-09-26 用户决定）：C 的标量类型全部改为 Rust 原生写法。C2Rust 留下的
+    `c_int`/`u_int`/`c_ulong`/`u_longlong`/`size_t`/`u_char`/`uint64_t` 等整数别名、`c_char`、`c_double`/`c_float`、
+    `time_t`/`pid_t`/`mode_t`/`off_t` 等系统标量，以及随之而来的 `as` 来回转换，在 Rust 路径上改为按语义选定的
+    原生类型：浮点用 `f64`/`f32`；字节串中的字节用 `u8`（`c_char` 只留在 `CStr`/C 调用边界），Unicode 码点用 `char`；
+    进程号、文件模式等优先用已有依赖的 typed 类型（如 `nix::unistd::Pid`、`nix::sys::stat::Mode`），否则用对应宽度的
+    原生整数（`time_t` → `i64`）；真/假值用 `bool`。整数按语义选择：
+    下标、长度、容量用 `usize`；坐标与尺寸用 `u32`（与 tmux 的 `u_int` 同宽）；字节用 `u8`；按键、时间、ID 等
+    固定宽度值用 `u64`/`u32`/`u16`/`u8`；有负值语义的用对应有符号原生类型：偏移与增量（pane/popup 偏移、
+    相对移动、resize 增量）用 `i32`，下标差或指针距离用 `isize`，时间差、大范围有符号数用 `i64`，协议里定宽的
+    有符号字段用 `i8`/`i16`；哨兵值 -1 改 `Option`；布尔标志用 `bool`。
+    遍历集合用迭代器（`for flag in flags`、`.iter().enumerate()`），不写 `i = 0 as c_ulong; while (i as usize) < len`。
+    C ABI 边界（libc/ioctl/termios 调用、`#[repr(C)]` 结构、`libc_bindings.rs`）保留 C 类型，只在边界一处转换；
+    会截断或改变符号的转换用 `TryFrom`/显式规则（原则 12），不用 `as` 静默处理。与原则 14 同一遍按文件执行，
+    不做全仓机械替换；已完成第一遍的文件在对应清理切片中补做。
 
 ### 3.2 两种切片
 
@@ -165,6 +183,10 @@ v1 的验证分层（V0–V6）、验证纪律、证据路径约定和提交策�
 
 - **第一遍（本地清理）**：文件依赖的值类型与容器已转换时执行。本遍完成文件私有的一切 Rust 化，
   但参数仍可能是 `*mut client`、`*mut session`、`*mut cmdq_item` 等尚未转换的对象指针。
+  unsafe 随做随清（用户要求，不等 B12）：任何切片不得使所触及文件的 `unsafe` 计数上升；函数体已不含
+  unsafe 操作的函数去掉 `unsafe`（仅 Rust 调用的同时去掉 `extern "C"`/`no_mangle`）；访问器方法在函数体允许时为
+  safe `fn`，单次 registry 查询用带 `// SAFETY:` 的 `unsafe` 块。签名收口也随做随收（用户要求）：所改函数在
+  借用期间无别名读写时参数改 `&T`/`&mut T`，裸指针只在来源处转换一次；第二遍只处理此前未触及的代码。
 - **第二遍（签名收口，B12）**：对象图（B9）和根状态（B10）转换完成后执行。
   对象指针参数改为 `&mut Server` 加 ID 或借用，`unsafe fn` 改 `fn`，文件加 `#![deny(unsafe_code)]`。
 - 纯值类型文件、`runtime/`、`ipc/` 等不依赖对象图的文件，第一遍即可完成，第二遍记为 `n/a`。
@@ -214,7 +236,9 @@ v1 的验证分层（V0–V6）、验证纪律、证据路径约定和提交策�
 **M3 封装字段**
 
 - 目的：让类型的表示可以替换。
-- 步骤：为跨文件读写的字段增加命名方法或只读 view；逐文件替换直接字段访问；最后把字段设为私有。
+- 步骤：为跨文件读写的字段增加命名方法（getter 取 `&self`，只写本对象字段的 setter 取 `&mut self`；
+  带跨对象副作用的操作在签名收口前保持接收裸指针的函数，避免 `&mut self` 跨越可能重入同一对象的调用）
+  或只读 view；逐文件替换直接字段访问；最后把字段设为私有。
 - 前提：无。可在任何批次提前执行。
 
 **M4 union 改 enum**
@@ -653,23 +677,25 @@ targets targets-panes wait-for-E`；argv bytes；批次出口 V5。
 - 目标：61 个 handler 文件完成本地清理，退休 B5.T3 的执行适配器。
 - 依赖：B5。按族并行，每族可再拆成多个文件切片。
 
-- [ ] **B6.F1 session/client 族**（12）：`attach_session detach_client kill_session kill_server new_session rename_session
+- [x] **B6.F1 session/client 族**（12）：`attach_session detach_client kill_session kill_server new_session rename_session
   switch_client lock_server list_sessions list_clients server_access refresh_client`。
-- [ ] **B6.F2 window/pane 族**（23）：`break_pane join_pane kill_pane kill_window move_window new_window rename_window
+- [x] **B6.F2 window/pane 族**（23）：`break_pane join_pane kill_pane kill_window move_window new_window rename_window
   resize_pane resize_window respawn_pane respawn_window rotate_window select_layout select_pane select_window split_window
   swap_pane swap_window find_window list_panes list_windows capture_pane pipe_pane`。
-- [ ] **B6.F3 配置/按键/环境族**（10）：`bind_key unbind_key list_keys list_commands set_option show_options
+- [x] **B6.F3 配置/按键/环境族**（10）：`bind_key unbind_key list_keys list_commands set_option show_options
   set_environment show_environment source_file send_keys`。
-- [ ] **B6.F4 buffer 族**（5）：`list_buffers load_buffer paste_buffer save_buffer set_buffer`。
-- [ ] **B6.F5 交互族**（8）：`choose_tree command_prompt confirm_before copy_mode display_menu display_message
+- [x] **B6.F4 buffer 族**（5）：`list_buffers load_buffer paste_buffer save_buffer set_buffer`。
+- [x] **B6.F5 交互族**（8）：`choose_tree command_prompt confirm_before copy_mode display_menu display_message
   show_messages show_prompt_history`。
-- [ ] **B6.F6 流程控制族**（3）：`if_shell run_shell wait_for`。
+- [x] **B6.F6 流程控制族**（3）：`if_shell run_shell wait_for`。
 
 每个 handler：`exec` 直接返回 `Result<CmdFlow, CmdError>`；局部 C 字符串、`static mut`、出参、循环改为 Rust 形式；
 日志与格式化改用 B0 宏；foreign 声明改 `use`。对象指针参数保留到 B12。
 
 出口：B5.T3 适配器删除；61 个文件第一遍完成。
 验证：每族运行其命令相关的上游 case；批次出口 V5。
+（2026-09-27 出口：`CmdExec` 为 `unsafe fn(&Command, *mut cmdq_item, &mut IoContext) -> CmdResult`，61 个 handler
+直接注册；`legacy_exec!`、`cmd_retval` 删除；V5 151/151、nextest 956/956、terminal-diff 400/400、排序对照 92/92。）
 
 ### B7 UI 与模式框架
 
@@ -678,22 +704,26 @@ targets targets-panes wait-for-E`；argv bytes；批次出口 V5。
 
 类型切片：
 
-- [ ] **B7.T1 `window_mode` → `trait WindowMode`**（定义于 `mux/window.rs`）：M5 第 1–3 步，
+- [x] **B7.T1 `window_mode` → `trait WindowMode`**（定义于 `mux/window.rs`）：M5 第 1–3 步，
   新增 `LegacyMode` 适配器（退休：B7 出口）；`window_mode_entry` 改为持有 `Box<dyn WindowMode>` 的结构。
-- [ ] **B7.T2 `mode_tree_data` → `ModeTree<T: TreeItem>`**：`void *` 回调改 trait 方法；与 tree 族模式同步迁移。
-- [ ] **B7.T3 覆盖层**：menu、popup、prompt 的数据结构改拥有型，回调改闭包或 trait。
+- [x] **B7.T2 `mode_tree_data` → `ModeTree<T: TreeItem>`**（实为 `dyn TreeMode` + `enum TreeItem`，避免泛型扩散）：`void *` 回调改 trait 方法；与 tree 族模式同步迁移。
+- [x] **B7.T3 覆盖层**：menu、popup、prompt 的数据结构改拥有型，回调改闭包或 trait。
 
 文件切片（每个模式迁移时完成 M5 第 4 步，即去掉 `LegacyMode`）：
 
-- [ ] **B7.F1** `ui/window_clock.rs`（首个试点）。
-- [ ] **B7.F2** `ui/window_buffer.rs`、`window_client.rs`、`window_switch.rs`。
-- [ ] **B7.F3** `ui/mode_tree.rs`、`window_tree.rs`、`window_panes.rs`。
-- [ ] **B7.F4** `ui/window_customize.rs`（4.9k 行，拆段）。
-- [ ] **B7.F5** `ui/window_copy.rs`（10.3k 行，含 copy 与 view 两个模式；按“移动 / 选择 / 搜索 / 命令表 / 绘制”拆段）。
-- [ ] **B7.F6** `ui/menu.rs`、`popup.rs`、`prompt.rs`、`prompt_history.rs`、`status.rs`、`screen_redraw.rs`、
+- [x] **B7.F1** `ui/window_clock.rs`（首个试点）。
+- [x] **B7.F2** `ui/window_buffer.rs`、`window_client.rs`、`window_switch.rs`。
+- [x] **B7.F3** `ui/mode_tree.rs`、`window_tree.rs`、`window_panes.rs`。
+- [x] **B7.F4** `ui/window_customize.rs`（4.9k 行，拆段）。
+- [x] **B7.F5** `ui/window_copy.rs`（10.3k 行，含 copy 与 view 两个模式；按“移动 / 选择 / 搜索 / 命令表 / 绘制”拆段）。
+- [x] **B7.F6** `ui/menu.rs`、`popup.rs`、`prompt.rs`、`prompt_history.rs`、`status.rs`、`screen_redraw.rs`、
   `window_border.rs`、`sort.rs`（21 个 `static mut`）及测试。
 
 出口：12 个模式实现均直接实现 trait，`LegacyMode` 删除；ui 域第一遍完成。
+（2026-09-27 出口：实际 9 个 mode 描述符（copy/view 共用数据）均直接实现 `WindowMode`；嵌套分发共享同一状态、
+`free` 在 C 的时点执行、内存在最外层分发返回后释放；`LegacyMode`、旧回调表、`entry.data` 删除。V5 151/151、
+nextest 958/958、terminal-diff 400/400、排序对照 92/92；各模式真实 PTY 与固定基线 capture-pane 逐字一致。
+ui 中其他模块调用的 `pub extern "C"` 函数与 `no_mangle` 归 B12；`prompt_history` 的单个全局 owner 归 B10。）
 验证：V0–V3；上游 `copy-mode-*.sh screen-redraw-*.sh prompt-*.sh choose-tree choose-client choose-buffer clock-mode
 customize-mode menu-mouse display-panes mode-kill mode-mutation`；负责人真实 PTY 操作各模式；批次出口 V5。
 
@@ -704,15 +734,19 @@ customize-mode menu-mouse display-panes mode-kill mode-mutation`；负责人真�
 
 类型切片：
 
-- [ ] **B8.T1 `format_tree` → `FormatContext`**：条目表改拥有型 map，对象引用暂保留指针到 B9。
-- [ ] **B8.T2 format 条目与回调**：`format_entry` 的回调函数指针改 enum 或 `fn` 表；值改 `BString`。
-- [ ] **B8.T3 job 缓存**：format job 状态与缓存改拥有型，失效规则不变。
+- [x] **B8.T1 `format_tree` → `FormatContext`**：条目表改拥有型 map，对象引用暂保留指针到 B9。（此前各轮已完成：有序 `Vec<FormatEntry>`）
+- [x] **B8.T2 format 条目与回调**：`format_entry` 的回调函数指针改 enum 或 `fn` 表；值改 `BString`。（Rust `fn` 类型；值为 `CString`，边界字节）
+- [x] **B8.T3 job 缓存**：format job 状态与缓存改拥有型，失效规则不变。（`FormatJobState`，此前已完成）
 
 文件切片：
 
-- [ ] **B8.F1** `format/mod.rs`（9.5k 行，按“变量表 / 修饰符 / 条件与比较 / 展开主循环 / job”拆段）；差分测试覆盖展开语义。
-- [ ] **B8.F2** `format/draw.rs`。
-- [ ] **B8.F3** `format/regsub.rs`、`json.rs`、`fuzzy.rs` 及全部 format 测试文件。
+- [x] **B8.F1** `format/mod.rs`（9.5k 行，按“变量表 / 修饰符 / 条件与比较 / 展开主循环 / job”拆段）；差分测试覆盖展开语义。
+- [x] **B8.F2** `format/draw.rs`。
+- [x] **B8.F3** `format/regsub.rs`、`json.rs`、`fuzzy.rs` 及全部 format 测试文件。
+
+（2026-09-27 出口：新增 format 差分工具 `_ref/script/format-diff/`（2,479 例，变异检查检出 112 处），每段后全匹配；
+mod.rs 12,053→11,429 行，`extern "C"` 59→0、`no_mangle` 13→0、`static mut` 5→0，`format_modifier` 参数为 `Vec<CString>`；
+V5 151/151、nextest 959/959、terminal-diff 400/400。`#()` job 完成后的缓存输出未被差分覆盖。）
 
 出口：format 域第一遍完成。
 验证：V0–V2；上游全部 `format-*.sh` 与 `json`；畸形、深度边界、非 UTF-8 输入；批次出口 V5。
@@ -724,22 +758,30 @@ customize-mode menu-mouse display-panes mode-kill mode-mutation`；负责人真�
 
 前置：
 
-- [ ] **B9.P1 生命周期契约测试**：在修改表示前补齐状态转换测试——两个 session 链接同一 window 后 detach/unlink；
+- [x] **B9.P1 生命周期契约测试**（`tests/e2e/lifecycle-contracts.sh`，当前实现与固定 C 基线一致，接入 `just verify`）：在修改表示前补齐状态转换测试——两个 session 链接同一 window 后 detach/unlink；
   pending callback、job、hook 期间销毁 pane/window/session/client；session group；kill-session 的进程退出；
   公开 `$`/`@`/`%` 编号（含 0）与内部 key 分离。测试在当前实现上通过后才进入类型切片。
-- [ ] **B9.P2 表示决策记录**：基于 `ModelRegistry` 确定 registry 结构、ID 与代际、删除延迟策略
+- [x] **B9.P2 表示决策记录**（`_ref/progress/rust-idiom-migration/b9-representation.md`；出口标准修订待用户确认）：基于 `ModelRegistry` 确定 registry 结构、ID 与代际、删除延迟策略
   （复用 `app/core.rs` 的 `DeferredFree`），写入进度记录；不引入 `Rc<RefCell>` 网状结构。
 
 类型切片（按顺序）：
 
-- [ ] **B9.T1 `layout_cell` → `LayoutTree`**：节点存储改 arena 加 `LayoutNodeId`，父子指针改 ID；差分测试覆盖布局字符串往返与 resize。
-- [ ] **B9.T2 `window_pane` → `Pane`**：M1；逐族 M2：进程字段（`argv/shell/cwd/pid/tty`）→ 拥有型；
+- [x] **B9.T1 `layout_cell` → `LayoutTree`**（每 window 一个 generational arena，`LayoutCell { tree, key }` 句柄；`layout_cell`/TAILQ/布局裸指针字段删除；叶节点 pane 仍为指针，随 T2 改 key）：节点存储改 arena 加 `LayoutNodeId`，父子指针改 ID；差分测试覆盖布局字符串往返与 resize。
+- [x] **B9.T2 `window_pane` → `Pane`**（`PaneFlags`；argv/shell/cwd/tty/searchstr 拥有型；`fd`/`pipe_fd` 删除改借 endpoint；`ictx` Box、`sync_dirty` Vec、mode 栈 Vec、prompt Box；`window` 回指改 `WindowKey`，window 存储保留到最后一个延迟释放的 pane；`dead_time` 秒值。过渡项：`screen` 指针（mode 回调期间与栈顶不同步）、`Screen`/`visible_ranges`/`style_line_entry` 为多 owner 共享类型仍手工释放，`options` 父指针归 T6，TAILQ 链接归 T4）：M1；逐族 M2：进程字段（`argv/shell/cwd/pid/tty`）→ 拥有型；
   `fd` 与 endpoint 统一为一个所有权；屏幕、输入解析器、模式栈、pipe 改拥有型字段；`flags` → bitflags；
   时间字段 → `Instant`/`SystemTime`；M6：`window` 回指改 `WindowId`；M7。
-- [ ] **B9.T3 `winlink` → `WinLink`**：改为 session 内按索引有序的 `BTreeMap<WinIndex, WindowId>` 条目；删除全局 winlink 指针。
-- [ ] **B9.T4 `window` → `Window`**：pane 列表改 `Vec<PaneId>`；`references` 引用计数改为由链接关系计算；M6、M7。
-- [ ] **B9.T5 `session`/`session_group` → `Session`/`SessionGroup`**：winlink、last 栈、环境、选项改拥有型或 ID；M7。
-- [ ] **B9.T6 选项作用域与目标状态**：B4.T3 的父作用域指针改为作用域枚举加 ID；`cmd_find_state` 的对象指针改 ID。
+- [x] **B9.T3 `winlink` → `WinLink`**（按决策 5 实施：registry 持有 `Box<winlink>` + `WinLinkKey`，session 索引 `BTreeMap<i32, WinLinkKey>`、current/history/window 反向链接存 key，全局 winlink 表删除；最后一个 link 移出索引后 `session_destroy` 仍读旧 current，Box 最终回收延至 `DeferredFree`）：改为 session 内按索引有序的 `BTreeMap<WinIndex, WindowId>` 条目；删除全局 winlink 指针。
+- [x] **B9.T4 `window` → `Window`**（按决策 4：`panes`/`last_panes`/`z_order` 三个 `Vec<PaneKey>`，active/modal/modal_last/was_zoomed 为 `Option<PaneKey>`，pane 的三组 TAILQ 链接删除；`references` 已是 `WindowUsage { links, pins }`）：pane 列表改 `Vec<PaneId>`；`references` 引用计数改为由链接关系计算；M6、M7。
+- [x] **B9.T5 `session`/`session_group` → `Session`/`SessionGroup`**（按决策 6：registry 持有 `SessionGroup { name, sessions: Vec<SessionKey> }` + 名字索引，`SESSION_GROUPS` 与 `gentry` 删除；name/cwd `CString`、tio/environ 拥有型、`SessionFlags`、时间保留秒+微秒（活动排序可见）、`references` 只经 add/remove_ref；options 归 T6）：winlink、last 栈、环境、选项改拥有型或 ID；M7。
+- [x] **B9.T6 选项作用域与目标状态**（`OptionStore.parent: Option<OptionParent { GlobalSession, GlobalWindow, PaneWindow { model, pane } }>`，pane 的父由其当前 window 推出，`options_set_parent` 删除；`cmd_find_state` 私有 `Option<*Key>` + `CoreHandle`，方法 `session()/winlink()/window()/pane()`，`idx`→`index`。过渡项：选项树仍为 `*mut OptionStore`（window 选项树释放早于保留的 pane 存储），`current` 与可空只读目标仍为裸指针；format_tree/monitor 的对象字段归回收段）：B4.T3 的父作用域指针改为作用域枚举加 ID；`cmd_find_state` 的对象指针改 ID。
+
+T1–T5 已改代码的 unsafe 与命名回收（用户要求一边重构一边解决，不留给文件切片）：把 T1–T5 新增的前缀式
+访问函数（`layout_cell_*`、`pane_window`、`window_active` 等、`winlink_window`、`session_current`）改为方法，
+能在拥有型数据上完成的逻辑改为 safe `fn`（layout 几何算法改在 `&mut LayoutTree` + key 上运行），参数与局部变量
+按原则 13 改完整领域词；调用方持引用（`window.sx` 而不是 `(*(*target).window()).sx`，裸指针在来源处转换一次）；
+所触及行的 `::core::ptr::null_mut::<T>()` 等全路径改为 `use std::ptr;` 加 `ptr::null_mut()`；B9 结束时全仓 `unsafe`
+须低于 B8 出口的 3,820。现状（grep）：`::core::ptr/mem/ffi::` 全路径约 10k 处、`(*(*` 多重解引用 938 行，
+未触及的生成代码随各域文件切片按同一规则清理，不单开全仓机械批次。
 
 文件切片：
 

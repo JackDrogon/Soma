@@ -7,26 +7,23 @@ use crate::app::server_fn::{
 use crate::app::tmux::{check_name, clean_name};
 use crate::command::arguments::Args;
 use crate::command::arguments::{args_get, args_has};
-use crate::command::cmd::cmd_get_args;
-pub use crate::command::cmd::{cmd, cmd_retval};
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_find::cmd_find_from_session;
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{
     cmdq_error_fmt, cmdq_get_current, cmdq_get_source, cmdq_get_target, cmdq_get_target_client, cmdq_print_c_str,
 };
-use crate::config::options::{options_get_number, options_set_number, options_set_parent};
+use crate::config::options::{options_get_number, options_set_number};
 use crate::events::events_fire_window;
 use crate::format::format_single;
 use crate::mux::layout::{
     layout_close_pane, layout_fix_offsets, layout_fix_panes, layout_floating_args_parse, layout_init,
-    layout_remove_tile, layout_set_size, pane_lines,
+    layout_remove_tile, pane_lines,
 };
 use crate::mux::names::default_window_name;
 pub use crate::mux::session::session;
 use crate::mux::session::{session_attach, session_select};
-pub use crate::mux::window::layout_cell;
-pub use crate::mux::window::layout_geometry;
 use crate::mux::window::window_create;
 pub use crate::mux::window::{window, window_pane, winlink};
 use crate::mux::window::{
@@ -35,25 +32,20 @@ use crate::mux::window::{
     winlink_find_by_window, winlink_shuffle_up,
 };
 use crate::ui::window_border::window_set_fill_cells;
+use std::{mem, ptr};
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
 use crate::platform::libc_bindings::free;
-pub use crate::platform::libc_bindings::{u_char, u_int};
 
-pub const PANE_CHANGED: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
-pub const PANE_STYLECHANGED: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
-pub const PANE_THEMECHANGED: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-pub const WINDOW_ZOOMED: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const LAYOUT_CELL_FLOATING: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
+pub const WINDOW_ZOOMED: i32 = 0x8 as i32;
+pub const LAYOUT_CELL_FLOATING: i32 = 0x1 as i32;
 pub const BREAK_PANE_TEMPLATE: [::core::ffi::c_char; 46] = unsafe {
-    ::core::mem::transmute::<[u8; 46], [::core::ffi::c_char; 46]>(
-        *b"#{session_name}:#{window_index}.#{pane_index}\0",
-    )
+    mem::transmute::<[u8; 46], [::core::ffi::c_char; 46]>(*b"#{session_name}:#{window_index}.#{pane_index}\0")
 };
-use crate::command::cmd::{CmdEntryFlags, legacy_exec};
+use crate::command::cmd::CmdEntryFlags;
 pub static cmd_break_pane_entry: cmd_entry = cmd_entry {
     name: c"break-pane",
     alias: Some(c"breakp"),
@@ -75,127 +67,93 @@ pub static cmd_break_pane_entry: cmd_entry = cmd_entry {
         flags: FindFlags::WINDOW_INDEX,
     },
     flags: CmdEntryFlags::empty(),
-    exec: legacy_exec!(cmd_break_pane_exec),
+    exec: cmd_break_pane_exec,
 };
-unsafe extern "C" fn cmd_break_pane_float(
+unsafe fn cmd_break_pane_float(
     mut item: *mut cmdq_item,
     mut args: *mut Args,
     mut w: *mut window,
     mut wp: *mut window_pane,
-) -> cmd_retval {
-    let mut lc: *mut layout_cell = (*wp).layout_cell;
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+) -> CmdResult {
+    let cell = (*wp)
+        .layout_cell()
+        .expect("pane must have a layout cell");
+    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut lines: pane_lines = window_get_pane_lines(w);
-    let mut fg: *mut layout_geometry = &raw mut (*lc).fg;
+    let mut floating_geometry = (*w)
+        .layout
+        .floating_geometry(cell);
     if window_pane_is_floating(wp) != 0 {
         cmdq_error_fmt(item, |message| message.bytes(b"pane is already floating"));
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
     if (*w).flags & WINDOW_ZOOMED != 0 {
         cmdq_error_fmt(item, |message| message.bytes(b"can't float a pane while window is zoomed"));
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
-    if layout_floating_args_parse(item, args, lines, w, fg, &raw mut cause) != 0 as ::core::ffi::c_int {
+    if layout_floating_args_parse(item, args, lines, w, &raw mut floating_geometry, &raw mut cause) != 0 as i32 {
         cmdq_error_fmt(item, |message| {
             message.bytes(b"failed to float pane: ");
             message.c_str(cause);
         });
         free(cause as *mut ::core::ffi::c_void);
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
-    layout_remove_tile(w, lc);
-    layout_set_size(lc, (*fg).sx, (*fg).sy, (*fg).xoff, (*fg).yoff);
-    (*lc).flags |= LAYOUT_CELL_FLOATING;
-    if !(*wp)
-        .zentry
-        .tqe_next
-        .is_null()
-    {
-        (*(*wp)
-            .zentry
-            .tqe_next)
-            .zentry
-            .tqe_prev = (*wp)
-            .zentry
-            .tqe_prev;
-    } else {
-        (*w).z_index
-            .tqh_last = (*wp)
-            .zentry
-            .tqe_prev;
+    (*w).layout
+        .set_floating_geometry(cell, floating_geometry);
+    let window = &mut *w;
+    layout_remove_tile(window, cell);
+    window
+        .layout
+        .set_geometry(cell, floating_geometry);
+    window
+        .layout
+        .set_floating(cell, true);
+    crate::mux::window::window_pane_z_move(w, wp, 0);
+    if args_has(args, b'd') == 0 {
+        window_set_active_pane(w, wp, 1 as i32);
     }
-    *(*wp)
-        .zentry
-        .tqe_prev = (*wp)
-        .zentry
-        .tqe_next;
-    (*wp)
-        .zentry
-        .tqe_next = (*w)
-        .z_index
-        .tqh_first;
-    if !(*wp)
-        .zentry
-        .tqe_next
-        .is_null()
-    {
-        (*(*w)
-            .z_index
-            .tqh_first)
-            .zentry
-            .tqe_prev = &raw mut (*wp)
-            .zentry
-            .tqe_next;
-    } else {
-        (*w).z_index
-            .tqh_last = &raw mut (*wp)
-            .zentry
-            .tqe_next;
-    }
-    (*w).z_index
-        .tqh_first = wp;
-    (*wp)
-        .zentry
-        .tqe_prev = &raw mut (*w)
-        .z_index
-        .tqh_first;
-    if args_has(args, 'd' as u_char) == 0 {
-        window_set_active_pane(w, wp, 1 as ::core::ffi::c_int);
-    }
-    layout_fix_offsets(w);
-    layout_fix_panes(w, ::core::ptr::null_mut::<window_pane>());
+    layout_fix_offsets(&mut *w);
+    layout_fix_panes(&mut *w, None);
     events_fire_window(b"window-layout-changed\0".as_ptr() as *const ::core::ffi::c_char, w);
     server_redraw_window(w);
-    return cmd_retval::CMD_RETURN_NORMAL;
+    Ok(CmdFlow::Normal)
 }
-unsafe extern "C" fn cmd_break_pane_exec(
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
+unsafe fn cmd_break_pane_exec(
+    command: &Command,
+    item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let mut args: *mut Args = cmd_get_args(self_0);
+) -> CmdResult {
+    let args: *mut Args = crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
     let mut current: *mut cmd_find_state = cmdq_get_current(item);
-    let mut target: *mut cmd_find_state = cmdq_get_target(item);
-    let mut source: *mut cmd_find_state = cmdq_get_source(item);
+    let target = cmdq_get_target(item);
+    let source = cmdq_get_source(item);
     let mut tc: *mut client = cmdq_get_target_client(item);
-    let mut wl: *mut winlink = (*source).wl;
-    let mut src_s: *mut session = (*source).s;
-    let mut dst_s: *mut session = (*target).s;
-    let mut wp: *mut window_pane = (*source).wp;
-    let mut w: *mut window = (*wl).window;
+    let mut wl: *mut winlink = source.winlink();
+    let mut src_s: *mut session = source.session();
+    let mut dst_s: *mut session = target.session();
+    let mut wp: *mut window_pane = source.pane();
+    let mut w: *mut window = {
+        let winlink = &*wl;
+        winlink.window()
+    };
     let mut old_w: *mut window = w;
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut idx: ::core::ffi::c_int = (*target).idx;
-    let mut before: ::core::ffi::c_int = 0;
-    let mut old_idx: ::core::ffi::c_int = (*wl).idx;
-    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut name: *const ::core::ffi::c_char = args_get(args, 'n' as u_char);
-    if wp == (*w).modal {
+    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut cp: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut idx: i32 = target.index;
+    let mut before: i32 = 0;
+    let mut old_idx: i32 = (*wl).idx;
+    let mut template: *const ::core::ffi::c_char = ptr::null();
+    let mut name: *const ::core::ffi::c_char = args_get(args, 'n' as u8);
+    let modal = {
+        let window = &*w;
+        window.modal()
+    };
+    if wp == modal {
         cmdq_error_fmt(item, |message| message.bytes(b"pane is modal"));
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
-    if args_has(args, 'W' as u_char) != 0 {
+    if args_has(args, 'W' as u8) != 0 {
         return cmd_break_pane_float(item, args, w, wp);
     }
     if !name.is_null() && check_name(name) == 0 {
@@ -203,107 +161,69 @@ unsafe extern "C" fn cmd_break_pane_exec(
             message.bytes(b"invalid window name: ");
             message.c_str(name);
         });
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
-    before = args_has(args, 'b' as u_char);
-    if args_has(args, 'a' as u_char) != 0 || before != 0 {
-        if !(*target)
-            .wl
+    before = args_has(args, 'b' as u8);
+    if args_has(args, b'a') != 0 || before != 0 {
+        if !target
+            .winlink()
             .is_null()
         {
-            idx = winlink_shuffle_up(dst_s, (*target).wl, before);
+            idx = winlink_shuffle_up(dst_s, target.winlink(), before);
         } else {
-            idx = winlink_shuffle_up(dst_s, (*dst_s).curw, before);
+            let destination_session = &*dst_s;
+            idx = winlink_shuffle_up(dst_s, destination_session.current(), before);
         }
-        if idx == -1 as ::core::ffi::c_int {
-            return cmd_retval::CMD_RETURN_ERROR;
+        if idx == -1 as i32 {
+            return Err(CmdError);
         }
     }
     server_unzoom_window(w);
-    if window_count_panes(w, 1 as ::core::ffi::c_int) == 1 as u_int {
+    if window_count_panes(w, 1 as i32) == 1 as u32 {
         if server_link_window(
             src_s,
             wl,
             dst_s,
             idx,
-            0 as ::core::ffi::c_int,
-            (args_has(args, 'd' as u_char) == 0) as ::core::ffi::c_int,
+            0 as i32,
+            (args_has(args, b'd') == 0) as i32,
             &raw mut cause,
-        ) != 0 as ::core::ffi::c_int
+        ) != 0 as i32
         {
             cmdq_error_fmt(item, |message| message.c_str(cause));
             free(cause as *mut ::core::ffi::c_void);
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
         if !name.is_null() {
-            window_set_name(w, name, 0 as ::core::ffi::c_int);
+            window_set_name(w, name, 0 as i32);
             options_set_number(
                 (*w).options,
                 b"automatic-rename\0".as_ptr() as *const ::core::ffi::c_char,
-                0 as ::core::ffi::c_longlong,
+                0 as i64,
             );
         }
         server_unlink_window(src_s, wl);
         wl = winlink_find_by_window(&raw mut (*dst_s).windows, w);
         if wl.is_null() {
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
         window_fire_pane_moved(wp, old_w, old_idx, w, (*wl).idx);
     } else {
-        if idx != -1 as ::core::ffi::c_int && !winlink_find_by_index(&raw mut (*dst_s).windows, idx).is_null() {
+        if idx != -1 as i32 && !winlink_find_by_index(&raw mut (*dst_s).windows, idx).is_null() {
             cmdq_error_fmt(item, |message| write!(message, "index in use: {idx}"));
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
-        if !(*wp)
-            .entry
-            .tqe_next
-            .is_null()
-        {
-            (*(*wp)
-                .entry
-                .tqe_next)
-                .entry
-                .tqe_prev = (*wp)
-                .entry
-                .tqe_prev;
-        } else {
-            (*w).panes
-                .tqh_last = (*wp)
-                .entry
-                .tqe_prev;
-        }
-        *(*wp)
-            .entry
-            .tqe_prev = (*wp)
-            .entry
-            .tqe_next;
-        if !(*wp)
-            .zentry
-            .tqe_next
-            .is_null()
-        {
-            (*(*wp)
-                .zentry
-                .tqe_next)
-                .zentry
-                .tqe_prev = (*wp)
-                .zentry
-                .tqe_prev;
-        } else {
-            (*w).z_index
-                .tqh_last = (*wp)
-                .zentry
-                .tqe_prev;
-        }
-        *(*wp)
-            .zentry
-            .tqe_prev = (*wp)
-            .zentry
-            .tqe_next;
+        let previous = crate::mux::window::window_pane_previous(w, wp);
+        let next = crate::mux::window::window_pane_next(w, wp);
+        let pane_key = (*wp).model_key();
+        (*w).panes
+            .retain(|pane| *pane != pane_key);
+        (*w).z_order
+            .retain(|pane| *pane != pane_key);
         server_client_remove_pane(wp);
-        window_lost_pane(w, wp);
+        window_lost_pane(w, wp, previous, next);
         layout_close_pane(wp);
-        (*wp).window = window_create(
+        (*wp).set_window(&*window_create(
             (*old_w)
                 .model
                 .expect("source window must have a model owner"),
@@ -311,102 +231,50 @@ unsafe extern "C" fn cmd_break_pane_exec(
             (*w).sy,
             (*w).xpixel,
             (*w).ypixel,
-        );
-        w = (*wp).window as *mut window;
+        ));
+        let pane = &*wp;
+        w = pane.window();
         window_add_ref(w, b"cmd_break_pane_exec\0".as_ptr() as *const ::core::ffi::c_char);
-        options_set_parent((*wp).options, (*w).options);
-        (*wp).flags |= PANE_STYLECHANGED | PANE_THEMECHANGED;
         (*wp)
-            .entry
-            .tqe_next = (*w)
-            .panes
-            .tqh_first;
-        if !(*wp)
-            .entry
-            .tqe_next
-            .is_null()
-        {
-            (*(*w)
-                .panes
-                .tqh_first)
-                .entry
-                .tqe_prev = &raw mut (*wp)
-                .entry
-                .tqe_next;
-        } else {
-            (*w).panes
-                .tqh_last = &raw mut (*wp)
-                .entry
-                .tqe_next;
-        }
+            .flags
+            .insert(crate::mux::window::PaneFlags::STYLECHANGED | crate::mux::window::PaneFlags::THEMECHANGED);
         (*w).panes
-            .tqh_first = wp;
-        (*wp)
-            .entry
-            .tqe_prev = &raw mut (*w)
-            .panes
-            .tqh_first;
-        (*wp)
-            .zentry
-            .tqe_next = (*w)
-            .z_index
-            .tqh_first;
-        if !(*wp)
-            .zentry
-            .tqe_next
-            .is_null()
-        {
-            (*(*w)
-                .z_index
-                .tqh_first)
-                .zentry
-                .tqe_prev = &raw mut (*wp)
-                .zentry
-                .tqe_next;
-        } else {
-            (*w).z_index
-                .tqh_last = &raw mut (*wp)
-                .zentry
-                .tqe_next;
-        }
-        (*w).z_index
-            .tqh_first = wp;
-        (*wp)
-            .zentry
-            .tqe_prev = &raw mut (*w)
-            .z_index
-            .tqh_first;
-        (*w).active = wp;
+            .insert(0, pane_key);
+        (*w).z_order
+            .insert(0, pane_key);
+        (*w).set_active(wp.as_ref());
         (*w).latest = tc as *mut ::core::ffi::c_void;
         free((*w).name as *mut ::core::ffi::c_void);
         if name.is_null() {
             (*w).name = default_window_name(w);
         } else {
-            (*w).name = clean_name(name, 0 as ::core::ffi::c_int);
+            (*w).name = clean_name(name, 0 as i32);
             options_set_number(
                 (*w).options,
                 b"automatic-rename\0".as_ptr() as *const ::core::ffi::c_char,
-                0 as ::core::ffi::c_longlong,
+                0 as i64,
             );
         }
         window_set_fill_cells(w);
-        if idx == -1 as ::core::ffi::c_int {
-            idx = (-1 as ::core::ffi::c_longlong
+        if idx == -1 as i32 {
+            idx = (-1 as i64
                 - options_get_number((*dst_s).options, b"base-index\0".as_ptr() as *const ::core::ffi::c_char))
-                as ::core::ffi::c_int;
+                as i32;
         }
         wl = session_attach(dst_s, w, idx, &raw mut cause);
-        layout_init(w, wp);
-        (*wp).flags |= PANE_CHANGED;
+        layout_init(&mut *w, &mut *wp);
+        (*wp)
+            .flags
+            .insert(crate::mux::window::PaneFlags::CHANGED);
         (*wp)
             .palette
             .update_from_options((*wp).options);
         window_remove_ref(w, b"cmd_break_pane_exec\0".as_ptr() as *const ::core::ffi::c_char);
         events_fire_window(b"window-created\0".as_ptr() as *const ::core::ffi::c_char, w);
         window_fire_pane_moved(wp, old_w, old_idx, w, (*wl).idx);
-        if args_has(args, 'd' as u_char) == 0 {
+        if args_has(args, b'd') == 0 {
             session_select(dst_s, (*wl).idx);
-            cmd_find_from_session(current, dst_s, FindFlags::empty());
+            cmd_find_from_session(&mut *current, dst_s, FindFlags::empty());
         }
         server_redraw_session(src_s);
         if src_s != dst_s {
@@ -417,8 +285,8 @@ unsafe extern "C" fn cmd_break_pane_exec(
             server_status_session_group(dst_s);
         }
     }
-    if args_has(args, 'P' as u_char) != 0 {
-        template = args_get(args, 'F' as u_char);
+    if args_has(args, 'P' as u8) != 0 {
+        template = args_get(args, b'F');
         if template.is_null() {
             template = BREAK_PANE_TEMPLATE.as_ptr();
         }
@@ -426,5 +294,5 @@ unsafe extern "C" fn cmd_break_pane_exec(
         cmdq_print_c_str(item, cp);
         free(cp as *mut ::core::ffi::c_void);
     }
-    return cmd_retval::CMD_RETURN_NORMAL;
+    Ok(CmdFlow::Normal)
 }

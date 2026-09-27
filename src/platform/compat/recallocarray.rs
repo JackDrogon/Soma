@@ -7,7 +7,7 @@
 //! as the `Errno` C would have left in `errno`; nothing here writes `errno`.
 
 use core::ffi::c_void;
-use core::ptr::NonNull;
+use core::ptr::{self, NonNull};
 
 use nix::errno::Errno;
 
@@ -63,7 +63,7 @@ pub(crate) unsafe fn recallocarray(
         let dst = newptr
             .as_ptr()
             .cast::<u8>();
-        core::ptr::copy_nonoverlapping(ptr.cast::<u8>(), dst, kept);
+        ptr::copy_nonoverlapping(ptr.cast::<u8>(), dst, kept);
         dst.add(kept)
             .write_bytes(0, newsize - kept);
         explicit_bzero(ptr, oldsize);
@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn null_allocates_zeroed() {
         unsafe {
-            let block = recallocarray(core::ptr::null_mut(), 0, 3, 2).unwrap();
+            let block = recallocarray(ptr::null_mut(), 0, 3, 2).unwrap();
             assert_eq!(bytes(block, 6), [0; 6]);
             free(block.as_ptr());
         }

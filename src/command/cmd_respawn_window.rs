@@ -1,29 +1,27 @@
 pub use crate::app::server_client::client;
-pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_queue::cmdq_defer_completion;
-use crate::environment::{self as environment, Environment, environ_create, environ_free};
+use crate::environment::{self as environment, environ_create, environ_free};
 use crate::mux::spawn::{RespawnTarget, commit_respawn_request_now, prepare_respawn_request, spawn_context};
 use crate::mux::window::{window_request_respawn, window_respawn_needs_close};
 use crate::platform::libc_bindings::free;
+use std::ptr;
 
 use crate::command::arguments::Args;
 use crate::command::arguments::{args_flag_values, args_get, args_has, args_to_vector};
-pub use crate::command::cmd::{cmd, cmd_retval};
-use crate::command::cmd::{cmd_free_argv, cmd_get_args};
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_free_argv};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target, cmdq_get_target_client};
 pub use crate::mux::session::session;
-pub use crate::mux::window::{layout_cell, window_pane, winlink};
+pub use crate::mux::window::winlink;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
-pub use crate::platform::libc_bindings::u_char;
-pub const SPAWN_KILL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const SPAWN_RESPAWN: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const SPAWN_EMPTY: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-use crate::command::cmd::{CmdEntryFlags, legacy_exec};
+pub const SPAWN_KILL: i32 = 0x1 as i32;
+pub const SPAWN_RESPAWN: i32 = 0x4 as i32;
+pub const SPAWN_EMPTY: i32 = 0x40 as i32;
+use crate::command::cmd::CmdEntryFlags;
 pub static cmd_respawn_window_entry: cmd_entry = cmd_entry {
     name: c"respawn-window",
     alias: Some(c"respawnw"),
@@ -41,50 +39,50 @@ pub static cmd_respawn_window_entry: cmd_entry = cmd_entry {
         flags: FindFlags::empty(),
     },
     flags: CmdEntryFlags::empty(),
-    exec: legacy_exec!(cmd_respawn_window_exec),
+    exec: cmd_respawn_window_exec,
 };
-unsafe extern "C" fn cmd_respawn_window_exec(
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
+unsafe fn cmd_respawn_window_exec(
+    command: &Command,
+    item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let mut args: *mut Args = cmd_get_args(self_0);
-    let mut target: *mut cmd_find_state = cmdq_get_target(item);
+) -> CmdResult {
+    let args: *mut Args = crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
+    let target = cmdq_get_target(item);
     let mut sc: spawn_context = spawn_context {
-        item: ::core::ptr::null_mut::<cmdq_item>(),
-        s: ::core::ptr::null_mut::<session>(),
-        wl: ::core::ptr::null_mut::<winlink>(),
-        tc: ::core::ptr::null_mut::<client>(),
-        wp0: ::core::ptr::null_mut::<window_pane>(),
-        lc: ::core::ptr::null_mut::<layout_cell>(),
-        name: ::core::ptr::null::<::core::ffi::c_char>(),
-        argv: ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
+        item: ptr::null_mut(),
+        s: ptr::null_mut(),
+        wl: ptr::null_mut(),
+        tc: ptr::null_mut(),
+        wp0: ptr::null_mut(),
+        layout_cell: None,
+        name: ptr::null(),
+        argv: ptr::null_mut(),
         argc: 0,
-        environ: ::core::ptr::null_mut::<Environment>(),
+        environ: ptr::null_mut(),
         idx: 0,
-        cwd: ::core::ptr::null::<::core::ffi::c_char>(),
+        cwd: ptr::null(),
         flags: 0,
     };
     let mut tc: *mut client = cmdq_get_target_client(item);
-    let mut s: *mut session = (*target).s;
-    let mut wl: *mut winlink = (*target).wl;
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut s: *mut session = target.session();
+    let mut wl: *mut winlink = target.winlink();
+    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
     sc.item = item;
     sc.s = s;
     sc.wl = wl;
     sc.tc = tc;
     args_to_vector(args, &raw mut sc.argc, &raw mut sc.argv);
     sc.environ = environ_create();
-    for value in args_flag_values(args, 'e' as u_char) {
+    for value in args_flag_values(args, 'e' as u8) {
         environment::put(sc.environ, value.string_ptr(), false);
     }
-    sc.idx = -1 as ::core::ffi::c_int;
-    sc.cwd = args_get(args, 'c' as u_char);
+    sc.idx = -1 as i32;
+    sc.cwd = args_get(args, 'c' as u8);
     sc.flags = SPAWN_RESPAWN;
-    if args_has(args, 'E' as u_char) != 0 {
+    if args_has(args, 'E' as u8) != 0 {
         sc.flags |= SPAWN_EMPTY;
     }
-    if args_has(args, 'k' as u_char) != 0 {
+    if args_has(args, 'k' as u8) != 0 {
         sc.flags |= SPAWN_KILL;
     }
     let request = match prepare_respawn_request(
@@ -114,13 +112,15 @@ unsafe extern "C" fn cmd_respawn_window_exec(
                 cmd_free_argv(sc.argc, sc.argv);
             }
             environ_free(sc.environ);
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
     };
     sc.argc = 0;
-    sc.argv = ::core::ptr::null_mut();
-    sc.environ = ::core::ptr::null_mut();
-    if !window_respawn_needs_close((*wl).window) {
+    sc.argv = ptr::null_mut();
+    sc.environ = ptr::null_mut();
+    let winlink = &*wl;
+    let window = winlink.window();
+    if !window_respawn_needs_close(window) {
         return commit_respawn_request_now(request);
     }
     if !cmdq_defer_completion(item) {
@@ -133,8 +133,8 @@ unsafe extern "C" fn cmd_respawn_window_exec(
             cmd_free_argv(sc.argc, sc.argv);
         }
         environ_free(sc.environ);
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
-    window_request_respawn((*wl).window, request);
-    cmd_retval::CMD_RETURN_WAIT
+    window_request_respawn(window, request);
+    Ok(CmdFlow::Wait)
 }

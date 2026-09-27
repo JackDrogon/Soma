@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Waker};
 
 use tokio::time::Instant;
 
-use crate::mux::model::{ClientFileKey, ClientKey, FormatJobKey, ModelRegistry, SessionKey};
+use crate::mux::model::{ClientFileKey, ClientKey, FormatJobKey, ModelRegistry, SessionKey, WinLinkKey};
 #[cfg(test)]
 use crate::runtime::deadline::DueDeadline;
 use crate::runtime::deadline::{
@@ -22,6 +22,7 @@ use crate::terminal::input::{InputContexts, InputParser};
 pub(crate) enum DeferredFree {
     Client(ClientKey),
     Session(SessionKey),
+    WinLink(WinLinkKey),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -126,7 +127,7 @@ pub(crate) struct CoreState {
     next_deadline_order: Cell<u32>,
     next_input_owner: Cell<u64>,
     next_mode_instance: Cell<u64>,
-    next_file_stream: Cell<Option<core::ffi::c_int>>,
+    next_file_stream: Cell<Option<i32>>,
     next_format_start_request: Cell<Option<StartRequestId>>,
     shutting_down: Cell<bool>,
     role_deadline_orders: [Cell<Option<DeadlineDispatchOrder>>; 3],
@@ -282,7 +283,7 @@ pub(crate) struct CoreHandle {
 impl CoreHandle {
     /// Allocate the next role-local file stream in the legacy `[3, i32::MAX]` range.
     /// The originating role must remain alive on the current thread.
-    pub(crate) unsafe fn allocate_file_stream(self) -> Result<core::ffi::c_int, FileStreamAllocationError> {
+    pub(crate) unsafe fn allocate_file_stream(self) -> Result<i32, FileStreamAllocationError> {
         let state = unsafe {
             self.state
                 .cast::<CoreState>()
@@ -989,11 +990,11 @@ mod tests {
     fn stream_allocation_uses_the_last_positive_c_int_then_exhausts() {
         let core = CoreState::new();
         core.next_file_stream
-            .set(Some(core::ffi::c_int::MAX));
+            .set(Some(i32::MAX));
         let handle = core.handle();
 
         unsafe {
-            assert_eq!(handle.allocate_file_stream(), Ok(core::ffi::c_int::MAX));
+            assert_eq!(handle.allocate_file_stream(), Ok(i32::MAX));
             assert_eq!(handle.allocate_file_stream(), Err(FileStreamAllocationError::Exhausted));
         }
     }

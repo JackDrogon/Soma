@@ -22,8 +22,8 @@ usage: tests/verify.sh [--full] [--jobs COUNT]
 
 Runs one trustworthy local verification pipeline. The default quick scope builds
 target/debug/tmux, then runs all Cargo tests, the upstream runner tests, CLI
-smoke, the 32-fact PTY check, and four representative upstream cases alongside
-each other. --full replaces the four-case selection with all 151 frozen
+smoke, the PTY and lifecycle contract checks, and four representative upstream
+cases alongside each other. --full replaces the four-case selection with all 151 frozen
 upstream cases.
 
 Options:
@@ -146,6 +146,9 @@ if [[ $build_status == PASS ]]; then
     run_stage pty-32-facts 100 bash "$ROOT/tests/e2e/run-pty.sh" \
         --binary "$BINARY" --run-root "$RUN_ROOT/pty-32-facts" &
     pty_pid=$!
+    run_stage lifecycle-contracts 30 bash "$ROOT/tests/e2e/lifecycle-contracts.sh" \
+        --binary "$BINARY" --run-root "$RUN_ROOT/lifecycle-contracts" &
+    lifecycle_pid=$!
 
     regress_limit=200
     regress_args=(
@@ -166,10 +169,12 @@ if [[ $build_status == PASS ]]; then
 
     wait "$cli_pid" || :
     wait "$pty_pid" || :
+    wait "$lifecycle_pid" || :
     wait "$regress_pid" || :
 else
     skip_stage cli-smoke 'cargo-build or binary snapshot did not pass; refusing to test a stale binary'
     skip_stage pty-32-facts 'cargo-build or binary snapshot did not pass; refusing to test a stale binary'
+    skip_stage lifecycle-contracts 'cargo-build or binary snapshot did not pass; refusing to test a stale binary'
     skip_stage upstream-regress 'cargo-build or binary snapshot did not pass; refusing to test a stale binary'
 fi
 wait "$cargo_test_pid" || :
@@ -189,7 +194,7 @@ root = pathlib.Path(sys.argv[1])
 scope = sys.argv[2]
 duration_ms = int(sys.argv[3])
 expected_regress = int(sys.argv[4])
-stage_order = ["cargo-test", "cargo-build", "upstream-runner-tests", "cli-smoke", "pty-32-facts", "upstream-regress"]
+stage_order = ["cargo-test", "cargo-build", "upstream-runner-tests", "cli-smoke", "pty-32-facts", "lifecycle-contracts", "upstream-regress"]
 stages = []
 for label in stage_order:
     fields = (root / "stages" / f"{label}.tsv").read_text().rstrip("\n").split("\t")

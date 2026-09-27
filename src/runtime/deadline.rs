@@ -3,6 +3,8 @@ use std::future::Future;
 use std::num::NonZeroU32;
 use std::num::NonZeroU64;
 use std::pin::Pin;
+#[cfg(test)]
+use std::ptr;
 use std::task::{Context, Poll};
 
 use tokio::time::{Instant, Sleep, sleep_until};
@@ -457,7 +459,7 @@ impl Deadlines {
     fn sleep_address_for_test(&self) -> Option<*const Sleep> {
         self.sleep
             .as_deref()
-            .map(std::ptr::from_ref)
+            .map(ptr::from_ref)
     }
 
     fn record_for_test(&self, owner: DeadlineOwner, kind: DeadlineKind) -> Option<&DeadlineRecord> {

@@ -1,12 +1,12 @@
 use crate::app::core::CoreHandle;
-pub use crate::app::server_client::{client, key_event};
+pub use crate::app::server_client::client;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{
     FindFlags, cmd_find_clear_state, cmd_find_copy_state, cmd_find_empty_state, cmd_find_from_nothing,
     cmd_find_from_pane, cmd_find_from_session, cmd_find_from_winlink, cmd_find_from_winlink_pane,
     cmd_find_valid_state,
 };
-use crate::command::cmd_parse::{ParseError, cmd_parse_from_string, cmd_parse_input};
+use crate::command::cmd_parse::{ParseError, cmd_parse_from_string};
 use crate::command::cmd_queue::{
     QueueStateFlags, cmdq_add_formats, cmdq_append, cmdq_error_fmt, cmdq_free_state, cmdq_get_client,
     cmdq_get_command, cmdq_get_event, cmdq_get_flags, cmdq_get_target, cmdq_insert_after, cmdq_new_state,
@@ -28,12 +28,14 @@ use crate::format::{
 };
 use crate::platform::libc_bindings::{free, memset};
 use std::ffi::{CStr, CString};
+use std::ptr;
 
 pub use crate::command::arguments::cmd_list;
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
 pub use crate::mux::session::session;
-pub use crate::mux::window::{window, window_pane, winlink};
+
+pub use crate::mux::window::{window_pane, winlink};
 
 use crate::config::options::{
     OptionArrayItem, OptionEntry, OptionStore, options_array_first, options_array_item_command,
@@ -56,7 +58,6 @@ pub use crate::command::cmd_queue::cmdq_state;
 use crate::app::log::{log_debug, log_get_level};
 use crate::app::tmux::global_s_options;
 use crate::command::cmd::{CmdList, cmd_list_print};
-pub use crate::platform::libc_bindings::{time_t, u_int};
 use crate::platform::xmalloc::xasprintf;
 
 #[derive(Copy, Clone)]
@@ -67,7 +68,7 @@ pub struct hooks_data {
     pub formats: *mut format_tree,
     pub oo: *mut OptionStore,
     pub client: *mut client,
-    pub expand: ::core::ffi::c_int,
+    pub expand: i32,
 }
 /// What a hook option owns while it monitors.
 ///
@@ -85,28 +86,28 @@ struct hooks_monitor {
     sink: *mut events_sink,
     fs: cmd_find_state,
     r#type: monitor_type,
-    id: ::core::ffi::c_int,
+    id: i32,
     /// The format this hook monitors. Callers read it as a borrowed C string
     /// through [`hooks_monitor_get`], which stays good until the hook is
     /// replaced or removed.
     format: CString,
 }
 pub use crate::platform::libc_bindings::NULL;
-pub const FORMAT_NOJOBS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
+pub const FORMAT_NOJOBS: i32 = 0x4 as i32;
+pub const FORMAT_NONE: i32 = 0;
 unsafe extern "C" fn hooks_insert_one(
     mut item: *mut cmdq_item,
     mut hd: *mut hooks_data,
     mut cmdlist: *mut cmd_list,
     mut state: *mut cmdq_state,
 ) -> *mut cmdq_item {
-    let mut new_item: *mut cmdq_item = ::core::ptr::null_mut::<cmdq_item>();
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut new_item: *mut cmdq_item = ptr::null_mut();
+    let mut s: *mut ::core::ffi::c_char = ptr::null_mut();
     if cmdlist.is_null() {
         return item;
     }
-    if log_get_level() != 0 as ::core::ffi::c_int {
-        s = cmd_list_print(cmdlist, 0 as ::core::ffi::c_int);
+    if log_get_level() != 0 {
+        s = cmd_list_print(cmdlist, 0 as i32);
         log_debug(
             b"%s: hook %s is: %s\0".as_ptr() as *const ::core::ffi::c_char,
             b"hooks_insert_one\0".as_ptr() as *const ::core::ffi::c_char,
@@ -119,26 +120,26 @@ unsafe extern "C" fn hooks_insert_one(
     if !item.is_null() {
         return cmdq_insert_after(item, new_item);
     }
-    return cmdq_append(::core::ptr::null_mut::<client>(), new_item);
+    return cmdq_append(ptr::null_mut(), new_item);
 }
 unsafe fn hooks_parse(
     core: Option<CoreHandle>,
     mut hd: *mut hooks_data,
-    mut fs: *mut cmd_find_state,
+    target: &cmd_find_state,
     mut value: *const ::core::ffi::c_char,
 ) -> Result<std::rc::Rc<CmdList>, ParseError> {
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut ft: *mut format_tree = ptr::null_mut();
+    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
     if (*hd).expand == 0 {
-        return cmd_parse_from_string(value, ::core::ptr::null_mut::<cmd_parse_input>());
+        return cmd_parse_from_string(value, ptr::null_mut());
     }
     ft = format_create_defaults(
         core.expect("expanded hook missing core handle"),
-        ::core::ptr::null_mut::<cmdq_item>(),
+        ptr::null_mut(),
         (*hd).client,
-        (*fs).s,
-        (*fs).wl,
-        (*fs).wp,
+        target.session(),
+        target.winlink(),
+        target.pane(),
     );
     if !(*hd)
         .formats
@@ -148,36 +149,30 @@ unsafe fn hooks_parse(
     }
     expanded = format_expand(ft, value);
     format_free(ft);
-    let parsed = cmd_parse_from_string(expanded, ::core::ptr::null_mut::<cmd_parse_input>());
+    let parsed = cmd_parse_from_string(expanded, ptr::null_mut());
     free(expanded as *mut ::core::ffi::c_void);
     return parsed;
 }
 unsafe fn hooks_insert(core: Option<CoreHandle>, mut item: *mut cmdq_item, mut hd: *mut hooks_data) {
-    let mut fs: cmd_find_state = cmd_find_state {
-        flags: FindFlags::empty(),
-        current: ::core::ptr::null_mut::<cmd_find_state>(),
-        s: ::core::ptr::null_mut::<session>(),
-        wl: ::core::ptr::null_mut::<winlink>(),
-        w: ::core::ptr::null_mut::<window>(),
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        idx: 0,
-    };
-    let mut oo: *mut OptionStore = ::core::ptr::null_mut::<OptionStore>();
-    let mut state: *mut cmdq_state = ::core::ptr::null_mut::<cmdq_state>();
-    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
-    let mut a: *mut OptionArrayItem = ::core::ptr::null_mut::<OptionArrayItem>();
-    let mut cmdlist: *mut cmd_list = ::core::ptr::null_mut::<cmd_list>();
-    let mut value: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut target = cmd_find_state::default();
+    let mut oo: *mut OptionStore = ptr::null_mut();
+    let mut state: *mut cmdq_state = ptr::null_mut();
+    let mut o: *mut OptionEntry = ptr::null_mut();
+    let mut a: *mut OptionArrayItem = ptr::null_mut();
+    let mut cmdlist: *mut cmd_list = ptr::null_mut();
+    let mut value: *const ::core::ffi::c_char = ptr::null();
     log_debug(
         b"%s: inserting hook %s\0".as_ptr() as *const ::core::ffi::c_char,
         b"hooks_insert\0".as_ptr() as *const ::core::ffi::c_char,
         (*hd).name,
     );
-    cmd_find_clear_state(&raw mut fs, FindFlags::empty());
-    if cmd_find_empty_state(&raw mut (*hd).fs) != 0 || cmd_find_valid_state(&raw mut (*hd).fs) == 0 {
-        cmd_find_from_nothing(&raw mut fs, FindFlags::empty());
+    cmd_find_clear_state(&mut target, FindFlags::empty());
+    // SAFETY: the hook data owns its state; nothing else reaches it here.
+    let hook_target = &(*hd).fs;
+    if cmd_find_empty_state(hook_target) != 0 || cmd_find_valid_state(hook_target) == 0 {
+        cmd_find_from_nothing(&mut target, FindFlags::empty());
     } else {
-        cmd_find_copy_state(&raw mut fs, &raw mut (*hd).fs);
+        cmd_find_copy_state(&mut target, hook_target);
     }
     if !(*hd)
         .oo
@@ -186,29 +181,23 @@ unsafe fn hooks_insert(core: Option<CoreHandle>, mut item: *mut cmdq_item, mut h
         oo = (*hd).oo;
         o = options_get_only(oo, (*hd).name);
     } else {
-        if fs
-            .s
-            .is_null()
-        {
+        let session = target.session();
+        if session.is_null() {
             oo = global_s_options;
         } else {
-            oo = (*fs.s).options;
+            oo = (*session).options;
         }
         o = options_get(oo, (*hd).name);
-        if o.is_null()
-            && !fs
-                .wp
-                .is_null()
-        {
-            oo = (*fs.wp).options;
+        let pane = target.pane();
+        if o.is_null() && !pane.is_null() {
+            oo = (*pane).options;
             o = options_get(oo, (*hd).name);
         }
-        if o.is_null()
-            && !fs
-                .wl
-                .is_null()
-        {
-            oo = (*(*fs.wl).window).options;
+        let winlink = target.winlink();
+        if o.is_null() && !winlink.is_null() {
+            let winlink = &*winlink;
+            let window = &*winlink.window();
+            oo = window.options;
             o = options_get(oo, (*hd).name);
         }
     }
@@ -222,14 +211,14 @@ unsafe fn hooks_insert(core: Option<CoreHandle>, mut item: *mut cmdq_item, mut h
     }
     options_hook_fired(o);
     if item.is_null() {
-        state = cmdq_new_state(&raw mut fs, ::core::ptr::null_mut::<key_event>(), QueueStateFlags::NO_HOOKS);
+        state = cmdq_new_state(&mut target, ptr::null_mut(), QueueStateFlags::NO_HOOKS);
     } else {
-        state = cmdq_new_state(&raw mut fs, cmdq_get_event(item), QueueStateFlags::NO_HOOKS);
+        state = cmdq_new_state(&mut target, cmdq_get_event(item), QueueStateFlags::NO_HOOKS);
     }
     cmdq_add_formats(state, (*hd).formats);
-    if *(*hd).name as ::core::ffi::c_int == '@' as ::core::ffi::c_int {
+    if *(*hd).name as i32 == '@' as i32 {
         value = options_get_string(oo, (*hd).name);
-        match hooks_parse(core, hd, &raw mut fs, value) {
+        match hooks_parse(core, hd, &target, value) {
             Err(error) => {
                 log_debug(
                     b"%s: can't parse hook %s: %s\0".as_ptr() as *const ::core::ffi::c_char,
@@ -249,7 +238,7 @@ unsafe fn hooks_insert(core: Option<CoreHandle>, mut item: *mut cmdq_item, mut h
         while !a.is_null() {
             if (*hd).expand != 0 {
                 value = options_array_item_string(a);
-                match hooks_parse(core, hd, &raw mut fs, value) {
+                match hooks_parse(core, hd, &target, value) {
                     Err(error) => {
                         cmdq_error_fmt(item, |message| {
                             message.bytes(
@@ -278,26 +267,18 @@ unsafe fn hooks_insert_event(
     mut name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
     mut oo: *mut OptionStore,
-    mut expand: ::core::ffi::c_int,
+    mut expand: i32,
 ) {
     let mut hd: hooks_data = hooks_data {
-        name: ::core::ptr::null::<::core::ffi::c_char>(),
-        fs: cmd_find_state {
-            flags: FindFlags::empty(),
-            current: ::core::ptr::null_mut::<cmd_find_state>(),
-            s: ::core::ptr::null_mut::<session>(),
-            wl: ::core::ptr::null_mut::<winlink>(),
-            w: ::core::ptr::null_mut::<window>(),
-            wp: ::core::ptr::null_mut::<window_pane>(),
-            idx: 0,
-        },
-        formats: ::core::ptr::null_mut::<format_tree>(),
-        oo: ::core::ptr::null_mut::<OptionStore>(),
-        client: ::core::ptr::null_mut::<client>(),
+        name: ptr::null(),
+        fs: cmd_find_state::default(),
+        formats: ptr::null_mut(),
+        oo: ptr::null_mut(),
+        client: ptr::null_mut(),
         expand: 0,
     };
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
+    let mut ft: *mut format_tree = ptr::null_mut();
+    let mut c: *mut client = ptr::null_mut();
     if !item.is_null() && cmdq_get_flags(item).contains(QueueStateFlags::NO_HOOKS) {
         return;
     }
@@ -306,14 +287,10 @@ unsafe fn hooks_insert_event(
     event_payload_add_formats(ep, ft, b"hook_\0".as_ptr() as *const ::core::ffi::c_char);
     format_add(ft, b"hook\0".as_ptr() as *const ::core::ffi::c_char, |message| message.c_str(name));
     format_log_debug(ft, b"hooks_insert_event\0".as_ptr() as *const ::core::ffi::c_char);
-    memset(
-        &raw mut hd as *mut ::core::ffi::c_void,
-        0 as ::core::ffi::c_int,
-        ::core::mem::size_of::<hooks_data>(),
-    );
+    memset(&raw mut hd as *mut ::core::ffi::c_void, 0 as ::core::ffi::c_int, size_of::<hooks_data>());
     hd.name = name;
-    cmd_find_clear_state(&raw mut hd.fs, FindFlags::empty());
-    event_payload_get_target(ep, &raw mut hd.fs);
+    cmd_find_clear_state(&mut hd.fs, FindFlags::empty());
+    event_payload_get_target(ep, &mut hd.fs);
     hd.formats = ft;
     hd.oo = oo;
     hd.client = c;
@@ -321,38 +298,20 @@ unsafe fn hooks_insert_event(
     hooks_insert(core, item, &raw mut hd);
     format_free(ft);
 }
-unsafe fn hooks_event_cb(
-    mut name: *const ::core::ffi::c_char,
-    mut ep: *mut event_payload,
-    _sink_data: *mut ::core::ffi::c_void,
-) {
-    let mut item: *mut cmdq_item = ::core::ptr::null_mut::<cmdq_item>();
+unsafe fn hooks_event_cb(mut name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
+    let mut item: *mut cmdq_item = ptr::null_mut();
     if !event_payload_get_pointer(ep, b"_hooks_monitor\0".as_ptr() as *const ::core::ffi::c_char).is_null() {
         return;
     }
     item =
         event_payload_get_pointer(ep, b"_cmdq_item\0".as_ptr() as *const ::core::ffi::c_char) as *mut cmdq_item;
     if !item.is_null() {
-        hooks_insert_event(
-            None,
-            item,
-            name,
-            ep,
-            ::core::ptr::null_mut::<OptionStore>(),
-            0 as ::core::ffi::c_int,
-        );
+        hooks_insert_event(None, item, name, ep, ptr::null_mut(), 0 as i32);
         return;
     }
-    item = cmdq_running(::core::ptr::null_mut::<client>());
+    item = cmdq_running(ptr::null_mut());
     if item.is_null() || !cmdq_get_flags(item).contains(QueueStateFlags::NO_HOOKS) {
-        hooks_insert_event(
-            None,
-            ::core::ptr::null_mut::<cmdq_item>(),
-            name,
-            ep,
-            ::core::ptr::null_mut::<OptionStore>(),
-            0 as ::core::ffi::c_int,
-        );
+        hooks_insert_event(None, ptr::null_mut(), name, ep, ptr::null_mut(), 0 as i32);
     }
 }
 /// Makes `name` a hook event, so firing it inserts whatever commands the
@@ -362,22 +321,22 @@ unsafe fn hooks_event_cb(
 /// The sink is that record now, so this keeps the list's one rule: a name
 /// already known stays as it is, with nothing added a second time.
 pub(crate) unsafe fn hooks_add_event(name: *const ::core::ffi::c_char) {
-    events_add_hook_event(name, Some(hooks_event_cb));
+    events_add_hook_event(name, |name, ep| hooks_event_cb(name, ep));
 }
-pub(crate) unsafe fn hooks_is_event(name: *const ::core::ffi::c_char) -> ::core::ffi::c_int {
-    events_is_hook_event(name) as ::core::ffi::c_int
+pub(crate) unsafe fn hooks_is_event(name: *const ::core::ffi::c_char) -> i32 {
+    events_is_hook_event(name) as i32
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hooks_valid_event_name(mut name: *const ::core::ffi::c_char) -> ::core::ffi::c_int {
-    let mut oe: *const OptionDef = ::core::ptr::null::<OptionDef>();
-    if *name as ::core::ffi::c_int == '@' as ::core::ffi::c_int {
-        return 1 as ::core::ffi::c_int;
+pub unsafe extern "C" fn hooks_valid_event_name(mut name: *const ::core::ffi::c_char) -> i32 {
+    let mut oe: *const OptionDef = ptr::null();
+    if *name as i32 == '@' as i32 {
+        return 1 as i32;
     }
     oe = options_search(name);
     return (!oe.is_null()
         && (*oe)
             .flags
-            .contains(OptionFlags::HOOK)) as ::core::ffi::c_int;
+            .contains(OptionFlags::HOOK)) as i32;
 }
 pub(crate) unsafe fn hooks_build_events() {
     for oe in OPTIONS_TABLE {
@@ -397,32 +356,19 @@ pub(crate) unsafe fn hooks_run(
     mut item: *mut cmdq_item,
     mut name: *const ::core::ffi::c_char,
 ) {
-    let mut target: *mut cmd_find_state = cmdq_get_target(item);
+    let target = cmdq_get_target(item);
     let mut hd: hooks_data = hooks_data {
-        name: ::core::ptr::null::<::core::ffi::c_char>(),
-        fs: cmd_find_state {
-            flags: FindFlags::empty(),
-            current: ::core::ptr::null_mut::<cmd_find_state>(),
-            s: ::core::ptr::null_mut::<session>(),
-            wl: ::core::ptr::null_mut::<winlink>(),
-            w: ::core::ptr::null_mut::<window>(),
-            wp: ::core::ptr::null_mut::<window_pane>(),
-            idx: 0,
-        },
-        formats: ::core::ptr::null_mut::<format_tree>(),
-        oo: ::core::ptr::null_mut::<OptionStore>(),
-        client: ::core::ptr::null_mut::<client>(),
+        name: ptr::null(),
+        fs: cmd_find_state::default(),
+        formats: ptr::null_mut(),
+        oo: ptr::null_mut(),
+        client: ptr::null_mut(),
         expand: 0,
     };
     hd.name = name;
-    cmd_find_copy_state(&raw mut hd.fs, target);
+    cmd_find_copy_state(&mut hd.fs, target);
     hd.client = cmdq_get_client(item);
-    hd.formats = format_create_no_jobs(
-        ::core::ptr::null_mut::<client>(),
-        ::core::ptr::null_mut::<cmdq_item>(),
-        0 as ::core::ffi::c_int,
-        FORMAT_NOJOBS,
-    );
+    hd.formats = format_create_no_jobs(ptr::null_mut(), ptr::null_mut(), 0 as i32, FORMAT_NOJOBS);
     format_add(hd.formats, b"hook\0".as_ptr() as *const ::core::ffi::c_char, |message| message.c_str(name));
     format_log_debug(hd.formats, b"hooks_run\0".as_ptr() as *const ::core::ffi::c_char);
     hooks_insert(Some(core), item, &raw mut hd);
@@ -443,8 +389,8 @@ pub(crate) unsafe fn hooks_monitor_free(mut data: *mut ::core::ffi::c_void) {
     }
 }
 pub(crate) unsafe fn hooks_monitor_remove(mut oo: *mut OptionStore, mut name: *const ::core::ffi::c_char) {
-    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
-    let mut hm: *mut hooks_monitor = ::core::ptr::null_mut::<hooks_monitor>();
+    let mut o: *mut OptionEntry = ptr::null_mut();
+    let mut hm: *mut hooks_monitor = ptr::null_mut();
     o = options_get_only(oo, name);
     if o.is_null() {
         return;
@@ -458,9 +404,8 @@ pub(crate) unsafe fn hooks_monitor_remove(mut oo: *mut OptionStore, mut name: *c
 unsafe fn hooks_monitor_hook_cb(
     mut name: *const ::core::ffi::c_char,
     mut ep: *mut event_payload,
-    mut sink_data: *mut ::core::ffi::c_void,
+    hm: *mut hooks_monitor,
 ) {
-    let mut hm: *mut hooks_monitor = sink_data as *mut hooks_monitor;
     if event_payload_get_pointer(ep, b"_hooks_monitor\0".as_ptr() as *const ::core::ffi::c_char)
         == hm as *mut ::core::ffi::c_void
     {
@@ -468,46 +413,39 @@ unsafe fn hooks_monitor_hook_cb(
             (*hm)
                 .monitor
                 .map(|(core, _)| core),
-            cmdq_running(::core::ptr::null_mut::<client>()),
+            cmdq_running(ptr::null_mut()),
             name,
             ep,
             (*hm).oo,
-            1 as ::core::ffi::c_int,
+            1 as i32,
         );
     }
 }
-unsafe fn hooks_monitor_cb(mut change: *mut monitor_change, mut data: *mut ::core::ffi::c_void) {
-    let mut hm: *mut hooks_monitor = data as *mut hooks_monitor;
-    let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
+unsafe fn hooks_monitor_cb(mut change: *mut monitor_change, hm: *mut hooks_monitor) {
+    let mut ep: *mut event_payload = ptr::null_mut();
     let mut wl: *mut winlink = (*change).wl;
     let mut wp: *mut window_pane = (*change).wp;
-    let mut fs: cmd_find_state = cmd_find_state {
-        flags: FindFlags::empty(),
-        current: ::core::ptr::null_mut::<cmd_find_state>(),
-        s: ::core::ptr::null_mut::<session>(),
-        wl: ::core::ptr::null_mut::<winlink>(),
-        w: ::core::ptr::null_mut::<window>(),
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        idx: 0,
-    };
+    let mut target = cmd_find_state::default();
     ep = event_payload_create();
-    event_payload_set_pointer(ep, b"_hooks_monitor\0".as_ptr() as *const ::core::ffi::c_char, data, None);
-    cmd_find_clear_state(&raw mut fs, FindFlags::empty());
-    if !wl.is_null() && !wp.is_null() && (*wp).window == (*wl).window {
-        cmd_find_from_winlink_pane(&raw mut fs, wl, wp, FindFlags::empty());
+    event_payload_set_pointer(ep, b"_hooks_monitor\0".as_ptr() as *const ::core::ffi::c_char, hm.cast(), None);
+    cmd_find_clear_state(&mut target, FindFlags::empty());
+    if let (Some(winlink), Some(pane)) = (wl.as_ref(), wp.as_ref())
+        && pane.window() == winlink.window()
+    {
+        cmd_find_from_winlink_pane(&mut target, wl, wp, FindFlags::empty());
     } else if !wl.is_null() {
-        cmd_find_from_winlink(&raw mut fs, wl, FindFlags::empty());
+        cmd_find_from_winlink(&mut target, wl, FindFlags::empty());
     } else if !wp.is_null() {
-        cmd_find_from_pane(&raw mut fs, wp, FindFlags::empty());
+        cmd_find_from_pane(&mut target, wp, FindFlags::empty());
     } else if !(*change)
         .s
         .is_null()
     {
-        cmd_find_from_session(&raw mut fs, (*change).s, FindFlags::empty());
+        cmd_find_from_session(&mut target, (*change).s, FindFlags::empty());
     } else {
-        cmd_find_copy_state(&raw mut fs, &raw mut (*hm).fs);
+        cmd_find_copy_state(&mut target, &(*hm).fs);
     }
-    event_payload_set_target(ep, &raw mut fs);
+    event_payload_set_target(ep, &target);
     // A change reports an absent value as the empty string, not as a missing
     // item.
     for (name, text) in [(c"value", (*change).value), (c"last", (*change).last)] {
@@ -529,20 +467,26 @@ unsafe fn hooks_monitor_cb(mut change: *mut monitor_change, mut data: *mut ::cor
     {
         event_payload_set_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char, (*change).s);
     }
-    if !wl.is_null() {
+    // The payload retains sessions, windows and panes; the winlink itself is only read.
+    if let Some(winlink) = wl.as_ref() {
         if (*change)
             .s
             .is_null()
         {
-            event_payload_set_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char, (*wl).session);
+            event_payload_set_session(
+                ep,
+                b"session\0".as_ptr() as *const ::core::ffi::c_char,
+                winlink.session(),
+            );
         }
-        event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, (*wl).window);
-        event_payload_set_int(ep, b"window_index\0".as_ptr() as *const ::core::ffi::c_char, (*wl).idx);
+        event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, winlink.window());
+        event_payload_set_int(ep, b"window_index\0".as_ptr() as *const ::core::ffi::c_char, winlink.idx);
     }
     if !wp.is_null() {
         event_payload_set_pane(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char, wp);
         if wl.is_null() {
-            event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, (*wp).window);
+            let pane = &*wp;
+            event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, pane.window());
         }
     }
     events_fire((*change).name, ep);
@@ -553,49 +497,49 @@ pub(crate) unsafe fn hooks_monitor_add(
     mut oo: *mut OptionStore,
     mut name: *const ::core::ffi::c_char,
     mut r#type: monitor_type,
-    mut id: ::core::ffi::c_int,
+    mut id: i32,
     mut format: *const ::core::ffi::c_char,
-    mut flags: ::core::ffi::c_int,
-    mut fs: *mut cmd_find_state,
+    mut flags: i32,
+    target: &cmd_find_state,
     mut s: *mut session,
 ) {
-    let mut o: *mut OptionEntry = ::core::ptr::null_mut::<OptionEntry>();
+    let mut o: *mut OptionEntry = ptr::null_mut();
     hooks_monitor_remove(oo, name);
     o = options_get_only(oo, name);
     if o.is_null() {
         o = options_set_string_value(oo, CStr::from_ptr(name), false, b"");
     }
-    // `cmd_find_copy_state` carries five of the seven fields, so the rest keep
-    // the zeroes the hook monitor was allocated with.
+    // `cmd_find_copy_state` leaves the flags and current state alone, so
+    // they keep the zeroes the hook monitor was allocated with.
     let mut state = cmd_find_state::default();
-    cmd_find_copy_state(&raw mut state, fs);
+    cmd_find_copy_state(&mut state, target);
     let hm = Box::try_new(hooks_monitor {
         oo,
         monitor: None,
-        sink: ::core::ptr::null_mut::<events_sink>(),
+        sink: ptr::null_mut(),
         fs: state,
         r#type,
         id,
         format: events_own_c_string(CStr::from_ptr(format)),
     })
-    .unwrap_or_else(|_| events_out_of_memory(::core::mem::size_of::<hooks_monitor>()));
+    .unwrap_or_else(|_| events_out_of_memory(size_of::<hooks_monitor>()));
 
     // From here the box's address is what the monitor, the sink and the option
     // all name, so it is released to the option's slot and comes back only
     // through `hooks_monitor_free`.
     let hm: *mut hooks_monitor = Box::into_raw(hm);
-    let key = monitor_create_session(s, core, Some(hooks_monitor_cb), hm as *mut ::core::ffi::c_void);
+    let key = monitor_create_session(s, core, move |change| hooks_monitor_cb(change, hm));
     (*hm).monitor = Some((core, key));
-    (*hm).sink = events_add_sink(name, Some(hooks_monitor_hook_cb), hm as *mut ::core::ffi::c_void);
+    (*hm).sink = events_add_sink(name, move |name, ep| hooks_monitor_hook_cb(name, ep, hm));
     options_set_monitor_data(o, hm as *mut ::core::ffi::c_void);
     monitor_add(core, key, name, r#type, id, format, flags);
 }
 pub(crate) unsafe fn hooks_monitor_to_string(mut o: *mut OptionEntry) -> *mut ::core::ffi::c_char {
     let mut hm: *mut hooks_monitor = options_get_monitor_data(o) as *mut hooks_monitor;
     let mut name: *const ::core::ffi::c_char = options_name(o);
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut s: *mut ::core::ffi::c_char = ptr::null_mut();
     if hm.is_null() {
-        return ::core::ptr::null_mut::<::core::ffi::c_char>();
+        return ptr::null_mut();
     }
     match (*hm).r#type {
         monitor_type::MONITOR_SESSION => {
@@ -657,12 +601,12 @@ pub(crate) unsafe fn hooks_monitor_to_string(mut o: *mut OptionEntry) -> *mut ::
 pub(crate) unsafe fn hooks_monitor_get(
     mut o: *mut OptionEntry,
     mut r#type: *mut monitor_type,
-    mut id: *mut ::core::ffi::c_int,
+    mut id: *mut i32,
     mut format: *mut *const ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
+) -> i32 {
     let mut hm: *mut hooks_monitor = options_get_monitor_data(o) as *mut hooks_monitor;
     if hm.is_null() {
-        return 0 as ::core::ffi::c_int;
+        return 0 as i32;
     }
     *r#type = (*hm).r#type;
     *id = (*hm).id;
@@ -671,25 +615,25 @@ pub(crate) unsafe fn hooks_monitor_get(
     *format = (*hm)
         .format
         .as_ptr();
-    return 1 as ::core::ffi::c_int;
+    return 1 as i32;
 }
-pub(crate) unsafe fn hooks_monitor_get_fire_count(mut o: *mut OptionEntry) -> u_int {
+pub(crate) unsafe fn hooks_monitor_get_fire_count(mut o: *mut OptionEntry) -> u32 {
     let mut hm: *mut hooks_monitor = options_get_monitor_data(o) as *mut hooks_monitor;
     if hm.is_null() {
-        return 0 as u_int;
+        return 0 as u32;
     }
     let Some((core, key)) = (*hm).monitor else {
-        return 0 as u_int;
+        return 0 as u32;
     };
     return monitor_get_fire_count(core, key, options_name(o));
 }
-pub(crate) unsafe fn hooks_monitor_get_fire_time(mut o: *mut OptionEntry) -> time_t {
+pub(crate) unsafe fn hooks_monitor_get_fire_time(mut o: *mut OptionEntry) -> i64 {
     let mut hm: *mut hooks_monitor = options_get_monitor_data(o) as *mut hooks_monitor;
     if hm.is_null() {
-        return 0 as time_t;
+        return 0 as i64;
     }
     let Some((core, key)) = (*hm).monitor else {
-        return 0 as time_t;
+        return 0 as i64;
     };
     return monitor_get_fire_time(core, key, options_name(o));
 }
@@ -723,19 +667,19 @@ mod tests {
         }
 
         unsafe fn add_hook_monitor_with_format(core: CoreHandle, oo: *mut OptionStore, format: &CStr) {
-            let mut fs = cmd_find_state::default();
-            cmd_find_clear_state(&raw mut fs, FindFlags::empty());
+            let mut target = cmd_find_state::default();
+            cmd_find_clear_state(&mut target, FindFlags::empty());
             hooks_monitor_add(
                 core,
-                ::core::ptr::null_mut::<cmdq_item>(),
+                ptr::null_mut(),
                 oo,
                 HOOK_NAME.as_ptr(),
                 monitor_type::MONITOR_SESSION,
                 -1,
                 format.as_ptr(),
                 0,
-                &raw mut fs,
-                ::core::ptr::null_mut::<session>(),
+                &target,
+                ptr::null_mut(),
             );
         }
 
@@ -754,13 +698,13 @@ mod tests {
             let _entered = runtime.enter();
             let core = Box::new(CoreState::new());
             let handle = core.handle();
-            let oo = unsafe { options_create(::core::ptr::null_mut()) };
+            let options = options_create(None);
 
-            unsafe { add_hook_monitor(handle, oo) };
-            let (_, first) = unsafe { hook_monitor(oo) }.expect("the hook monitors through a set");
+            unsafe { add_hook_monitor(handle, options) };
+            let (_, first) = unsafe { hook_monitor(options) }.expect("the hook monitors through a set");
 
-            unsafe { add_hook_monitor(handle, oo) };
-            let (_, second) = unsafe { hook_monitor(oo) }.expect("the replacement monitors too");
+            unsafe { add_hook_monitor(handle, options) };
+            let (_, second) = unsafe { hook_monitor(options) }.expect("the replacement monitors too");
 
             assert_ne!(first, second, "the replacement got its own set, so the old key must not still name one",);
             let armed = |key| unsafe {
@@ -769,22 +713,22 @@ mod tests {
             assert!(!armed(first), "the replaced set released its check");
             assert!(armed(second), "the current set is the one being checked");
 
-            unsafe { hooks_monitor_remove(oo, HOOK_NAME.as_ptr()) };
+            unsafe { hooks_monitor_remove(options, HOOK_NAME.as_ptr()) };
 
             assert!(!armed(second), "removing the hook released the set it was monitoring through",);
-            let o = unsafe { options_get_only(oo, HOOK_NAME.as_ptr()) };
+            let o = unsafe { options_get_only(options, HOOK_NAME.as_ptr()) };
             assert!(
                 unsafe { options_get_monitor_data(o) }.is_null(),
                 "the option keeps no pointer to the freed hook monitor",
             );
 
-            unsafe { hooks_monitor_remove(oo, HOOK_NAME.as_ptr()) };
+            unsafe { hooks_monitor_remove(options, HOOK_NAME.as_ptr()) };
 
             // Freeing the options while a hook is still monitoring reaches the same
             // teardown through the option entry's own destructor.
-            unsafe { add_hook_monitor(handle, oo) };
-            let (_, third) = unsafe { hook_monitor(oo) }.expect("the hook monitors again");
-            unsafe { options_free(oo) };
+            unsafe { add_hook_monitor(handle, options) };
+            let (_, third) = unsafe { hook_monitor(options) }.expect("the hook monitors again");
+            unsafe { options_free(options) };
             assert!(!armed(third), "freeing the option released the set it was monitoring through",);
         }
 
@@ -802,14 +746,14 @@ mod tests {
             let _entered = runtime.enter();
             let core = Box::new(CoreState::new());
             let handle = core.handle();
-            let oo = unsafe { options_create(::core::ptr::null_mut()) };
+            let options = options_create(None);
 
             // An embedded NUL cannot reach here: the format arrives as a C string.
             const FIRST: &CStr = c"#{session_name}";
             const SECOND: &CStr = c"#{pane_dead}";
 
-            unsafe { add_hook_monitor_with_format(handle, oo, FIRST) };
-            let o = unsafe { options_get_only(oo, HOOK_NAME.as_ptr()) };
+            unsafe { add_hook_monitor_with_format(handle, options, FIRST) };
+            let o = unsafe { options_get_only(options, HOOK_NAME.as_ptr()) };
             assert_eq!(
                 unsafe { read_format(o) }.as_deref(),
                 Some(FIRST),
@@ -821,18 +765,18 @@ mod tests {
                 "a session monitor prints as name::format",
             );
 
-            unsafe { add_hook_monitor_with_format(handle, oo, SECOND) };
+            unsafe { add_hook_monitor_with_format(handle, options, SECOND) };
             assert_eq!(
                 unsafe { read_format(o) }.as_deref(),
                 Some(SECOND),
                 "the replacement reports its own format, not the freed one",
             );
 
-            unsafe { hooks_monitor_remove(oo, HOOK_NAME.as_ptr()) };
+            unsafe { hooks_monitor_remove(options, HOOK_NAME.as_ptr()) };
             assert_eq!(unsafe { read_format(o) }, None, "a removed hook reports no subscription",);
             assert_eq!(unsafe { read_to_string(o) }, None, "a removed hook has no value to print",);
 
-            unsafe { options_free(oo) };
+            unsafe { options_free(options) };
         }
 
         /// The format `hooks_monitor_get` hands back, copied out while it is still
@@ -840,7 +784,7 @@ mod tests {
         unsafe fn read_format(o: *mut OptionEntry) -> Option<CString> {
             let mut r#type = monitor_type::MONITOR_SESSION;
             let mut id = 0;
-            let mut format = ::core::ptr::null::<::core::ffi::c_char>();
+            let mut format = ptr::null();
             if hooks_monitor_get(o, &raw mut r#type, &raw mut id, &raw mut format) == 0 {
                 return None;
             }
@@ -1063,16 +1007,16 @@ mod tests {
                 unsafe {
                     log_add_level();
                     log_open(c"events-hooks-monitor-allocation".as_ptr());
-                    let oo = options_create(::core::ptr::null_mut());
-                    add_hook_monitor_with_format(handle, oo, format.as_c_str());
-                    hooks_monitor_remove(oo, HOOK_NAME.as_ptr());
+                    let options = options_create(None);
+                    add_hook_monitor_with_format(handle, options, format.as_c_str());
+                    hooks_monitor_remove(options, HOOK_NAME.as_ptr());
 
                     arm_interposer();
-                    add_hook_monitor_with_format(handle, oo, format.as_c_str());
+                    add_hook_monitor_with_format(handle, options, format.as_c_str());
 
                     std::fs::write(PROCEEDED, b"1").expect("failed to record hook monitor progress");
-                    hooks_monitor_remove(oo, HOOK_NAME.as_ptr());
-                    options_free(oo);
+                    hooks_monitor_remove(options, HOOK_NAME.as_ptr());
+                    options_free(options);
                 }
             }
 

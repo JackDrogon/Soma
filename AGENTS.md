@@ -99,6 +99,16 @@ AI 集成属于后续工作，不是当前任务的隐含要求。
   使用与销毁必须作为同一个闭合范围一起迁移，不得长期混用两套管理方式。剩余的 unsafe 与外部边界
   必须随着领域迁移收敛到有明确不变量的位置。终态为 crate 级 `unsafe_code = "deny"`，剩余 unsafe
   只在经审计的 OS 边界白名单内，每处写明 `// SAFETY:`。
+- 一边重构一边消除 unsafe：改到哪里就在同一步把那里的 unsafe 解决掉，不留给后续批次。任何切片都不得使
+  所触及文件的 `unsafe` 计数上升；新写的访问器、算法与辅助函数在函数体允许时为 safe `fn`；函数体已不含
+  unsafe 操作的函数去掉 `unsafe`（仅 Rust 调用的同时去掉 `extern "C"`/`no_mangle`）；能改为在拥有型数据
+  （`&T`/`&mut T` 加 key）上操作的逻辑，不再经裸指针句柄访问。
+- 所改代码持有引用而不是裸指针：参数与局部变量在借用期间无其他别名读写时用 `&T`/`&mut T`，调用写
+  `target.session()` 而不是 `(*target).session()`；裸指针在来源处一次转换为引用并写 `// SAFETY:`，不逐个调用点解引用。
+- 不写多重解引用（`(*(*target).window()).sx`、`(*find_state_window(target)).sx`）：经指针到达的对象先绑定为
+  有名字的引用局部变量（`let window = …;`），再写 `window.sx`。
+- 不写 `::core::ptr::null_mut::<T>()` 这类全路径：`use std::ptr;` 后写 `ptr::null_mut()`（类型可推断时省略
+  turbofish）；`::core::ffi::`、`::core::mem::` 同理用 `use` 导入，`size_of` 直接用 prelude。
 - 根 `unused_must_use = "deny"` 保留；尚未转换的生成模块命名空间暂按已复现的 C 表达式
   丢弃值告警使用 `warn`，该豁免随领域完成转换撤销，不单独为消除告警改写模块。其他手写代码仍为 deny。
 - 写地道的 Rust，对 client、session、PTY、socket 和子进程有明确的所有权。
@@ -117,6 +127,25 @@ AI 集成属于后续工作，不是当前任务的隐含要求。
   当本地实现确实是更简单完整的方案时，说明理由。
 - 不要仅为将来可能用到就引入异步运行时、庞大的 trait 体系或共享抽象。
   依赖和并发选择要可见，并由当前任务证明其必要性。
+- 链式调用不超过 3 段（`a.b().c().d()` 已是上限）。更长的链拆成名字有意义的临时变量；
+  `Option`/`Result` 上的 `map`/`and_then`/`map_or_else`/`unwrap_or_else` 等组合子串联，
+  优先直接展开为 `match`、`if let`、`let … else` 或 `?`。可读性优先于简短。
+- 重构的目标是简化：改动后的代码应当更短或同样短且更易读。真实使用中有界的值直接用自然类型的普通运算，
+  不为不可能的情况绕道 `i64`、加 `checked_*`/`try_from`/分支/helper/测试；做不到更简单就不改。
+- 改算术、类型、哨兵或边界之前，先弄清值在真实 tmux 中的来源、实际大小和用法（值域事实表见
+  `_ref/progress/rust-idiom-migration/value-ranges.md`，均出自固定 C 源码）。不为不可能出现的状态加分支、测试或
+  “回绕”注释；真实可达的回绕在生产方显式化，保留的 `wrapping_*` 注释要写明触发它的具体场景；
+  不用扩宽后取模、截断等写法伪装回绕。
+- C 的标量类型在 Rust 路径上一律改原生写法：浮点 `f64`/`f32`，字节 `u8`（`c_char` 只留在 `CStr`/C 调用边界），
+  码点 `char`，真假 `bool`，`time_t` 等系统标量用对应宽度原生整数或 `nix` 的 typed 类型（`Pid`、`Mode`）。
+  整数：下标/长度用 `usize`，坐标/尺寸用 `u32`，字节用 `u8`，固定宽度值用
+  `u16`/`u32`/`u64`；有负值语义的用 `i8`/`i16`/`i32`/`i64`/`isize`（偏移与增量 `i32`，下标差 `isize`，
+  时间差 `i64`）；-1 哨兵改 `Option`，0/1 标志改 `bool`；遍历用迭代器而不是 `while (i as usize) < len`。
+  `c_int`/`u_int`/`size_t` 等 C 别名只留在真实 C ABI 边界，并在边界处一次转换；截断或变号转换用 `TryFrom`。
+- 代码风格以根目录 `rustfmt.toml` 为准（`max_width = 113`、`chain_width = 0` 等）；
+  写完代码运行 `just fmt`。
+- 代码与注释中不写计划或任务编号（如 `B6`、`B9.T6`、`M8`）；阶段与进度只记在计划和进度文档。
+- 构建、检查、测试等任务统一经根目录 `justfile` 运行，不直接调用裸 `cargo`；缺少常用任务时补 recipe。
 
 ## 验证
 
@@ -149,8 +178,10 @@ cargo test --workspace
 cargo build --workspace
 ```
 
-格式与 Clippy 门禁随领域完成转换逐域启用，全仓门禁在迁移计划的治理收尾批次执行；
-尚未转换的生成模块不因 rustfmt、Clippy 或 `unsafe` 告警阻断其他切片。
+格式化随写随做：改完代码运行 `just fmt`（`cargo fmt --all`）。多个代理并行编辑时，
+各代理只对自己拥有的文件运行 `rustfmt --edition 2024 <文件>`，全仓 `just fmt` 由主线程在无并行编辑时执行。
+Clippy 门禁随领域完成转换逐域启用，全仓门禁在迁移计划的治理收尾批次执行；
+尚未转换的生成模块不因 Clippy 或 `unsafe` 告警阻断其他切片。
 先跑针对性的测试，再跑更大范围的检查；对受影响的行为补上真实终端验证。
 
 ## 工作纪律

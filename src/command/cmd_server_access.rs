@@ -1,5 +1,6 @@
 pub use crate::app::server_client::client;
 use crate::platform::libc_bindings::{free, getgrnam, getpwnam, getuid};
+use std::ptr;
 
 use crate::app::server_acl::{
     server_acl_allow, server_acl_allow_write, server_acl_deny, server_acl_deny_write, server_acl_display,
@@ -8,20 +9,18 @@ use crate::app::server_acl::{
 use crate::command::arguments::Args;
 use crate::command::arguments::{args_count, args_has, args_string};
 use crate::command::cmd::cmd_get_args;
-pub use crate::command::cmd::{cmd, cmd_retval};
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target_client};
 use crate::format::format_single;
-pub use crate::mux::session::session;
-pub use crate::mux::window::{window_pane, winlink};
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::cmd_entry_flag;
 
-use crate::command::cmd::{CmdEntryFlags, legacy_exec};
-pub use crate::platform::libc_bindings::{group, id_t, passwd, u_char, u_int};
-pub const SERVER_ACL_IS_GROUP: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
+use crate::command::cmd::CmdEntryFlags;
+pub use crate::platform::libc_bindings::{group, id_t, passwd};
+pub const SERVER_ACL_IS_GROUP: i32 = 0x2 as i32;
 pub static cmd_server_access_entry: cmd_entry = cmd_entry {
     name: c"server-access",
     alias: None,
@@ -35,15 +34,15 @@ pub static cmd_server_access_entry: cmd_entry = cmd_entry {
     source: cmd_entry_flag::NONE,
     target: cmd_entry_flag::NONE,
     flags: CmdEntryFlags::CLIENT_CAN_FAIL,
-    exec: legacy_exec!(cmd_server_access_exec),
+    exec: cmd_server_access_exec,
 };
-unsafe extern "C" fn cmd_server_access_deny(
+unsafe fn cmd_server_access_deny(
     mut item: *mut cmdq_item,
     mut id: id_t,
-    mut flags: ::core::ffi::c_int,
+    mut flags: i32,
     mut r#type: *const ::core::ffi::c_char,
     mut name: *const ::core::ffi::c_char,
-) -> cmd_retval {
+) -> CmdResult {
     if server_acl_find(id, flags) == 0 {
         cmdq_error_fmt(item, |message| {
             message.c_str(r#type);
@@ -51,43 +50,43 @@ unsafe extern "C" fn cmd_server_access_deny(
             message.c_str(name);
             message.bytes(b" not found");
         });
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
     server_acl_deny(id, flags);
-    return cmd_retval::CMD_RETURN_NORMAL;
+    Ok(CmdFlow::Normal)
 }
-unsafe extern "C" fn cmd_server_access_exec(
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
+unsafe fn cmd_server_access_exec(
+    command: &Command,
+    item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let mut args: *mut Args = cmd_get_args(self_0);
+) -> CmdResult {
+    let args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
     let mut c: *mut client = cmdq_get_target_client(item);
-    let mut arg: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut name: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut r#type: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut pw: *mut passwd = ::core::ptr::null_mut::<passwd>();
-    let mut gr: *mut group = ::core::ptr::null_mut::<group>();
+    let mut arg: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut name: *const ::core::ffi::c_char = ptr::null();
+    let mut r#type: *const ::core::ffi::c_char = ptr::null();
+    let mut pw: *mut passwd = ptr::null_mut();
+    let mut gr: *mut group = ptr::null_mut();
     let mut id: id_t = 0;
-    let mut flags: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    if args_has(args, 'l' as u_char) != 0 {
+    let mut flags: i32 = 0 as i32;
+    if args_has(args, 'l' as u8) != 0 {
         server_acl_display(item);
-        return cmd_retval::CMD_RETURN_NORMAL;
+        return Ok(CmdFlow::Normal);
     }
-    if args_count(args) == 0 as u_int {
+    if args_count(args) == 0 as u32 {
         cmdq_error_fmt(item, |message| message.bytes(b"missing user or group argument"));
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
     arg = format_single(
         io.core_handle(),
         item,
-        args_string(args, 0 as u_int),
+        args_string(args, 0 as u32),
         c,
-        ::core::ptr::null_mut::<session>(),
-        ::core::ptr::null_mut::<winlink>(),
-        ::core::ptr::null_mut::<window_pane>(),
+        ptr::null_mut(),
+        ptr::null_mut(),
+        ptr::null_mut(),
     );
-    if args_has(args, 'g' as u_char) != 0 {
+    if args_has(args, 'g' as u8) != 0 {
         r#type = b"group\0".as_ptr() as *const ::core::ffi::c_char;
         gr = getgrnam(arg);
         if !gr.is_null() {
@@ -111,7 +110,7 @@ unsafe extern "C" fn cmd_server_access_exec(
             message.c_str(arg);
         });
         free(arg as *mut ::core::ffi::c_void);
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
     free(arg as *mut ::core::ffi::c_void);
     if !flags & SERVER_ACL_IS_GROUP != 0 && (id == 0 as id_t || id == getuid()) {
@@ -119,20 +118,20 @@ unsafe extern "C" fn cmd_server_access_exec(
             message.c_str(name);
             message.bytes(b" owns the server, can't change access");
         });
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
-    if args_has(args, 'a' as u_char) != 0 && args_has(args, 'd' as u_char) != 0 {
+    if args_has(args, b'a') != 0 && args_has(args, b'd') != 0 {
         cmdq_error_fmt(item, |message| message.bytes(b"-a and -d cannot be used together"));
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
-    if args_has(args, 'w' as u_char) != 0 && args_has(args, 'r' as u_char) != 0 {
+    if args_has(args, 'w' as u8) != 0 && args_has(args, 'r' as u8) != 0 {
         cmdq_error_fmt(item, |message| message.bytes(b"-r and -w cannot be used together"));
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
-    if args_has(args, 'd' as u_char) != 0 {
+    if args_has(args, b'd') != 0 {
         return cmd_server_access_deny(item, id, flags, r#type, name);
     }
-    if args_has(args, 'a' as u_char) != 0 {
+    if args_has(args, b'a') != 0 {
         if server_acl_find(id, flags) != 0 {
             cmdq_error_fmt(item, |message| {
                 message.c_str(r#type);
@@ -140,15 +139,15 @@ unsafe extern "C" fn cmd_server_access_exec(
                 message.c_str(name);
                 message.bytes(b" is already added");
             });
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
         server_acl_allow(id, flags);
-    } else if args_has(args, 'r' as u_char) != 0 || args_has(args, 'w' as u_char) != 0 {
+    } else if args_has(args, 'r' as u8) != 0 || args_has(args, 'w' as u8) != 0 {
         if server_acl_find(id, flags) == 0 {
             server_acl_allow(id, flags);
         }
     }
-    if args_has(args, 'w' as u_char) != 0 {
+    if args_has(args, 'w' as u8) != 0 {
         if server_acl_find(id, flags) == 0 {
             cmdq_error_fmt(item, |message| {
                 message.c_str(r#type);
@@ -156,12 +155,12 @@ unsafe extern "C" fn cmd_server_access_exec(
                 message.c_str(name);
                 message.bytes(b" not found");
             });
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
         server_acl_allow_write(id, flags);
-        return cmd_retval::CMD_RETURN_NORMAL;
+        return Ok(CmdFlow::Normal);
     }
-    if args_has(args, 'r' as u_char) != 0 {
+    if args_has(args, 'r' as u8) != 0 {
         if server_acl_find(id, flags) == 0 {
             cmdq_error_fmt(item, |message| {
                 message.c_str(r#type);
@@ -169,10 +168,10 @@ unsafe extern "C" fn cmd_server_access_exec(
                 message.c_str(name);
                 message.bytes(b" not found");
             });
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
         server_acl_deny_write(id, flags);
-        return cmd_retval::CMD_RETURN_NORMAL;
+        return Ok(CmdFlow::Normal);
     }
-    return cmd_retval::CMD_RETURN_NORMAL;
+    Ok(CmdFlow::Normal)
 }

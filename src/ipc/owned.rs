@@ -2,14 +2,14 @@ use std::os::fd::{AsRawFd, OwnedFd};
 
 use tokio::net::UnixStream;
 
-use crate::platform::libc_bindings::{getpeereid, gid_t, uid_t};
+use crate::platform::libc_bindings::getpeereid;
 use crate::runtime::witness::Descriptor;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PeerCredentials {
     Known {
-        uid: uid_t,
-        gid: gid_t,
+        uid: u32,
+        gid: u32,
     },
     Unavailable,
 }

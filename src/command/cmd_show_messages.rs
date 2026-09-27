@@ -3,11 +3,12 @@ pub use crate::app::server_client::client;
 use crate::command::cmd_queue::{cmdq_get_target_client, cmdq_print_c_str, cmdq_print_data, cmdq_print_fmt};
 use crate::format::{format_add, format_add_time, format_create_from_target, format_expand, format_free};
 use crate::platform::libc_bindings::free;
+use std::{mem, ptr};
 
 use crate::command::arguments::Args;
 use crate::command::arguments::args_has;
 use crate::command::cmd::cmd_get_args;
-pub use crate::command::cmd::{cmd, cmd_retval};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
 use crate::process::job::job_print_summary;
@@ -17,11 +18,9 @@ pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::cmd_entry_flag;
 
-use crate::command::cmd::{CmdEntryFlags, legacy_exec};
-pub use crate::platform::libc_bindings::{u_char, u_int};
-pub const SHOW_MESSAGES_TEMPLATE: [::core::ffi::c_char; 37] = unsafe {
-    ::core::mem::transmute::<[u8; 37], [::core::ffi::c_char; 37]>(*b"#{t/p:message_time}: #{message_text}\0")
-};
+use crate::command::cmd::CmdEntryFlags;
+pub const SHOW_MESSAGES_TEMPLATE: [::core::ffi::c_char; 37] =
+    unsafe { mem::transmute::<[u8; 37], [::core::ffi::c_char; 37]>(*b"#{t/p:message_time}: #{message_text}\0") };
 pub static cmd_show_messages_entry: cmd_entry = cmd_entry {
     name: c"show-messages",
     alias: Some(c"showmsgs"),
@@ -37,19 +36,15 @@ pub static cmd_show_messages_entry: cmd_entry = cmd_entry {
     flags: CmdEntryFlags::AFTER_HOOK
         .union(CmdEntryFlags::CLIENT_T_FLAG)
         .union(CmdEntryFlags::CLIENT_CAN_FAIL),
-    exec: legacy_exec!(cmd_show_messages_exec),
+    exec: cmd_show_messages_exec,
 };
-unsafe extern "C" fn cmd_show_messages_terminals(
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
-    mut blank: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
-    let mut args: *mut Args = cmd_get_args(self_0);
+unsafe fn cmd_show_messages_terminals(command: &Command, item: *mut cmdq_item, mut blank: i32) -> i32 {
+    let mut args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
     let mut tc: *mut client = cmdq_get_target_client(item);
-    let mut n: u_int = 0;
-    n = 0 as u_int;
+    let mut n: u32 = 0;
+    n = 0 as u32;
     for term in terms_newest_first() {
-        if !(args_has(args, 't' as u_char) != 0
+        if !(args_has(args, b't') != 0
             && !tc.is_null()
             && term
                 != (*tc)
@@ -58,7 +53,7 @@ unsafe extern "C" fn cmd_show_messages_terminals(
         {
             if blank != 0 {
                 cmdq_print_data(item, b"");
-                blank = 0 as ::core::ffi::c_int;
+                blank = 0 as i32;
             }
             cmdq_print_fmt(item, |message| {
                 write!(message, "Terminal {n}: ");
@@ -68,7 +63,9 @@ unsafe extern "C" fn cmd_show_messages_terminals(
                         .as_ptr(),
                 );
                 message.bytes(b" for ");
-                message.c_str((*(*(*term).tty).client).name);
+                let tty = &*(*term).tty;
+                let client = &*tty.client;
+                message.c_str(client.name);
                 write!(
                     message,
                     ", flags=0x{:x}:",
@@ -77,36 +74,36 @@ unsafe extern "C" fn cmd_show_messages_terminals(
                         .bits()
                 );
             });
-            n = n.wrapping_add(1);
+            n += 1;
             for code in 0..TERM_CAPABILITY_COUNT as u32 {
                 cmdq_print_data(item, &tty_term_describe(&*term, tty_code_code(code)));
             }
         }
     }
-    return (n != 0 as u_int) as ::core::ffi::c_int;
+    return (n != 0 as u32) as i32;
 }
-unsafe extern "C" fn cmd_show_messages_exec(
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
+unsafe fn cmd_show_messages_exec(
+    command: &Command,
+    item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let mut args: *mut Args = cmd_get_args(self_0);
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut done: ::core::ffi::c_int = 0;
-    let mut blank: ::core::ffi::c_int = 0;
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    blank = 0 as ::core::ffi::c_int;
+) -> CmdResult {
+    let mut args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
+    let mut s: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut done: i32 = 0;
+    let mut blank: i32 = 0;
+    let mut ft: *mut format_tree = ptr::null_mut();
+    blank = 0 as i32;
     done = blank;
-    if args_has(args, 'T' as u_char) != 0 {
-        blank = cmd_show_messages_terminals(self_0, item, blank);
-        done = 1 as ::core::ffi::c_int;
+    if args_has(args, 'T' as u8) != 0 {
+        blank = cmd_show_messages_terminals(command, item, blank);
+        done = 1 as i32;
     }
-    if args_has(args, 'J' as u_char) != 0 {
+    if args_has(args, 'J' as u8) != 0 {
         job_print_summary(io, item, blank);
-        done = 1 as ::core::ffi::c_int;
+        done = 1 as i32;
     }
     if done != 0 {
-        return cmd_retval::CMD_RETURN_NORMAL;
+        return Ok(CmdFlow::Normal);
     }
     ft = format_create_from_target(io.core_handle(), item);
     // Formatting only reads the log, so borrowing it for the whole loop is safe.
@@ -131,5 +128,5 @@ unsafe extern "C" fn cmd_show_messages_exec(
         free(s as *mut ::core::ffi::c_void);
     }
     format_free(ft);
-    return cmd_retval::CMD_RETURN_NORMAL;
+    Ok(CmdFlow::Normal)
 }

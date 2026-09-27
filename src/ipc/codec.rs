@@ -23,7 +23,7 @@ use crate::ipc::owned::{PeerMessage, PeerMessageHeader};
 use crate::runtime::witness::{Descriptor, Payload};
 
 pub(crate) const WIRE_HEADER_LEN: usize = 4 * size_of::<u32>();
-pub(crate) const MAX_IMSGSIZE: ::core::ffi::c_int = 16_384;
+pub(crate) const MAX_IMSGSIZE: i32 = 16_384;
 pub(crate) const IMSG_FD_MARK: u32 = 0x80000000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

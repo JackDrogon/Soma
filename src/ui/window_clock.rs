@@ -9,6 +9,7 @@ use crate::terminal::screen_write::{
     screen_write_clearscreen, screen_write_cursormove, screen_write_putc, screen_write_puts,
 };
 use crate::terminal::tty_keys::MouseEvent;
+use std::ptr;
 
 use crate::app::log::fatalx;
 use crate::command::arguments::Args;
@@ -17,600 +18,68 @@ use crate::config::options::options_get_number;
 pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free};
 pub use crate::mux::session::session;
-use crate::mux::window::window_pane_reset_mode;
-pub use crate::mux::window::{window, window_mode, window_mode_entry, window_pane, winlink};
+
+use crate::mux::window::{
+    WindowMode, WindowModeDescriptor, window_mode_entry, window_mode_state, window_pane_reset_mode,
+};
+pub use crate::mux::window::{window_pane, winlink};
 use crate::terminal::grid::{Cell, CellFlags, grid_default_cell};
 use crate::terminal::screen::{ScreenMode, screen_free, screen_init, screen_resize};
 use crate::terminal::style::style_apply;
 
 pub use crate::config::key_string::Key;
-pub use crate::platform::libc_bindings::{
-    __syscall_slong_t, CLOCK_REALTIME, size_t, time_t, timespec, tm, u_char, u_int,
-};
+pub use crate::platform::libc_bindings::{CLOCK_REALTIME, timespec, tm};
 use crate::platform::libc_bindings::{
     clock_gettime, gmtime_r, localtime, memcpy, strftime, strlcat, strlen, time,
 };
 use std::time::Duration;
 use tokio::time::Instant;
-#[repr(C)]
-pub struct window_clock_mode_data {
-    pub screen: Screen,
-    pub tim: time_t,
-    pub timer_deadline_order: Option<DeadlineDispatchOrder>,
+pub struct ClockMode {
+    screen: Screen,
+    tim: i64,
+    timer_deadline_order: DeadlineDispatchOrder,
+    core: CoreHandle,
+    owner: DeadlineOwner,
 }
-pub const PANE_REDRAW: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-#[unsafe(no_mangle)]
-pub static mut window_clock_mode: window_mode = window_mode {
-    name: b"clock-mode\0".as_ptr() as *const ::core::ffi::c_char,
-    default_format: ::core::ptr::null::<::core::ffi::c_char>(),
-    flags: 0,
-    init: Some(
-        window_clock_init
-            as unsafe extern "C" fn(
-                *mut window_mode_entry,
-                *mut cmdq_item,
-                *mut cmd_find_state,
-                *mut Args,
-            ) -> *mut Screen,
-    ),
-    free: Some(window_clock_free as unsafe extern "C" fn(*mut window_mode_entry) -> ()),
-    resize: Some(window_clock_resize as unsafe extern "C" fn(*mut window_mode_entry, u_int, u_int) -> ()),
-    update: None,
-    style_changed: None,
-    key: Some(
-        window_clock_key
-            as unsafe extern "C" fn(
-                *mut window_mode_entry,
-                *mut client,
-                *mut session,
-                *mut winlink,
-                Key,
-                *mut MouseEvent,
-            ) -> (),
-    ),
-    key_table: None,
-    command: None,
-    formats: None,
-    get_screen: None,
-};
-#[unsafe(no_mangle)]
-pub static mut window_clock_table: [[[::core::ffi::c_char; 5]; 5]; 14] = [
-    [
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-    ],
-    [
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-    ],
-    [
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-    ],
-    [
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-    ],
-    [
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-    ],
-    [
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-    ],
-    [
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-    ],
-    [
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-    ],
-    [
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-    ],
-    [
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-    ],
-    [
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-        ],
-        [
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-        ],
-    ],
-    [
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-    ],
-    [
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-        ],
-    ],
-    [
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-        [
-            1 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            0 as ::core::ffi::c_char,
-            1 as ::core::ffi::c_char,
-        ],
-    ],
+pub static window_clock_mode: WindowModeDescriptor =
+    WindowModeDescriptor::native(c"clock-mode", None, 0, window_clock_init);
+pub static window_clock_table: [[[u8; 5]; 5]; 14] = [
+    [[1, 1, 1, 1, 1], [1, 0, 0, 0, 1], [1, 0, 0, 0, 1], [1, 0, 0, 0, 1], [1, 1, 1, 1, 1]],
+    [[0, 0, 0, 0, 1], [0, 0, 0, 0, 1], [0, 0, 0, 0, 1], [0, 0, 0, 0, 1], [0, 0, 0, 0, 1]],
+    [[1, 1, 1, 1, 1], [0, 0, 0, 0, 1], [1, 1, 1, 1, 1], [1, 0, 0, 0, 0], [1, 1, 1, 1, 1]],
+    [[1, 1, 1, 1, 1], [0, 0, 0, 0, 1], [1, 1, 1, 1, 1], [0, 0, 0, 0, 1], [1, 1, 1, 1, 1]],
+    [[1, 0, 0, 0, 1], [1, 0, 0, 0, 1], [1, 1, 1, 1, 1], [0, 0, 0, 0, 1], [0, 0, 0, 0, 1]],
+    [[1, 1, 1, 1, 1], [1, 0, 0, 0, 0], [1, 1, 1, 1, 1], [0, 0, 0, 0, 1], [1, 1, 1, 1, 1]],
+    [[1, 1, 1, 1, 1], [1, 0, 0, 0, 0], [1, 1, 1, 1, 1], [1, 0, 0, 0, 1], [1, 1, 1, 1, 1]],
+    [[1, 1, 1, 1, 1], [0, 0, 0, 0, 1], [0, 0, 0, 0, 1], [0, 0, 0, 0, 1], [0, 0, 0, 0, 1]],
+    [[1, 1, 1, 1, 1], [1, 0, 0, 0, 1], [1, 1, 1, 1, 1], [1, 0, 0, 0, 1], [1, 1, 1, 1, 1]],
+    [[1, 1, 1, 1, 1], [1, 0, 0, 0, 1], [1, 1, 1, 1, 1], [0, 0, 0, 0, 1], [1, 1, 1, 1, 1]],
+    [[0, 0, 0, 0, 0], [0, 0, 1, 0, 0], [0, 0, 0, 0, 0], [0, 0, 1, 0, 0], [0, 0, 0, 0, 0]],
+    [[1, 1, 1, 1, 1], [1, 0, 0, 0, 1], [1, 1, 1, 1, 1], [1, 0, 0, 0, 1], [1, 0, 0, 0, 1]],
+    [[1, 1, 1, 1, 1], [1, 0, 0, 0, 1], [1, 1, 1, 1, 1], [1, 0, 0, 0, 0], [1, 0, 0, 0, 0]],
+    [[1, 0, 0, 0, 1], [1, 1, 0, 1, 1], [1, 0, 1, 0, 1], [1, 0, 0, 0, 1], [1, 0, 0, 0, 1]],
 ];
-unsafe extern "C" fn window_clock_start_timer(mut wme: *mut window_mode_entry) {
-    let mut data: *mut window_clock_mode_data = (*wme).data as *mut window_clock_mode_data;
+unsafe fn window_clock_start_timer(data: *mut ClockMode) {
     let mut ts: timespec = timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    let mut delay: ::core::ffi::c_long = 0;
     clock_gettime(CLOCK_REALTIME, &raw mut ts);
-    delay = (1000000 as __syscall_slong_t - ts.tv_nsec / 1000 as __syscall_slong_t) as ::core::ffi::c_long;
+    // Nanoseconds until the next second, in microseconds. A clock stepped backwards yields a
+    // non-positive delay, which C clamps to one second.
+    let mut delay = 1_000_000 - ts.tv_nsec / 1000;
     if delay <= 0 {
-        delay = 1000000;
+        delay = 1_000_000;
     }
-    let (core, owner) = window_clock_deadline_owner(wme);
-    let order = (*data)
-        .timer_deadline_order
-        .expect("clock mode has no deadline order");
-    core.try_arm(owner, DeadlineKind::WindowClock, order, Instant::now() + Duration::from_micros(delay as u64))
+    let delay_micros = delay as u64;
+    (*data)
+        .core
+        .try_arm(
+            (*data).owner,
+            DeadlineKind::WindowClock,
+            (*data).timer_deadline_order,
+            Instant::now() + Duration::from_micros(delay_micros),
+        )
         .unwrap_or_else(|_| {
             fatalx(
                 b"out of memory\0"
@@ -644,7 +113,7 @@ pub(crate) unsafe fn window_clock_handle_deadline(mut wme: *mut window_mode_entr
         return;
     }
     let mut wp: *mut window_pane = (*wme).wp;
-    let mut data: *mut window_clock_mode_data = (*wme).data as *mut window_clock_mode_data;
+    let data = window_mode_state::<ClockMode>(wme);
     let mut now: tm = tm {
         tm_sec: 0,
         tm_min: 0,
@@ -656,7 +125,7 @@ pub(crate) unsafe fn window_clock_handle_deadline(mut wme: *mut window_mode_entr
         tm_yday: 0,
         tm_isdst: 0,
         tm_gmtoff: 0,
-        tm_zone: ::core::ptr::null::<::core::ffi::c_char>(),
+        tm_zone: ptr::null(),
     };
     let mut then: tm = tm {
         tm_sec: 0,
@@ -669,29 +138,29 @@ pub(crate) unsafe fn window_clock_handle_deadline(mut wme: *mut window_mode_entr
         tm_yday: 0,
         tm_isdst: 0,
         tm_gmtoff: 0,
-        tm_zone: ::core::ptr::null::<::core::ffi::c_char>(),
+        tm_zone: ptr::null(),
     };
-    let mut t: time_t = 0;
-    t = time(::core::ptr::null_mut::<time_t>());
+    let mut t: i64 = 0;
+    t = time(ptr::null_mut());
     gmtime_r(&raw mut t, &raw mut now);
     gmtime_r(&raw mut (*data).tim, &raw mut then);
     if now.tm_sec != then.tm_sec {
         (*data).tim = t;
-        window_clock_draw_screen(wme);
-        (*wp).flags |= PANE_REDRAW;
+        window_clock_draw_screen(wme, data);
+        (*wp)
+            .flags
+            .insert(crate::mux::window::PaneFlags::REDRAW);
     }
-    window_clock_start_timer(wme);
+    window_clock_start_timer(data);
 }
-unsafe extern "C" fn window_clock_init(
+unsafe fn window_clock_init(
     mut wme: *mut window_mode_entry,
     _item: *mut cmdq_item,
-    _fs: *mut cmd_find_state,
+    _fs: *const cmd_find_state,
     _args: *mut Args,
-) -> *mut Screen {
+) -> (Box<dyn WindowMode>, *mut Screen) {
     let mut wp: *mut window_pane = (*wme).wp;
-    let mut data: *mut window_clock_mode_data;
-    let mut s: *mut Screen = ::core::ptr::null_mut::<Screen>();
-    let (core, _) = window_clock_deadline_owner(wme);
+    let (core, owner) = window_clock_deadline_owner(wme);
     let deadline_order = core
         .allocate_deadline_order()
         .unwrap_or_else(|_| {
@@ -701,161 +170,168 @@ unsafe extern "C" fn window_clock_init(
                     .cast(),
             )
         });
-    // Zeroed bytes are not a valid screen, so the data stays uninitialised
-    // until `screen_init` below writes it.
-    data = Box::into_raw(Box::<window_clock_mode_data>::new_zeroed()).cast();
-    (*data).timer_deadline_order = Some(deadline_order);
-    (*wme).data = data as *mut ::core::ffi::c_void;
-    (*data).tim = time(::core::ptr::null_mut::<time_t>());
-    window_clock_start_timer(wme);
-    s = &raw mut (*data).screen;
-    screen_init(
-        s,
-        (*(*wp)
-            .base
-            .grid)
-            .width,
-        (*(*wp)
-            .base
-            .grid)
-            .height,
-        0 as u_int,
-    );
+    let mut data = Box::new(ClockMode {
+        screen: Screen::default(),
+        tim: time(ptr::null_mut()),
+        timer_deadline_order: deadline_order,
+        core,
+        owner,
+    });
+    window_clock_start_timer(&raw mut *data);
+    let s = &raw mut data.screen;
+    let pane = &*wp;
+    let base_screen = &pane.base;
+    let base_grid = &*base_screen.grid;
+    screen_init(s, base_grid.width, base_grid.height, 0 as u32);
     (*s).mode
         .remove(ScreenMode::CURSOR);
-    window_clock_draw_screen(wme);
-    return s;
+    // Format creation can query this entry before its initializer returns.
+    (*wme).state = Some(data);
+    let data = window_mode_state::<ClockMode>(wme);
+    window_clock_draw_screen(wme, data);
+    (
+        (*wme)
+            .state
+            .take()
+            .expect("initialized clock state"),
+        s,
+    )
 }
-unsafe extern "C" fn window_clock_free(mut wme: *mut window_mode_entry) {
-    let mut data: *mut window_clock_mode_data = (*wme).data as *mut window_clock_mode_data;
-    let (core, owner) = window_clock_deadline_owner(wme);
-    core.remove_deadline_owner(owner);
-    screen_free(&raw mut (*data).screen);
-    drop(Box::from_raw(data));
+impl WindowMode for ClockMode {
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    unsafe fn free(&mut self, _entry: *mut window_mode_entry) {
+        self.core
+            .remove_deadline_owner(self.owner);
+        screen_free(&raw mut self.screen);
+    }
+
+    unsafe fn resize(&mut self, entry: *mut window_mode_entry, sx: u32, sy: u32) {
+        screen_resize(&raw mut self.screen, sx, sy, false);
+        window_clock_draw_screen(entry, self);
+    }
+
+    unsafe fn key(
+        &mut self,
+        entry: *mut window_mode_entry,
+        _client: *mut client,
+        _session: *mut session,
+        _winlink: *mut winlink,
+        _key: Key,
+        _mouse: *mut MouseEvent,
+    ) {
+        window_pane_reset_mode((*entry).wp);
+    }
 }
-unsafe extern "C" fn window_clock_resize(mut wme: *mut window_mode_entry, mut sx: u_int, mut sy: u_int) {
-    let mut data: *mut window_clock_mode_data = (*wme).data as *mut window_clock_mode_data;
-    let mut s: *mut Screen = &raw mut (*data).screen;
-    screen_resize(s, sx, sy, false);
-    window_clock_draw_screen(wme);
-}
-unsafe extern "C" fn window_clock_key(
-    mut wme: *mut window_mode_entry,
-    _c: *mut client,
-    _s: *mut session,
-    _wl: *mut winlink,
-    _key: Key,
-    _m: *mut MouseEvent,
-) {
-    window_pane_reset_mode((*wme).wp);
-}
-unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
+
+unsafe fn window_clock_draw_screen(mut wme: *mut window_mode_entry, data: *mut ClockMode) {
     let mut wp: *mut window_pane = (*wme).wp;
-    let mut w: *mut window = (*wp).window;
-    let mut data: *mut window_clock_mode_data = (*wme).data as *mut window_clock_mode_data;
+    let pane = &*wp;
+    let window_pointer = pane.window();
+    let window = &*window_pointer;
     let mut ctx: ScreenWriter = ScreenWriter::default();
     let mut colour: Colour = Colour::Basic(AnsiColour::Black);
-    let mut style: ::core::ffi::c_int = 0;
+    let mut style: i32 = 0;
     let mut s: *mut Screen = &raw mut (*data).screen;
     let mut gc: Cell = Cell::default();
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
+    let mut ft: *mut format_tree = ptr::null_mut();
     let mut tim: [::core::ffi::c_char; 64] = [0; 64];
-    let mut ptr: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut t: time_t = 0;
-    let mut tm: *mut tm = ::core::ptr::null_mut::<tm>();
-    let mut i: u_int = 0;
-    let mut j: u_int = 0;
-    let mut x: u_int = 0;
-    let mut y: u_int = 0;
-    let mut idx: u_int = 0;
+    let mut ptr: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut t: i64 = 0;
+    let mut tm: *mut tm = ptr::null_mut();
+    let mut i: u32 = 0;
+    let mut j: u32 = 0;
+    let mut x: u32 = 0;
+    let mut y: u32 = 0;
+    let mut idx: u32 = 0;
     ft = format_create_defaults(
-        (*wp)
-            .model
+        pane.model
             .expect("clock mode pane has no core owner"),
-        ::core::ptr::null_mut::<cmdq_item>(),
-        ::core::ptr::null_mut::<client>(),
-        ::core::ptr::null_mut::<session>(),
-        ::core::ptr::null_mut::<winlink>(),
+        ptr::null_mut(),
+        ptr::null_mut(),
+        ptr::null_mut(),
+        ptr::null_mut(),
         wp,
     );
-    style_apply(&raw mut gc, (*w).options, b"clock-mode-colour\0".as_ptr() as *const ::core::ffi::c_char, ft);
+    style_apply(
+        &raw mut gc,
+        window.options,
+        b"clock-mode-colour\0"
+            .as_ptr()
+            .cast(),
+        ft,
+    );
     format_free(ft);
     colour = gc.foreground;
-    style = options_get_number((*w).options, b"clock-mode-style\0".as_ptr() as *const ::core::ffi::c_char)
-        as ::core::ffi::c_int;
+    style = options_get_number(
+        window.options,
+        b"clock-mode-style\0"
+            .as_ptr()
+            .cast(),
+    ) as i32;
     ctx = ScreenWriter::start(s);
-    t = time(::core::ptr::null_mut::<time_t>());
+    t = time(ptr::null_mut());
     tm = localtime(&raw mut t) as *mut tm;
-    if style == 0 as ::core::ffi::c_int || style == 2 as ::core::ffi::c_int {
-        if style == 2 as ::core::ffi::c_int {
+    if style == 0 as i32 || style == 2 as i32 {
+        if style == 2 as i32 {
             strftime(
                 &raw mut tim as *mut ::core::ffi::c_char,
-                ::core::mem::size_of::<[::core::ffi::c_char; 64]>(),
+                size_of::<[::core::ffi::c_char; 64]>(),
                 b"%l:%M:%S \0".as_ptr() as *const ::core::ffi::c_char,
                 localtime(&raw mut t),
             );
         } else {
             strftime(
                 &raw mut tim as *mut ::core::ffi::c_char,
-                ::core::mem::size_of::<[::core::ffi::c_char; 64]>(),
+                size_of::<[::core::ffi::c_char; 64]>(),
                 b"%l:%M \0".as_ptr() as *const ::core::ffi::c_char,
                 localtime(&raw mut t),
             );
         }
-        if (*tm).tm_hour >= 12 as ::core::ffi::c_int {
+        if (*tm).tm_hour >= 12 as i32 {
             strlcat(
                 &raw mut tim as *mut ::core::ffi::c_char,
                 b"PM\0".as_ptr() as *const ::core::ffi::c_char,
-                ::core::mem::size_of::<[::core::ffi::c_char; 64]>(),
+                size_of::<[::core::ffi::c_char; 64]>(),
             );
         } else {
             strlcat(
                 &raw mut tim as *mut ::core::ffi::c_char,
                 b"AM\0".as_ptr() as *const ::core::ffi::c_char,
-                ::core::mem::size_of::<[::core::ffi::c_char; 64]>(),
+                size_of::<[::core::ffi::c_char; 64]>(),
             );
         }
-    } else if style == 3 as ::core::ffi::c_int {
+    } else if style == 3 as i32 {
         strftime(
             &raw mut tim as *mut ::core::ffi::c_char,
-            ::core::mem::size_of::<[::core::ffi::c_char; 64]>(),
+            size_of::<[::core::ffi::c_char; 64]>(),
             b"%H:%M:%S\0".as_ptr() as *const ::core::ffi::c_char,
             tm as *const tm,
         );
     } else {
         strftime(
             &raw mut tim as *mut ::core::ffi::c_char,
-            ::core::mem::size_of::<[::core::ffi::c_char; 64]>(),
+            size_of::<[::core::ffi::c_char; 64]>(),
             b"%H:%M\0".as_ptr() as *const ::core::ffi::c_char,
             tm as *const tm,
         );
     }
     screen_write_clearscreen(&raw mut ctx, Colour::Default);
-    if ((*(*s).grid).width as size_t)
-        < (6 as size_t).wrapping_mul(strlen(&raw mut tim as *mut ::core::ffi::c_char))
-        || (*(*s).grid).height < 6 as u_int
-    {
-        if (*(*s).grid).width as size_t >= strlen(&raw mut tim as *mut ::core::ffi::c_char)
-            && (*(*s).grid).height != 0 as u_int
-        {
-            x = ((*(*s).grid)
-                .width
-                .wrapping_div(2 as u_int) as size_t)
-                .wrapping_sub(strlen(&raw mut tim as *mut ::core::ffi::c_char).wrapping_div(2 as size_t))
-                as u_int;
-            y = (*(*s).grid)
-                .height
-                .wrapping_div(2 as u_int);
-            screen_write_cursormove(
-                &raw mut ctx,
-                x as ::core::ffi::c_int,
-                y as ::core::ffi::c_int,
-                0 as ::core::ffi::c_int,
-            );
+    let text_columns = strlen(&raw mut tim as *mut ::core::ffi::c_char) as u32;
+    let screen = &*s;
+    let grid = &*screen.grid;
+    let width = grid.width;
+    let height = grid.height;
+    if width < 6 * text_columns || height < 6 {
+        if width >= text_columns && height != 0 {
+            let column = width / 2 - text_columns / 2;
+            screen_write_cursormove(&raw mut ctx, Some(column), Some(height / 2), false);
             memcpy(
                 &raw mut gc as *mut ::core::ffi::c_void,
                 &raw const grid_default_cell as *const ::core::ffi::c_void,
-                ::core::mem::size_of::<Cell>(),
+                size_of::<Cell>(),
             );
             gc.flags
                 .insert(CellFlags::NO_PALETTE);
@@ -867,61 +343,47 @@ unsafe extern "C" fn window_clock_draw_screen(mut wme: *mut window_mode_entry) {
         ctx.finish();
         return;
     }
-    x = ((*(*s).grid)
-        .width
-        .wrapping_div(2 as u_int) as size_t)
-        .wrapping_sub((3 as size_t).wrapping_mul(strlen(&raw mut tim as *mut ::core::ffi::c_char)))
-        as u_int;
-    y = (*(*s).grid)
-        .height
-        .wrapping_div(2 as u_int)
-        .wrapping_sub(3 as u_int);
+    x = width / 2 - 3 * text_columns;
+    y = height / 2 - 3;
     memcpy(
         &raw mut gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<Cell>(),
+        size_of::<Cell>(),
     );
     gc.flags
         .insert(CellFlags::NO_PALETTE);
     gc.background = colour;
     gc.foreground = colour;
     ptr = &raw mut tim as *mut ::core::ffi::c_char;
-    while *ptr as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
+    while *ptr as i32 != '\0' as i32 {
         's_166: {
-            if *ptr as ::core::ffi::c_int >= '0' as ::core::ffi::c_int
-                && *ptr as ::core::ffi::c_int <= '9' as ::core::ffi::c_int
-            {
-                idx = (*ptr as ::core::ffi::c_int - '0' as ::core::ffi::c_int) as u_int;
-            } else if *ptr as ::core::ffi::c_int == ':' as ::core::ffi::c_int {
-                idx = 10 as u_int;
-            } else if *ptr as ::core::ffi::c_int == 'A' as ::core::ffi::c_int {
-                idx = 11 as u_int;
-            } else if *ptr as ::core::ffi::c_int == 'P' as ::core::ffi::c_int {
-                idx = 12 as u_int;
-            } else if *ptr as ::core::ffi::c_int == 'M' as ::core::ffi::c_int {
-                idx = 13 as u_int;
+            if *ptr as i32 >= '0' as i32 && *ptr as i32 <= '9' as i32 {
+                idx = (*ptr as i32 - '0' as i32) as u32;
+            } else if *ptr as i32 == ':' as i32 {
+                idx = 10 as u32;
+            } else if *ptr as i32 == 'A' as i32 {
+                idx = 11 as u32;
+            } else if *ptr as i32 == 'P' as i32 {
+                idx = 12 as u32;
+            } else if *ptr as i32 == 'M' as i32 {
+                idx = 13 as u32;
             } else {
-                x = x.wrapping_add(6 as u_int);
+                x += 6;
                 break 's_166;
             }
-            j = 0 as u_int;
-            while j < 5 as u_int {
-                i = 0 as u_int;
-                while i < 5 as u_int {
-                    screen_write_cursormove(
-                        &raw mut ctx,
-                        x.wrapping_add(i) as ::core::ffi::c_int,
-                        y.wrapping_add(j) as ::core::ffi::c_int,
-                        0 as ::core::ffi::c_int,
-                    );
+            j = 0 as u32;
+            while j < 5 as u32 {
+                i = 0 as u32;
+                while i < 5 as u32 {
+                    screen_write_cursormove(&raw mut ctx, Some(x + i), Some(y + j), false);
                     if window_clock_table[idx as usize][j as usize][i as usize] != 0 {
-                        screen_write_putc(&raw mut ctx, &raw mut gc, '#' as u_char);
+                        screen_write_putc(&raw mut ctx, &raw mut gc, '#' as u8);
                     }
-                    i = i.wrapping_add(1);
+                    i += 1;
                 }
-                j = j.wrapping_add(1);
+                j += 1;
             }
-            x = x.wrapping_add(6 as u_int);
+            x += 6;
         }
         ptr = ptr.offset(1);
     }

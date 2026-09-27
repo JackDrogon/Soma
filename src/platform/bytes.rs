@@ -15,7 +15,7 @@
 //! unchanged; only literals and numbers go through `write!`, where Rust's
 //! integer formatting matches C for the widths the callers actually pass.
 
-use core::ffi::{c_char, c_int};
+use core::ffi::c_char;
 use std::collections::TryReserveError;
 use std::ffi::{CStr, CString};
 use std::fmt;
@@ -131,21 +131,25 @@ impl ByteWriter {
     ///
     /// # Safety
     /// Same requirement on `value` as [`Self::c_str`].
-    pub(crate) unsafe fn c_str_precision(&mut self, value: *const c_char, precision: c_int) {
+    pub(crate) unsafe fn c_str_precision(&mut self, value: *const c_char, precision: i32) {
         let available = CStr::from_ptr(value).to_bytes();
         let taken = if precision < 0 {
             available.len()
         } else {
+            // Negative precision already returned the whole string. A non-negative
+            // precision fits in usize.
+            let limit = precision as usize;
             available
                 .len()
-                .min(precision as usize)
+                .min(limit)
         };
         self.bytes(&available[..taken]);
     }
 
     /// Appends one byte narrowed from an integer, the old `%c`. This is C's
     /// conversion to `unsigned char`, not a Rust `char`.
-    pub(crate) fn narrow_char(&mut self, value: c_int) {
+    pub(crate) fn narrow_char(&mut self, value: i32) {
+        // C `%c` keeps the low 8 bits, the same conversion as `unsigned char`.
         self.bytes(&[value as u8]);
     }
 

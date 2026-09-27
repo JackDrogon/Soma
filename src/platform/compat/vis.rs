@@ -6,7 +6,7 @@
 //! the ASCII ones: tmux runs with a UTF-8 `LC_CTYPE`, where no byte above 0x7f
 //! is graphic, so the old `<ctype.h>` lookups reduce to these ranges.
 
-use core::ffi::{CStr, c_int};
+use core::ffi::CStr;
 
 pub use crate::platform::libc_bindings::{
     VIS_ALL, VIS_CSTYLE, VIS_DQ, VIS_GLOB, VIS_NL, VIS_NOSLASH, VIS_OCTAL, VIS_SAFE, VIS_SP, VIS_TAB,
@@ -42,8 +42,8 @@ fn is_glob(c: u8) -> bool {
 
 /// Whether `c` passes through as itself (possibly behind a backslash).
 #[inline]
-fn is_visible(c: u8, flag: c_int) -> bool {
-    let set = |bit: c_int| flag & bit != 0;
+fn is_visible(c: u8, flag: i32) -> bool {
+    let set = |bit: i32| flag & bit != 0;
     (c == b'\\' || !set(VIS_ALL))
         && ((c.is_ascii_graphic() && (!is_glob(c) || !set(VIS_GLOB)))
             || (!set(VIS_SP) && c == b' ')
@@ -52,8 +52,8 @@ fn is_visible(c: u8, flag: c_int) -> bool {
             || (set(VIS_SAFE) && (c == 0x08 || c == 0x07 || c == b'\r' || c.is_ascii_graphic())))
 }
 
-fn encode(c: u8, flag: c_int, next: u8) -> Encoded {
-    let set = |bit: c_int| flag & bit != 0;
+fn encode(c: u8, flag: i32, next: u8) -> Encoded {
+    let set = |bit: i32| flag & bit != 0;
     let mut out = Encoded {
         bytes: [0; MAX_ENCODED],
         len: 0,
@@ -125,7 +125,7 @@ fn encode(c: u8, flag: c_int, next: u8) -> Encoded {
 /// Encodes every byte of `src`, `strvisx(3)`: the byte after the last one is
 /// taken as NUL, as it is for a C string.
 #[must_use]
-pub(crate) fn strvisx(src: &[u8], flag: c_int) -> Vec<u8> {
+pub(crate) fn strvisx(src: &[u8], flag: i32) -> Vec<u8> {
     let mut out = Vec::with_capacity(src.len());
     strvisx_into(&mut out, src, flag);
     out
@@ -133,7 +133,7 @@ pub(crate) fn strvisx(src: &[u8], flag: c_int) -> Vec<u8> {
 
 /// [`strvisx`] appending to an existing buffer, so a caller that builds a
 /// larger record encodes in place instead of through a temporary.
-pub(crate) fn strvisx_into(out: &mut Vec<u8>, src: &[u8], flag: c_int) {
+pub(crate) fn strvisx_into(out: &mut Vec<u8>, src: &[u8], flag: i32) {
     out.reserve(src.len());
     // `windows` would miss the last byte; pairing with the shifted tail keeps
     // the "next byte" lookahead branch-free.
@@ -151,7 +151,7 @@ pub(crate) fn strvisx_into(out: &mut Vec<u8>, src: &[u8], flag: c_int) {
 }
 
 /// Encodes the single byte `c`, `vis(3)`, with `next` as the byte after it.
-pub(crate) fn vis_into(out: &mut Vec<u8>, c: u8, flag: c_int, next: u8) {
+pub(crate) fn vis_into(out: &mut Vec<u8>, c: u8, flag: i32, next: u8) {
     out.extend_from_slice(encode(c, flag, next).as_slice());
 }
 
@@ -161,7 +161,7 @@ pub(crate) fn vis_into(out: &mut Vec<u8>, c: u8, flag: c_int, next: u8) {
 /// value: the full encoded length when the output was truncated, else the
 /// written length. The C quirk that a one-byte buffer reports 0 is kept.
 #[must_use]
-pub(crate) fn strnvis_bytes(src: &[u8], size: usize, flag: c_int) -> (Vec<u8>, usize) {
+pub(crate) fn strnvis_bytes(src: &[u8], size: usize, flag: i32) -> (Vec<u8>, usize) {
     let src = CStr::from_bytes_until_nul(src).map_or(src, CStr::to_bytes);
     // `end` is where the terminator goes; a zero size has no room even for it.
     let end = size.checked_sub(1);
@@ -213,7 +213,7 @@ pub(crate) fn strnvis_bytes(src: &[u8], size: usize, flag: c_int) -> (Vec<u8>, u
 mod tests {
     use super::*;
 
-    const LOG: c_int = VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL;
+    const LOG: i32 = VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL;
 
     #[test]
     fn log_flags_escape_controls_high_bytes_and_backslash() {

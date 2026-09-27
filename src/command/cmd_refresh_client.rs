@@ -1,4 +1,4 @@
-use crate::app::log::log_debug;
+use crate::app::log::LogBytes;
 pub use crate::app::server_client::client;
 use crate::app::server_client::server_client_set_flags;
 use crate::app::server_fn::{server_redraw_client, server_status_client};
@@ -7,11 +7,12 @@ use crate::terminal::colour::Colour;
 pub use crate::terminal::tty::tty;
 use crate::terminal::tty::{tty_clipboard_query, tty_set_size, tty_update_client_offset};
 use crate::terminal::tty_keys::tty_keys_colours;
+use std::ptr;
 
 use crate::command::arguments::Args;
 use crate::command::arguments::{args_count, args_flag_values, args_get, args_has, args_string};
 use crate::command::cmd::cmd_get_args;
-pub use crate::command::cmd::{cmd, cmd_retval};
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target_client};
 use crate::control::{
@@ -30,16 +31,15 @@ pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::cmd_entry_flag;
 
-pub use crate::platform::libc_bindings::{INT_MAX, NULL, u_char, u_int, uint64_t};
-pub const PANE_MINIMUM: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const WINDOW_MINIMUM: ::core::ffi::c_int = PANE_MINIMUM;
-pub const WINDOW_MAXIMUM: ::core::ffi::c_int = 10000 as ::core::ffi::c_int;
-pub const PANE_THEMECHANGED: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-use crate::command::cmd::{CmdEntryFlags, legacy_exec};
-pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-pub const CLIENT_STATUSFORCE: ::core::ffi::c_int = 0x80000 as ::core::ffi::c_int;
-pub const CLIENT_SIZECHANGED: ::core::ffi::c_int = 0x400000 as ::core::ffi::c_int;
-pub const CLIENT_WINDOWSIZECHANGED: ::core::ffi::c_ulonglong = 0x400000000 as ::core::ffi::c_ulonglong;
+pub use crate::platform::libc_bindings::{INT_MAX, NULL};
+pub const PANE_MINIMUM: i32 = 1 as i32;
+pub const WINDOW_MINIMUM: i32 = PANE_MINIMUM;
+pub const WINDOW_MAXIMUM: i32 = 10000 as i32;
+use crate::command::cmd::CmdEntryFlags;
+pub const CLIENT_CONTROL: i32 = 0x2000 as i32;
+pub const CLIENT_STATUSFORCE: i32 = 0x80000 as i32;
+pub const CLIENT_SIZECHANGED: i32 = 0x400000 as i32;
+pub const CLIENT_WINDOWSIZECHANGED: u64 = 0x400000000 as u64;
 pub static cmd_refresh_client_entry: cmd_entry = cmd_entry {
     name: c"refresh-client",
     alias: Some(c"refresh"),
@@ -53,19 +53,17 @@ pub static cmd_refresh_client_entry: cmd_entry = cmd_entry {
     source: cmd_entry_flag::NONE,
     target: cmd_entry_flag::NONE,
     flags: CmdEntryFlags::AFTER_HOOK.union(CmdEntryFlags::CLIENT_T_FLAG),
-    exec: legacy_exec!(cmd_refresh_client_exec),
+    exec: cmd_refresh_client_exec,
 };
 unsafe extern "C" fn cmd_refresh_client_update_subscription(
     mut tc: *mut client,
     mut value: *const ::core::ffi::c_char,
 ) {
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut format: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut name: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut format: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut r#type: monitor_type = monitor_type::MONITOR_SESSION;
-    let mut id: ::core::ffi::c_int = 0;
-    if monitor_parse(value, &raw mut name, &raw mut r#type, &raw mut id, &raw mut format)
-        != 0 as ::core::ffi::c_int
-    {
+    let mut id: i32 = 0;
+    if monitor_parse(value, &raw mut name, &raw mut r#type, &raw mut id, &raw mut format) != 0 as i32 {
         control_remove_sub(tc, value);
         return;
     }
@@ -73,108 +71,87 @@ unsafe extern "C" fn cmd_refresh_client_update_subscription(
     free(name as *mut ::core::ffi::c_void);
     free(format as *mut ::core::ffi::c_void);
 }
-unsafe extern "C" fn cmd_refresh_client_control_client_size(
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
-    _io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let mut args: *mut Args = cmd_get_args(self_0);
+unsafe fn cmd_refresh_client_control_client_size(args: *mut Args, item: *mut cmdq_item) -> CmdResult {
     let mut tc: *mut client = cmdq_get_target_client(item);
-    let mut size: *const ::core::ffi::c_char = args_get(args, 'C' as u_char);
-    let mut w: u_int = 0;
-    let mut x: u_int = 0;
-    let mut y: u_int = 0;
+    let mut size: *const ::core::ffi::c_char = args_get(args, 'C' as u8);
+    let mut w: u32 = 0;
+    let mut x: u32 = 0;
+    let mut y: u32 = 0;
     if sscanf(size, b"@%u:%ux%u\0".as_ptr() as *const ::core::ffi::c_char, &raw mut w, &raw mut x, &raw mut y)
-        == 3 as ::core::ffi::c_int
+        == 3 as i32
     {
-        if x < WINDOW_MINIMUM as u_int
-            || x > WINDOW_MAXIMUM as u_int
-            || y < WINDOW_MINIMUM as u_int
-            || y > WINDOW_MAXIMUM as u_int
+        if x < WINDOW_MINIMUM as u32
+            || x > WINDOW_MAXIMUM as u32
+            || y < WINDOW_MINIMUM as u32
+            || y > WINDOW_MAXIMUM as u32
         {
             cmdq_error_fmt(item, |message| message.bytes(b"size too small or too big"));
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
-        log_debug(
-            b"%s: client %s window @%u: size %ux%u\0".as_ptr() as *const ::core::ffi::c_char,
-            b"cmd_refresh_client_control_client_size\0".as_ptr() as *const ::core::ffi::c_char,
-            (*tc).name,
-            w,
-            x,
-            y,
+        crate::log_debug!(
+            "cmd_refresh_client_control_client_size: client {} window @{w}: size {x}x{y}",
+            LogBytes::c_str((*tc).name)
         );
         control_set_window_size(tc, w, x, y);
-        (*tc).flags = ((*tc).flags as ::core::ffi::c_ulonglong | CLIENT_WINDOWSIZECHANGED) as uint64_t;
-        recalculate_sizes_now(1 as ::core::ffi::c_int);
-        return cmd_retval::CMD_RETURN_NORMAL;
+        (*tc).flags |= CLIENT_WINDOWSIZECHANGED;
+        recalculate_sizes_now(1 as i32);
+        return Ok(CmdFlow::Normal);
     }
-    if sscanf(size, b"@%u:\0".as_ptr() as *const ::core::ffi::c_char, &raw mut w) == 1 as ::core::ffi::c_int {
-        log_debug(
-            b"%s: client %s window @%u: no size\0".as_ptr() as *const ::core::ffi::c_char,
-            b"cmd_refresh_client_control_client_size\0".as_ptr() as *const ::core::ffi::c_char,
-            (*tc).name,
-            w,
+    if sscanf(size, b"@%u:\0".as_ptr() as *const ::core::ffi::c_char, &raw mut w) == 1 as i32 {
+        crate::log_debug!(
+            "cmd_refresh_client_control_client_size: client {} window @{w}: no size",
+            LogBytes::c_str((*tc).name)
         );
         control_clear_window_size(tc, w);
-        recalculate_sizes_now(1 as ::core::ffi::c_int);
-        return cmd_retval::CMD_RETURN_NORMAL;
+        recalculate_sizes_now(1 as i32);
+        return Ok(CmdFlow::Normal);
     }
-    if sscanf(size, b"%u,%u\0".as_ptr() as *const ::core::ffi::c_char, &raw mut x, &raw mut y)
-        != 2 as ::core::ffi::c_int
-        && sscanf(size, b"%ux%u\0".as_ptr() as *const ::core::ffi::c_char, &raw mut x, &raw mut y)
-            != 2 as ::core::ffi::c_int
+    if sscanf(size, b"%u,%u\0".as_ptr() as *const ::core::ffi::c_char, &raw mut x, &raw mut y) != 2 as i32
+        && sscanf(size, b"%ux%u\0".as_ptr() as *const ::core::ffi::c_char, &raw mut x, &raw mut y) != 2 as i32
     {
         cmdq_error_fmt(item, |message| message.bytes(b"bad size argument"));
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
-    if x < WINDOW_MINIMUM as u_int
-        || x > WINDOW_MAXIMUM as u_int
-        || y < WINDOW_MINIMUM as u_int
-        || y > WINDOW_MAXIMUM as u_int
+    if x < WINDOW_MINIMUM as u32
+        || x > WINDOW_MAXIMUM as u32
+        || y < WINDOW_MINIMUM as u32
+        || y > WINDOW_MAXIMUM as u32
     {
         cmdq_error_fmt(item, |message| message.bytes(b"size too small or too big"));
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
-    tty_set_size(&raw mut (*tc).tty, x, y, 0 as u_int, 0 as u_int);
-    (*tc).flags |= CLIENT_SIZECHANGED as uint64_t;
-    recalculate_sizes_now(1 as ::core::ffi::c_int);
-    return cmd_retval::CMD_RETURN_NORMAL;
+    tty_set_size(&raw mut (*tc).tty, x, y, 0 as u32, 0 as u32);
+    (*tc).flags |= CLIENT_SIZECHANGED as u64;
+    recalculate_sizes_now(1 as i32);
+    Ok(CmdFlow::Normal)
 }
 unsafe extern "C" fn cmd_refresh_client_update_offset(
     mut tc: *mut client,
     mut value: *const ::core::ffi::c_char,
 ) {
-    let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut split: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut pane: u_int = 0;
-    if *value as ::core::ffi::c_int != '%' as ::core::ffi::c_int {
+    let mut wp: *mut window_pane = ptr::null_mut();
+    let mut copy: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut split: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut pane: u32 = 0;
+    if *value as i32 != '%' as i32 {
         return;
     }
     copy = xstrdup(value);
-    split = strchr(copy, ':' as ::core::ffi::c_int);
+    split = strchr(copy, ':' as i32);
     if !split.is_null() {
         let c2rust_fresh0 = split;
         split = split.offset(1);
         *c2rust_fresh0 = '\0' as ::core::ffi::c_char;
-        if sscanf(copy, b"%%%u\0".as_ptr() as *const ::core::ffi::c_char, &raw mut pane)
-            == 1 as ::core::ffi::c_int
-        {
+        if sscanf(copy, b"%%%u\0".as_ptr() as *const ::core::ffi::c_char, &raw mut pane) == 1 as i32 {
             wp = window_pane_find_by_id(PaneId::new(pane));
             if !wp.is_null() {
-                if strcmp(split, b"on\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
+                if strcmp(split, b"on\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
                     control_set_pane_on(tc, wp);
-                } else if strcmp(split, b"off\0".as_ptr() as *const ::core::ffi::c_char)
-                    == 0 as ::core::ffi::c_int
-                {
+                } else if strcmp(split, b"off\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
                     control_set_pane_off(tc, wp);
-                } else if strcmp(split, b"continue\0".as_ptr() as *const ::core::ffi::c_char)
-                    == 0 as ::core::ffi::c_int
-                {
+                } else if strcmp(split, b"continue\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
                     control_continue_pane(tc, wp);
-                } else if strcmp(split, b"pause\0".as_ptr() as *const ::core::ffi::c_char)
-                    == 0 as ::core::ffi::c_int
-                {
+                } else if strcmp(split, b"pause\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
                     control_pause_pane(tc, wp);
                 }
             }
@@ -183,24 +160,22 @@ unsafe extern "C" fn cmd_refresh_client_update_offset(
     free(copy as *mut ::core::ffi::c_void);
 }
 unsafe extern "C" fn cmd_refresh_report(mut tty: *mut tty, mut value: *const ::core::ffi::c_char) {
-    let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut pane: u_int = 0;
+    let mut wp: *mut window_pane = ptr::null_mut();
+    let mut pane: u32 = 0;
     let mut fg: Option<Colour> = None;
     let mut bg: Option<Colour> = None;
-    let mut copy: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut split: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    if *value as ::core::ffi::c_int != '%' as ::core::ffi::c_int {
+    let mut copy: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut split: *mut ::core::ffi::c_char = ptr::null_mut();
+    if *value as i32 != '%' as i32 {
         return;
     }
     copy = xstrdup(value);
-    split = strchr(copy, ':' as ::core::ffi::c_int);
+    split = strchr(copy, ':' as i32);
     if !split.is_null() {
         let c2rust_fresh1 = split;
         split = split.offset(1);
         *c2rust_fresh1 = '\0' as ::core::ffi::c_char;
-        if sscanf(copy, b"%%%u\0".as_ptr() as *const ::core::ffi::c_char, &raw mut pane)
-            == 1 as ::core::ffi::c_int
-        {
+        if sscanf(copy, b"%%%u\0".as_ptr() as *const ::core::ffi::c_char, &raw mut pane) == 1 as i32 {
             wp = window_pane_find_by_id(PaneId::new(pane));
             if !wp.is_null() {
                 fg = (*wp).control_fg;
@@ -208,7 +183,9 @@ unsafe extern "C" fn cmd_refresh_report(mut tty: *mut tty, mut value: *const ::c
                 let reply = ::core::ffi::CStr::from_ptr(split).to_bytes();
                 if tty_keys_colours(tty, reply, &mut fg, &mut bg).is_ok() {
                     if bg != (*wp).control_bg {
-                        (*wp).flags |= PANE_THEMECHANGED;
+                        (*wp)
+                            .flags
+                            .insert(crate::mux::window::PaneFlags::THEMECHANGED);
                     }
                     (*wp).control_fg = fg;
                     (*wp).control_bg = bg;
@@ -218,138 +195,119 @@ unsafe extern "C" fn cmd_refresh_report(mut tty: *mut tty, mut value: *const ::c
     }
     free(copy as *mut ::core::ffi::c_void);
 }
-unsafe extern "C" fn cmd_refresh_client_exec(
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
-    io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let mut args: *mut Args = cmd_get_args(self_0);
+unsafe fn cmd_refresh_client_exec(
+    command: &Command,
+    item: *mut cmdq_item,
+    _io: &mut crate::app::driver::IoContext<'_>,
+) -> CmdResult {
+    let args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
     let mut tc: *mut client = cmdq_get_target_client(item);
     let mut tty: *mut tty = &raw mut (*tc).tty;
-    let mut w: *mut window = ::core::ptr::null_mut::<window>();
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut adjust: u_int = 0;
-    if args_has(args, 'c' as u_char) != 0
-        || args_has(args, 'L' as u_char) != 0
-        || args_has(args, 'R' as u_char) != 0
-        || args_has(args, 'U' as u_char) != 0
-        || args_has(args, 'D' as u_char) != 0
+    let mut w: *mut window = ptr::null_mut();
+    let mut errstr: *const ::core::ffi::c_char = ptr::null();
+    let mut adjust: u32 = 0;
+    if args_has(args, 'c' as u8) != 0
+        || args_has(args, 'L' as u8) != 0
+        || args_has(args, 'R' as u8) != 0
+        || args_has(args, 'U' as u8) != 0
+        || args_has(args, 'D' as u8) != 0
     {
-        if args_count(args) == 0 as u_int {
-            adjust = 1 as u_int;
+        if args_count(args) == 0 as u32 {
+            adjust = 1 as u32;
         } else {
-            adjust = strtonum(
-                args_string(args, 0 as u_int),
-                1 as ::core::ffi::c_longlong,
-                INT_MAX as ::core::ffi::c_longlong,
-                &raw mut errstr,
-            ) as u_int;
+            adjust = strtonum(args_string(args, 0 as u32), 1 as i64, INT_MAX as i64, &raw mut errstr) as u32;
             if !errstr.is_null() {
                 cmdq_error_fmt(item, |message| {
                     message.bytes(b"adjustment ");
                     message.c_str(errstr);
                 });
-                return cmd_retval::CMD_RETURN_ERROR;
+                return Err(CmdError);
             }
         }
-        if args_has(args, 'c' as u_char) != 0 {
+        if args_has(args, 'c' as u8) != 0 {
             (*tc).pan_window = NULL;
         } else {
-            w = (*(*(*tc).session).curw).window;
+            let client = &*tc;
+            let session = &*client.session;
+            let current_winlink = &*session.current();
+            w = current_winlink.window();
             if (*tc).pan_window != w as *mut ::core::ffi::c_void {
                 (*tc).pan_window = w as *mut ::core::ffi::c_void;
                 (*tc).pan_ox = (*tty).offset_x;
                 (*tc).pan_oy = (*tty).offset_y;
             }
-            if args_has(args, 'L' as u_char) != 0 {
+            // C's unsigned room wraps if the client fits one axis but exceeds the other.
+            if args_has(args, 'L' as u8) != 0 {
                 if (*tc).pan_ox > adjust {
-                    (*tc).pan_ox = (*tc)
-                        .pan_ox
-                        .wrapping_sub(adjust);
+                    (*tc).pan_ox -= adjust;
                 } else {
-                    (*tc).pan_ox = 0 as u_int;
+                    (*tc).pan_ox = 0 as u32;
                 }
-            } else if args_has(args, 'R' as u_char) != 0 {
-                (*tc).pan_ox = (*tc)
-                    .pan_ox
-                    .wrapping_add(adjust);
-                if (*tc).pan_ox
-                    > (*w)
-                        .sx
-                        .wrapping_sub((*tty).offset_width)
-                {
-                    (*tc).pan_ox = (*w)
-                        .sx
-                        .wrapping_sub((*tty).offset_width);
-                }
-            } else if args_has(args, 'U' as u_char) != 0 {
+            } else if args_has(args, 'R' as u8) != 0 {
+                let pan_x = &mut (*tc).pan_ox;
+                *pan_x += adjust;
+                let window_width = (*w).sx;
+                let room = window_width.wrapping_sub((*tty).offset_width);
+                *pan_x = (*pan_x).min(room);
+            } else if args_has(args, 'U' as u8) != 0 {
                 if (*tc).pan_oy > adjust {
-                    (*tc).pan_oy = (*tc)
-                        .pan_oy
-                        .wrapping_sub(adjust);
+                    (*tc).pan_oy -= adjust;
                 } else {
-                    (*tc).pan_oy = 0 as u_int;
+                    (*tc).pan_oy = 0 as u32;
                 }
-            } else if args_has(args, 'D' as u_char) != 0 {
-                (*tc).pan_oy = (*tc)
-                    .pan_oy
-                    .wrapping_add(adjust);
-                if (*tc).pan_oy
-                    > (*w)
-                        .sy
-                        .wrapping_sub((*tty).offset_height)
-                {
-                    (*tc).pan_oy = (*w)
-                        .sy
-                        .wrapping_sub((*tty).offset_height);
-                }
+            } else if args_has(args, 'D' as u8) != 0 {
+                let pan_y = &mut (*tc).pan_oy;
+                *pan_y += adjust;
+                let window_height = (*w).sy;
+                let room = window_height.wrapping_sub((*tty).offset_height);
+                *pan_y = (*pan_y).min(room);
             }
         }
         tty_update_client_offset(tc);
         server_redraw_client(tc);
-        return cmd_retval::CMD_RETURN_NORMAL;
+        return Ok(CmdFlow::Normal);
     }
-    if args_has(args, 'l' as u_char) != 0 {
+    if args_has(args, 'l' as u8) != 0 {
         tty_clipboard_query(&raw mut (*tc).tty);
-        return cmd_retval::CMD_RETURN_NORMAL;
+        return Ok(CmdFlow::Normal);
     }
-    if args_has(args, 'F' as u_char) != 0 {
-        server_client_set_flags(tc, args_get(args, 'F' as u_char));
+    if args_has(args, b'F') != 0 {
+        server_client_set_flags(tc, args_get(args, b'F'));
     }
-    if args_has(args, 'f' as u_char) != 0 {
-        server_client_set_flags(tc, args_get(args, 'f' as u_char));
+    if args_has(args, 'f' as u8) != 0 {
+        server_client_set_flags(tc, args_get(args, 'f' as u8));
     }
-    if args_has(args, 'r' as u_char) != 0 {
-        cmd_refresh_report(tty, args_get(args, 'r' as u_char));
+    if args_has(args, 'r' as u8) != 0 {
+        cmd_refresh_report(tty, args_get(args, 'r' as u8));
     }
-    if args_has(args, 'A' as u_char) != 0 {
-        if !(*tc).flags & CLIENT_CONTROL as uint64_t == 0 {
-            for value in args_flag_values(args, 'A' as u_char) {
+    if args_has(args, 'A' as u8) != 0 {
+        if (*tc).flags & CLIENT_CONTROL as u64 != 0 {
+            for value in args_flag_values(args, 'A' as u8) {
                 cmd_refresh_client_update_offset(tc, value.string_ptr());
             }
-            return cmd_retval::CMD_RETURN_NORMAL;
+            return Ok(CmdFlow::Normal);
         }
-    } else if args_has(args, 'B' as u_char) != 0 {
-        if !(*tc).flags & CLIENT_CONTROL as uint64_t == 0 {
-            for value in args_flag_values(args, 'B' as u_char) {
+    } else if args_has(args, 'B' as u8) != 0 {
+        if (*tc).flags & CLIENT_CONTROL as u64 != 0 {
+            for value in args_flag_values(args, 'B' as u8) {
                 cmd_refresh_client_update_subscription(tc, value.string_ptr());
             }
-            return cmd_retval::CMD_RETURN_NORMAL;
+            return Ok(CmdFlow::Normal);
         }
-    } else if args_has(args, 'C' as u_char) != 0 {
-        if !(*tc).flags & CLIENT_CONTROL as uint64_t == 0 {
-            return cmd_refresh_client_control_client_size(self_0, item, io);
+    } else if args_has(args, 'C' as u8) != 0 {
+        if (*tc).flags & CLIENT_CONTROL as u64 != 0 {
+            return cmd_refresh_client_control_client_size(args, item);
         }
     } else {
-        if args_has(args, 'S' as u_char) != 0 {
-            (*tc).flags |= CLIENT_STATUSFORCE as uint64_t;
+        if args_has(args, 'S' as u8) != 0 {
+            (*tc).flags |= CLIENT_STATUSFORCE as u64;
             server_status_client(tc);
         } else {
-            (*tc).flags |= CLIENT_STATUSFORCE as uint64_t;
+            (*tc).flags |= CLIENT_STATUSFORCE as u64;
             server_redraw_client(tc);
         }
-        return cmd_retval::CMD_RETURN_NORMAL;
+        return Ok(CmdFlow::Normal);
     }
     cmdq_error_fmt(item, |message| message.bytes(b"not a control client"));
-    return cmd_retval::CMD_RETURN_ERROR;
+    Err(CmdError)
 }

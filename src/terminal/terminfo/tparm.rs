@@ -266,11 +266,7 @@ fn interpret(
 
     let mut output = Vec::new();
     output
-        .try_reserve(
-            format
-                .len()
-                .checked_add(1)?,
-        )
+        .try_reserve(format.len() + 1)
         .ok()?;
 
     let mut stack = Stack::new();
@@ -346,8 +342,8 @@ fn interpret(
                     stack.push(Value::Number(byte_at(format, index) as i32));
                     index = advance(index, 1, format.len());
                 }
-                // The capability program computes in C `int`: literals, arithmetic
-                // and `%i` wrap on overflow the way the fixed ncurses build does.
+                // Wraps like C: the capability program computes in C `int`. Literals,
+                // arithmetic and `%i` wrap on overflow the way fixed ncurses does.
                 b'{' => {
                     let mut number = 0_i32;
                     index = advance(index, 1, format.len());
@@ -431,7 +427,7 @@ fn scan_conditional(format: &[u8], mut index: usize, stop_at_else: bool) -> usiz
                 break;
             }
             match format[index] {
-                b'?' => level = level.saturating_add(1),
+                b'?' => level += 1,
                 b';' if level > 0 => level -= 1,
                 b';' => break,
                 b'e' if stop_at_else && level == 0 => break,
@@ -515,11 +511,9 @@ fn parse_format(input: &[u8], mut index: usize, mut output: Option<&mut Vec<u8>>
                 index += 1;
             }
             byte @ b'0'..=b'9' => {
-                value = value
-                    .saturating_mul(10)
-                    .saturating_add((byte - b'0') as usize);
-                if value > 10_000 {
-                    error = true;
+                if !error {
+                    value = value * 10 + usize::from(byte - b'0');
+                    error = value > 10_000;
                 }
                 if optional_push(&mut output, byte).is_none() {
                     return ParsedFormat {
@@ -604,9 +598,7 @@ fn append_formatted_number(output: &mut Vec<u8>, format: &[u8], value: i32) -> O
 }
 
 fn append_formatted_string(output: &mut Vec<u8>, format: &[u8], value: &[u8]) -> Option<()> {
-    let capacity = value
-        .len()
-        .checked_add(1)?;
+    let capacity = value.len() + 1;
     let mut c_string = Vec::new();
     c_string
         .try_reserve_exact(capacity)
@@ -648,15 +640,13 @@ fn append_formatted(
     write: impl FnOnce(*mut c_char, usize) -> i32,
 ) -> Option<()> {
     let needed = usize::try_from(needed).ok()?;
-    let capacity = needed.checked_add(1)?;
+    let capacity = needed + 1;
     output
         .try_reserve(capacity)
         .ok()?;
 
     let old_length = output.len();
-    let available = output
-        .capacity()
-        .checked_sub(old_length)?;
+    let available = output.capacity() - old_length;
     // reserve includes the formatter's trailing NUL. The writer initializes at
     // least `needed` bytes before set_len exposes them as part of the Vec.
     let written = write(
@@ -671,7 +661,7 @@ fn append_formatted(
     if usize::try_from(written).ok()? != needed {
         return None;
     }
-    unsafe { output.set_len(old_length.checked_add(needed)?) };
+    unsafe { output.set_len(old_length + needed) };
     Some(())
 }
 
@@ -683,9 +673,7 @@ fn byte_at(input: &[u8], index: usize) -> u8 {
 }
 
 fn advance(index: usize, amount: usize, limit: usize) -> usize {
-    index
-        .saturating_add(amount)
-        .min(limit)
+    (index + amount).min(limit)
 }
 
 #[cfg(test)]

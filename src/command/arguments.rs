@@ -8,11 +8,11 @@ use crate::command::cmd_parse::{ParseError, cmd_parse_from_string, cmd_parse_inp
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target, cmdq_get_target_client};
 use crate::format::format_single_from_target;
+use std::ptr;
 
 use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
 use crate::platform::compat::strtonum::{StrtonumError, strtonum_bytes};
 use crate::platform::libc_bindings::free;
-pub use crate::platform::libc_bindings::{u_char, u_int};
 use crate::platform::xmalloc::{xmemdup, xstrdup};
 use crate::terminal::utf8::strvis_bytes;
 use nix::errno::Errno;
@@ -61,7 +61,7 @@ impl ArgValue {
     pub fn string_ptr(&self) -> *const ::core::ffi::c_char {
         match self {
             Self::String(string) => string.as_ptr(),
-            _ => ::core::ptr::null(),
+            _ => ptr::null(),
         }
     }
 
@@ -118,7 +118,7 @@ impl Clone for ArgValue {
 struct ArgEntry {
     /// Times the flag appeared. A flag given without a value counts here
     /// without adding a value, so this can exceed `values.len()`.
-    count: u_int,
+    count: u32,
     /// Values in the order they were given.
     values: Vec<ArgValue>,
     /// Whether the occurrence that created the entry left out an optional
@@ -132,7 +132,7 @@ struct ArgEntry {
 pub struct Args {
     /// Keyed by flag byte: printing, [`args_flags`] and the hook payload walk
     /// flags in byte order, as the C tree did.
-    flags: BTreeMap<u_char, ArgEntry>,
+    flags: BTreeMap<u8, ArgEntry>,
     values: Vec<ArgValue>,
 }
 
@@ -140,7 +140,7 @@ impl Args {
     /// Records one occurrence of `flag`, keeping `value` unless it is absent
     /// or of no kind. `optional_value` only takes effect when this is the
     /// flag's first occurrence.
-    pub fn set(&mut self, flag: u_char, value: Option<ArgValue>, optional_value: bool) {
+    pub fn set(&mut self, flag: u8, value: Option<ArgValue>, optional_value: bool) {
         let entry = self
             .flags
             .entry(flag)
@@ -162,7 +162,7 @@ impl Args {
     /// The last value given for `flag`, which is what a single-valued flag
     /// means.
     #[inline]
-    fn last_value(&self, flag: u_char) -> Option<&ArgValue> {
+    fn last_value(&self, flag: u8) -> Option<&ArgValue> {
         self.flags
             .get(&flag)?
             .values
@@ -207,20 +207,20 @@ impl Drop for args_command_state {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct args_parse_type(pub ::core::ffi::c_uint);
+pub struct args_parse_type(pub u32);
 impl args_parse_type {
     pub const ARGS_PARSE_INVALID: Self = Self(0);
     pub const ARGS_PARSE_STRING: Self = Self(1);
     pub const ARGS_PARSE_COMMANDS_OR_STRING: Self = Self(2);
     pub const ARGS_PARSE_COMMANDS: Self = Self(3);
 }
-pub type args_parse_cb = Option<unsafe fn(*mut Args, u_int, *mut *mut ::core::ffi::c_char) -> args_parse_type>;
+pub type args_parse_cb = Option<unsafe fn(*mut Args, u32, *mut *mut ::core::ffi::c_char) -> args_parse_type>;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct args_parse {
     pub template: &'static CStr,
-    pub lower: ::core::ffi::c_int,
-    pub upper: ::core::ffi::c_int,
+    pub lower: i32,
+    pub upper: i32,
     pub cb: args_parse_cb,
 }
 use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_DQ, VIS_NL, VIS_OCTAL, VIS_TAB};
@@ -236,7 +236,7 @@ pub enum ArgsError {
 
 /// A refusal naming `flag`, spliced between `before` and `after`. The flag is
 /// its raw byte, as C's `%c` printed it.
-fn flag_error(before: &[u8], flag: u_char, after: &[u8]) -> ArgsError {
+fn flag_error(before: &[u8], flag: u8, after: &[u8]) -> ArgsError {
     ArgsError::Cause([before, b"-", &[flag], after].concat())
 }
 
@@ -252,7 +252,7 @@ enum FlagWord {
 /// `-` followed by `-` or a letter.
 ///
 /// C asked `isalpha`, which in the C locale and the UTF-8 locales tmux runs
-/// in holds for ASCII letters only (B5.F1 differential evidence).
+/// in holds for ASCII letters only (checked by a differential run).
 fn looks_like_flag(word: &CStr) -> bool {
     let bytes = word.to_bytes();
     bytes.first() == Some(&b'-')
@@ -270,7 +270,7 @@ fn args_parse_flag_argument(
     args: &mut Args,
     i: &mut usize,
     rest: &CStr,
-    flag: u_char,
+    flag: u8,
     optional_argument: bool,
 ) -> Result<(), ArgsError> {
     let value = if !rest.is_empty() {
@@ -367,12 +367,12 @@ fn args_parse_flags(
 unsafe fn args_parse_callback_type(
     parse: &args_parse,
     args: &mut Args,
-    index: u_int,
+    index: u32,
 ) -> Result<args_parse_type, ArgsError> {
     let Some(callback) = parse.cb else {
         return Ok(args_parse_type::ARGS_PARSE_STRING);
     };
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut();
+    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
     let r#type = callback(args, index, &raw mut cause);
     if r#type != args_parse_type::ARGS_PARSE_INVALID {
         return Ok(r#type);
@@ -425,7 +425,7 @@ pub unsafe fn args_parse(parse: &args_parse, values: &[ArgValue]) -> Result<Box<
         );
         let position = args
             .values
-            .len() as u_int;
+            .len() as u32;
         let r#type = args_parse_callback_type(parse, &mut args, position)?;
         // Errors number arguments from 1.
         let number = args
@@ -459,13 +459,13 @@ pub unsafe fn args_parse(parse: &args_parse, values: &[ArgValue]) -> Result<Box<
     // bound. C printed the bounds with `%u`.
     let count = args
         .values
-        .len() as u_int;
-    if parse.lower != -1 && count < parse.lower as u_int {
-        let reason = format!("too few arguments (need at least {})", parse.lower as u_int);
+        .len() as u32;
+    if parse.lower != -1 && count < parse.lower as u32 {
+        let reason = format!("too few arguments (need at least {})", parse.lower as u32);
         return Err(ArgsError::Cause(reason.into_bytes()));
     }
-    if parse.upper != -1 && count > parse.upper as u_int {
-        let reason = format!("too many arguments (need at most {})", parse.upper as u_int);
+    if parse.upper != -1 && count > parse.upper as u32 {
+        let reason = format!("too many arguments (need at most {})", parse.upper as u32);
         return Err(ArgsError::Cause(reason.into_bytes()));
     }
     Ok(args)
@@ -527,13 +527,9 @@ impl Args {
 
 /// The positional values as a new C argv in `*argc`/`*argv` (a command block
 /// printed back); the caller frees it with `cmd_free_argv`.
-pub unsafe fn args_to_vector(
-    args: *mut Args,
-    argc: *mut ::core::ffi::c_int,
-    argv: *mut *mut *mut ::core::ffi::c_char,
-) {
+pub unsafe fn args_to_vector(args: *mut Args, argc: *mut i32, argv: *mut *mut *mut ::core::ffi::c_char) {
     *argc = 0;
-    *argv = ::core::ptr::null_mut();
+    *argv = ptr::null_mut();
     for value in &(*args).values {
         if !matches!(value, ArgValue::None) {
             cmd_append_argv(
@@ -547,7 +543,7 @@ pub unsafe fn args_to_vector(
     }
 }
 /// Parser input for an argv, every word a string value.
-pub unsafe fn args_from_vector(argc: ::core::ffi::c_int, argv: *mut *mut ::core::ffi::c_char) -> Vec<ArgValue> {
+pub unsafe fn args_from_vector(argc: i32, argv: *mut *mut ::core::ffi::c_char) -> Vec<ArgValue> {
     argv_words(argc, argv)
         .into_iter()
         .map(ArgValue::from)
@@ -558,12 +554,12 @@ pub unsafe fn args_from_vector(argc: ::core::ffi::c_int, argv: *mut *mut ::core:
 /// C spelled the separator into the format string and picked between two
 /// `args_print_add` calls; the choice is the same one every appended piece
 /// makes, so it is written once here.
-fn args_print_flag(out: &mut ByteWriter, flag: u_char) {
+fn args_print_flag(out: &mut ByteWriter, flag: u8) {
     if !out.is_c_string_empty() {
         out.bytes(b" ");
     }
     out.bytes(b"-");
-    out.narrow_char(flag as ::core::ffi::c_int);
+    out.narrow_char(flag as i32);
 }
 
 /// Appends one argument value: a nested command list in braces, or an escaped
@@ -607,7 +603,7 @@ fn args_print_bare_flags(args: &Args, out: &mut ByteWriter) {
             out.bytes(b"-");
         }
         for _ in 0..entry.count {
-            out.narrow_char(flag as ::core::ffi::c_int);
+            out.narrow_char(flag as i32);
         }
     }
 }
@@ -742,27 +738,27 @@ pub unsafe fn args_escape(word: *const ::core::ffi::c_char) -> *mut ::core::ffi:
         escaped.len(),
     )
 }
-pub unsafe fn args_has(args: *mut Args, flag: u_char) -> ::core::ffi::c_int {
+pub unsafe fn args_has(args: *mut Args, flag: u8) -> i32 {
     (*args)
         .flags
         .get(&flag)
-        .map_or(0, |entry| entry.count as ::core::ffi::c_int)
+        .map_or(0, |entry| entry.count as i32)
 }
 /// The last value of `flag`, or null when it has none.
-pub unsafe fn args_get(args: *mut Args, flag: u_char) -> *const ::core::ffi::c_char {
+pub unsafe fn args_get(args: *mut Args, flag: u8) -> *const ::core::ffi::c_char {
     (*args)
         .last_value(flag)
-        .map_or(::core::ptr::null(), ArgValue::string_ptr)
+        .map_or(ptr::null(), ArgValue::string_ptr)
 }
 /// The flags that were given, in byte order.
-pub unsafe fn args_flags<'a>(args: *mut Args) -> impl Iterator<Item = u_char> + 'a {
+pub unsafe fn args_flags<'a>(args: *mut Args) -> impl Iterator<Item = u8> + 'a {
     (*args)
         .flags
         .keys()
         .copied()
 }
 /// The values given for `flag`, in order; empty when it has none.
-pub unsafe fn args_flag_values<'a>(args: *mut Args, flag: u_char) -> &'a [ArgValue] {
+pub unsafe fn args_flag_values<'a>(args: *mut Args, flag: u8) -> &'a [ArgValue] {
     (*args)
         .flags
         .get(&flag)
@@ -772,25 +768,25 @@ pub unsafe fn args_flag_values<'a>(args: *mut Args, flag: u_char) -> &'a [ArgVal
                 .as_slice()
         })
 }
-pub unsafe fn args_count(args: *mut Args) -> u_int {
+pub unsafe fn args_count(args: *mut Args) -> u32 {
     (*args)
         .values
-        .len() as u_int
+        .len() as u32
 }
 /// The positional values, in order.
 pub unsafe fn args_values<'a>(args: *mut Args) -> &'a [ArgValue] {
     &(*args).values
 }
 /// Positional value `idx`, if there are that many.
-pub unsafe fn args_value<'a>(args: *mut Args, idx: u_int) -> Option<&'a ArgValue> {
+pub unsafe fn args_value<'a>(args: *mut Args, idx: u32) -> Option<&'a ArgValue> {
     let args: &'a Args = &*args;
     args.values
         .get(idx as usize)
 }
 /// Positional value `idx` as text (a command block printed back), or null
 /// when there are not that many.
-pub unsafe fn args_string(args: *mut Args, idx: u_int) -> *const ::core::ffi::c_char {
-    args_value(args, idx).map_or(::core::ptr::null(), |value| {
+pub unsafe fn args_string(args: *mut Args, idx: u32) -> *const ::core::ffi::c_char {
+    args_value(args, idx).map_or(ptr::null(), |value| {
         value
             .as_text()
             .as_ptr()
@@ -807,7 +803,7 @@ impl args_command_state {
         core: CoreHandle,
         command: *mut cmd,
         item: *mut cmdq_item,
-        index: u_int,
+        index: u32,
         default_command: *const ::core::ffi::c_char,
         wait: bool,
         expand: bool,
@@ -859,7 +855,7 @@ impl args_command_state {
             .file = state
             .file
             .as_ref()
-            .map_or(::core::ptr::null(), |file| file.as_ptr());
+            .map_or(ptr::null(), |file| file.as_ptr());
         state
             .input
             .line = line;
@@ -877,7 +873,7 @@ impl args_command_state {
                 .references += 1;
         }
         cmd_find_copy_state(
-            &raw mut state
+            &mut state
                 .input
                 .fs,
             cmdq_get_target(item),
@@ -928,11 +924,10 @@ pub(crate) unsafe fn args_make_commands_now(
     core: CoreHandle,
     command: *mut cmd,
     item: *mut cmdq_item,
-    index: u_int,
-    expand: ::core::ffi::c_int,
+    index: u32,
+    expand: i32,
 ) -> *mut cmd_list {
-    let mut state =
-        args_command_state::prepare(core, command, item, index, ::core::ptr::null(), false, expand != 0);
+    let mut state = args_command_state::prepare(core, command, item, index, ptr::null(), false, expand != 0);
     match state.commands(&[]) {
         Ok(list) => Rc::into_raw(list).cast_mut(),
         Err(error) => {
@@ -943,7 +938,7 @@ pub(crate) unsafe fn args_make_commands_now(
                         .to_bytes(),
                 )
             });
-            ::core::ptr::null_mut()
+            ptr::null_mut()
         }
     }
 }
@@ -953,10 +948,10 @@ pub(crate) unsafe fn args_make_commands_prepare(
     core: CoreHandle,
     command: *mut cmd,
     item: *mut cmdq_item,
-    index: u_int,
+    index: u32,
     default_command: *const ::core::ffi::c_char,
-    wait: ::core::ffi::c_int,
-    expand: ::core::ffi::c_int,
+    wait: i32,
+    expand: i32,
 ) -> *mut args_command_state {
     Box::into_raw(args_command_state::prepare(
         core,
@@ -973,7 +968,7 @@ pub(crate) unsafe fn args_make_commands_prepare(
 /// does not parse.
 pub unsafe fn args_make_commands(
     state: *mut args_command_state,
-    argc: ::core::ffi::c_int,
+    argc: i32,
     argv: *mut *mut ::core::ffi::c_char,
     error: *mut *mut ::core::ffi::c_char,
 ) -> *mut cmd_list {
@@ -985,7 +980,7 @@ pub unsafe fn args_make_commands(
                     .message()
                     .as_ptr(),
             );
-            ::core::ptr::null_mut()
+            ptr::null_mut()
         }
     }
 }
@@ -1030,7 +1025,7 @@ type NumberError = &'static CStr;
 impl Args {
     /// The last value of `flag` for the number parsers. A flag that is not
     /// there is "missing"; one given without a value is `valueless`.
-    fn number_text(&self, flag: u_char, valueless: NumberError) -> Result<&[u8], NumberError> {
+    fn number_text(&self, flag: u8, valueless: NumberError) -> Result<&[u8], NumberError> {
         let entry = self
             .flags
             .get(&flag)
@@ -1050,11 +1045,11 @@ impl Args {
 /// `expand` gives the text that is actually parsed.
 fn parse_number_or_percentage(
     value: &[u8],
-    minval: ::core::ffi::c_longlong,
-    maxval: ::core::ffi::c_longlong,
-    curval: ::core::ffi::c_longlong,
+    minval: i64,
+    maxval: i64,
+    curval: i64,
     expand: impl FnOnce(&[u8]) -> Vec<u8>,
-) -> Result<::core::ffi::c_longlong, NumberError> {
+) -> Result<i64, NumberError> {
     let Some(percentage) = value.strip_suffix(b"%") else {
         return strtonum_bytes(&expand(value), minval, maxval).map_err(StrtonumError::as_cstr);
     };
@@ -1082,13 +1077,10 @@ unsafe fn expand_for_target(core: CoreHandle, item: *mut cmdq_item, text: &[u8])
 
 /// A number parser's result in the C shape: the number, or 0 with the reason
 /// as a C-heap string in `*cause` (null on success).
-unsafe fn number_with_cause(
-    parsed: Result<::core::ffi::c_longlong, NumberError>,
-    cause: *mut *mut ::core::ffi::c_char,
-) -> ::core::ffi::c_longlong {
+unsafe fn number_with_cause(parsed: Result<i64, NumberError>, cause: *mut *mut ::core::ffi::c_char) -> i64 {
     match parsed {
         Ok(number) => {
-            *cause = ::core::ptr::null_mut();
+            *cause = ptr::null_mut();
             number
         }
         Err(reason) => {
@@ -1100,11 +1092,11 @@ unsafe fn number_with_cause(
 
 pub unsafe fn args_strtonum(
     args: *mut Args,
-    flag: u_char,
-    minval: ::core::ffi::c_longlong,
-    maxval: ::core::ffi::c_longlong,
+    flag: u8,
+    minval: i64,
+    maxval: i64,
     cause: *mut *mut ::core::ffi::c_char,
-) -> ::core::ffi::c_longlong {
+) -> i64 {
     let parsed = (*args)
         .number_text(flag, c"missing")
         .and_then(|value| strtonum_bytes(value, minval, maxval).map_err(StrtonumError::as_cstr));
@@ -1113,12 +1105,12 @@ pub unsafe fn args_strtonum(
 pub(crate) unsafe fn args_strtonum_and_expand(
     core: CoreHandle,
     args: *mut Args,
-    flag: u_char,
-    minval: ::core::ffi::c_longlong,
-    maxval: ::core::ffi::c_longlong,
+    flag: u8,
+    minval: i64,
+    maxval: i64,
     item: *mut cmdq_item,
     cause: *mut *mut ::core::ffi::c_char,
-) -> ::core::ffi::c_longlong {
+) -> i64 {
     let parsed = (*args)
         .number_text(flag, c"missing")
         .and_then(|value| {
@@ -1129,12 +1121,12 @@ pub(crate) unsafe fn args_strtonum_and_expand(
 }
 pub unsafe fn args_percentage(
     args: *mut Args,
-    flag: u_char,
-    minval: ::core::ffi::c_longlong,
-    maxval: ::core::ffi::c_longlong,
-    curval: ::core::ffi::c_longlong,
+    flag: u8,
+    minval: i64,
+    maxval: i64,
+    curval: i64,
     cause: *mut *mut ::core::ffi::c_char,
-) -> ::core::ffi::c_longlong {
+) -> i64 {
     let parsed = (*args)
         .number_text(flag, c"empty")
         .and_then(|value| string_percentage(value, minval, maxval, curval));
@@ -1142,12 +1134,7 @@ pub unsafe fn args_percentage(
 }
 /// [`parse_number_or_percentage`] without expansion; an empty value is
 /// "empty".
-fn string_percentage(
-    value: &[u8],
-    minval: ::core::ffi::c_longlong,
-    maxval: ::core::ffi::c_longlong,
-    curval: ::core::ffi::c_longlong,
-) -> Result<::core::ffi::c_longlong, NumberError> {
+fn string_percentage(value: &[u8], minval: i64, maxval: i64, curval: i64) -> Result<i64, NumberError> {
     if value.is_empty() {
         return Err(c"empty");
     }
@@ -1155,11 +1142,11 @@ fn string_percentage(
 }
 pub unsafe fn args_string_percentage(
     value: *const ::core::ffi::c_char,
-    minval: ::core::ffi::c_longlong,
-    maxval: ::core::ffi::c_longlong,
-    curval: ::core::ffi::c_longlong,
+    minval: i64,
+    maxval: i64,
+    curval: i64,
     cause: *mut *mut ::core::ffi::c_char,
-) -> ::core::ffi::c_longlong {
+) -> i64 {
     let parsed = string_percentage(CStr::from_ptr(value).to_bytes(), minval, maxval, curval);
     number_with_cause(parsed, cause)
 }
@@ -1171,13 +1158,13 @@ pub unsafe fn args_string_percentage(
 pub(crate) unsafe fn args_percentage_and_expand(
     core: CoreHandle,
     args: *mut Args,
-    flag: u_char,
-    minval: ::core::ffi::c_longlong,
-    maxval: ::core::ffi::c_longlong,
-    curval: ::core::ffi::c_longlong,
+    flag: u8,
+    minval: i64,
+    maxval: i64,
+    curval: i64,
     item: *mut cmdq_item,
     cause: *mut *mut ::core::ffi::c_char,
-) -> ::core::ffi::c_longlong {
+) -> i64 {
     let parsed = (*args)
         .number_text(flag, c"empty")
         .and_then(|value| {
@@ -1326,7 +1313,7 @@ mod tests {
             args.values
                 .push(ArgValue::from(Rc::clone(&cmdlist)));
 
-            let inner = cmd_list_print(Rc::as_ptr(&cmdlist), 0 as ::core::ffi::c_int);
+            let inner = cmd_list_print(Rc::as_ptr(&cmdlist), 0);
             let mut expected = b"{ ".to_vec();
             expected.extend_from_slice(CStr::from_ptr(inner).to_bytes());
             expected.extend_from_slice(b" }");
@@ -1487,7 +1474,7 @@ mod tests {
     }
 
     /// Flag letters are ASCII only: C's `isalpha`/`isalnum` agree in every
-    /// locale tmux runs in (B5.F1 differential over all bytes in `C`,
+    /// locale tmux runs in (differential over all bytes in `C`,
     /// `POSIX`, `C.UTF-8`, `en_US.UTF-8` and `zh_CN.UTF-8`).
     #[test]
     fn flag_letters_are_ascii_only() {
@@ -1516,7 +1503,7 @@ mod tests {
         assert_eq!(parse(&[c"cmd", c"-b", c"-\xe9"]).ok(), Some(b"-b -\\351".to_vec()));
     }
 
-    /// Escaping forms kept from the B5.F1 differential against the C-shaped
+    /// Escaping forms kept from the differential run against the C-shaped
     /// `args_escape`.
     #[test]
     fn escaping_edge_cases() {
@@ -1538,7 +1525,7 @@ mod tests {
         }
     }
 
-    /// Percentage forms kept from the B5.F1 differential against the C-shaped
+    /// Percentage forms kept from the differential run against the C-shaped
     /// `args_string_percentage`.
     #[test]
     fn percentage_edge_cases() {
@@ -1624,7 +1611,7 @@ mod tests {
 
         unsafe fn commands_at_zero(
             _args: *mut Args,
-            idx: u_int,
+            idx: u32,
             _cause: *mut *mut ::core::ffi::c_char,
         ) -> args_parse_type {
             if idx == 0 {
@@ -1635,7 +1622,7 @@ mod tests {
 
         unsafe fn commands_or_string(
             _args: *mut Args,
-            _idx: u_int,
+            _idx: u32,
             _cause: *mut *mut ::core::ffi::c_char,
         ) -> args_parse_type {
             args_parse_type::ARGS_PARSE_COMMANDS_OR_STRING
@@ -1643,7 +1630,7 @@ mod tests {
 
         unsafe fn refuse_second(
             _args: *mut Args,
-            idx: u_int,
+            idx: u32,
             cause: *mut *mut ::core::ffi::c_char,
         ) -> args_parse_type {
             if idx == 1 {
@@ -1655,7 +1642,7 @@ mod tests {
 
         unsafe fn depends_on_flag(
             args: *mut Args,
-            _idx: u_int,
+            _idx: u32,
             _cause: *mut *mut ::core::ffi::c_char,
         ) -> args_parse_type {
             if args_has(args, b'C') != 0 {
@@ -1771,7 +1758,7 @@ mod tests {
             })
         }
 
-        unsafe fn positional_kind(args: *mut Args, idx: u_int) -> &'static str {
+        unsafe fn positional_kind(args: *mut Args, idx: u32) -> &'static str {
             match args_value(args, idx) {
                 Some(ArgValue::String(_)) => "string",
                 Some(ArgValue::Commands {
@@ -1781,11 +1768,11 @@ mod tests {
             }
         }
 
-        unsafe fn flags(args: *mut Args) -> Vec<u_char> {
+        unsafe fn flags(args: *mut Args) -> Vec<u8> {
             args_flags(args).collect()
         }
 
-        unsafe fn flag_values(args: *mut Args, flag: u_char) -> Vec<String> {
+        unsafe fn flag_values(args: *mut Args, flag: u8) -> Vec<String> {
             args_flag_values(args, flag)
                 .iter()
                 .map(|value| {
@@ -1808,10 +1795,10 @@ mod tests {
                 writeln!(out, "  arg {idx} {kind}: {text}").unwrap();
             }
             for flag in flags(args) {
-                let mut cause = ::core::ptr::null_mut();
+                let mut cause = ptr::null_mut();
                 let number = args_strtonum(args, flag, -5, 50, &raw mut cause);
                 let number_cause = take(cause);
-                let mut cause = ::core::ptr::null_mut();
+                let mut cause = ptr::null_mut();
                 let percent = args_percentage(args, flag, 0, 1000, 200, &raw mut cause);
                 writeln!(
                     out,
@@ -1826,7 +1813,7 @@ mod tests {
             }
 
             let mut argc = 0;
-            let mut argv = ::core::ptr::null_mut();
+            let mut argv = ptr::null_mut();
             args_to_vector(args, &raw mut argc, &raw mut argv);
             let words: Vec<String> = (0..argc as usize)
                 .map(|i| borrowed(*argv.add(i)))

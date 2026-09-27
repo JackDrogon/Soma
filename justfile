@@ -42,6 +42,11 @@ run:
 clean:
     cargo clean
 
+# Update Cargo.lock to the newest versions compatible with Cargo.toml
+[group('build')]
+update *args:
+    cargo update {{ args }}
+
 # ═════════════════════════════════════════════════════════════════════
 #  Quality
 # ═════════════════════════════════════════════════════════════════════
@@ -50,6 +55,21 @@ clean:
 [group('quality')]
 fmt:
     cargo fmt --all
+
+# Check Rust formatting without rewriting files
+[group('quality')]
+fmt-check:
+    cargo fmt --all --check
+
+# Type-check every target (lib, bin, tests) without producing binaries
+[group('quality')]
+typecheck:
+    cargo check --workspace --locked --all-targets
+
+# Apply the compiler's machine-applicable fixes (e.g. unused imports) to every target
+[group('quality')]
+fix:
+    cargo fix --workspace --all-targets --allow-dirty --allow-staged
 
 # Format repository-level TOML, JSON, Markdown, and YAML files
 [group('quality')]
@@ -96,6 +116,11 @@ runtime-smoke binary=(justfile_directory() / "target/debug/tmux"):
 [group('test')]
 upstream-regress source *args:
     bash tests/upstream/run-regress.sh --source "{{source}}" {{args}}
+
+# Compare layout operations against the frozen pre-migration binary
+[group('test')]
+layout-contracts:
+    bash tests/e2e/layout-contracts.sh
 
 # Run the full local verification suite
 [group('test')]

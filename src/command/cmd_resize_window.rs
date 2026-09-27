@@ -1,11 +1,9 @@
-pub use crate::app::server_client::client;
-pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::libc_bindings::{free, strtonum};
+use std::ptr;
 
 use crate::command::arguments::Args;
 use crate::command::arguments::{args_count, args_has, args_string, args_strtonum};
-use crate::command::cmd::cmd_get_args;
-pub use crate::command::cmd::{cmd, cmd_retval};
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target};
 use crate::config::options::options_set_number;
@@ -17,14 +15,14 @@ pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
-pub use crate::platform::libc_bindings::{INT_MAX, u_char, u_int};
-pub const PANE_MINIMUM: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const WINDOW_MINIMUM: ::core::ffi::c_int = PANE_MINIMUM;
-pub const WINDOW_MAXIMUM: ::core::ffi::c_int = 10000 as ::core::ffi::c_int;
-pub const WINDOW_SIZE_LARGEST: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-pub const WINDOW_SIZE_SMALLEST: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
-pub const WINDOW_SIZE_MANUAL: ::core::ffi::c_int = 2 as ::core::ffi::c_int;
-use crate::command::cmd::{CmdEntryFlags, legacy_exec};
+pub use crate::platform::libc_bindings::INT_MAX;
+pub const PANE_MINIMUM: i32 = 1 as i32;
+pub const WINDOW_MINIMUM: i32 = PANE_MINIMUM;
+pub const WINDOW_MAXIMUM: i32 = 10000 as i32;
+pub const WINDOW_SIZE_LARGEST: i32 = 0 as i32;
+pub const WINDOW_SIZE_SMALLEST: i32 = 1 as i32;
+pub const WINDOW_SIZE_MANUAL: i32 = 2 as i32;
+use crate::command::cmd::CmdEntryFlags;
 pub static cmd_resize_window_entry: cmd_entry = cmd_entry {
     name: c"resize-window",
     alias: Some(c"resizew"),
@@ -42,94 +40,78 @@ pub static cmd_resize_window_entry: cmd_entry = cmd_entry {
         flags: FindFlags::empty(),
     },
     flags: CmdEntryFlags::AFTER_HOOK,
-    exec: legacy_exec!(cmd_resize_window_exec),
+    exec: cmd_resize_window_exec,
 };
-unsafe extern "C" fn cmd_resize_window_exec(
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
+unsafe fn cmd_resize_window_exec(
+    command: &Command,
+    item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let mut args: *mut Args = cmd_get_args(self_0);
-    let mut target: *mut cmd_find_state = cmdq_get_target(item);
-    let mut wl: *mut winlink = (*target).wl;
-    let mut w: *mut window = (*wl).window;
-    let mut s: *mut session = (*target).s;
-    let mut errstr: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut cause: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut adjust: u_int = 0;
-    let mut sx: u_int = 0;
-    let mut sy: u_int = 0;
-    let mut xpixel: u_int = 0 as u_int;
-    let mut ypixel: u_int = 0 as u_int;
-    if args_count(args) == 0 as u_int {
-        adjust = 1 as u_int;
+) -> CmdResult {
+    let args: *mut Args = crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
+    let target = cmdq_get_target(item);
+    let mut wl: *mut winlink = target.winlink();
+    let winlink = &*wl;
+    let mut w: *mut window = winlink.window();
+    let mut s: *mut session = target.session();
+    let mut errstr: *const ::core::ffi::c_char = ptr::null();
+    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut adjust: u32 = 0;
+    let mut sx: u32 = 0;
+    let mut sy: u32 = 0;
+    let mut xpixel: u32 = 0 as u32;
+    let mut ypixel: u32 = 0 as u32;
+    if args_count(args) == 0 as u32 {
+        adjust = 1 as u32;
     } else {
-        adjust = strtonum(
-            args_string(args, 0 as u_int),
-            1 as ::core::ffi::c_longlong,
-            INT_MAX as ::core::ffi::c_longlong,
-            &raw mut errstr,
-        ) as u_int;
+        adjust = strtonum(args_string(args, 0 as u32), 1 as i64, INT_MAX as i64, &raw mut errstr) as u32;
         if !errstr.is_null() {
             cmdq_error_fmt(item, |message| {
                 message.bytes(b"adjustment ");
                 message.c_str(errstr);
             });
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
     }
     sx = (*w).sx;
     sy = (*w).sy;
-    if args_has(args, 'x' as u_char) != 0 {
-        sx = args_strtonum(
-            args,
-            'x' as u_char,
-            WINDOW_MINIMUM as ::core::ffi::c_longlong,
-            WINDOW_MAXIMUM as ::core::ffi::c_longlong,
-            &raw mut cause,
-        ) as u_int;
+    if args_has(args, 'x' as u8) != 0 {
+        sx = args_strtonum(args, 'x' as u8, WINDOW_MINIMUM as i64, WINDOW_MAXIMUM as i64, &raw mut cause) as u32;
         if !cause.is_null() {
             cmdq_error_fmt(item, |message| {
                 message.bytes(b"width ");
                 message.c_str(cause);
             });
             free(cause as *mut ::core::ffi::c_void);
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
     }
-    if args_has(args, 'y' as u_char) != 0 {
-        sy = args_strtonum(
-            args,
-            'y' as u_char,
-            WINDOW_MINIMUM as ::core::ffi::c_longlong,
-            WINDOW_MAXIMUM as ::core::ffi::c_longlong,
-            &raw mut cause,
-        ) as u_int;
+    if args_has(args, 'y' as u8) != 0 {
+        sy = args_strtonum(args, 'y' as u8, WINDOW_MINIMUM as i64, WINDOW_MAXIMUM as i64, &raw mut cause) as u32;
         if !cause.is_null() {
             cmdq_error_fmt(item, |message| {
                 message.bytes(b"height ");
                 message.c_str(cause);
             });
             free(cause as *mut ::core::ffi::c_void);
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
     }
-    if args_has(args, 'L' as u_char) != 0 {
+    if args_has(args, 'L' as u8) != 0 {
         if sx >= adjust {
-            sx = sx.wrapping_sub(adjust);
+            sx -= adjust;
         }
-    } else if args_has(args, 'R' as u_char) != 0 {
-        sx = sx.wrapping_add(adjust);
-    } else if args_has(args, 'U' as u_char) != 0 {
+    } else if args_has(args, 'R' as u8) != 0 {
+        sx += adjust;
+    } else if args_has(args, 'U' as u8) != 0 {
         if sy >= adjust {
-            sy = sy.wrapping_sub(adjust);
+            sy -= adjust;
         }
-    } else if args_has(args, 'D' as u_char) != 0 {
-        sy = sy.wrapping_add(adjust);
+    } else if args_has(args, 'D' as u8) != 0 {
+        sy += adjust;
     }
-    if args_has(args, 'A' as u_char) != 0 {
+    if args_has(args, 'A' as u8) != 0 {
         default_window_size(
-            ::core::ptr::null_mut::<client>(),
+            ptr::null_mut(),
             s,
             w,
             &raw mut sx,
@@ -138,9 +120,9 @@ unsafe extern "C" fn cmd_resize_window_exec(
             &raw mut ypixel,
             WINDOW_SIZE_LARGEST,
         );
-    } else if args_has(args, 'a' as u_char) != 0 {
+    } else if args_has(args, b'a') != 0 {
         default_window_size(
-            ::core::ptr::null_mut::<client>(),
+            ptr::null_mut(),
             s,
             w,
             &raw mut sx,
@@ -153,10 +135,10 @@ unsafe extern "C" fn cmd_resize_window_exec(
     options_set_number(
         (*w).options,
         b"window-size\0".as_ptr() as *const ::core::ffi::c_char,
-        WINDOW_SIZE_MANUAL as ::core::ffi::c_longlong,
+        WINDOW_SIZE_MANUAL as i64,
     );
     (*w).manual_sx = sx;
     (*w).manual_sy = sy;
-    recalculate_size(w, 1 as ::core::ffi::c_int);
-    return cmd_retval::CMD_RETURN_NORMAL;
+    recalculate_size(w, 1 as i32);
+    Ok(CmdFlow::Normal)
 }

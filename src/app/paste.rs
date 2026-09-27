@@ -1,4 +1,5 @@
 use crate::config::options::options_get_number;
+use std::ptr;
 
 use crate::events::events_fire;
 pub use crate::events::payload::event_payload;
@@ -26,12 +27,12 @@ pub struct paste_buffer {
     pub order: u_int,
 }
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
-static mut paste_next_index: u_int = 0;
-static mut paste_next_order: u_int = 0;
-static mut paste_num_automatic: u_int = 0;
+static mut paste_next_index: u32 = 0;
+static mut paste_next_order: u32 = 0;
+static mut paste_num_automatic: u32 = 0;
 
 static mut PASTE_BY_NAME: BTreeMap<CStrKey, *mut paste_buffer> = BTreeMap::new();
-static mut PASTE_BY_TIME: BTreeMap<Reverse<u_int>, *mut paste_buffer> = BTreeMap::new();
+static mut PASTE_BY_TIME: BTreeMap<Reverse<u32>, *mut paste_buffer> = BTreeMap::new();
 unsafe extern "C" fn paste_name_tree_remove(mut elm: *mut paste_buffer) -> *mut paste_buffer {
     (*(&raw mut PASTE_BY_NAME)).remove(&CStrKey((*elm).name));
     return elm;
@@ -43,13 +44,13 @@ unsafe extern "C" fn paste_name_tree_insert(mut elm: *mut paste_buffer) -> *mut 
             vacant.insert(elm);
         }
     }
-    return ::core::ptr::null_mut::<paste_buffer>();
+    return ptr::null_mut();
 }
 unsafe extern "C" fn paste_name_tree_find(mut elm: *mut paste_buffer) -> *mut paste_buffer {
     return (*(&raw mut PASTE_BY_NAME))
         .get(&CStrKey((*elm).name))
         .copied()
-        .unwrap_or(::core::ptr::null_mut());
+        .unwrap_or(ptr::null_mut());
 }
 unsafe extern "C" fn paste_time_tree_insert(mut elm: *mut paste_buffer) -> *mut paste_buffer {
     match (*(&raw mut PASTE_BY_TIME)).entry(Reverse((*elm).order)) {
@@ -58,21 +59,21 @@ unsafe extern "C" fn paste_time_tree_insert(mut elm: *mut paste_buffer) -> *mut 
             vacant.insert(elm);
         }
     }
-    return ::core::ptr::null_mut::<paste_buffer>();
+    return ptr::null_mut();
 }
 unsafe extern "C" fn paste_time_tree_next(mut elm: *mut paste_buffer) -> *mut paste_buffer {
     return (*(&raw mut PASTE_BY_TIME))
         .range((Bound::Excluded(Reverse((*elm).order)), Bound::Unbounded))
         .next()
         .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
+        .unwrap_or(ptr::null_mut());
 }
 unsafe extern "C" fn paste_time_tree_prev(mut elm: *mut paste_buffer) -> *mut paste_buffer {
     return (*(&raw mut PASTE_BY_TIME))
         .range(..Reverse((*elm).order))
         .next_back()
         .map(|(_, ptr)| *ptr)
-        .unwrap_or(::core::ptr::null_mut());
+        .unwrap_or(ptr::null_mut());
 }
 unsafe extern "C" fn paste_time_tree_remove(mut elm: *mut paste_buffer) -> *mut paste_buffer {
     (*(&raw mut PASTE_BY_TIME)).remove(&Reverse((*elm).order));
@@ -84,7 +85,7 @@ unsafe extern "C" fn paste_time_tree_first() -> *mut paste_buffer {
         .next();
     return ptr
         .copied()
-        .unwrap_or(::core::ptr::null_mut());
+        .unwrap_or(ptr::null_mut());
 }
 unsafe extern "C" fn paste_time_tree_last() -> *mut paste_buffer {
     let ptr = (*(&raw mut PASTE_BY_TIME))
@@ -92,13 +93,13 @@ unsafe extern "C" fn paste_time_tree_last() -> *mut paste_buffer {
         .next_back();
     return ptr
         .copied()
-        .unwrap_or(::core::ptr::null_mut());
+        .unwrap_or(ptr::null_mut());
 }
 unsafe extern "C" fn paste_fire_event(
     mut name: *const ::core::ffi::c_char,
     mut pbname: *const ::core::ffi::c_char,
 ) {
-    let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
+    let mut ep: *mut event_payload = ptr::null_mut();
     ep = event_payload_create();
     event_payload_set_string(ep, c"paste_buffer".as_ptr(), |value| value.c_str(pbname));
     events_fire(name, ep);
@@ -134,17 +135,17 @@ pub unsafe extern "C" fn paste_walk(mut pb: *mut paste_buffer) -> *mut paste_buf
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn paste_is_empty() -> ::core::ffi::c_int {
-    return (*(&raw mut PASTE_BY_TIME)).is_empty() as ::core::ffi::c_int;
+    return (*(&raw mut PASTE_BY_TIME)).is_empty() as i32;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn paste_get_top(mut name: *mut *mut ::core::ffi::c_char) -> *mut paste_buffer {
-    let mut pb: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
+    let mut pb: *mut paste_buffer = ptr::null_mut();
     pb = paste_time_tree_first();
     while !pb.is_null() && (*pb).automatic == 0 {
         pb = paste_time_tree_next(pb);
     }
     if pb.is_null() {
-        return ::core::ptr::null_mut::<paste_buffer>();
+        return ptr::null_mut();
     }
     if !name.is_null() {
         *name = xstrdup((*pb).name);
@@ -154,15 +155,15 @@ pub unsafe extern "C" fn paste_get_top(mut name: *mut *mut ::core::ffi::c_char) 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn paste_get_name(mut name: *const ::core::ffi::c_char) -> *mut paste_buffer {
     let mut pbfind: paste_buffer = paste_buffer {
-        data: ::core::ptr::null_mut::<::core::ffi::c_char>(),
+        data: ptr::null_mut(),
         size: 0,
-        name: ::core::ptr::null_mut::<::core::ffi::c_char>(),
+        name: ptr::null_mut(),
         created: 0,
         automatic: 0,
         order: 0,
     };
-    if name.is_null() || *name as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-        return ::core::ptr::null_mut::<paste_buffer>();
+    if name.is_null() || *name as i32 == '\0' as i32 {
+        return ptr::null_mut();
     }
     pbfind.name = name as *mut ::core::ffi::c_char;
     return paste_name_tree_find(&raw mut pbfind);
@@ -173,7 +174,7 @@ pub unsafe extern "C" fn paste_free(mut pb: *mut paste_buffer) {
     paste_name_tree_remove(pb);
     paste_time_tree_remove(pb);
     if (*pb).automatic != 0 {
-        paste_num_automatic = paste_num_automatic.wrapping_sub(1);
+        paste_num_automatic -= 1;
     }
     free((*pb).data as *mut ::core::ffi::c_void);
     free((*pb).name as *mut ::core::ffi::c_void);
@@ -185,22 +186,21 @@ pub unsafe extern "C" fn paste_add(
     mut data: *mut ::core::ffi::c_char,
     mut size: size_t,
 ) {
-    let mut pb: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut pb1: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut limit: u_int = 0;
+    let mut pb: *mut paste_buffer = ptr::null_mut();
+    let mut pb1: *mut paste_buffer = ptr::null_mut();
+    let mut limit: u32 = 0;
     if prefix.is_null() {
         prefix = b"buffer\0".as_ptr() as *const ::core::ffi::c_char;
     }
-    if size == 0 as size_t {
+    if size == 0 as usize {
         free(data as *mut ::core::ffi::c_void);
         return;
     }
-    limit =
-        options_get_number(global_options, b"buffer-limit\0".as_ptr() as *const ::core::ffi::c_char) as u_int;
+    limit = options_get_number(global_options, b"buffer-limit\0".as_ptr() as *const ::core::ffi::c_char) as u32;
     pb = paste_time_tree_last();
     while !pb.is_null() && {
         pb1 = paste_time_tree_prev(pb);
-        1 as ::core::ffi::c_int != 0
+        1 as i32 != 0
     } {
         if paste_num_automatic < limit {
             break;
@@ -210,8 +210,8 @@ pub unsafe extern "C" fn paste_add(
         }
         pb = pb1;
     }
-    pb = xmalloc(::core::mem::size_of::<paste_buffer>()) as *mut paste_buffer;
-    (*pb).name = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    pb = xmalloc(size_of::<paste_buffer>()) as *mut paste_buffer;
+    (*pb).name = ptr::null_mut();
     loop {
         free((*pb).name as *mut ::core::ffi::c_void);
         xasprintf(
@@ -220,6 +220,7 @@ pub unsafe extern "C" fn paste_add(
             prefix,
             paste_next_index,
         );
+        // Wraps like C: the automatic buffer index is a u_int serial number.
         paste_next_index = paste_next_index.wrapping_add(1);
         if paste_get_name((*pb).name).is_null() {
             break;
@@ -227,10 +228,11 @@ pub unsafe extern "C" fn paste_add(
     }
     (*pb).data = data;
     (*pb).size = size;
-    (*pb).automatic = 1 as ::core::ffi::c_int;
-    paste_num_automatic = paste_num_automatic.wrapping_add(1);
-    (*pb).created = time(::core::ptr::null_mut::<time_t>());
+    (*pb).automatic = 1 as i32;
+    paste_num_automatic += 1;
+    (*pb).created = time(ptr::null_mut());
     let c2rust_fresh0 = paste_next_order;
+    // Wraps like C: buffer order is a u_int serial number.
     paste_next_order = paste_next_order.wrapping_add(1);
     (*pb).order = c2rust_fresh0;
     paste_name_tree_insert(pb);
@@ -243,30 +245,30 @@ pub unsafe extern "C" fn paste_rename(
     mut newname: *const ::core::ffi::c_char,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut pb: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut pb_new: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut name: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut pb: *mut paste_buffer = ptr::null_mut();
+    let mut pb_new: *mut paste_buffer = ptr::null_mut();
+    let mut name: *mut ::core::ffi::c_char = ptr::null_mut();
     if !cause.is_null() {
-        *cause = ::core::ptr::null_mut::<::core::ffi::c_char>();
+        *cause = ptr::null_mut();
     }
-    if oldname.is_null() || *oldname as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
+    if oldname.is_null() || *oldname as i32 == '\0' as i32 {
         if !cause.is_null() {
             *cause = xstrdup(b"no buffer\0".as_ptr() as *const ::core::ffi::c_char);
         }
-        return -1 as ::core::ffi::c_int;
+        return -1 as i32;
     }
-    if newname.is_null() || *newname as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
+    if newname.is_null() || *newname as i32 == '\0' as i32 {
         if !cause.is_null() {
             *cause = xstrdup(b"new name is empty\0".as_ptr() as *const ::core::ffi::c_char);
         }
-        return -1 as ::core::ffi::c_int;
+        return -1 as i32;
     }
-    name = clean_name(newname, 0 as ::core::ffi::c_int);
+    name = clean_name(newname, 0 as i32);
     if name.is_null() {
         if !cause.is_null() {
             xasprintf(cause, b"invalid buffer name: %s\0".as_ptr() as *const ::core::ffi::c_char, newname);
         }
-        return -1 as ::core::ffi::c_int;
+        return -1 as i32;
     }
     pb = paste_get_name(oldname);
     if pb.is_null() {
@@ -274,12 +276,12 @@ pub unsafe extern "C" fn paste_rename(
             xasprintf(cause, b"no buffer %s\0".as_ptr() as *const ::core::ffi::c_char, oldname);
         }
         free(name as *mut ::core::ffi::c_void);
-        return -1 as ::core::ffi::c_int;
+        return -1 as i32;
     }
     pb_new = paste_get_name(name);
     if pb_new == pb {
         free(name as *mut ::core::ffi::c_void);
-        return 0 as ::core::ffi::c_int;
+        return 0 as i32;
     }
     if !pb_new.is_null() {
         paste_free(pb_new);
@@ -288,13 +290,13 @@ pub unsafe extern "C" fn paste_rename(
     free((*pb).name as *mut ::core::ffi::c_void);
     (*pb).name = name;
     if (*pb).automatic != 0 {
-        paste_num_automatic = paste_num_automatic.wrapping_sub(1);
+        paste_num_automatic -= 1;
     }
-    (*pb).automatic = 0 as ::core::ffi::c_int;
+    (*pb).automatic = 0 as i32;
     paste_name_tree_insert(pb);
     paste_fire_event(b"paste-buffer-deleted\0".as_ptr() as *const ::core::ffi::c_char, oldname);
     paste_fire_event(b"paste-buffer-changed\0".as_ptr() as *const ::core::ffi::c_char, (*pb).name);
-    return 0 as ::core::ffi::c_int;
+    return 0 as i32;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn paste_set(
@@ -303,42 +305,43 @@ pub unsafe extern "C" fn paste_set(
     mut name: *const ::core::ffi::c_char,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
-    let mut pb: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut old: *mut paste_buffer = ::core::ptr::null_mut::<paste_buffer>();
-    let mut newname: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut pb: *mut paste_buffer = ptr::null_mut();
+    let mut old: *mut paste_buffer = ptr::null_mut();
+    let mut newname: *mut ::core::ffi::c_char = ptr::null_mut();
     if !cause.is_null() {
-        *cause = ::core::ptr::null_mut::<::core::ffi::c_char>();
+        *cause = ptr::null_mut();
     }
-    if size == 0 as size_t {
+    if size == 0 as usize {
         free(data as *mut ::core::ffi::c_void);
-        return 0 as ::core::ffi::c_int;
+        return 0 as i32;
     }
     if name.is_null() {
-        paste_add(::core::ptr::null::<::core::ffi::c_char>(), data, size);
-        return 0 as ::core::ffi::c_int;
+        paste_add(ptr::null(), data, size);
+        return 0 as i32;
     }
-    if *name as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
+    if *name as i32 == '\0' as i32 {
         if !cause.is_null() {
             *cause = xstrdup(b"empty buffer name\0".as_ptr() as *const ::core::ffi::c_char);
         }
-        return -1 as ::core::ffi::c_int;
+        return -1 as i32;
     }
-    newname = clean_name(name, 0 as ::core::ffi::c_int);
+    newname = clean_name(name, 0 as i32);
     if newname.is_null() {
         if !cause.is_null() {
             xasprintf(cause, b"invalid buffer name: %s\0".as_ptr() as *const ::core::ffi::c_char, name);
         }
-        return -1 as ::core::ffi::c_int;
+        return -1 as i32;
     }
-    pb = xmalloc(::core::mem::size_of::<paste_buffer>()) as *mut paste_buffer;
+    pb = xmalloc(size_of::<paste_buffer>()) as *mut paste_buffer;
     (*pb).name = newname;
     (*pb).data = data;
     (*pb).size = size;
-    (*pb).automatic = 0 as ::core::ffi::c_int;
+    (*pb).automatic = 0 as i32;
     let c2rust_fresh1 = paste_next_order;
+    // Wraps like C: buffer order is a u_int serial number.
     paste_next_order = paste_next_order.wrapping_add(1);
     (*pb).order = c2rust_fresh1;
-    (*pb).created = time(::core::ptr::null_mut::<time_t>());
+    (*pb).created = time(ptr::null_mut());
     old = paste_get_name((*pb).name);
     if !old.is_null() {
         paste_free(old);
@@ -346,7 +349,7 @@ pub unsafe extern "C" fn paste_set(
     paste_name_tree_insert(pb);
     paste_time_tree_insert(pb);
     paste_fire_event(b"paste-buffer-changed\0".as_ptr() as *const ::core::ffi::c_char, (*pb).name);
-    return 0 as ::core::ffi::c_int;
+    return 0 as i32;
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn paste_replace(
@@ -388,7 +391,7 @@ pub(crate) unsafe fn paste_make_sample(pb: *mut paste_buffer) -> CString {
     /// most four, and C reserved twice that.
     const EXPANSION: usize = 4 + 4;
 
-    let flags: ::core::ffi::c_int = VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL;
+    let flags: i32 = VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL;
     let size = (*pb).size as usize;
     let len = size.min(SAMPLE_WIDTH);
 
@@ -409,7 +412,7 @@ pub(crate) unsafe fn paste_make_sample(pb: *mut paste_buffer) -> CString {
         .try_reserve_exact(capacity)
         .is_err()
     {
-        fatal(c"xreallocarray: allocating %zu bytes".as_ptr(), capacity as size_t);
+        fatal(c"xreallocarray: allocating %zu bytes".as_ptr(), capacity as usize);
     }
     sample.resize(capacity, 0);
 
@@ -418,7 +421,7 @@ pub(crate) unsafe fn paste_make_sample(pb: *mut paste_buffer) -> CString {
             .as_mut_ptr()
             .cast::<::core::ffi::c_char>(),
         (*pb).data,
-        len as size_t,
+        len as usize,
         flags,
     ) as usize;
 
@@ -450,6 +453,7 @@ mod tests {
         //! owner cannot quietly change the escaped text or the cut position.
 
         use std::ffi::CStr;
+        use std::mem;
         use std::path::Path;
 
         use crate::app::log::{log_add_level, log_open};
@@ -465,9 +469,9 @@ mod tests {
         /// A paste buffer over borrowed bytes. `paste_make_sample` reads only the data
         /// and the size, so no buffer has to be registered with the server.
         fn buffer_over(data: &[u8]) -> paste_buffer {
-            let mut pb: paste_buffer = unsafe { ::core::mem::zeroed() };
+            let mut pb: paste_buffer = unsafe { mem::zeroed() };
             pb.data = data.as_ptr() as *mut ::core::ffi::c_char;
-            pb.size = data.len() as size_t;
+            pb.size = data.len() as usize;
             pb
         }
 
@@ -478,15 +482,15 @@ mod tests {
         /// `pb` must hold at least one byte; `xreallocarray` ends the process on a zero
         /// size, which is what made the empty case worth stating separately.
         unsafe fn reference_sample(pb: *mut paste_buffer) -> Vec<u8> {
-            let width: size_t = 200 as size_t;
+            let width: usize = 200 as usize;
             let mut len = (*pb).size;
             if len > width {
                 len = width;
             }
-            let buf = xreallocarray(::core::ptr::null_mut(), len, 8 as size_t) as *mut ::core::ffi::c_char;
+            let buf = xreallocarray(ptr::null_mut(), len, 8 as usize) as *mut ::core::ffi::c_char;
             let used = utf8_strvis(buf, (*pb).data, len, VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL);
             if (*pb).size > width || used > width {
-                strlcpy(buf.offset(width as isize), c"...".as_ptr(), 4 as size_t);
+                strlcpy(buf.offset(width as isize), c"...".as_ptr(), 4 as usize);
             }
             let bytes = CStr::from_ptr(buf)
                 .to_bytes()

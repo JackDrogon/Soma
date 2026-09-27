@@ -6,8 +6,7 @@ use crate::command::arguments::{
 };
 use crate::command::arguments::{args_make_commands_now, args_make_commands_prepare};
 use crate::command::cmd::cmd_get_args;
-pub use crate::command::cmd::{cmd, cmd_retval};
-pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{
     cmdq_append, cmdq_continue, cmdq_error_fmt, cmdq_get_client, cmdq_get_command, cmdq_get_state,
@@ -16,13 +15,10 @@ use crate::command::cmd_queue::{
 use crate::format::format_single_from_target;
 pub use crate::mux::session::session;
 use crate::ui::status::status_message_set;
-
-pub use crate::environment::Environment;
-
-pub use crate::command::cmd_queue::cmdq_state;
+use std::ptr;
 
 pub use crate::process::job::job;
-use crate::process::job::{job_get_data, job_get_status, job_run};
+use crate::process::job::{JobCallbacks, job_get_status, job_run};
 
 pub use crate::command::arguments::args_command_state;
 pub use crate::command::cmd::cmd_list;
@@ -32,7 +28,6 @@ pub use crate::command::cmd::cmd_entry;
 use crate::command::cmd::cmd_list_free;
 pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 use crate::platform::libc_bindings::{free, toupper};
-pub use crate::platform::libc_bindings::{size_t, u_char, u_int};
 use crate::platform::xmalloc::xcalloc;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -42,7 +37,7 @@ pub struct cmd_if_shell_data {
     pub client: *mut client,
     pub item: *mut cmdq_item,
 }
-use crate::command::cmd::{CmdEntryFlags, legacy_exec};
+use crate::command::cmd::CmdEntryFlags;
 pub static cmd_if_shell_entry: cmd_entry = cmd_entry {
     name: c"if-shell",
     alias: Some(c"if"),
@@ -60,75 +55,64 @@ pub static cmd_if_shell_entry: cmd_entry = cmd_entry {
         flags: FindFlags::CAN_FAIL,
     },
     flags: CmdEntryFlags::empty(),
-    exec: legacy_exec!(cmd_if_shell_exec),
+    exec: cmd_if_shell_exec,
 };
 unsafe fn cmd_if_shell_args_parse(
     _args: *mut Args,
-    mut idx: u_int,
+    mut idx: u32,
     _cause: *mut *mut ::core::ffi::c_char,
 ) -> args_parse_type {
-    if idx == 1 as u_int || idx == 2 as u_int {
+    if idx == 1 as u32 || idx == 2 as u32 {
         return args_parse_type::ARGS_PARSE_COMMANDS_OR_STRING;
     }
     return args_parse_type::ARGS_PARSE_STRING;
 }
-unsafe extern "C" fn cmd_if_shell_exec(
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
+unsafe fn cmd_if_shell_exec(
+    command: &Command,
+    item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let mut args: *mut Args = cmd_get_args(self_0);
-    let mut target: *mut cmd_find_state = cmdq_get_target(item);
-    let mut cdata: *mut cmd_if_shell_data = ::core::ptr::null_mut::<cmd_if_shell_data>();
-    let mut new_item: *mut cmdq_item = ::core::ptr::null_mut::<cmdq_item>();
-    let mut shellcmd: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+) -> CmdResult {
+    let command_ptr = (command as *const Command).cast_mut();
+    let args: *mut Args = cmd_get_args(command_ptr);
+    let target = cmdq_get_target(item);
+    let mut cdata: *mut cmd_if_shell_data = ptr::null_mut();
+    let mut new_item: *mut cmdq_item = ptr::null_mut();
     let mut tc: *mut client = cmdq_get_target_client(item);
-    let mut s: *mut session = (*target).s;
-    let mut cmdlist: *mut cmd_list = ::core::ptr::null_mut::<cmd_list>();
-    let mut count: u_int = args_count(args);
-    let mut wait: ::core::ffi::c_int = (args_has(args, 'b' as u_char) == 0) as ::core::ffi::c_int;
-    shellcmd = format_single_from_target(io.core_handle(), item, args_string(args, 0 as u_int));
-    if args_has(args, 'F' as u_char) != 0 {
-        if *shellcmd as ::core::ffi::c_int != '0' as ::core::ffi::c_int
-            && *shellcmd as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
-        {
-            cmdlist =
-                args_make_commands_now(io.core_handle(), self_0, item, 1 as u_int, 0 as ::core::ffi::c_int);
-        } else if count == 3 as u_int {
-            cmdlist =
-                args_make_commands_now(io.core_handle(), self_0, item, 2 as u_int, 0 as ::core::ffi::c_int);
+    let mut s: *mut session = target.session();
+    let mut cmdlist: *mut cmd_list = ptr::null_mut();
+    let mut count: u32 = args_count(args);
+    let mut wait: i32 = (args_has(args, 'b' as u8) == 0) as i32;
+    let shellcmd = format_single_from_target(io.core_handle(), item, args_string(args, 0));
+    if args_has(args, b'F') != 0 {
+        if *shellcmd as i32 != '0' as i32 && *shellcmd as i32 != '\0' as i32 {
+            cmdlist = args_make_commands_now(io.core_handle(), command_ptr, item, 1, 0);
+        } else if count == 3 as u32 {
+            cmdlist = args_make_commands_now(io.core_handle(), command_ptr, item, 2, 0);
         } else {
             free(shellcmd as *mut ::core::ffi::c_void);
-            return cmd_retval::CMD_RETURN_NORMAL;
+            return Ok(CmdFlow::Normal);
         }
         free(shellcmd as *mut ::core::ffi::c_void);
         if cmdlist.is_null() {
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
         new_item = cmdq_get_command(cmdlist, cmdq_get_state(item));
         cmdq_insert_after(item, new_item);
         cmd_list_free(cmdlist);
-        return cmd_retval::CMD_RETURN_NORMAL;
+        return Ok(CmdFlow::Normal);
     }
-    cdata = xcalloc(1 as size_t, ::core::mem::size_of::<cmd_if_shell_data>()) as *mut cmd_if_shell_data;
-    (*cdata).cmd_if = args_make_commands_prepare(
-        io.core_handle(),
-        self_0,
-        item,
-        1 as u_int,
-        ::core::ptr::null::<::core::ffi::c_char>(),
-        wait,
-        0 as ::core::ffi::c_int,
-    );
-    if count == 3 as u_int {
+    cdata = xcalloc(1 as usize, size_of::<cmd_if_shell_data>()) as *mut cmd_if_shell_data;
+    (*cdata).cmd_if =
+        args_make_commands_prepare(io.core_handle(), command_ptr, item, 1 as u32, ptr::null(), wait, 0 as i32);
+    if count == 3 as u32 {
         (*cdata).cmd_else = args_make_commands_prepare(
             io.core_handle(),
-            self_0,
+            command_ptr,
             item,
-            2 as u_int,
-            ::core::ptr::null::<::core::ffi::c_char>(),
+            2 as u32,
+            ptr::null(),
             wait,
-            0 as ::core::ffi::c_int,
+            0 as i32,
         );
     }
     if wait != 0 {
@@ -141,23 +125,25 @@ unsafe extern "C" fn cmd_if_shell_exec(
         .client
         .is_null()
     {
-        (*(*cdata).client).references += 1;
+        let client = &mut *(*cdata).client;
+        client.references += 1;
     }
     if job_run(
         io,
         shellcmd,
-        0 as ::core::ffi::c_int,
-        ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
-        ::core::ptr::null_mut::<Environment>(),
+        0 as i32,
+        ptr::null_mut(),
+        ptr::null_mut(),
         s,
         server_client_get_cwd(cmdq_get_client(item), s),
-        None,
-        Some(cmd_if_shell_callback),
-        Some(cmd_if_shell_free as unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()),
-        cdata as *mut ::core::ffi::c_void,
-        0 as ::core::ffi::c_int,
-        -1 as ::core::ffi::c_int,
-        -1 as ::core::ffi::c_int,
+        JobCallbacks {
+            complete: Some(Box::new(move |job, io| cmd_if_shell_callback(job, cdata, io))),
+            on_release: Some(Box::new(move || cmd_if_shell_free(cdata))),
+            ..JobCallbacks::default()
+        },
+        0 as i32,
+        -1 as i32,
+        -1 as i32,
     )
     .is_null()
     {
@@ -166,59 +152,48 @@ unsafe extern "C" fn cmd_if_shell_exec(
             message.c_str(shellcmd);
         });
         free(shellcmd as *mut ::core::ffi::c_void);
-        cmd_if_shell_free(cdata as *mut ::core::ffi::c_void);
-        return cmd_retval::CMD_RETURN_ERROR;
+        cmd_if_shell_free(cdata);
+        return Err(CmdError);
     }
     free(shellcmd as *mut ::core::ffi::c_void);
     if wait == 0 {
-        return cmd_retval::CMD_RETURN_NORMAL;
+        return Ok(CmdFlow::Normal);
     }
-    return cmd_retval::CMD_RETURN_WAIT;
+    Ok(CmdFlow::Wait)
 }
-unsafe fn cmd_if_shell_callback(mut job: *mut job, _io: &mut crate::app::driver::IoContext<'_>) {
-    let mut cdata: *mut cmd_if_shell_data = job_get_data(job) as *mut cmd_if_shell_data;
+unsafe fn cmd_if_shell_callback(
+    mut job: *mut job,
+    cdata: *mut cmd_if_shell_data,
+    _io: &mut crate::app::driver::IoContext<'_>,
+) {
     let mut c: *mut client = (*cdata).client;
     let mut item: *mut cmdq_item = (*cdata).item;
-    let mut new_item: *mut cmdq_item = ::core::ptr::null_mut::<cmdq_item>();
-    let mut state: *mut args_command_state = ::core::ptr::null_mut::<args_command_state>();
-    let mut cmdlist: *mut cmd_list = ::core::ptr::null_mut::<cmd_list>();
-    let mut error: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut status: ::core::ffi::c_int = 0;
+    let mut new_item: *mut cmdq_item = ptr::null_mut();
+    let mut state: *mut args_command_state = ptr::null_mut();
+    let mut cmdlist: *mut cmd_list = ptr::null_mut();
+    let mut error: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut status: i32 = 0;
     status = job_get_status(job);
-    if !(status & 0x7f as ::core::ffi::c_int == 0 as ::core::ffi::c_int)
-        || (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int != 0 as ::core::ffi::c_int
-    {
+    if !(status & 0x7f as i32 == 0 as i32) || (status & 0xff00 as i32) >> 8 as i32 != 0 as i32 {
         state = (*cdata).cmd_else;
     } else {
         state = (*cdata).cmd_if;
     }
     if !state.is_null() {
-        cmdlist = args_make_commands(
-            state,
-            0 as ::core::ffi::c_int,
-            ::core::ptr::null_mut::<*mut ::core::ffi::c_char>(),
-            &raw mut error,
-        );
+        cmdlist = args_make_commands(state, 0 as i32, ptr::null_mut(), &raw mut error);
         if cmdlist.is_null() {
             if (*cdata)
                 .item
                 .is_null()
             {
-                *error = toupper(*error as u_char as ::core::ffi::c_int) as ::core::ffi::c_char;
-                status_message_set(
-                    c,
-                    -1 as ::core::ffi::c_int,
-                    1 as ::core::ffi::c_int,
-                    0 as ::core::ffi::c_int,
-                    0 as ::core::ffi::c_int,
-                    |message| message.c_str(error),
-                );
+                *error = toupper(*error as u8 as i32) as ::core::ffi::c_char;
+                status_message_set(c, -1 as i32, 1 as i32, 0 as i32, 0 as i32, |message| message.c_str(error));
             } else {
                 cmdq_error_fmt((*cdata).item, |message| message.c_str(error));
             }
             free(error as *mut ::core::ffi::c_void);
         } else if item.is_null() {
-            new_item = cmdq_get_command(cmdlist, ::core::ptr::null_mut::<cmdq_state>());
+            new_item = cmdq_get_command(cmdlist, ptr::null_mut());
             cmdq_append(c, new_item);
             cmd_list_free(cmdlist);
         } else {
@@ -234,8 +209,7 @@ unsafe fn cmd_if_shell_callback(mut job: *mut job, _io: &mut crate::app::driver:
         cmdq_continue((*cdata).item);
     }
 }
-unsafe extern "C" fn cmd_if_shell_free(mut data: *mut ::core::ffi::c_void) {
-    let mut cdata: *mut cmd_if_shell_data = data as *mut cmd_if_shell_data;
+unsafe fn cmd_if_shell_free(cdata: *mut cmd_if_shell_data) {
     if !(*cdata)
         .client
         .is_null()

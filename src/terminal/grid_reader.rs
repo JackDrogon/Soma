@@ -4,7 +4,6 @@
 use std::ffi::CStr;
 use std::ptr;
 
-use crate::platform::libc_bindings::u_int;
 use crate::terminal::grid::{
     Cell, CellFlags, Grid, LineFlags, grid_get_cell, grid_in_set, grid_line_length, grid_line_limit,
 };
@@ -15,8 +14,8 @@ use crate::terminal::utf8::Utf8Char;
 /// Coordinates are absolute: row 0 is the oldest history line.
 pub struct GridReader<'a> {
     grid: &'a Grid,
-    cursor_x: u_int,
-    cursor_y: u_int,
+    cursor_x: u32,
+    cursor_y: u32,
 }
 
 impl<'a> GridReader<'a> {
@@ -25,7 +24,7 @@ impl<'a> GridReader<'a> {
 
     #[inline]
     #[must_use]
-    pub fn new(grid: &'a Grid, cursor_x: u_int, cursor_y: u_int) -> Self {
+    pub fn new(grid: &'a Grid, cursor_x: u32, cursor_y: u32) -> Self {
         Self {
             grid,
             cursor_x,
@@ -36,7 +35,7 @@ impl<'a> GridReader<'a> {
     /// The cursor as `(x, y)`.
     #[inline]
     #[must_use]
-    pub fn cursor(&self) -> (u_int, u_int) {
+    pub fn cursor(&self) -> (u32, u32) {
         (self.cursor_x, self.cursor_y)
     }
 
@@ -105,8 +104,7 @@ impl<'a> GridReader<'a> {
     /// `wrap`, on the last line of a wrapped run.
     pub fn cursor_end_of_line(&mut self, wrap: bool, all: bool) {
         if wrap {
-            let last_line = self.last_line();
-            while self.cursor_y < last_line && self.is_wrapped(self.cursor_y) {
+            while self.cursor_y < self.last_line() && self.is_wrapped(self.cursor_y) {
                 self.cursor_y += 1;
             }
         }
@@ -121,7 +119,7 @@ impl<'a> GridReader<'a> {
     /// Columns the character under the cursor covers if it is in `set`,
     /// otherwise 0; see [`grid_in_set`].
     #[must_use]
-    pub fn in_set(&self, set: &CStr) -> u_int {
+    pub fn in_set(&self, set: &CStr) -> u32 {
         self.in_set_at(self.cursor_x, self.cursor_y, set)
     }
 
@@ -291,7 +289,7 @@ impl<'a> GridReader<'a> {
         ptr::from_ref(self.grid).cast_mut()
     }
 
-    fn cell(&self, x: u_int, y: u_int) -> Cell {
+    fn cell(&self, x: u32, y: u32) -> Cell {
         let mut cell = Cell::default();
         // SAFETY: see `grid_pointer`; `cell` is a live local.
         unsafe { grid_get_cell(self.grid_pointer(), x, y, &mut cell) };
@@ -299,14 +297,14 @@ impl<'a> GridReader<'a> {
     }
 
     #[inline]
-    fn is_padding(&self, x: u_int, y: u_int) -> bool {
+    fn is_padding(&self, x: u32, y: u32) -> bool {
         self.cell(x, y)
             .flags
             .contains(CellFlags::PADDING)
     }
 
     #[inline]
-    fn is_wrapped(&self, y: u_int) -> bool {
+    fn is_wrapped(&self, y: u32) -> bool {
         self.grid
             .line(y)
             .flags
@@ -315,28 +313,22 @@ impl<'a> GridReader<'a> {
 
     /// The last visible line.
     #[inline]
-    fn last_line(&self) -> u_int {
-        // Wraps like C: an empty grid's last line is the unsigned maximum.
-        self.grid
-            .history_size
-            .wrapping_add(
-                self.grid
-                    .height,
-            )
-            .wrapping_sub(1)
+    fn last_line(&self) -> u32 {
+        let grid = self.grid;
+        grid.history_size + grid.height - 1
     }
 
-    fn line_length(&self) -> u_int {
+    fn line_length(&self) -> u32 {
         self.line_length_at(self.cursor_y)
     }
 
-    fn line_length_at(&self, y: u_int) -> u_int {
+    fn line_length_at(&self, y: u32) -> u32 {
         // SAFETY: see `grid_pointer`.
         unsafe { grid_line_length(self.grid_pointer(), y) }
     }
 
     /// Column of the last character on the cursor's line.
-    fn line_limit(&self) -> u_int {
+    fn line_limit(&self) -> u32 {
         // SAFETY: see `grid_pointer`.
         unsafe { grid_line_limit(self.grid_pointer(), self.cursor_y) }
     }
@@ -348,9 +340,10 @@ impl<'a> GridReader<'a> {
         }
     }
 
-    fn in_set_at(&self, x: u_int, y: u_int, set: &CStr) -> u_int {
+    fn in_set_at(&self, x: u32, y: u32, set: &CStr) -> u32 {
         // SAFETY: see `grid_pointer`; `set` is NUL-terminated.
-        unsafe { grid_in_set(self.grid_pointer(), x, y, set.as_ptr()) as u_int }
+        // C converts the signed width to unsigned when returning it to the reader.
+        unsafe { grid_in_set(self.grid_pointer(), x, y, set.as_ptr()) }.cast_unsigned()
     }
 
     /// Whether the character before the cursor, the last on its line, is whitespace.
@@ -360,12 +353,11 @@ impl<'a> GridReader<'a> {
 
     /// The last column a forward word motion looks at on the cursor's line:
     /// a wrapped line continues to its edge, any other ends after its text.
-    fn word_line_end(&self) -> u_int {
+    fn word_line_end(&self) -> u32 {
         if self.is_wrapped(self.cursor_y) {
-            // Wraps like C: a zero-width grid's last column is the unsigned maximum.
             self.grid
                 .width
-                .wrapping_sub(1)
+                - 1
         } else {
             self.line_length()
         }
@@ -373,7 +365,7 @@ impl<'a> GridReader<'a> {
 
     /// Carries a cursor past `line_end` over to the start of the next line,
     /// updating `line_end` for it. Returns false at the end of the grid.
-    fn wrap_to_next_line(&mut self, line_end: &mut u_int) -> bool {
+    fn wrap_to_next_line(&mut self, line_end: &mut u32) -> bool {
         let last_line = self.last_line();
         while self.cursor_x > *line_end {
             if self.cursor_y == last_line {
@@ -387,7 +379,7 @@ impl<'a> GridReader<'a> {
     }
 
     /// Steps forward at least once, then for as long as `in_run` holds.
-    fn skip_run(&mut self, line_end: &mut u_int, in_run: impl Fn(&Self) -> bool) {
+    fn skip_run(&mut self, line_end: &mut u32, in_run: impl Fn(&Self) -> bool) {
         loop {
             self.cursor_x += 1;
             if !(self.wrap_to_next_line(line_end) && in_run(self)) {
@@ -471,7 +463,7 @@ mod tests {
             fixture
         }
 
-        fn put(&self, x: u_int, y: u_int, bytes: &[u8], width: u8) {
+        fn put(&self, x: u32, y: u32, bytes: &[u8], width: u8) {
             unsafe {
                 let mut cell = grid_default_cell;
                 cell.character = Utf8Char::from_parts(bytes, width);
@@ -479,18 +471,18 @@ mod tests {
             }
         }
 
-        fn text(&self, x: u_int, y: u_int, text: &[u8]) {
+        fn text(&self, x: u32, y: u32, text: &[u8]) {
             for (offset, byte) in (x..).zip(text) {
                 self.put(offset, y, &[*byte], 1);
             }
         }
 
-        fn reader(&self, x: u_int, y: u_int) -> GridReader<'_> {
+        fn reader(&self, x: u32, y: u32) -> GridReader<'_> {
             GridReader::new(unsafe { &*self.0 }, x, y)
         }
 
         /// Where `motion` leaves a reader started at `start`.
-        fn after(&self, start: (u_int, u_int), motion: impl FnOnce(&mut GridReader)) -> (u_int, u_int) {
+        fn after(&self, start: (u32, u32), motion: impl FnOnce(&mut GridReader)) -> (u32, u32) {
             let mut reader = self.reader(start.0, start.1);
             motion(&mut reader);
             reader.cursor()

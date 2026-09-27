@@ -1,11 +1,8 @@
 use crate::app::core::CoreHandle;
-pub use crate::app::server_client::client;
 use crate::app::server_fn::{server_kill_window, server_renumber_all, server_unlink_window};
 use crate::command::arguments::Args;
 use crate::command::arguments::{args_get, args_has};
-pub use crate::command::cmd::{cmd, cmd_retval};
-use crate::command::cmd::{cmd_get_args, cmd_get_entry};
-pub use crate::command::cmd_find::cmd_find_state;
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_get_target};
 pub use crate::format::format_tree;
@@ -13,17 +10,17 @@ use crate::format::{format_create, format_defaults, format_expand, format_free, 
 use crate::mux::resize::recalculate_sizes;
 pub use crate::mux::session::session;
 use crate::mux::session::session_is_linked;
-pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::mux::window::{window, winlink};
 use crate::mux::window::{winlinks_first, winlinks_next, winlinks_prev};
+use std::ptr;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
 use crate::platform::libc_bindings::free;
-pub use crate::platform::libc_bindings::{u_char, u_int};
-pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-use crate::command::cmd::{CmdEntryFlags, legacy_exec};
+pub const FORMAT_NONE: i32 = 0 as i32;
+use crate::command::cmd::CmdEntryFlags;
 pub static cmd_kill_window_entry: cmd_entry = cmd_entry {
     name: c"kill-window",
     alias: Some(c"killw"),
@@ -41,7 +38,7 @@ pub static cmd_kill_window_entry: cmd_entry = cmd_entry {
         flags: FindFlags::empty(),
     },
     flags: CmdEntryFlags::empty(),
-    exec: legacy_exec!(cmd_kill_window_exec),
+    exec: cmd_kill_window_exec,
 };
 pub static cmd_unlink_window_entry: cmd_entry = cmd_entry {
     name: c"unlink-window",
@@ -60,87 +57,100 @@ pub static cmd_unlink_window_entry: cmd_entry = cmd_entry {
         flags: FindFlags::empty(),
     },
     flags: CmdEntryFlags::empty(),
-    exec: legacy_exec!(cmd_kill_window_exec),
+    exec: cmd_kill_window_exec,
 };
-unsafe extern "C" fn cmd_kill_window_exec(
-    mut self_0: *mut cmd,
-    mut item: *mut cmdq_item,
+unsafe fn cmd_kill_window_exec(
+    command: &Command,
+    item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let mut args: *mut Args = cmd_get_args(self_0);
-    let mut target: *mut cmd_find_state = cmdq_get_target(item);
-    let mut wl: *mut winlink = (*target).wl;
-    let mut w: *mut window = (*wl).window;
-    let mut s: *mut session = (*target).s;
-    let mut filter: *const ::core::ffi::c_char = args_get(args, 'f' as u_char);
-    if !filter.is_null() && args_has(args, 'a' as u_char) == 0 {
+) -> CmdResult {
+    let args: *mut Args = crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
+    let target = cmdq_get_target(item);
+    let mut wl: *mut winlink = target.winlink();
+    let winlink = &*wl;
+    let mut w: *mut window = winlink.window();
+    let mut s: *mut session = target.session();
+    let mut filter: *const ::core::ffi::c_char = args_get(args, 'f' as u8);
+    if !filter.is_null() && args_has(args, b'a') == 0 {
         cmdq_error_fmt(item, |message| message.bytes(b"-f only valid with -a"));
-        return cmd_retval::CMD_RETURN_ERROR;
+        return Err(CmdError);
     }
-    if cmd_get_entry(self_0) == &raw const cmd_unlink_window_entry {
-        if args_has(args, 'k' as u_char) == 0 && session_is_linked(s, w) == 0 {
+    if ptr::eq(command.entry(), &cmd_unlink_window_entry) {
+        if args_has(args, 'k' as u8) == 0 && session_is_linked(s, w) == 0 {
             cmdq_error_fmt(item, |message| message.bytes(b"window only linked to one session"));
-            return cmd_retval::CMD_RETURN_ERROR;
+            return Err(CmdError);
         }
         server_unlink_window(s, wl);
         recalculate_sizes();
-        return cmd_retval::CMD_RETURN_NORMAL;
+        return Ok(CmdFlow::Normal);
     }
-    if args_has(args, 'a' as u_char) != 0 {
+    if args_has(args, b'a') != 0 {
         return cmd_kill_window_all(item, filter, io);
     }
-    server_kill_window((*wl).window, 1 as ::core::ffi::c_int);
-    return cmd_retval::CMD_RETURN_NORMAL;
+    server_kill_window(w, 1 as i32);
+    Ok(CmdFlow::Normal)
 }
-unsafe extern "C" fn cmd_kill_window_all(
+unsafe fn cmd_kill_window_all(
     mut item: *mut cmdq_item,
     mut filter: *const ::core::ffi::c_char,
     io: &mut crate::app::driver::IoContext<'_>,
-) -> cmd_retval {
-    let mut target: *mut cmd_find_state = cmdq_get_target(item);
-    let mut s: *mut session = (*target).s;
-    let mut wl: *mut winlink = (*target).wl;
-    let mut r#loop: *mut winlink = ::core::ptr::null_mut::<winlink>();
-    let mut found: u_int = 0;
-    let mut kill_current: u_int = 0;
+) -> CmdResult {
+    let target = cmdq_get_target(item);
+    let mut s: *mut session = target.session();
+    let mut wl: *mut winlink = target.winlink();
+    let mut r#loop: *mut winlink = ptr::null_mut();
+    let mut found: u32 = 0;
+    let mut kill_current: u32 = 0;
+    let target_window = {
+        let target_winlink = &*wl;
+        target_winlink.window()
+    };
     if winlinks_prev(wl).is_null() && winlinks_next(wl).is_null() {
-        return cmd_retval::CMD_RETURN_NORMAL;
+        return Ok(CmdFlow::Normal);
     }
     loop {
-        found = 0 as u_int;
+        found = 0 as u32;
         r#loop = winlinks_first(&raw mut (*s).windows);
         while !r#loop.is_null() {
-            if (*r#loop).window != (*wl).window
+            let loop_window = {
+                let loop_winlink = &*r#loop;
+                loop_winlink.window()
+            };
+            if loop_window != target_window
                 && cmd_kill_window_filter(io.core_handle(), item, s, r#loop, filter) != 0
             {
-                server_kill_window((*r#loop).window, 0 as ::core::ffi::c_int);
-                found = found.wrapping_add(1);
+                server_kill_window(loop_window, 0 as i32);
+                found += 1;
                 break;
             } else {
                 r#loop = winlinks_next(r#loop);
             }
         }
-        if found == 0 as u_int {
+        if found == 0 as u32 {
             break;
         }
     }
-    kill_current = 0 as u_int;
+    kill_current = 0 as u32;
     found = kill_current;
     r#loop = winlinks_first(&raw mut (*s).windows);
     while !r#loop.is_null() {
-        if (*r#loop).window == (*wl).window {
-            found = found.wrapping_add(1);
+        let loop_window = {
+            let loop_winlink = &*r#loop;
+            loop_winlink.window()
+        };
+        if loop_window == target_window {
+            found += 1;
             if cmd_kill_window_filter(io.core_handle(), item, s, r#loop, filter) != 0 {
-                kill_current = 1 as u_int;
+                kill_current = 1 as u32;
             }
         }
         r#loop = winlinks_next(r#loop);
     }
-    if kill_current != 0 && found > 1 as u_int {
-        server_kill_window((*wl).window, 0 as ::core::ffi::c_int);
+    if kill_current != 0 && found > 1 as u32 {
+        server_kill_window(target_window, 0 as i32);
     }
     server_renumber_all();
-    return cmd_retval::CMD_RETURN_NORMAL;
+    Ok(CmdFlow::Normal)
 }
 unsafe extern "C" fn cmd_kill_window_filter(
     core: CoreHandle,
@@ -148,15 +158,15 @@ unsafe extern "C" fn cmd_kill_window_filter(
     mut s: *mut session,
     mut wl: *mut winlink,
     mut filter: *const ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut expanded: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut flag: ::core::ffi::c_int = 0;
+) -> i32 {
+    let mut ft: *mut format_tree = ptr::null_mut();
+    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut flag: i32 = 0;
     if filter.is_null() {
-        return 1 as ::core::ffi::c_int;
+        return 1 as i32;
     }
-    ft = format_create(core, cmdq_get_client(item), item, FORMAT_NONE, 0 as ::core::ffi::c_int);
-    format_defaults(ft, ::core::ptr::null_mut::<client>(), s, wl, ::core::ptr::null_mut::<window_pane>());
+    ft = format_create(core, cmdq_get_client(item), item, FORMAT_NONE, 0 as i32);
+    format_defaults(ft, ptr::null_mut(), s, wl, ptr::null_mut());
     expanded = format_expand(ft, filter);
     flag = format_true(expanded);
     free(expanded as *mut ::core::ffi::c_void);

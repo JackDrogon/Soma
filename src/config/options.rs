@@ -16,6 +16,7 @@ use crate::events::hooks::hooks_monitor_free;
 use crate::format::{format_expand, format_tree};
 use crate::mux::alerts::alerts_reset_all;
 use crate::mux::layout::layout_fix_panes;
+use crate::mux::model::{ModelHandle, PaneKey};
 use crate::mux::resize::recalculate_sizes;
 use crate::mux::session::{session, session_update_history, sessions_first, sessions_next};
 use crate::mux::window::{
@@ -24,7 +25,7 @@ use crate::mux::window::{
 };
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, try_build_c_string};
 use crate::platform::compat::strtonum::strtonum_bytes;
-use crate::platform::libc_bindings::{fnmatch, free, size_t, time_t, u_int};
+use crate::platform::libc_bindings::{fnmatch, free};
 use crate::terminal::colour::{Colour, colour_tostring};
 use crate::terminal::grid::grid_default_cell;
 use crate::terminal::input::input_set_buffer_size;
@@ -35,12 +36,13 @@ use crate::terminal::utf8::utf8_update_width_cache;
 use crate::ui::screen_redraw::redraw_invalidate_all_scenes;
 use crate::ui::status::{status_timer_start_all, status_update_cache};
 use crate::ui::window_border::window_set_fill_cells;
-use core::ffi::{c_char, c_int, c_longlong};
+use core::ffi::c_char;
 use nix::errno::Errno;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, TryReserveError};
 use std::ffi::{CStr, CString};
 use std::ops::Bound;
+use std::ptr;
 use std::rc::Rc;
 
 /// One option tree: the options set at one scope, and the scope a name that is
@@ -48,8 +50,57 @@ use std::rc::Rc;
 pub struct OptionStore {
     /// Ordered by name bytes, the order C's `strcmp` tree listed them in.
     entries: BTreeMap<CString, Box<OptionEntry>>,
-    /// Stays a pointer until option scopes become IDs (B9.T6).
-    parent: *mut OptionStore,
+    /// `None` for the global trees and standalone trees.
+    parent: Option<OptionParent>,
+}
+
+impl OptionStore {
+    /// The tree this one defers to now; null for a tree without a parent.
+    pub fn parent(&self) -> *mut OptionStore {
+        let Some(parent) = self.parent else {
+            return ptr::null_mut();
+        };
+        // SAFETY: option trees live on the server thread that owns the globals and
+        // the model. A pane frees its tree before it leaves the registry, so the
+        // pane is registered and its model alive here, and the pane's window
+        // storage is kept while the pane refers to it.
+        unsafe {
+            match parent {
+                OptionParent::GlobalSession => global_s_options,
+                OptionParent::GlobalWindow => global_w_options,
+                OptionParent::PaneWindow {
+                    model,
+                    pane,
+                } => {
+                    let pane = model.with_registry(|registry| {
+                        let stored = registry
+                            .pane(pane)
+                            .expect("pane options outlive their pane");
+                        (stored as *const window_pane).cast_mut()
+                    });
+                    let pane = &*pane;
+                    let window = &*pane.window();
+                    window.options
+                }
+            }
+        }
+    }
+}
+
+/// The tree a tree defers to, named by its owner rather than by address so it
+/// is resolved at lookup time.
+#[derive(Clone, Copy)]
+pub enum OptionParent {
+    /// The global session tree, under every session's tree.
+    GlobalSession,
+    /// The global window tree, under every window's tree.
+    GlobalWindow,
+    /// The tree of whichever window holds this pane. Moving the pane to another
+    /// window moves its parent with it, as C's `options_set_parent` did.
+    PaneWindow {
+        model: ModelHandle,
+        pane: PaneKey,
+    },
 }
 
 /// One option set in a tree. Consumers hold it by pointer, so the store boxes it.
@@ -65,8 +116,8 @@ pub struct OptionEntry {
     style: Style,
     /// Declared after `value` so the value is released first, as C did.
     monitor_data: MonitorData,
-    fire_count: u_int,
-    fire_time: time_t,
+    fire_count: u32,
+    fire_time: i64,
 }
 
 impl OptionEntry {
@@ -179,7 +230,7 @@ impl OptionValue {
         match self {
             Self::Command(list) => list
                 .as_ref()
-                .map_or(::core::ptr::null_mut(), |list| Rc::as_ptr(list).cast_mut()),
+                .map_or(ptr::null_mut(), |list| Rc::as_ptr(list).cast_mut()),
             _ => unreachable!("option value is not a command"),
         }
     }
@@ -301,10 +352,6 @@ pub enum OptionMatchError {
     Ambiguous,
 }
 
-const PANE_CHANGED: c_int = 0x80;
-const PANE_STYLECHANGED: c_int = 0x1000;
-const PANE_THEMECHANGED: c_int = 0x2000;
-
 /// User options are the ones whose name starts with `@`; they have no schema entry.
 #[inline]
 fn is_user_option(name: &CStr) -> bool {
@@ -324,16 +371,16 @@ fn options_map_name(name: &CStr) -> &CStr {
 /// The schema entry of `name` as the parent tree holds it: where a tree without
 /// its own value takes the default from. Fatal when there is no parent or it
 /// lacks the option.
-unsafe fn options_parent_table_entry(oo: *mut OptionStore, name: &CStr) -> *const OptionDef {
-    let parent = (*oo).parent;
+unsafe fn options_parent_table_entry(options: &OptionStore, name: &CStr) -> *const OptionDef {
+    let parent = options.parent();
     if parent.is_null() {
         crate::fatalx!("no parent options for {}", LogBytes(name.to_bytes()));
     }
-    let o = options_get(parent, name.as_ptr());
-    if o.is_null() {
+    let entry = options_get(parent, name.as_ptr());
+    if entry.is_null() {
         crate::fatalx!("{} not in parent options", LogBytes(name.to_bytes()));
     }
-    options_table_entry(o)
+    options_table_entry(entry)
 }
 
 /// One finished option string, or the process end C reported for the allocation
@@ -421,7 +468,7 @@ unsafe fn options_value_to_string(
 
 /// Parses a command option's text. The error is the parser's own message.
 unsafe fn options_parse_command(text: &CStr) -> Result<Rc<CmdList>, OptionError> {
-    cmd_parse_from_string(text.as_ptr(), ::core::ptr::null_mut()).map_err(|error| OptionError(error.into()))
+    cmd_parse_from_string(text.as_ptr(), ptr::null_mut()).map_err(|error| OptionError(error.into()))
 }
 
 /// Parses a colour option's text into the number it stores.
@@ -434,7 +481,7 @@ fn options_parse_colour(value: &[u8]) -> Result<i64, OptionError> {
     Ok(number)
 }
 
-pub unsafe fn options_create(parent: *mut OptionStore) -> *mut OptionStore {
+pub fn options_create(parent: Option<OptionParent>) -> *mut OptionStore {
     Box::into_raw(Box::new(OptionStore {
         entries: BTreeMap::new(),
         parent,
@@ -444,26 +491,22 @@ pub unsafe fn options_create(parent: *mut OptionStore) -> *mut OptionStore {
 pub unsafe fn options_free(oo: *mut OptionStore) {
     drop(Box::from_raw(oo));
 }
-pub unsafe fn options_get_parent(oo: *mut OptionStore) -> *mut OptionStore {
-    (*oo).parent
-}
-pub unsafe fn options_set_parent(oo: *mut OptionStore, parent: *mut OptionStore) {
-    (*oo).parent = parent;
-}
 pub unsafe fn options_first(oo: *mut OptionStore) -> *mut OptionEntry {
     (*oo)
         .entries
         .values_mut()
         .next()
-        .map_or(::core::ptr::null_mut(), |entry| &raw mut **entry)
+        .map_or(ptr::null_mut(), |entry| &raw mut **entry)
 }
 pub unsafe fn options_next(o: *mut OptionEntry) -> *mut OptionEntry {
-    let name: &CStr = &(*o).name;
-    (*(*o).owner)
+    let option = &*o;
+    let name: &CStr = &option.name;
+    let owner_pointer = option.owner;
+    (*owner_pointer)
         .entries
         .range_mut::<CStr, _>((Bound::Excluded(name), Bound::Unbounded))
         .next()
-        .map_or(::core::ptr::null_mut(), |(_, entry)| &raw mut **entry)
+        .map_or(ptr::null_mut(), |(_, entry)| &raw mut **entry)
 }
 pub unsafe fn options_get_only(oo: *mut OptionStore, name: *const c_char) -> *mut OptionEntry {
     let name = CStr::from_ptr(name);
@@ -476,19 +519,21 @@ pub unsafe fn options_get_only(oo: *mut OptionStore, name: *const c_char) -> *mu
             return &raw mut **entry;
         }
     }
-    ::core::ptr::null_mut()
+    ptr::null_mut()
 }
-/// The entry `name` resolves to in `oo` or the nearest parent tree that sets it.
-pub unsafe fn options_get(oo: *mut OptionStore, name: *const c_char) -> *mut OptionEntry {
-    let mut tree = oo;
-    while !tree.is_null() {
+/// The entry `name` resolves to in `options` or the nearest parent tree that sets it.
+pub unsafe fn options_get(options: *mut OptionStore, name: *const c_char) -> *mut OptionEntry {
+    let mut tree = options;
+    while let Some(store) = tree.as_ref() {
+        // Read before the lookup takes this tree mutably.
+        let parent = store.parent();
         let entry = options_get_only(tree, name);
         if !entry.is_null() {
             return entry;
         }
-        tree = (*tree).parent;
+        tree = parent;
     }
-    ::core::ptr::null_mut()
+    ptr::null_mut()
 }
 /// This tree's own entry for `name` when `only`, else the one a lookup through
 /// the parents finds.
@@ -583,7 +628,7 @@ unsafe fn options_add(
         value: OptionValue::empty(definition),
         cached: false,
         style: Style::default(),
-        monitor_data: MonitorData(::core::ptr::null_mut()),
+        monitor_data: MonitorData(ptr::null_mut()),
         fire_count: 0,
         fire_time: 0,
     });
@@ -595,9 +640,11 @@ unsafe fn options_add(
     &raw mut **entry
 }
 unsafe fn options_remove(o: *mut OptionEntry) {
-    let name: &CStr = &(*o).name;
+    let option = &*o;
+    let name: &CStr = &option.name;
+    let owner_pointer = option.owner;
     drop(
-        (*(*o).owner)
+        (*owner_pointer)
             .entries
             .remove(name),
     );
@@ -620,29 +667,26 @@ pub unsafe fn options_set_monitor_data(o: *mut OptionEntry, data: *mut ::core::f
         .0 = data;
 }
 pub unsafe fn options_hook_fired(o: *mut OptionEntry) {
-    // Wraps like C: the hook fire counter is unsigned.
-    (*o).fire_count = (*o)
-        .fire_count
-        .wrapping_add(1);
+    (*o).fire_count += 1;
     (*o).fire_time = current_time;
 }
-pub unsafe fn options_get_fire_count(o: *mut OptionEntry) -> u_int {
+pub unsafe fn options_get_fire_count(o: *mut OptionEntry) -> u32 {
     (*o).fire_count
 }
-pub unsafe fn options_get_fire_time(o: *mut OptionEntry) -> time_t {
+pub unsafe fn options_get_fire_time(o: *mut OptionEntry) -> i64 {
     (*o).fire_time
 }
 /// The schema entry, or null for a user option.
 pub unsafe fn options_table_entry(o: *mut OptionEntry) -> *const OptionDef {
     (*o).definition
-        .map_or(::core::ptr::null(), ::core::ptr::from_ref)
+        .map_or(ptr::null(), ptr::from_ref)
 }
 /// The item stored under `key` in an array entry, or null.
 unsafe fn options_array_item(o: *mut OptionEntry, key: &ArrayKey) -> *mut OptionArrayItem {
     (*o).value
         .array_mut()
         .get_mut(key)
-        .map_or(::core::ptr::null_mut(), |item| &raw mut **item)
+        .map_or(ptr::null_mut(), |item| &raw mut **item)
 }
 /// Stores `value` under `key` in an array entry. An existing item keeps its place
 /// and address, so handles consumers hold stay valid, as C replaced the value in
@@ -743,19 +787,19 @@ pub unsafe fn options_array_clear(o: *mut OptionEntry) {
 }
 pub unsafe fn options_array_get(o: *mut OptionEntry, key: *const c_char) -> *mut OptionArrayItem {
     if !(*o).is_array() {
-        return ::core::ptr::null_mut();
+        return ptr::null_mut();
     }
     let Ok(key) = ArrayKey::try_from(CStr::from_ptr(key)) else {
-        return ::core::ptr::null_mut();
+        return ptr::null_mut();
     };
     options_array_item(o, &key)
 }
 /// Looks up one array item by numeric index: the item every caller used to find
 /// through the `"%u"` key. Null means the entry is not an array or the index is
 /// missing; the pointer is the item handle.
-pub(crate) unsafe fn options_array_get_index(o: *mut OptionEntry, index: u_int) -> *mut OptionArrayItem {
+pub(crate) unsafe fn options_array_get_index(o: *mut OptionEntry, index: u32) -> *mut OptionArrayItem {
     if !(*o).is_array() {
-        return ::core::ptr::null_mut();
+        return ptr::null_mut();
     }
     options_array_item(o, &ArrayKey::Index(index))
 }
@@ -807,26 +851,28 @@ pub unsafe fn options_array_assign(o: *mut OptionEntry, text: &CStr) -> Result<(
 }
 pub unsafe fn options_array_first(o: *mut OptionEntry) -> *mut OptionArrayItem {
     if !(*o).is_array() {
-        return ::core::ptr::null_mut();
+        return ptr::null_mut();
     }
     (*o).value
         .array_mut()
         .values_mut()
         .next()
-        .map_or(::core::ptr::null_mut(), |item| &raw mut **item)
+        .map_or(ptr::null_mut(), |item| &raw mut **item)
 }
 pub unsafe fn options_array_next(a: *mut OptionArrayItem) -> *mut OptionArrayItem {
+    let item = &*a;
     let key = ArrayKey::try_from(
-        (*a).key
+        item.key
             .as_c_str(),
     )
     .expect("a stored array key is valid");
-    (*(*a).entry)
+    let entry_pointer = item.entry;
+    (*entry_pointer)
         .value
         .array_mut()
         .range_mut((Bound::Excluded(&key), Bound::Unbounded))
         .next()
-        .map_or(::core::ptr::null_mut(), |(_, item)| &raw mut **item)
+        .map_or(ptr::null_mut(), |(_, item)| &raw mut **item)
 }
 pub unsafe fn options_array_item_key(a: *mut OptionArrayItem) -> *const c_char {
     (*a).key
@@ -841,7 +887,7 @@ pub(crate) unsafe fn options_array_item_string(item: *mut OptionArrayItem) -> *c
 }
 
 /// Stored number. Zero is a stored number, not a missing item.
-pub(crate) unsafe fn options_array_item_number(item: *mut OptionArrayItem) -> c_longlong {
+pub(crate) unsafe fn options_array_item_number(item: *mut OptionArrayItem) -> i64 {
     (*item)
         .value
         .number()
@@ -853,18 +899,18 @@ pub(crate) unsafe fn options_array_item_command(item: *mut OptionArrayItem) -> *
         .value
         .command()
 }
-pub unsafe fn options_is_array(o: *mut OptionEntry) -> c_int {
-    c_int::from((*o).is_array())
+pub unsafe fn options_is_array(o: *mut OptionEntry) -> i32 {
+    i32::from((*o).is_array())
 }
-pub unsafe fn options_is_string(o: *mut OptionEntry) -> c_int {
-    c_int::from((*o).is_string())
+pub unsafe fn options_is_string(o: *mut OptionEntry) -> i32 {
+    i32::from((*o).is_string())
 }
 /// One option rendered as text, owned by the caller.
 ///
 /// A whole array joins its elements in stored key order with a single space,
 /// including the elements that render as nothing; a missing or unusable key
 /// renders as the empty value, the way C returned `xstrdup("")`.
-pub(crate) unsafe fn options_to_string(o: *mut OptionEntry, key: *const c_char, numeric: c_int) -> CString {
+pub(crate) unsafe fn options_to_string(o: *mut OptionEntry, key: *const c_char, numeric: i32) -> CString {
     let numeric = numeric != 0;
     let definition = (*o).definition;
     if !(*o).is_array() {
@@ -940,7 +986,7 @@ pub unsafe fn options_search(name: *const c_char) -> *const OptionDef {
     OPTIONS_TABLE
         .iter()
         .find(|definition| definition.name == name)
-        .map_or(::core::ptr::null(), ::core::ptr::from_ref)
+        .map_or(ptr::null(), ptr::from_ref)
 }
 /// The full name of the option `text` names exactly, by an old name or by a
 /// unique prefix, with its canonical array key. A user (`@`) option names itself.
@@ -1004,7 +1050,7 @@ pub unsafe fn options_get_string(oo: *mut OptionStore, name: *const c_char) -> *
         .string()
         .as_ptr()
 }
-pub unsafe fn options_get_number(oo: *mut OptionStore, name: *const c_char) -> c_longlong {
+pub unsafe fn options_get_number(oo: *mut OptionStore, name: *const c_char) -> i64 {
     let o = options_get_required(oo, name);
     if !(*o).is_number() {
         crate::fatalx!("option {} is not a number", LogBytes(CStr::from_ptr(name).to_bytes()));
@@ -1022,12 +1068,12 @@ pub unsafe fn options_get_command(oo: *mut OptionStore, name: *const c_char) -> 
 }
 /// This tree's own entry for schema option `name`, made from the parent's
 /// schema default when the tree has none.
-unsafe fn options_own_entry(oo: *mut OptionStore, name: &CStr) -> *mut OptionEntry {
-    let existing = options_get_only(oo, name.as_ptr());
+unsafe fn options_own_entry(options: *mut OptionStore, name: &CStr) -> *mut OptionEntry {
+    let existing = options_get_only(options, name.as_ptr());
     if !existing.is_null() {
         return existing;
     }
-    options_default(oo, options_parent_table_entry(oo, name))
+    options_default(options, options_parent_table_entry(&*options, name))
 }
 /// Only strings can be user options; setting one to anything else is a bug.
 fn options_refuse_user_option(name: &CStr) {
@@ -1035,16 +1081,16 @@ fn options_refuse_user_option(name: &CStr) {
         crate::fatalx!("user option {} must be a string", LogBytes(name.to_bytes()));
     }
 }
-/// Sets string option `name` in `oo` to `value`. With `append`, a value the
+/// Sets string option `name` in `options` to `value`. With `append`, a value the
 /// tree already has is kept and `value` added after the option's separator
 /// (user options have none).
 pub unsafe fn options_set_string_value(
-    oo: *mut OptionStore,
+    options: *mut OptionStore,
     name: &CStr,
     append: bool,
     value: &[u8],
 ) -> *mut OptionEntry {
-    let existing = options_get_only(oo, name.as_ptr());
+    let existing = options_get_only(options, name.as_ptr());
     let text = if !existing.is_null() && append && (*existing).is_string() {
         let separator = (*existing)
             .definition
@@ -1070,9 +1116,9 @@ pub unsafe fn options_set_string_value(
     let o = if !existing.is_null() {
         existing
     } else if is_user_option(name) {
-        options_add(oo, name, None)
+        options_add(options, name, None)
     } else {
-        options_default(oo, options_parent_table_entry(oo, name))
+        options_default(options, options_parent_table_entry(&*options, name))
     };
     if !(*o).is_string() {
         crate::fatalx!("option {} is not a string", LogBytes(name.to_bytes()));
@@ -1081,11 +1127,7 @@ pub unsafe fn options_set_string_value(
     (*o).cached = false;
     o
 }
-pub unsafe fn options_set_number(
-    oo: *mut OptionStore,
-    name: *const c_char,
-    value: c_longlong,
-) -> *mut OptionEntry {
+pub unsafe fn options_set_number(oo: *mut OptionStore, name: *const c_char, value: i64) -> *mut OptionEntry {
     let name = CStr::from_ptr(name);
     options_refuse_user_option(name);
     let o = options_own_entry(oo, name);
@@ -1129,13 +1171,13 @@ unsafe fn options_missing_target(kind: &str, target: *const c_char) -> OptionErr
 /// The session tree: the global one with `-g`, else the target session's.
 unsafe fn options_session_tree(
     args: *mut Args,
-    fs: *mut cmd_find_state,
+    state: &cmd_find_state,
     target: *const c_char,
 ) -> Result<(OptionScope, *mut OptionStore), OptionError> {
     if args_has(args, b'g') != 0 {
         return Ok((OptionScope::SESSION, global_s_options));
     }
-    let session = (*fs).s;
+    let session = state.session();
     if session.is_null() {
         return Err(options_missing_target("session", target));
     }
@@ -1144,24 +1186,26 @@ unsafe fn options_session_tree(
 /// The window tree: the global one with `-g`, else the target window's.
 unsafe fn options_window_tree(
     args: *mut Args,
-    fs: *mut cmd_find_state,
+    state: &cmd_find_state,
     target: *const c_char,
 ) -> Result<(OptionScope, *mut OptionStore), OptionError> {
     if args_has(args, b'g') != 0 {
         return Ok((OptionScope::WINDOW, global_w_options));
     }
-    let winlink = (*fs).wl;
+    let winlink = state.winlink();
     if winlink.is_null() {
         return Err(options_missing_target("window", target));
     }
-    Ok((OptionScope::WINDOW, (*(*winlink).window).options))
+    let winlink = &*winlink;
+    let window = &*winlink.window();
+    Ok((OptionScope::WINDOW, window.options))
 }
 /// The target pane's tree; panes have no global tree of their own.
 unsafe fn options_pane_tree(
-    fs: *mut cmd_find_state,
+    state: &cmd_find_state,
     target: *const c_char,
 ) -> Result<(OptionScope, *mut OptionStore), OptionError> {
-    let pane = (*fs).wp;
+    let pane = state.pane();
     if pane.is_null() {
         return Err(options_missing_target("pane", target));
     }
@@ -1174,11 +1218,11 @@ pub unsafe fn options_scope_from_name(
     args: *mut Args,
     window: bool,
     name: *const c_char,
-    fs: *mut cmd_find_state,
+    state: &cmd_find_state,
 ) -> Result<(OptionScope, *mut OptionStore), OptionError> {
     let name = CStr::from_ptr(name);
     if is_user_option(name) {
-        return options_scope_from_flags(args, window, fs);
+        return options_scope_from_flags(args, window, state);
     }
     let Some(definition) = options_search(name.as_ptr()).as_ref() else {
         return Err(OptionError::quoting("unknown option", name.to_bytes()));
@@ -1188,11 +1232,11 @@ pub unsafe fn options_scope_from_name(
     if definition.scope == OptionScope::SERVER {
         Ok((OptionScope::SERVER, global_options))
     } else if definition.scope == OptionScope::SESSION {
-        options_session_tree(args, fs, target)
+        options_session_tree(args, state, target)
     } else if definition.scope == window_or_pane && args_has(args, b'p') != 0 {
-        options_pane_tree(fs, target)
+        options_pane_tree(state, target)
     } else if definition.scope == window_or_pane || definition.scope == OptionScope::WINDOW {
-        options_window_tree(args, fs, target)
+        options_window_tree(args, state, target)
     } else {
         unreachable!("the schema gives {name:?} a scope no option tree has")
     }
@@ -1202,19 +1246,19 @@ pub unsafe fn options_scope_from_name(
 pub unsafe fn options_scope_from_flags(
     args: *mut Args,
     window: bool,
-    fs: *mut cmd_find_state,
+    state: &cmd_find_state,
 ) -> Result<(OptionScope, *mut OptionStore), OptionError> {
     let target = args_get(args, b't');
     if args_has(args, b's') != 0 {
         return Ok((OptionScope::SERVER, global_options));
     }
     if args_has(args, b'p') != 0 {
-        return options_pane_tree(fs, target);
+        return options_pane_tree(state, target);
     }
     if window || args_has(args, b'w') != 0 {
-        return options_window_tree(args, fs, target);
+        return options_window_tree(args, state, target);
     }
-    options_session_tree(args, fs, target)
+    options_session_tree(args, state, target)
 }
 /// Whether `value` holds a format to expand, which only a format tree can resolve.
 #[inline]
@@ -1241,7 +1285,7 @@ pub unsafe fn options_string_to_style(
 ) -> *mut Style {
     let o = options_get(oo, name);
     if o.is_null() || !(*o).is_string() {
-        return ::core::ptr::null_mut();
+        return ptr::null_mut();
     }
     if (*o).cached {
         return &raw mut (*o).style;
@@ -1272,7 +1316,7 @@ pub unsafe fn options_string_to_style(
         options_parse_style(&mut (*o).style, colour_only, value.to_bytes())
     };
     if !parsed {
-        return ::core::ptr::null_mut();
+        return ptr::null_mut();
     }
     &raw mut (*o).style
 }
@@ -1348,16 +1392,13 @@ unsafe fn options_from_string_choice(
 ) -> Result<(), OptionError> {
     let choice = match value {
         None => {
-            let current = options_get_number(oo, name) as c_int;
-            if current < 2 {
-                c_int::from(current == 0)
-            } else {
-                current
-            }
+            // C narrows the stored long long to int before toggling a choice.
+            let current = options_get_number(oo, name) as i32;
+            if current < 2 { i32::from(current == 0) } else { current }
         }
-        Some(value) => options_find_choice(definition, value.to_bytes())? as c_int,
+        Some(value) => options_find_choice(definition, value.to_bytes())? as i32,
     };
-    options_set_number(oo, name, c_longlong::from(choice));
+    options_set_number(oo, name, i64::from(choice));
     Ok(())
 }
 /// Parses `value` as the kind of option `name` (`oe` null for a user option) and
@@ -1419,7 +1460,8 @@ pub unsafe fn options_set_from_string(
                 Some(key) if key != Key::UNKNOWN => key,
                 _ => return Err(OptionError::quoting("bad key", text)),
             };
-            options_set_number(oo, name, u64::from(key) as c_longlong);
+            // The parsed key's bits fit in i64; C stored them as a long long.
+            options_set_number(oo, name, key.bits() as i64);
         }
         OptionKind::Colour => {
             options_set_number(oo, name, options_parse_colour(text)?);
@@ -1484,13 +1526,14 @@ pub unsafe fn options_push_changes(name: *const c_char) {
         });
     }
     if option == b"automatic-rename" {
-        each_window(|window| {
-            if !(*window)
-                .active
-                .is_null()
-                && options_get_number((*window).options, name) != 0
-            {
-                (*(*window).active).flags |= PANE_CHANGED;
+        each_window(|window_pointer| {
+            let window = &*window_pointer;
+            let active_pointer = window.active();
+            if !active_pointer.is_null() && options_get_number(window.options, name) != 0 {
+                let active_pane = &mut *active_pointer;
+                active_pane
+                    .flags
+                    .insert(crate::mux::window::PaneFlags::CHANGED);
             }
         });
     }
@@ -1504,7 +1547,7 @@ pub unsafe fn options_push_changes(name: *const c_char) {
         each_window(|window| window_set_fill_cells(window));
     }
     if option == b"key-table" {
-        each_client(|client| server_client_set_key_table(client, ::core::ptr::null()));
+        each_client(|client| server_client_set_key_table(client, ptr::null()));
     }
     if option == b"user-keys" {
         each_client(|client| {
@@ -1538,10 +1581,20 @@ pub unsafe fn options_push_changes(name: *const c_char) {
         alerts_reset_all();
     }
     if option == b"window-style" || option == b"window-active-style" {
-        each_pane(|pane| (*pane).flags |= PANE_STYLECHANGED | PANE_THEMECHANGED);
+        each_pane(|pane| {
+            (*pane)
+                .flags
+                .insert(
+                    crate::mux::window::PaneFlags::STYLECHANGED | crate::mux::window::PaneFlags::THEMECHANGED,
+                )
+        });
     }
     if is_user_option(CStr::from_ptr(name)) {
-        each_pane(|pane| (*pane).flags |= PANE_STYLECHANGED);
+        each_pane(|pane| {
+            (*pane)
+                .flags
+                .insert(crate::mux::window::PaneFlags::STYLECHANGED)
+        });
     }
     if option == b"pane-colours" {
         each_pane(|pane| {
@@ -1552,10 +1605,11 @@ pub unsafe fn options_push_changes(name: *const c_char) {
     }
     if matches!(option, b"pane-border-status" | b"pane-scrollbars" | b"pane-scrollbars-position") {
         each_window(|window| {
-            (*window).sb = options_get_number((*window).options, c"pane-scrollbars".as_ptr()) as c_int;
+            // C narrows these long long options to the window's int fields.
+            (*window).sb = options_get_number((*window).options, c"pane-scrollbars".as_ptr()) as i32;
             (*window).sb_pos =
-                options_get_number((*window).options, c"pane-scrollbars-position".as_ptr()) as c_int;
-            layout_fix_panes(window, ::core::ptr::null_mut());
+                options_get_number((*window).options, c"pane-scrollbars-position".as_ptr()) as i32;
+            layout_fix_panes(&mut *window, None);
         });
     }
     if option == b"pane-scrollbars" {
@@ -1570,13 +1624,15 @@ pub unsafe fn options_push_changes(name: *const c_char) {
                 (*pane).options,
             );
         });
-        each_window(|window| layout_fix_panes(window, ::core::ptr::null_mut()));
+        each_window(|window| layout_fix_panes(&mut *window, None));
     }
     if option == b"codepoint-widths" {
         utf8_update_width_cache();
     }
     if option == b"input-buffer-size" {
-        input_set_buffer_size(options_get_number(global_options, name) as size_t);
+        // C passes the signed option straight through size_t; a negative value wraps.
+        let buffer_size = options_get_number(global_options, name);
+        input_set_buffer_size(buffer_size as usize);
     }
     if option == b"history-limit" {
         each_session(|session| session_update_history(session));
@@ -1631,12 +1687,12 @@ mod tests {
 
         use super::super::*;
 
-        const MAX_INDEX: u_int = u32::MAX;
+        const MAX_INDEX: u32 = u32::MAX;
 
         fn with_string_array(body: impl FnOnce(*mut OptionEntry)) {
             let _guard = global_options_guard();
             unsafe {
-                let oo = options_create(::core::ptr::null_mut());
+                let oo = options_create(None);
                 assert!(!oo.is_null(), "options_create must yield an object");
                 let table = OptionDef {
                     name: c"test-array",
@@ -1671,7 +1727,7 @@ mod tests {
             CStr::from_ptr(options_array_item_string(item)).to_bytes()
         }
 
-        fn c_percent_u(index: u_int) -> Vec<u8> {
+        fn c_percent_u(index: u32) -> Vec<u8> {
             let mut buf = [0 as c_char; 32];
             let written = unsafe { snprintf(buf.as_mut_ptr(), buf.len(), c"%u".as_ptr(), index) };
             assert!(written > 0 && (written as usize) < buf.len(), "C %u for {index} did not fit");
@@ -1683,7 +1739,7 @@ mod tests {
         /// An index key reads back as C's `"%u"`: digits only, no leading zeros.
         #[test]
         fn index_key_spelling_matches_c_percent_u() {
-            for index in [0 as u_int, 1, 10, MAX_INDEX] {
+            for index in [0 as u32, 1, 10, MAX_INDEX] {
                 let key = CString::from(&ArrayKey::Index(index));
                 let expected = c_percent_u(index);
                 assert_eq!(key.as_bytes(), expected.as_slice(), "index {index}");
@@ -1724,7 +1780,7 @@ mod tests {
         fn non_array_entry_returns_null() {
             let _guard = global_options_guard();
             unsafe {
-                let oo = options_create(::core::ptr::null_mut());
+                let oo = options_create(None);
                 let table = OptionDef {
                     name: c"not-array",
                     ..OptionDef::UNSPECIFIED
@@ -1757,7 +1813,7 @@ mod tests {
                 assert_eq!(zero, via_get_zero, "index 0 must be the canonical item");
                 assert_eq!(one, via_get_one, "index 1 must be the canonical item");
 
-                for index in [0 as u_int, 1, MAX_INDEX] {
+                for index in [0 as u32, 1, MAX_INDEX] {
                     let key = CString::new(c_percent_u(index)).expect("%u key is digits");
                     let via_get = options_array_get(o, key.as_ptr());
                     let via_index = options_array_get_index(o, index);
@@ -1767,26 +1823,28 @@ mod tests {
         }
 
         #[test]
-        fn parent_pointer_is_untouched() {
+        fn parent_is_untouched() {
             let _guard = global_options_guard();
             unsafe {
-                let parent = options_create(::core::ptr::null_mut());
-                let oo = options_create(parent);
+                let parent = options_create(None);
+                global_w_options = parent;
+                let options = &mut *options_create(Some(OptionParent::GlobalWindow));
                 let table = OptionDef {
                     name: c"test-array",
                     flags: OptionFlags::ARRAY,
                     ..OptionDef::UNSPECIFIED
                 };
-                let o = options_empty(oo, &raw const table);
-                set_at(o, c"0", c"child");
+                let entry = options_empty(options, &raw const table);
+                set_at(entry, c"0", c"child");
 
-                assert_eq!((*oo).parent, parent);
-                assert_eq!(string_at(options_array_get_index(o, 0)), b"child");
-                assert_eq!((*oo).parent, parent, "lookup must not rewrite parent");
-                assert!((*o).owner == oo, "lookup must not rewrite array owner");
+                assert_eq!(options.parent(), parent);
+                assert_eq!(string_at(options_array_get_index(entry, 0)), b"child");
+                assert_eq!(options.parent(), parent, "lookup must not rewrite parent");
+                assert!(ptr::eq((*entry).owner, options), "lookup must not rewrite array owner");
 
-                options_free(oo);
+                options_free(options);
                 options_free(parent);
+                global_w_options = ptr::null_mut();
             }
         }
 
@@ -1796,7 +1854,7 @@ mod tests {
         fn accessors_keep_missing_null_string_and_number_zero_distinct() {
             let _guard = global_options_guard();
             unsafe {
-                let oo = options_create(::core::ptr::null_mut());
+                let oo = options_create(None);
                 let mut table = OptionDef {
                     name: c"test-array",
                     flags: OptionFlags::ARRAY,
@@ -1817,7 +1875,7 @@ mod tests {
 
                 options_free(oo);
 
-                let oo = options_create(::core::ptr::null_mut());
+                let oo = options_create(None);
                 table.name = c"colour-array";
                 table.kind = OptionKind::Colour;
                 let o = options_empty(oo, &raw const table);
@@ -1877,15 +1935,15 @@ mod tests {
         }
 
         /// One entry holding `number`, rendered both ways C could ask for it.
-        fn number_entry_text(kind: OptionKind, number: ::core::ffi::c_longlong) -> (CString, CString) {
+        fn number_entry_text(kind: OptionKind, number: i64) -> (CString, CString) {
             let _guard = global_options_guard();
             unsafe {
-                let oo = options_create(::core::ptr::null_mut());
+                let oo = options_create(None);
                 let table = table_entry(c"test-number", kind);
                 let o = options_empty(oo, &raw const table);
                 (*o).value = OptionValue::Number(number);
-                let plain = options_to_string(o, ::core::ptr::null(), 0 as ::core::ffi::c_int);
-                let numeric = options_to_string(o, ::core::ptr::null(), 1 as ::core::ffi::c_int);
+                let plain = options_to_string(o, ptr::null(), 0 as i32);
+                let numeric = options_to_string(o, ptr::null(), 1 as i32);
                 options_free(oo);
                 (plain, numeric)
             }
@@ -1896,11 +1954,11 @@ mod tests {
             let _guard = global_options_guard();
             let stored = CString::new(value).expect("stored value has no interior NUL");
             unsafe {
-                let oo = options_create(::core::ptr::null_mut());
+                let oo = options_create(None);
                 let table = table_entry(c"test-string", OptionKind::String);
                 let o = options_empty(oo, &raw const table);
                 (*o).value = OptionValue::String(stored);
-                let text = options_to_string(o, ::core::ptr::null(), 0 as ::core::ffi::c_int);
+                let text = options_to_string(o, ptr::null(), 0 as i32);
                 options_free(oo);
                 text
             }
@@ -1911,7 +1969,7 @@ mod tests {
         fn with_string_array(elements: &[(&CStr, &CStr)], body: impl FnOnce(*mut OptionEntry)) {
             let _guard = global_options_guard();
             unsafe {
-                let oo = options_create(::core::ptr::null_mut());
+                let oo = options_create(None);
                 let mut table = table_entry(c"test-array", OptionKind::String);
                 table.flags = OptionFlags::ARRAY;
                 let o = options_empty(oo, &raw const table);
@@ -1940,7 +1998,7 @@ mod tests {
 
         #[test]
         fn numbers_keep_the_whole_signed_range() {
-            for number in [::core::ffi::c_longlong::MIN, -1, 0, ::core::ffi::c_longlong::MAX] {
+            for number in [i64::MIN, -1, 0, i64::MAX] {
                 let (plain, _) = number_entry_text(OptionKind::Number, number);
                 assert_eq!(
                     plain.as_bytes(),
@@ -1969,20 +2027,20 @@ mod tests {
         fn choices_and_keys_render_their_names() {
             let _guard = global_options_guard();
             unsafe {
-                let oo = options_create(::core::ptr::null_mut());
+                let oo = options_create(None);
                 let mut table = table_entry(c"test-choice", OptionKind::Choice);
                 table.choices = &[c"first", c"second"];
                 let o = options_empty(oo, &raw const table);
                 (*o).value = OptionValue::Number(1);
-                let text = options_to_string(o, ::core::ptr::null(), 0 as ::core::ffi::c_int);
+                let text = options_to_string(o, ptr::null(), 0 as i32);
                 assert_eq!(text.as_bytes(), b"second");
                 options_free(oo);
 
-                let oo = options_create(::core::ptr::null_mut());
+                let oo = options_create(None);
                 let table = table_entry(c"test-key", OptionKind::Key);
                 let o = options_empty(oo, &raw const table);
-                (*o).value = OptionValue::Number('a' as ::core::ffi::c_longlong);
-                let text = options_to_string(o, ::core::ptr::null(), 0 as ::core::ffi::c_int);
+                (*o).value = OptionValue::Number('a' as i64);
+                let text = options_to_string(o, ptr::null(), 0 as i32);
                 assert_eq!(
                     text.as_bytes(),
                     key_to_cstring(Key::from_char('a'), false).as_bytes(),
@@ -2014,10 +2072,10 @@ mod tests {
                 assert_eq!(options_default_to_string(&raw const command).as_bytes(), b"display-message hi");
 
                 let mut number = table_entry(c"d-number", OptionKind::Number);
-                number.default_number = ::core::ffi::c_longlong::MIN;
+                number.default_number = i64::MIN;
                 assert_eq!(
                     options_default_to_string(&raw const number).as_bytes(),
-                    ::core::ffi::c_longlong::MIN
+                    i64::MIN
                         .to_string()
                         .as_bytes()
                 );
@@ -2038,7 +2096,7 @@ mod tests {
                 assert_eq!(options_default_to_string(&raw const choice).as_bytes(), b"first");
 
                 let mut key = table_entry(c"d-key", OptionKind::Key);
-                key.default_number = 'a' as ::core::ffi::c_longlong;
+                key.default_number = 'a' as i64;
                 assert_eq!(
                     options_default_to_string(&raw const key).as_bytes(),
                     key_to_cstring(Key::from_char('a'), false).as_bytes()
@@ -2052,7 +2110,7 @@ mod tests {
         fn command_options_print_through_the_c_printer() {
             let _guard = global_options_guard();
             unsafe {
-                let oo = options_create(::core::ptr::null_mut());
+                let oo = options_create(None);
                 // Parsing the default looks up `command-alias` in the server
                 // options, which must exist as they do in tmux.
                 global_options = oo;
@@ -2061,11 +2119,11 @@ mod tests {
                 let o = options_default(oo, &raw const table);
                 assert!(!o.is_null(), "options_default must yield a command entry");
 
-                let text = options_to_string(o, ::core::ptr::null(), 0 as ::core::ffi::c_int);
+                let text = options_to_string(o, ptr::null(), 0 as i32);
                 let printed = cmd_list_print(
                     (*o).value
                         .command(),
-                    0 as ::core::ffi::c_int,
+                    0 as i32,
                 );
                 assert_eq!(
                     text.as_bytes(),
@@ -2073,7 +2131,7 @@ mod tests {
                     "the owned value must be the printer's text"
                 );
                 free(printed as *mut ::core::ffi::c_void);
-                global_options = ::core::ptr::null_mut();
+                global_options = ptr::null_mut();
                 options_free(oo);
             }
         }
@@ -2081,7 +2139,7 @@ mod tests {
         #[test]
         fn arrays_join_elements_with_one_space_in_key_order() {
             with_string_array(&[(c"0", c"zero"), (c"2", c"two"), (c"1", c"one")], |o| unsafe {
-                let joined = options_to_string(o, ::core::ptr::null(), 0 as ::core::ffi::c_int);
+                let joined = options_to_string(o, ptr::null(), 0 as i32);
                 assert_eq!(joined.as_bytes(), b"zero one two");
             });
         }
@@ -2091,7 +2149,7 @@ mod tests {
         #[test]
         fn empty_elements_keep_their_place_in_the_join() {
             with_string_array(&[(c"0", c""), (c"1", c"one"), (c"2", c"")], |o| unsafe {
-                let joined = options_to_string(o, ::core::ptr::null(), 0 as ::core::ffi::c_int);
+                let joined = options_to_string(o, ptr::null(), 0 as i32);
                 assert_eq!(joined.as_bytes(), b" one ");
             });
         }
@@ -2100,17 +2158,17 @@ mod tests {
         fn empty_array_and_unusable_keys_render_as_the_empty_value() {
             with_string_array(&[], |o| unsafe {
                 assert_eq!(
-                    options_to_string(o, ::core::ptr::null(), 0 as ::core::ffi::c_int).as_bytes(),
+                    options_to_string(o, ptr::null(), 0 as i32).as_bytes(),
                     b"",
                     "an array with no elements has no text"
                 );
                 assert_eq!(
-                    options_to_string(o, c"0".as_ptr(), 0 as ::core::ffi::c_int).as_bytes(),
+                    options_to_string(o, c"0".as_ptr(), 0 as i32).as_bytes(),
                     b"",
                     "a missing key has no text"
                 );
                 assert_eq!(
-                    options_to_string(o, c"".as_ptr(), 0 as ::core::ffi::c_int).as_bytes(),
+                    options_to_string(o, c"".as_ptr(), 0 as i32).as_bytes(),
                     b"",
                     "an unusable key has no text"
                 );
@@ -2118,7 +2176,7 @@ mod tests {
 
             with_string_array(&[(c"0", c"zero")], |o| unsafe {
                 assert_eq!(
-                    options_to_string(o, c"0".as_ptr(), 0 as ::core::ffi::c_int).as_bytes(),
+                    options_to_string(o, c"0".as_ptr(), 0 as i32).as_bytes(),
                     b"zero",
                     "a present key still renders its element"
                 );
@@ -2159,7 +2217,7 @@ mod tests {
             prove_fatal(
                 "options-string-number",
                 reservation_size(
-                    ::core::ffi::c_longlong::MIN
+                    i64::MIN
                         .to_string()
                         .len(),
                 ),
@@ -2273,10 +2331,10 @@ mod tests {
                 COPY_VALUE_LEN
             );
 
-            let (number, _) = number_entry_text(OptionKind::Number, ::core::ffi::c_longlong::MIN);
+            let (number, _) = number_entry_text(OptionKind::Number, i64::MIN);
             assert_eq!(
                 number.as_bytes(),
-                ::core::ffi::c_longlong::MIN
+                i64::MIN
                     .to_string()
                     .as_bytes()
             );
@@ -2284,7 +2342,7 @@ mod tests {
             with_string_array(
                 &[(c"0", ARRAY_ELEMENT), (c"1", ARRAY_ELEMENT), (c"2", ARRAY_ELEMENT)],
                 |o| unsafe {
-                    let joined = options_to_string(o, ::core::ptr::null(), 0 as ::core::ffi::c_int);
+                    let joined = options_to_string(o, ptr::null(), 0 as i32);
                     assert_eq!(
                         joined
                             .as_bytes()
@@ -2314,6 +2372,7 @@ mod tests {
 
         use crate::app::server::tests::message::global_options_guard;
         use crate::config::options_table::OptionScope;
+        use crate::mux::window::window_empty;
         use crate::terminal::style::style_tostring;
 
         use super::super::*;
@@ -2337,12 +2396,32 @@ mod tests {
                 })
         }
 
+        /// A pane registered in a registered window that owns `window_options`, so a
+        /// pane tree can reach its window's tree the way a real pane does.
+        unsafe fn register_pane(model: ModelHandle, window_options: *mut OptionStore) -> PaneKey {
+            let mut window = Box::new(window_empty());
+            window.model = Some(model);
+            window.options = window_options;
+            let window_pointer = &raw mut *window;
+            let Ok(window_key) = model.with_registry(|registry| registry.try_insert_window(window)) else {
+                panic!("window fixture insertion failed");
+            };
+            (*window_pointer).key = Some(window_key);
+            let mut pane = Box::new(window_pane::empty());
+            pane.model = Some(model);
+            (*&raw mut *pane).set_window(&*window_pointer);
+            let Ok(pane_key) = model.with_registry(|registry| registry.try_insert_pane(pane)) else {
+                panic!("pane fixture insertion failed");
+            };
+            pane_key
+        }
+
         /// The trees a server builds from the schema, installed as the process globals
         /// so unset-to-default behaves as it does for real global options.
-        unsafe fn build_trees() -> [*mut OptionStore; 6] {
-            let server = options_create(::core::ptr::null_mut());
-            let global_session = options_create(::core::ptr::null_mut());
-            let global_window = options_create(::core::ptr::null_mut());
+        unsafe fn build_trees(model: ModelHandle) -> [*mut OptionStore; 6] {
+            let server = options_create(None);
+            let global_session = options_create(None);
+            let global_window = options_create(None);
             // Installed first, as tmux does: parsing command defaults reads
             // `command-alias` from the server options.
             global_options = server;
@@ -2368,9 +2447,12 @@ mod tests {
                     options_default(global_window, oe);
                 }
             }
-            let session = options_create(global_session);
-            let window = options_create(global_window);
-            let pane = options_create(window);
+            let session = options_create(Some(OptionParent::GlobalSession));
+            let window = options_create(Some(OptionParent::GlobalWindow));
+            let pane = options_create(Some(OptionParent::PaneWindow {
+                model,
+                pane: register_pane(model, window),
+            }));
             [server, global_session, global_window, session, window, pane]
         }
 
@@ -2381,15 +2463,15 @@ mod tests {
             {
                 options_free(oo);
             }
-            global_options = ::core::ptr::null_mut();
-            global_s_options = ::core::ptr::null_mut();
-            global_w_options = ::core::ptr::null_mut();
+            global_options = ptr::null_mut();
+            global_s_options = ptr::null_mut();
+            global_w_options = ptr::null_mut();
         }
 
         fn label(trees: &[*mut OptionStore; 6], oo: *mut OptionStore) -> &'static str {
             trees
                 .iter()
-                .position(|tree| std::ptr::addr_eq(*tree, oo))
+                .position(|tree| ptr::addr_eq(*tree, oo))
                 .map_or("unknown", |index| LABELS[index])
         }
 
@@ -2447,7 +2529,7 @@ mod tests {
         }
 
         unsafe fn style(out: &mut Vec<u8>, oo: *mut OptionStore, name: &CStr) {
-            let style = options_string_to_style(oo, name.as_ptr(), ::core::ptr::null_mut());
+            let style = options_string_to_style(oo, name.as_ptr(), ptr::null_mut());
             if style.is_null() {
                 writeln!(out, "style {name:?} -> invalid").unwrap();
             } else {
@@ -2470,11 +2552,11 @@ mod tests {
                         writeln!(out, "{option:?}[{key:?}] = {value:?}").unwrap();
                         a = options_array_next(a);
                     }
-                    let joined = options_to_string(o, ::core::ptr::null(), 0);
+                    let joined = options_to_string(o, ptr::null(), 0);
                     writeln!(out, "{option:?} = {joined:?}").unwrap();
                 } else {
-                    let plain = options_to_string(o, ::core::ptr::null(), 0);
-                    let numeric = options_to_string(o, ::core::ptr::null(), 1);
+                    let plain = options_to_string(o, ptr::null(), 0);
+                    let numeric = options_to_string(o, ptr::null(), 1);
                     writeln!(out, "{option:?} = {plain:?} / {numeric:?}").unwrap();
                 }
                 o = options_next(o);
@@ -2498,7 +2580,7 @@ mod tests {
                     writeln!(out, "get {} {name:?} -> missing", LABELS[from]).unwrap();
                     continue;
                 }
-                let value = options_to_string(o, ::core::ptr::null(), 0);
+                let value = options_to_string(o, ptr::null(), 0);
                 writeln!(out, "get {} {name:?} -> {} {value:?}", LABELS[from], label(trees, options_owner(o)))
                     .unwrap();
             }
@@ -2628,8 +2710,9 @@ mod tests {
         fn listings_lookups_and_errors_are_unchanged() {
             let _guard = global_options_guard();
             let mut out = Vec::new();
+            let owner = Box::new(crate::app::core::CoreState::new());
             unsafe {
-                let trees = build_trees();
+                let trees = build_trees(owner.handle());
                 run_corpus(&mut out, &trees);
                 for (index, name) in LABELS
                     .iter()

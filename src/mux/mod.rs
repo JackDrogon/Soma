@@ -2,14 +2,14 @@ use std::fmt;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
-pub struct SessionId(::core::ffi::c_uint);
+pub struct SessionId(u32);
 
 impl SessionId {
-    pub(crate) const fn new(value: ::core::ffi::c_uint) -> Self {
+    pub(crate) const fn new(value: u32) -> Self {
         Self(value)
     }
 
-    pub(crate) const fn get(self) -> ::core::ffi::c_uint {
+    pub(crate) const fn get(self) -> u32 {
         self.0
     }
 }
@@ -22,14 +22,14 @@ impl fmt::Display for SessionId {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
-pub struct WindowId(::core::ffi::c_uint);
+pub struct WindowId(u32);
 
 impl WindowId {
-    pub(crate) const fn new(value: ::core::ffi::c_uint) -> Self {
+    pub(crate) const fn new(value: u32) -> Self {
         Self(value)
     }
 
-    pub(crate) const fn get(self) -> ::core::ffi::c_uint {
+    pub(crate) const fn get(self) -> u32 {
         self.0
     }
 }
@@ -42,14 +42,14 @@ impl fmt::Display for WindowId {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
-pub struct PaneId(::core::ffi::c_uint);
+pub struct PaneId(u32);
 
 impl PaneId {
-    pub(crate) const fn new(value: ::core::ffi::c_uint) -> Self {
+    pub(crate) const fn new(value: u32) -> Self {
         Self(value)
     }
 
-    pub(crate) const fn get(self) -> ::core::ffi::c_uint {
+    pub(crate) const fn get(self) -> u32 {
         self.0
     }
 }

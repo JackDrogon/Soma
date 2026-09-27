@@ -7,6 +7,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::mem::MaybeUninit;
 use std::os::unix::fs::OpenOptionsExt;
+use std::ptr;
 use std::time::Duration;
 
 use crate::platform::opaque::OpaqueBox;
@@ -26,8 +27,8 @@ use crate::app::server_client::{
 use crate::app::server_fn::server_redraw_client;
 use crate::config::options::{OptionStore, options_get_number, options_get_string};
 use crate::format::{format_create_no_jobs, format_defaults, format_free};
-pub use crate::mux::session::session;
-pub use crate::mux::window::{visible_range, visible_ranges, window, window_pane, winlink};
+
+pub use crate::mux::window::{visible_range, visible_ranges, window, window_pane};
 use crate::platform::xmalloc::xstrdup;
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::runtime::flow::{ResourceEpoch, ResourceFlowProducer, TransportProgress};
@@ -52,30 +53,33 @@ use crate::terminal::tty_term::{
 use crate::terminal::utf8::{Utf8Char, utf8_set};
 use crate::ui::status::status_line_size;
 
-pub use crate::command::cmd_queue::cmdq_item;
 use crate::terminal::tty_keys::KeyTrie;
 
 use crate::app::log::LogBytes;
 use crate::app::tmux::global_options;
-pub use crate::platform::libc_bindings::{TIOCGWINSZ, size_t, time_t, u_char, u_int, uint64_t, winsize};
+pub use crate::platform::libc_bindings::{TIOCGWINSZ, winsize};
 use crate::platform::libc_bindings::{free, ioctl, time};
 use crate::terminal::colour::{
     AnsiColour, Colour, ColourPalette, ThemeColour, nearest_palette_index, palette_to_sixteen,
 };
 use crate::terminal::hyperlinks::hyperlinks_get;
 use std::ffi::CString;
+
+/// Handles mouse motion or release while a drag started by a command or mode is in progress.
+pub type MouseDragFn = unsafe fn(*mut client, *mut MouseEvent);
+
 #[repr(C)]
 pub struct tty {
     pub client: *mut client,
-    pub last_requests: time_t,
+    pub last_requests: i64,
     /// The outer terminal's size in cells.
-    pub width: u_int,
-    pub height: u_int,
-    pub xpixel: u_int,
-    pub ypixel: u_int,
-    /// Where the outer terminal's cursor is known to be; `u_int::MAX` when unknown.
-    pub cursor_x: u_int,
-    pub cursor_y: u_int,
+    pub width: u32,
+    pub height: u32,
+    pub xpixel: u32,
+    pub ypixel: u32,
+    /// Where the outer terminal's cursor is known to be; `None` when unknown.
+    pub cursor_x: Option<u32>,
+    pub cursor_y: Option<u32>,
     /// The cursor style and colour last sent to the outer terminal.
     pub cursor_style: CursorStyle,
     /// [`Colour::Unset`] when the terminal's own cursor colour is in effect,
@@ -83,21 +87,21 @@ pub struct tty {
     pub cursor_colour: Colour,
     /// The window is bigger than the terminal, so only the offset area below is drawn.
     pub window_bigger: bool,
-    pub offset_x: u_int,
-    pub offset_y: u_int,
-    pub offset_width: u_int,
-    pub offset_height: u_int,
+    pub offset_x: u32,
+    pub offset_y: u32,
+    pub offset_width: u32,
+    pub offset_height: u32,
     /// The modes the outer terminal was last put in.
     pub mode: ScreenMode,
     /// The outer terminal's own foreground and background, once it reports them.
     pub fg: Option<Colour>,
     pub bg: Option<Colour>,
     /// The scroll region last set on the outer terminal.
-    pub scroll_lower: u_int,
-    pub scroll_upper: u_int,
-    pub scroll_left: u_int,
-    pub scroll_right: u_int,
-    pub discarded: size_t,
+    pub scroll_lower: u32,
+    pub scroll_upper: u32,
+    pub scroll_left: u32,
+    pub scroll_right: u32,
+    pub discarded: usize,
     // Native fields stay behind OpaqueBox: `tty` is embedded in `client`, which
     // generated extern declarations still reference by pointer.
     pub tio: OpaqueBox<Option<Termios>>,
@@ -107,18 +111,18 @@ pub struct tty {
     pub flags: TtyFlags,
     /// Made by `tty_term_create` with `Box::into_raw`; released when the tty closes.
     pub term: *mut TermCaps,
-    pub mouse_last_x: u_int,
-    pub mouse_last_y: u_int,
-    pub mouse_last_b: u_int,
-    pub mouse_drag_flag: ::core::ffi::c_int,
-    pub mouse_drag_x: u_int,
-    pub mouse_drag_y: u_int,
+    pub mouse_last_x: u32,
+    pub mouse_last_y: u32,
+    pub mouse_last_b: u32,
+    pub mouse_drag_flag: i32,
+    pub mouse_drag_x: u32,
+    pub mouse_drag_y: u32,
     /// A drag started on a pane scrollbar slider and is scrolling the pane.
     pub mouse_scrolling: bool,
-    pub mouse_slider_mpos: ::core::ffi::c_int,
-    pub mouse_last_pane: ::core::ffi::c_int,
-    pub mouse_drag_update: Option<unsafe extern "C" fn(*mut client, *mut MouseEvent) -> ()>,
-    pub mouse_drag_release: Option<unsafe extern "C" fn(*mut client, *mut MouseEvent) -> ()>,
+    pub mouse_slider_mpos: i32,
+    pub mouse_last_pane: i32,
+    pub mouse_drag_update: Option<MouseDragFn>,
+    pub mouse_drag_release: Option<MouseDragFn>,
     /// Built by `tty_keys_build` when the tty opens; emptied when it closes.
     pub key_trie: OpaqueBox<KeyTrie>,
     pub input: OpaqueBox<Vec<u8>>,
@@ -286,10 +290,10 @@ impl tty {
         let mut value = MaybeUninit::<Self>::zeroed();
         unsafe {
             let pointer = value.as_mut_ptr();
-            std::ptr::addr_of_mut!((*pointer).input).write(OpaqueBox::new(Vec::new()));
-            std::ptr::addr_of_mut!((*pointer).tio).write(OpaqueBox::new(None));
-            std::ptr::addr_of_mut!((*pointer).native).write(OpaqueBox::new(TtyNative::new()));
-            std::ptr::addr_of_mut!((*pointer).key_trie).write(OpaqueBox::new(KeyTrie::default()));
+            ptr::addr_of_mut!((*pointer).input).write(OpaqueBox::new(Vec::new()));
+            ptr::addr_of_mut!((*pointer).tio).write(OpaqueBox::new(None));
+            ptr::addr_of_mut!((*pointer).native).write(OpaqueBox::new(TtyNative::new()));
+            ptr::addr_of_mut!((*pointer).key_trie).write(OpaqueBox::new(KeyTrie::default()));
             (*pointer).width = 80;
             (*pointer).height = 24;
             (*pointer).cursor_style = CursorStyle::Default;
@@ -301,19 +305,16 @@ impl tty {
         }
     }
 
-    // Wraps like C: the terminal reports its own size (CSI 8 t), which may be
-    // 0, and then there is no last column or row but u_int::MAX.
-
     /// The terminal's last column.
-    fn last_column(&self) -> u_int {
+    fn last_column(&self) -> Option<u32> {
         self.width
-            .wrapping_sub(1)
+            .checked_sub(1)
     }
 
     /// The terminal's last row.
-    fn last_row(&self) -> u_int {
+    fn last_row(&self) -> Option<u32> {
         self.height
-            .wrapping_sub(1)
+            .checked_sub(1)
     }
 }
 
@@ -334,22 +335,22 @@ fn tty_deadline_order_index(kind: DeadlineKind) -> usize {
 /// `tty` must belong to a live client. Client teardown retains the client and
 /// its core handle until the tracked TTY restore has completed.
 unsafe fn tty_core(tty: *mut tty) -> crate::app::core::CoreHandle {
-    (*(*tty).client)
+    let terminal = &*tty;
+    let client = &*terminal.client;
+    client
         .core_handle
         .expect("TTY client missing core handle")
 }
 
 /// Builds the owner for the TTY's current registered resource epoch.
-///
-/// # Safety
-///
 /// The TTY must have completed resource registration. All production arm and
 /// disarm paths run after `server_client_open` installs the resource and epoch.
-unsafe fn tty_deadline_owner(tty: *mut tty) -> DeadlineOwner {
-    let resource = (*(*tty).native)
+fn tty_deadline_owner(tty: &tty) -> DeadlineOwner {
+    let native = &*tty.native;
+    let resource = native
         .resource
         .expect("TTY deadline operation before resource registration");
-    let source = (*(*tty).native)
+    let source = native
         .source
         .expect("TTY deadline operation before epoch registration");
     DeadlineOwner::Tty {
@@ -359,24 +360,23 @@ unsafe fn tty_deadline_owner(tty: *mut tty) -> DeadlineOwner {
 }
 
 /// Returns one rank allocated once and retained across disarm and epoch changes.
-///
-/// # Safety
-///
 /// The TTY client and its role-local core must still be alive, and this call
 /// must not overlap another access to the role's deadline table.
-unsafe fn tty_deadline_order(
-    tty: *mut tty,
+fn tty_deadline_order(
+    tty: &mut tty,
     core: crate::app::core::CoreHandle,
     kind: DeadlineKind,
 ) -> DeadlineDispatchOrder {
-    let orders = if let Some(orders) = (*(*tty).native).deadline_orders {
+    let native = &mut *tty.native;
+    let orders = if let Some(orders) = native.deadline_orders {
         orders
     } else {
         let orders = [(); 4].map(|()| {
-            core.allocate_deadline_order()
+            // SAFETY: this role-local TTY access does not overlap another deadline-table access.
+            unsafe { core.allocate_deadline_order() }
                 .unwrap_or_else(|_| crate::fatalx!("TTY deadline order allocation failed"))
         });
-        (*(*tty).native).deadline_orders = Some(orders);
+        native.deadline_orders = Some(orders);
         orders
     };
     orders[tty_deadline_order_index(kind)]
@@ -389,7 +389,9 @@ unsafe fn tty_deadline_order(
 /// The TTY must belong to a live client. An unregistered TTY has no owner and
 /// is therefore a no-op; registered owners are removed synchronously.
 unsafe fn tty_remove_deadline_owner(tty: *mut tty) {
-    let (Some(resource), Some(source)) = ((*(*tty).native).resource, (*(*tty).native).source) else {
+    let terminal = &*tty;
+    let native = &*terminal.native;
+    let (Some(resource), Some(source)) = (native.resource, native.source) else {
         return;
     };
     tty_core(tty).remove_deadline_owner(DeadlineOwner::Tty {
@@ -406,8 +408,8 @@ unsafe fn tty_remove_deadline_owner(tty: *mut tty) {
 /// with no overlapping access to the core deadline table.
 pub(crate) unsafe fn tty_arm_deadline(tty: *mut tty, kind: DeadlineKind, delay: std::time::Duration) {
     let core = tty_core(tty);
-    let owner = tty_deadline_owner(tty);
-    let order = tty_deadline_order(tty, core, kind);
+    let owner = tty_deadline_owner(&*tty);
+    let order = tty_deadline_order(&mut *tty, core, kind);
     core.try_arm(owner, kind, order, Instant::now() + delay)
         .unwrap_or_else(|_| crate::fatalx!("TTY deadline registration failed"));
 }
@@ -419,15 +421,21 @@ pub(crate) unsafe fn tty_arm_deadline(tty: *mut tty, kind: DeadlineKind, delay: 
 /// The invariants from [`tty_arm_deadline`] apply.
 pub(crate) unsafe fn tty_cancel_deadline(tty: *mut tty, kind: DeadlineKind) {
     let core = tty_core(tty);
-    core.disarm(tty_deadline_owner(tty), kind);
+    core.disarm(tty_deadline_owner(&*tty), kind);
 }
 
 pub(crate) unsafe fn tty_handle_deadline(tty: *mut tty, due: DueDeadline) {
     match due.kind {
         DeadlineKind::TtyKey => {
-            (*(*tty).native).key_expired = true;
+            let terminal = &mut *tty;
+            terminal
+                .native
+                .key_expired = true;
             while tty_keys_next(tty) {}
-            (*(*tty).native).key_expired = false;
+            let terminal = &mut *tty;
+            terminal
+                .native
+                .key_expired = false;
         }
         DeadlineKind::TtyStart => tty_start_timer_expired(tty),
         // The clipboard reply did not come: stop waiting for it.
@@ -453,30 +461,30 @@ pub struct tty_ctx {
     pub argument: TtyCommandArgument,
     /// Cursor and scroll region before the screen was updated: where the
     /// command applies, as the screen already holds the new values.
-    pub cursor_x: u_int,
-    pub cursor_y: u_int,
-    pub scroll_upper: u_int,
-    pub scroll_lower: u_int,
+    pub cursor_x: u32,
+    pub cursor_y: u32,
+    pub scroll_upper: u32,
+    pub scroll_lower: u32,
     /// Where the target region (usually a pane) starts, moved down past a
     /// status line at the top.
-    pub offset_x: ::core::ffi::c_int,
-    pub offset_y: ::core::ffi::c_int,
+    pub offset_x: i32,
+    pub offset_y: i32,
     /// Where the target region starts in its window, without that move.
-    pub window_offset_x: ::core::ffi::c_int,
-    pub window_offset_y: ::core::ffi::c_int,
+    pub window_offset_x: i32,
+    pub window_offset_y: i32,
     /// The target region's size.
-    pub width: u_int,
-    pub height: u_int,
+    pub width: u32,
+    pub height: u32,
     /// The colour used for clearing.
     pub background: Colour,
     pub defaults: Cell,
     pub style: tty_style_ctx,
     /// The part of the containing region (usually the window) the client's
     /// terminal shows.
-    pub visible_x: u_int,
-    pub visible_y: u_int,
-    pub visible_width: u_int,
-    pub visible_height: u_int,
+    pub visible_x: u32,
+    pub visible_y: u32,
+    pub visible_width: u32,
+    pub visible_height: u32,
 }
 
 bitflags::bitflags! {
@@ -511,7 +519,7 @@ pub enum TtyCommandArgument {
     #[default]
     None,
     /// Cells or lines to insert, delete, clear, redraw or scroll.
-    Count(u_int),
+    Count(u32),
     /// Bytes for the cells and raw string commands.
     Bytes {
         data: *const u8,
@@ -527,26 +535,20 @@ pub enum TtyCommandArgument {
 
 impl tty_ctx {
     /// Where column `x` of the target region is on the client's terminal.
-    fn terminal_x(&self, x: u_int) -> u_int {
-        // Wraps like C: a negative region offset is cast to u_int.
-        (self.offset_x as u_int)
-            .wrapping_add(x)
-            .wrapping_sub(self.visible_x)
+    fn terminal_x(&self, x: u32) -> Option<u32> {
+        u32::try_from(self.offset_x + x as i32 - self.visible_x as i32).ok()
     }
 
     /// Where row `y` of the target region is on the client's terminal.
-    fn terminal_y(&self, y: u_int) -> u_int {
-        // Wraps like C: a negative region offset is cast to u_int.
-        (self.offset_y as u_int)
-            .wrapping_add(y)
-            .wrapping_sub(self.visible_y)
+    fn terminal_y(&self, y: u32) -> Option<u32> {
+        u32::try_from(self.offset_y + y as i32 - self.visible_y as i32).ok()
     }
 }
 
 impl TtyCommandArgument {
     /// The count of a count command.
     #[must_use]
-    pub fn count(self) -> u_int {
+    pub fn count(self) -> u32 {
         match self {
             Self::None => 0,
             Self::Count(count) => count,
@@ -585,16 +587,16 @@ impl TtyCommandArgument {
 pub struct tty_style_ctx {
     pub defaults: *const Cell,
     pub palette: *mut ColourPalette,
-    pub dim: u_int,
+    pub dim: u32,
     pub hyperlinks: *mut Hyperlinks,
 }
-pub type tty_ctx_set_client_cb = Option<unsafe fn(*mut tty_ctx, *mut client) -> ::core::ffi::c_int>;
+pub type tty_ctx_set_client_cb = Option<unsafe fn(*mut tty_ctx, *mut client) -> i32>;
 pub type tty_ctx_redraw_cb = Option<unsafe fn(*const tty_ctx)>;
 /// A tty command (`tty_cmd_*`) that [`tty_write`] sends to each client.
 pub type TtyCommand = unsafe fn(*mut tty, *const tty_ctx);
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct tty_code_code(pub ::core::ffi::c_uint);
+pub struct tty_code_code(pub u32);
 impl tty_code_code {
     pub const TTYC_ACSC: Self = Self(0);
     pub const TTYC_AM: Self = Self(1);
@@ -832,33 +834,32 @@ impl tty_code_code {
     pub const TTYC_XT: Self = Self(233);
 }
 pub use crate::platform::libc_bindings::NULL;
-pub const PANE_STYLECHANGED: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
-pub const CLIENT_TERMINAL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWWINDOW: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWSTATUS: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
-pub const CLIENT_SUSPENDED: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWBORDERS: ::core::ffi::c_int = 0x400 as ::core::ffi::c_int;
-pub const CLIENT_UTF8: ::core::ffi::c_int = 0x10000 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWSTATUSALWAYS: ::core::ffi::c_int = 0x1000000 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWOVERLAY: ::core::ffi::c_int = 0x2000000 as ::core::ffi::c_int;
-pub const CLIENT_REDRAWMENU: ::core::ffi::c_int = 0x20000000 as ::core::ffi::c_int;
-pub const CLIENT_ALLREDRAWFLAGS: ::core::ffi::c_int = CLIENT_REDRAWWINDOW
+pub const CLIENT_TERMINAL: i32 = 0x1;
+pub const CLIENT_REDRAWWINDOW: i32 = 0x8;
+pub const CLIENT_REDRAWSTATUS: i32 = 0x10;
+pub const CLIENT_SUSPENDED: i32 = 0x40;
+pub const CLIENT_REDRAWBORDERS: i32 = 0x400;
+pub const CLIENT_UTF8: i32 = 0x10000;
+pub const CLIENT_REDRAWSTATUSALWAYS: i32 = 0x1000000;
+pub const CLIENT_REDRAWOVERLAY: i32 = 0x2000000;
+pub const CLIENT_REDRAWMENU: i32 = 0x20000000;
+pub const CLIENT_ALLREDRAWFLAGS: i32 = CLIENT_REDRAWWINDOW
     | CLIENT_REDRAWSTATUS
     | CLIENT_REDRAWSTATUSALWAYS
     | CLIENT_REDRAWBORDERS
     | CLIENT_REDRAWOVERLAY
     | CLIENT_REDRAWMENU;
-pub const FORMAT_NOJOBS: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const FORMAT_PANE: ::core::ffi::c_uint = 0x80000000 as ::core::ffi::c_uint;
+pub const FORMAT_NOJOBS: i32 = 0x4;
+pub const FORMAT_PANE: u32 = 0x80000000;
 /// How long output stays discarded once a terminal has fallen behind.
 const TTY_BLOCK_INTERVAL: Duration = Duration::from_micros(100_000);
 /// How long to wait for replies to the terminal queries.
 const TTY_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Seconds before the terminal queries may be repeated unforced.
-const TTY_REQUEST_LIMIT: time_t = 30;
+const TTY_REQUEST_LIMIT: i64 = 30;
 
 /// A copy of every byte sent to a terminal (`tmux-out-<pid>.log`), kept at
-/// high log levels. Mutable global state until the server state owns it (B10).
+/// high log levels. Mutable global state until the server state owns it.
 static mut TTY_LOG: Option<File> = None;
 
 /// Opens the terminal output log in the current directory; a file that cannot
@@ -878,7 +879,7 @@ pub fn tty_create_log() {
 
 /// Prepares `tty` for client `c` and saves the terminal's settings. Fails
 /// (-1) when the client's descriptor is not a terminal.
-pub unsafe fn tty_init(tty: *mut tty, c: *mut client) -> ::core::ffi::c_int {
+pub unsafe fn tty_init(tty: *mut tty, c: *mut client) -> i32 {
     let fd = BorrowedFd::borrow_raw((*c).fd);
     if !nix::unistd::isatty(fd).unwrap_or(false) {
         return -1;
@@ -904,13 +905,13 @@ pub unsafe fn tty_resize(tty: *mut tty) {
         Some(size) => {
             // A zero size means the terminal did not say: use the defaults and
             // no pixel size.
-            let (width, xpixel) = match u_int::from(size.ws_col) {
+            let (width, xpixel) = match u32::from(size.ws_col) {
                 0 => (80, 0),
-                width => (width, u_int::from(size.ws_xpixel) / width),
+                width => (width, u32::from(size.ws_xpixel) / width),
             };
-            let (height, ypixel) = match u_int::from(size.ws_row) {
+            let (height, ypixel) = match u32::from(size.ws_row) {
                 0 => (24, 0),
-                height => (height, u_int::from(size.ws_ypixel) / height),
+                height => (height, u32::from(size.ws_ypixel) / height),
             };
             if (xpixel == 0 || ypixel == 0)
                 && (*tty)
@@ -919,9 +920,12 @@ pub unsafe fn tty_resize(tty: *mut tty) {
                 && !(*tty)
                     .flags
                     .contains(TtyFlags::WINSIZE_QUERY)
-                && (*(*tty).term)
-                    .flags
-                    .contains(TermFlags::VT100_LIKE)
+                && {
+                    let terminal = &*tty;
+                    let term = &*terminal.term;
+                    term.flags
+                        .contains(TermFlags::VT100_LIKE)
+                }
             {
                 tty_puts(tty, c"\x1B[18t\x1B[14t".as_ptr());
                 (*tty).flags |= TtyFlags::WINSIZE_QUERY;
@@ -936,7 +940,7 @@ pub unsafe fn tty_resize(tty: *mut tty) {
 }
 
 /// The kernel's idea of the terminal size on `fd`, if it has one.
-unsafe fn terminal_size(fd: ::core::ffi::c_int) -> Option<winsize> {
+unsafe fn terminal_size(fd: i32) -> Option<winsize> {
     let mut size = winsize {
         ws_row: 0,
         ws_col: 0,
@@ -948,7 +952,7 @@ unsafe fn terminal_size(fd: ::core::ffi::c_int) -> Option<winsize> {
 }
 
 /// Records the terminal's size in cells and the size of one cell in pixels.
-pub unsafe fn tty_set_size(tty: *mut tty, width: u_int, height: u_int, xpixel: u_int, ypixel: u_int) {
+pub unsafe fn tty_set_size(tty: *mut tty, width: u32, height: u32, xpixel: u32, ypixel: u32) {
     (*tty).width = width;
     (*tty).height = height;
     (*tty).xpixel = xpixel;
@@ -960,7 +964,7 @@ pub unsafe fn tty_set_size(tty: *mut tty, width: u_int, height: u_int, xpixel: u
 unsafe fn tty_block_timer_expired(tty: *mut tty) {
     let c = (*tty).client;
     crate::log_debug!("{}: {} discarded", LogBytes::c_str((*c).name), (*tty).discarded);
-    (*c).flags |= CLIENT_ALLREDRAWFLAGS as uint64_t;
+    (*c).flags |= CLIENT_ALLREDRAWFLAGS as u64;
     (*c).discarded += (*tty).discarded;
     // Wraps like C: the terminal reports its own size (CSI 8 t), which may be
     // anything.
@@ -969,7 +973,7 @@ unsafe fn tty_block_timer_expired(tty: *mut tty) {
         .wrapping_mul((*tty).height)
         / 8
         + 1;
-    if (*tty).discarded < limit as size_t {
+    if (*tty).discarded < limit as usize {
         (*tty).flags &= !TtyFlags::BLOCK;
         tty_invalidate(tty);
         return;
@@ -980,7 +984,7 @@ unsafe fn tty_block_timer_expired(tty: *mut tty) {
 
 /// Starts discarding output (1) when more is pending than the terminal can
 /// show eight times over; returns 0 while output may still be queued.
-pub(crate) unsafe fn tty_block_maybe(tty: *mut tty) -> ::core::ffi::c_int {
+pub(crate) unsafe fn tty_block_maybe(tty: *mut tty) -> i32 {
     let c = (*tty).client;
     let size = tty_output_len(tty);
     if size == 0 {
@@ -992,13 +996,13 @@ pub(crate) unsafe fn tty_block_maybe(tty: *mut tty) -> ::core::ffi::c_int {
         return 0;
     }
     // Wraps like C: the terminal reports its own size, so the product may
-    // pass u_int.
+    // pass u32.
     let limit = (*tty)
         .width
         .wrapping_mul((*tty).height)
         .wrapping_mul(8)
         .wrapping_add(1);
-    if size < limit as size_t {
+    if size < limit as usize {
         return 0;
     }
     if (*tty)
@@ -1009,7 +1013,9 @@ pub(crate) unsafe fn tty_block_maybe(tty: *mut tty) -> ::core::ffi::c_int {
     }
     (*tty).flags |= TtyFlags::BLOCK;
     crate::log_debug!("{}: can't keep up, {size} discarded", LogBytes::c_str((*c).name));
-    let submitted = (*(*tty).native)
+    let terminal = &mut *tty;
+    let native = &mut *terminal.native;
+    let submitted = native
         .progress
         .as_ref()
         .map_or(0, |progress| {
@@ -1017,11 +1023,11 @@ pub(crate) unsafe fn tty_block_maybe(tty: *mut tty) -> ::core::ffi::c_int {
                 .discard_submitted()
                 .bytes
         });
-    let owner = (*(*tty).native).output_backlog_bytes;
-    (*(*tty).native)
+    let owner = native.output_backlog_bytes;
+    native
         .output_backlog
         .clear();
-    (*(*tty).native).output_backlog_bytes = 0;
+    native.output_backlog_bytes = 0;
     (*c).discarded += submitted + owner;
     (*tty).discarded = 0;
     tty_arm_deadline(tty, DeadlineKind::TtyBlock, TTY_BLOCK_INTERVAL);
@@ -1038,20 +1044,40 @@ pub(crate) enum TtyDriveOutcome {
 }
 
 pub(crate) unsafe fn tty_drive(tty: *mut tty, driver: &mut crate::app::driver::RoleDriver) -> TtyDriveOutcome {
-    if (*(*tty).native).requested_start
-        && matches!((*(*tty).native).lifecycle, TtyNativeLifecycle::Idle | TtyNativeLifecycle::Suspended)
-    {
-        let Some(resource) = (*(*tty).native).resource else {
+    let start_requested = {
+        let terminal = &*tty;
+        let native = &*terminal.native;
+        native.requested_start
+            && matches!(native.lifecycle, TtyNativeLifecycle::Idle | TtyNativeLifecycle::Suspended)
+    };
+    if start_requested {
+        let resource = {
+            let terminal = &*tty;
+            let native = &*terminal.native;
+            native.resource
+        };
+        let Some(resource) = resource else {
             return TtyDriveOutcome::None;
         };
-        let fd = BorrowedFd::borrow_raw((*(*tty).client).fd);
+        let terminal = &*tty;
+        let client = &*terminal.client;
+        let fd = BorrowedFd::borrow_raw(client.fd);
         if set_nonblocking(fd, true).is_err() {
-            (*(*tty).native).requested_stop = Some(QuiesceIntent::Close);
+            let terminal = &mut *tty;
+            terminal
+                .native
+                .requested_stop = Some(QuiesceIntent::Close);
             return TtyDriveOutcome::None;
         }
         let (source, lease, progress, events, data) = {
             let mut io = driver.io_context();
-            let source = if (*(*tty).native).lifecycle == TtyNativeLifecycle::Suspended {
+            let lifecycle = {
+                let terminal = &*tty;
+                terminal
+                    .native
+                    .lifecycle
+            };
+            let source = if lifecycle == TtyNativeLifecycle::Suspended {
                 tty_remove_deadline_owner(tty);
                 match io
                     .resources_mut()
@@ -1102,31 +1128,38 @@ pub(crate) unsafe fn tty_drive(tty: *mut tty, driver: &mut crate::app::driver::R
         {
             return TtyDriveOutcome::None;
         }
-        (*(*tty).native).source = Some(source);
-        (*(*tty).native).output = Some(output);
-        (*(*tty).native).cancel = Some(cancel);
-        (*(*tty).native).progress = Some(progress);
-        (*(*tty).native).lifecycle = TtyNativeLifecycle::Active;
-        (*(*tty).native).requested_start = false;
+        let terminal = &mut *tty;
+        let native = &mut *terminal.native;
+        native.source = Some(source);
+        native.output = Some(output);
+        native.cancel = Some(cancel);
+        native.progress = Some(progress);
+        native.lifecycle = TtyNativeLifecycle::Active;
+        native.requested_start = false;
         tty_start_tty_core(tty);
         server_client_update_theme_colours((*tty).client);
     }
     tty_submit_output(tty);
 
-    let Some(intent) = (*(*tty).native).requested_stop else {
+    let terminal = &*tty;
+    let native = &*terminal.native;
+    let Some(intent) = native.requested_stop else {
         return TtyDriveOutcome::None;
     };
-    let Some(resource) = (*(*tty).native).resource else {
+    let Some(resource) = native.resource else {
         return TtyDriveOutcome::None;
     };
-    if (*(*tty).native).lifecycle == TtyNativeLifecycle::Active {
-        if let Some(cancel) = (*(*tty).native)
+    let lifecycle = native.lifecycle;
+    if lifecycle == TtyNativeLifecycle::Active {
+        let terminal = &mut *tty;
+        let native = &mut *terminal.native;
+        if let Some(cancel) = native
             .cancel
             .take()
         {
             cancel.send_replace(true);
         }
-        (*(*tty).native)
+        native
             .output
             .take();
         let mut io = driver.io_context();
@@ -1146,11 +1179,14 @@ pub(crate) unsafe fn tty_drive(tty: *mut tty, driver: &mut crate::app::driver::R
             Ok(crate::runtime::io::ResourceLifecycle::Quiescing(current)) if current == intent => {}
             Ok(_) | Err(_) => return TtyDriveOutcome::None,
         }
-        (*(*tty).native).lifecycle = TtyNativeLifecycle::Quiescing {
+        let terminal = &mut *tty;
+        terminal
+            .native
+            .lifecycle = TtyNativeLifecycle::Quiescing {
             intent,
             restore_started: false,
         };
-    } else if (*(*tty).native).lifecycle == TtyNativeLifecycle::Idle {
+    } else if lifecycle == TtyNativeLifecycle::Idle {
         if driver
             .io_context()
             .resources_mut()
@@ -1159,11 +1195,14 @@ pub(crate) unsafe fn tty_drive(tty: *mut tty, driver: &mut crate::app::driver::R
         {
             return TtyDriveOutcome::None;
         }
-        (*(*tty).native).lifecycle = TtyNativeLifecycle::Quiescing {
+        let terminal = &mut *tty;
+        terminal
+            .native
+            .lifecycle = TtyNativeLifecycle::Quiescing {
             intent,
             restore_started: true,
         };
-    } else if (*(*tty).native).lifecycle == TtyNativeLifecycle::Suspended && intent == QuiesceIntent::Close {
+    } else if lifecycle == TtyNativeLifecycle::Suspended && intent == QuiesceIntent::Close {
         if driver
             .io_context()
             .resources_mut()
@@ -1172,20 +1211,25 @@ pub(crate) unsafe fn tty_drive(tty: *mut tty, driver: &mut crate::app::driver::R
         {
             return TtyDriveOutcome::None;
         }
-        (*(*tty).native).lifecycle = TtyNativeLifecycle::Quiescing {
+        let terminal = &mut *tty;
+        terminal
+            .native
+            .lifecycle = TtyNativeLifecycle::Quiescing {
             intent,
             restore_started: true,
         };
     }
 
+    let terminal = &*tty;
+    let native = &*terminal.native;
     let TtyNativeLifecycle::Quiescing {
         intent,
         restore_started,
-    } = (*(*tty).native).lifecycle
+    } = native.lifecycle
     else {
         return TtyDriveOutcome::None;
     };
-    let source = (*(*tty).native)
+    let source = native
         .source
         .expect("quiescing TTY has no epoch");
     if driver
@@ -1196,7 +1240,9 @@ pub(crate) unsafe fn tty_drive(tty: *mut tty, driver: &mut crate::app::driver::R
         return TtyDriveOutcome::None;
     }
     if !restore_started {
-        let Some(plan) = (*(*tty).native)
+        let terminal = &mut *tty;
+        let Some(plan) = terminal
+            .native
             .restore_plan
             .take()
         else {
@@ -1219,7 +1265,10 @@ pub(crate) unsafe fn tty_drive(tty: *mut tty, driver: &mut crate::app::driver::R
         {
             return TtyDriveOutcome::None;
         }
-        (*(*tty).native).lifecycle = TtyNativeLifecycle::Quiescing {
+        let terminal = &mut *tty;
+        terminal
+            .native
+            .lifecycle = TtyNativeLifecycle::Quiescing {
             intent,
             restore_started: true,
         };
@@ -1233,17 +1282,31 @@ pub(crate) unsafe fn tty_drive(tty: *mut tty, driver: &mut crate::app::driver::R
     else {
         return TtyDriveOutcome::None;
     };
-    (*(*tty).native).requested_stop = None;
+    let terminal = &mut *tty;
+    terminal
+        .native
+        .requested_stop = None;
     match outcome {
         crate::runtime::io::QuiesceOutcome::Suspended => {
-            (*(*tty).native).lifecycle = TtyNativeLifecycle::Suspended;
+            let terminal = &mut *tty;
+            terminal
+                .native
+                .lifecycle = TtyNativeLifecycle::Suspended;
             TtyDriveOutcome::Suspended
         }
         crate::runtime::io::QuiesceOutcome::Closed => {
-            (*(*tty).native).lifecycle = TtyNativeLifecycle::Closed;
-            (*(*tty).client).fd = -1;
-            let notify_peer = (*(*tty).native).notify_closed;
-            (*(*tty).native).notify_closed = false;
+            let terminal = &mut *tty;
+            terminal
+                .native
+                .lifecycle = TtyNativeLifecycle::Closed;
+            let client = &mut *terminal.client;
+            client.fd = -1;
+            let notify_peer = terminal
+                .native
+                .notify_closed;
+            terminal
+                .native
+                .notify_closed = false;
             tty_finish_close(tty);
             TtyDriveOutcome::Closed {
                 notify_peer,
@@ -1254,19 +1317,23 @@ pub(crate) unsafe fn tty_drive(tty: *mut tty, driver: &mut crate::app::driver::R
 }
 
 pub(crate) unsafe fn tty_output_len(tty: *const tty) -> usize {
-    (*(*tty).native).output_backlog_bytes
-        + (*(*tty).native)
+    let terminal = &*tty;
+    let native = &*terminal.native;
+    native.output_backlog_bytes
+        + native
             .progress
             .as_ref()
             .map_or(0, |progress| progress.outstanding())
 }
 
 pub(crate) unsafe fn tty_submit_output(tty: *mut tty) {
+    let terminal = &mut *tty;
+    let native = &mut *terminal.native;
     let (Some(output), Some(progress)) = (
-        (*(*tty).native)
+        native
             .output
             .as_ref(),
-        (*(*tty).native)
+        native
             .progress
             .as_ref(),
     ) else {
@@ -1276,7 +1343,7 @@ pub(crate) unsafe fn tty_submit_output(tty: *mut tty) {
         let Ok(permit) = output.try_reserve() else {
             break;
         };
-        let Some(bytes) = (*(*tty).native)
+        let Some(bytes) = native
             .output_backlog
             .pop_front()
         else {
@@ -1284,12 +1351,12 @@ pub(crate) unsafe fn tty_submit_output(tty: *mut tty) {
         };
         let length = bytes.len();
         let Some(sequence) = progress.submit(length) else {
-            (*(*tty).native)
+            native
                 .output_backlog
                 .push_front(bytes);
             break;
         };
-        (*(*tty).native).output_backlog_bytes -= length;
+        native.output_backlog_bytes -= length;
         permit.send(TtyOutputChunk {
             sequence,
             bytes,
@@ -1299,15 +1366,15 @@ pub(crate) unsafe fn tty_submit_output(tty: *mut tty) {
 
 /// Loads the client's terminal description and starts the terminal; -1 with
 /// `cause` set when the description cannot be made.
-pub unsafe fn tty_open(tty: *mut tty, cause: *mut *mut ::core::ffi::c_char) -> ::core::ffi::c_int {
+pub unsafe fn tty_open(tty: *mut tty, cause: *mut *mut ::core::ffi::c_char) -> i32 {
     let c = (*tty).client;
     match tty_term_create(tty, (*c).term_name, (*c).term_caps, (*c).term_ncaps) {
         Ok(term) => (*tty).term = term,
         Err(message) => {
-            (*tty).term = ::core::ptr::null_mut();
+            (*tty).term = ptr::null_mut();
             *cause = xstrdup(message.as_ptr());
             tty_close(tty);
-            return -1 as ::core::ffi::c_int;
+            return -1;
         }
     }
     (*tty).flags |= TtyFlags::OPENED;
@@ -1320,7 +1387,9 @@ pub unsafe fn tty_open(tty: *mut tty, cause: *mut *mut ::core::ffi::c_char) -> :
 /// The replies to the startup queries are no longer awaited: features the
 /// terminal did not report are applied as they are.
 unsafe fn tty_start_timer_expired(tty: *mut tty) {
-    crate::log_debug!("{}: start timer fired", LogBytes::c_str((*(*tty).client).name));
+    let terminal = &*tty;
+    let client = &*terminal.client;
+    crate::log_debug!("{}: start timer fired", LogBytes::c_str(client.name));
     if !(*tty)
         .flags
         .intersects(TtyFlags::HAVE_DA | TtyFlags::HAVE_DA2 | TtyFlags::HAVE_XDA)
@@ -1331,13 +1400,18 @@ unsafe fn tty_start_timer_expired(tty: *mut tty) {
     (*tty).flags &= !(TtyFlags::WAIT_BACKGROUND | TtyFlags::WAIT_FOREGROUND);
 }
 unsafe fn tty_start_start_timer(tty: *mut tty) {
-    crate::log_debug!("{}: start timer started", LogBytes::c_str((*(*tty).client).name));
+    let terminal = &*tty;
+    let client = &*terminal.client;
+    crate::log_debug!("{}: start timer started", LogBytes::c_str(client.name));
     tty_arm_deadline(tty, DeadlineKind::TtyStart, TTY_QUERY_TIMEOUT);
 }
 
 /// Asks the TTY owner to start the terminal on its next turn.
 pub unsafe fn tty_start_tty(tty: *mut tty) {
-    (*(*tty).native).requested_start = true;
+    let terminal = &mut *tty;
+    terminal
+        .native
+        .requested_start = true;
 }
 
 unsafe fn tty_start_tty_core(tty: *mut tty) {
@@ -1385,18 +1459,22 @@ unsafe fn tty_start_tty_core(tty: *mut tty) {
         tty_putcode(tty, tty_code_code::TTYC_CLEAR);
     } else {
         // Scroll what was on the terminal off the top rather than clear it.
-        let last_row = (*tty).last_row() as ::core::ffi::c_int;
-        // Wraps like C, as `last_row` does.
-        let scrolled_rows = (*tty)
-            .height
-            .wrapping_add(1);
-        tty_putcode_ii(tty, tty_code_code::TTYC_CSR, 0, last_row);
-        tty_putcode_ii(tty, tty_code_code::TTYC_CUP, 0, last_row);
-        if tty_term_has((*tty).term, tty_code_code::TTYC_INDN) != 0 {
-            tty_putcode_i(tty, tty_code_code::TTYC_INDN, scrolled_rows as ::core::ffi::c_int);
-        } else if tty_term_has((*tty).term, tty_code_code::TTYC_IND) != 0 {
-            for _ in 0..scrolled_rows {
-                tty_putcode(tty, tty_code_code::TTYC_IND);
+        if let Some(last_row) = (*tty).last_row() {
+            // C narrows terminal-reported sizes at the terminfo boundary.
+            // A CSI size reply may report u32::MAX rows; C increments it in u32.
+            let scrolled_rows = (*tty)
+                .height
+                .wrapping_add(1);
+            tty_putcode_ii(tty, tty_code_code::TTYC_CSR, 0, last_row as i32);
+            tty_putcode_ii(tty, tty_code_code::TTYC_CUP, 0, last_row as i32);
+            if tty_term_has((*tty).term, tty_code_code::TTYC_INDN) != 0 {
+                tty_putcode_i(tty, tty_code_code::TTYC_INDN, scrolled_rows as i32);
+            } else if tty_term_has((*tty).term, tty_code_code::TTYC_IND) != 0 {
+                for _ in 0..scrolled_rows {
+                    tty_putcode(tty, tty_code_code::TTYC_IND);
+                }
+            } else {
+                tty_putcode(tty, tty_code_code::TTYC_CLEAR);
             }
         } else {
             tty_putcode(tty, tty_code_code::TTYC_CLEAR);
@@ -1417,7 +1495,9 @@ unsafe fn tty_start_tty_core(tty: *mut tty) {
     if tty_term_has((*tty).term, tty_code_code::TTYC_ENBP) != 0 {
         tty_putcode(tty, tty_code_code::TTYC_ENBP);
     }
-    if (*(*tty).term)
+    let terminal = &*tty;
+    let term = &*terminal.term;
+    if term
         .flags
         .contains(TermFlags::VT100_LIKE)
     {
@@ -1443,7 +1523,9 @@ pub unsafe fn tty_send_requests(tty: *mut tty) {
     {
         return;
     }
-    if (*(*tty).term)
+    let terminal = &*tty;
+    let term = &*terminal.term;
+    if term
         .flags
         .contains(TermFlags::VT100_LIKE)
     {
@@ -1476,7 +1558,7 @@ pub unsafe fn tty_send_requests(tty: *mut tty) {
     } else {
         (*tty).flags |= TtyFlags::ALL_REQUESTS;
     }
-    (*tty).last_requests = time(::core::ptr::null_mut::<time_t>());
+    (*tty).last_requests = time(ptr::null_mut());
 }
 
 /// OSC 10 and 11 queries for the terminal's foreground and background.
@@ -1484,18 +1566,18 @@ const COLOUR_QUERIES: &[u8] = b"\x1B]10;?\x1B\\\x1B]11;?\x1B\\";
 
 /// Asks for the terminal's colours again, unless `force` is 0 and they were
 /// asked for in the last [`TTY_REQUEST_LIMIT`] seconds.
-pub unsafe fn tty_repeat_requests(tty: *mut tty, force: ::core::ffi::c_int) {
+pub unsafe fn tty_repeat_requests(tty: *mut tty, force: i32) {
     let c = (*tty).client;
-    let now = time(::core::ptr::null_mut::<time_t>());
+    let now = time(ptr::null_mut());
     // Truncates like C: a clock stepped back gives a large count.
-    let seconds = (now - (*tty).last_requests) as u_int;
+    let seconds = (now - (*tty).last_requests) as u32;
     if !(*tty)
         .flags
         .contains(TtyFlags::STARTED)
     {
         return;
     }
-    if force == 0 && seconds <= TTY_REQUEST_LIMIT as u_int {
+    if force == 0 && seconds <= TTY_REQUEST_LIMIT as u32 {
         crate::log_debug!("{}: not repeating requests ({seconds} seconds)", LogBytes::c_str((*c).name));
         return;
     }
@@ -1505,7 +1587,9 @@ pub unsafe fn tty_repeat_requests(tty: *mut tty, force: ::core::ffi::c_int) {
         if force != 0 { "(force) " } else { "" }
     );
     (*tty).last_requests = now;
-    if (*(*tty).term)
+    let terminal = &*tty;
+    let term = &*terminal.term;
+    if term
         .flags
         .contains(TermFlags::VT100_LIKE)
     {
@@ -1605,7 +1689,12 @@ unsafe fn push_control(controls: &mut Vec<Vec<u8>>, value: *const ::core::ffi::c
 }
 
 unsafe fn tty_request_close(tty: *mut tty, notify_peer: bool) {
-    if (*(*tty).native).lifecycle == TtyNativeLifecycle::Closed {
+    let terminal = &*tty;
+    if terminal
+        .native
+        .lifecycle
+        == TtyNativeLifecycle::Closed
+    {
         return;
     }
     if (*tty)
@@ -1613,14 +1702,24 @@ unsafe fn tty_request_close(tty: *mut tty, notify_peer: bool) {
         .contains(TtyFlags::STARTED)
     {
         tty_stop_tty(tty);
-    } else if (*(*tty).native)
+    } else if terminal
+        .native
         .restore_plan
         .is_none()
     {
-        (*(*tty).native).restore_plan = tty_restore_plan(tty);
+        let restore_plan = tty_restore_plan(tty);
+        let terminal = &mut *tty;
+        terminal
+            .native
+            .restore_plan = restore_plan;
     }
-    (*(*tty).native).requested_stop = Some(QuiesceIntent::Close);
-    (*(*tty).native).notify_closed |= notify_peer;
+    let terminal = &mut *tty;
+    terminal
+        .native
+        .requested_stop = Some(QuiesceIntent::Close);
+    terminal
+        .native
+        .notify_closed |= notify_peer;
 }
 
 unsafe fn tty_finish_close(tty: *mut tty) {
@@ -1631,7 +1730,7 @@ unsafe fn tty_finish_close(tty: *mut tty) {
     {
         // SAFETY: an opened tty holds the description `tty_term_create` boxed.
         drop(Box::from_raw((*tty).term));
-        (*tty).term = ::core::ptr::null_mut();
+        (*tty).term = ptr::null_mut();
         *(*tty).key_trie = KeyTrie::default();
         (*tty).flags &= !TtyFlags::OPENED;
     }
@@ -1642,12 +1741,18 @@ unsafe fn tty_finish_close(tty: *mut tty) {
     );
     (*tty)
         .r
-        .ranges = ::core::ptr::null_mut();
-    (*(*tty).input).clear();
-    (*(*tty).native)
+        .ranges = ptr::null_mut();
+    let terminal = &mut *tty;
+    terminal
+        .input
+        .clear();
+    terminal
+        .native
         .output_backlog
         .clear();
-    (*(*tty).native).output_backlog_bytes = 0;
+    terminal
+        .native
+        .output_backlog_bytes = 0;
 }
 /// Stops a started terminal: its timers are cancelled and the owner restores
 /// the terminal on its next turn.
@@ -1667,8 +1772,14 @@ pub unsafe fn tty_stop_tty(tty: *mut tty) {
         tty_cancel_deadline(tty, kind);
     }
     tty_remove_deadline_owner(tty);
-    (*(*tty).native).restore_plan = tty_restore_plan(tty);
-    (*(*tty).native).requested_stop = Some(QuiesceIntent::Suspend);
+    let restore_plan = tty_restore_plan(tty);
+    let terminal = &mut *tty;
+    terminal
+        .native
+        .restore_plan = restore_plan;
+    terminal
+        .native
+        .requested_stop = Some(QuiesceIntent::Suspend);
 }
 /// Closes the terminal and tells the client's peer once it is closed.
 pub unsafe fn tty_close(tty: *mut tty) {
@@ -1687,7 +1798,9 @@ pub unsafe fn tty_update_features(tty: *mut tty) {
     if tty_apply_features(&mut *(*tty).term) {
         tty_term_apply_overrides(&mut *(*tty).term);
     }
-    if (*(*tty).term)
+    let terminal = &*tty;
+    let term = &*terminal.term;
+    if term
         .flags
         .contains(TermFlags::DECSLRM)
     {
@@ -1699,7 +1812,9 @@ pub unsafe fn tty_update_features(tty: *mut tty) {
     if options_get_number(global_options, c"focus-events".as_ptr()) != 0 {
         tty_puts(tty, tty_term_string((*tty).term, tty_code_code::TTYC_ENFCS));
     }
-    if (*(*tty).term)
+    let terminal = &*tty;
+    let term = &*terminal.term;
+    if term
         .flags
         .contains(TermFlags::VT100_LIKE)
     {
@@ -1716,27 +1831,21 @@ pub unsafe fn tty_putcode(tty: *mut tty, code: tty_code_code) {
     tty_puts(tty, tty_term_string((*tty).term, code));
 }
 
-pub unsafe fn tty_putcode_i(tty: *mut tty, code: tty_code_code, a: ::core::ffi::c_int) {
+pub unsafe fn tty_putcode_i(tty: *mut tty, code: tty_code_code, a: i32) {
     if a < 0 {
         return;
     }
     tty_put_bytes(tty, &tty_term_string_i(&*(*tty).term, code, a));
 }
 
-pub unsafe fn tty_putcode_ii(tty: *mut tty, code: tty_code_code, a: ::core::ffi::c_int, b: ::core::ffi::c_int) {
+pub unsafe fn tty_putcode_ii(tty: *mut tty, code: tty_code_code, a: i32, b: i32) {
     if a < 0 || b < 0 {
         return;
     }
     tty_put_bytes(tty, &tty_term_string_ii(&*(*tty).term, code, a, b));
 }
 
-pub unsafe fn tty_putcode_iii(
-    tty: *mut tty,
-    code: tty_code_code,
-    a: ::core::ffi::c_int,
-    b: ::core::ffi::c_int,
-    c: ::core::ffi::c_int,
-) {
+pub unsafe fn tty_putcode_iii(tty: *mut tty, code: tty_code_code, a: i32, b: i32, c: i32) {
     if a < 0 || b < 0 || c < 0 {
         return;
     }
@@ -1835,17 +1944,21 @@ fn is_printable(byte: u8) -> bool {
 
 /// Writes one byte, drawn from the alternate character set when the current
 /// cell asks for it, and moves the known cursor past a printable one.
-pub unsafe fn tty_putc(tty: *mut tty, ch: u_char) {
-    // Wraps like C: an unknown cursor (u_int::MAX) plus one is column 0.
-    if (*(*tty).term)
+pub unsafe fn tty_putc(tty: *mut tty, ch: u8) {
+    let terminal = &*tty;
+    let term = &*terminal.term;
+    if term
         .flags
         .contains(TermFlags::NO_AM)
         && is_printable(ch)
+        && (*tty)
+            .cursor_y
+            .is_some()
         && (*tty).cursor_y == (*tty).last_row()
         && (*tty)
             .cursor_x
-            .wrapping_add(1)
-            >= (*tty).width
+            // A CSI size reply may put the cursor at u32::MAX.
+            .is_some_and(|x| x.wrapping_add(1) >= (*tty).width)
     {
         return;
     }
@@ -1865,64 +1978,96 @@ pub unsafe fn tty_putc(tty: *mut tty, ch: u_char) {
     if !is_printable(ch) {
         return;
     }
-    if (*tty).cursor_x >= (*tty).width {
+    if (*tty)
+        .cursor_x
+        .is_none_or(|x| x >= (*tty).width)
+    {
         // The terminal wrapped before this character: it is now in column 0.
-        (*tty).cursor_x = 1;
-        if (*tty).cursor_y != (*tty).scroll_lower {
-            // Wraps like C: an unknown row becomes row 0.
-            (*tty).cursor_y = (*tty)
-                .cursor_y
-                .wrapping_add(1);
+        (*tty).cursor_x = Some(1);
+        if (*tty).cursor_y != Some((*tty).scroll_lower) {
+            (*tty).cursor_y = Some(
+                (*tty)
+                    .cursor_y
+                    // The outer terminal may report u32::MAX rows.
+                    .map_or(0, |row| row.wrapping_add(1)),
+            );
         }
-        if (*(*tty).term)
+        let terminal = &*tty;
+        let term = &*terminal.term;
+        if term
             .flags
             .contains(TermFlags::NO_AM)
         {
             tty_putcode_ii(
                 tty,
                 tty_code_code::TTYC_CUP,
-                (*tty).cursor_y as ::core::ffi::c_int,
-                (*tty).cursor_x as ::core::ffi::c_int,
+                (*tty)
+                    .cursor_y
+                    .unwrap_or(0) as i32,
+                1,
             );
         }
     } else {
-        // Below the width, so below u_int::MAX.
-        (*tty).cursor_x += 1;
+        (*tty).cursor_x = (*tty)
+            .cursor_x
+            .map(|x| x + 1);
     }
 }
 
 /// Writes `len` bytes that take `width` columns and moves the known cursor.
 /// Without automatic margins nothing is written past the last column.
-pub unsafe fn tty_putn(tty: *mut tty, buf: *const ::core::ffi::c_void, mut len: size_t, width: u_int) {
-    // Wraps like C throughout: the cursor may be unknown (u_int::MAX), and the
-    // sums and differences then wrap as they did in C.
-    if (*(*tty).term)
+pub unsafe fn tty_putn(tty: *mut tty, buf: *const ::core::ffi::c_void, mut len: usize, width: u32) {
+    let terminal = &*tty;
+    let term = &*terminal.term;
+    if term
         .flags
         .contains(TermFlags::NO_AM)
+        && (*tty)
+            .cursor_y
+            .is_some()
         && (*tty).cursor_y == (*tty).last_row()
-        && ((*tty).cursor_x as size_t).wrapping_add(len) >= (*tty).width as size_t
+        && (*tty)
+            .cursor_x
+            .is_some_and(|x| (x as u64) + len as u64 >= u64::from((*tty).width))
     {
         len = (*tty)
             .width
-            .wrapping_sub((*tty).cursor_x)
-            .wrapping_sub(1) as size_t;
+            .saturating_sub(
+                (*tty)
+                    .cursor_x
+                    .unwrap_or(0),
+            )
+            .saturating_sub(1) as usize;
     }
     tty_add(tty, ::core::slice::from_raw_parts(buf.cast::<u8>(), len));
-    let end = (*tty)
-        .cursor_x
-        .wrapping_add(width);
+    let end = match (*tty).cursor_x {
+        Some(x) => {
+            // Wraps like C: terminal-reported dimensions are not bounded by pane sizes.
+            x.wrapping_add(width)
+        }
+        None => {
+            let Some(end) = width.checked_sub(1) else {
+                return;
+            };
+            end
+        }
+    };
     if end > (*tty).width {
-        (*tty).cursor_x = end - (*tty).width;
-        if (*tty).cursor_x <= (*tty).width {
-            (*tty).cursor_y = (*tty)
-                .cursor_y
-                .wrapping_add(1);
+        let next_x = end - (*tty).width;
+        if next_x > (*tty).width {
+            (*tty).cursor_x = None;
+            (*tty).cursor_y = None;
         } else {
-            (*tty).cursor_x = u_int::MAX;
-            (*tty).cursor_y = u_int::MAX;
+            (*tty).cursor_x = Some(next_x);
+            (*tty).cursor_y = Some(
+                // The outer terminal may report u32::MAX rows.
+                (*tty)
+                    .cursor_y
+                    .map_or(0, |row| row.wrapping_add(1)),
+            );
         }
     } else {
-        (*tty).cursor_x = end;
+        (*tty).cursor_x = Some(end);
     }
 }
 
@@ -2090,9 +2235,9 @@ pub unsafe fn tty_update_mode(tty: *mut tty, mut mode: ScreenMode, s: *mut Scree
 
 /// Sends `code` with `count`, or `code1` `count` times when the terminal
 /// lacks `code`.
-unsafe fn tty_emulate_repeat(tty: *mut tty, code: tty_code_code, code1: tty_code_code, count: u_int) {
+unsafe fn tty_emulate_repeat(tty: *mut tty, code: tty_code_code, code1: tty_code_code, count: u32) {
     if tty_term_has((*tty).term, code) != 0 {
-        tty_putcode_i(tty, code, count as ::core::ffi::c_int);
+        tty_putcode_i(tty, code, count as i32);
     } else {
         for _ in 0..count {
             tty_putcode(tty, code1);
@@ -2101,7 +2246,7 @@ unsafe fn tty_emulate_repeat(tty: *mut tty, code: tty_code_code, code1: tty_code
 }
 
 /// Writes `count` spaces, at most [`SPACES`]' length at a time.
-pub unsafe fn tty_repeat_space(tty: *mut tty, count: u_int) {
+pub unsafe fn tty_repeat_space(tty: *mut tty, count: u32) {
     const SPACES: [u8; 500] = [b' '; 500];
     let mut remaining = count as usize;
     while remaining > SPACES.len() {
@@ -2111,7 +2256,7 @@ pub unsafe fn tty_repeat_space(tty: *mut tty, count: u_int) {
                 .as_ptr()
                 .cast(),
             SPACES.len(),
-            SPACES.len() as u_int,
+            SPACES.len() as u32,
         );
         remaining -= SPACES.len();
     }
@@ -2122,30 +2267,31 @@ pub unsafe fn tty_repeat_space(tty: *mut tty, count: u_int) {
                 .as_ptr()
                 .cast(),
             remaining,
-            remaining as u_int,
+            remaining as u32,
         );
     }
 }
+
+/// Rows the window can actually draw below the status lines.
+#[inline]
+fn window_rows(terminal_height: u32, status_lines: u32) -> u32 {
+    terminal_height.saturating_sub(status_lines)
+}
+
 /// Whether the client's current window does not fit its terminal.
-pub unsafe fn tty_window_bigger(tty: *mut tty) -> ::core::ffi::c_int {
+pub unsafe fn tty_window_bigger(tty: *mut tty) -> i32 {
     let c = (*tty).client;
-    let w = (*(*(*c).session).curw).window;
-    // Wraps like C: more status lines than rows leaves a huge height.
-    let rows = (*tty)
-        .height
-        .wrapping_sub(status_line_size(c));
-    ::core::ffi::c_int::from((*tty).width < (*w).sx || rows < (*w).sy)
+    let client = &*c;
+    let session = &*client.session;
+    let current = &*session.current();
+    let window = &*current.window();
+    let rows = window_rows((*tty).height, status_line_size(c));
+    i32::from((*tty).width < window.sx || rows < window.sy)
 }
 
 /// The part of the window the client's terminal shows, as last worked out by
 /// [`tty_update_client_offset`]; true when the window is bigger than the terminal.
-pub unsafe fn tty_window_offset(
-    tty: *mut tty,
-    ox: *mut u_int,
-    oy: *mut u_int,
-    sx: *mut u_int,
-    sy: *mut u_int,
-) -> bool {
+pub unsafe fn tty_window_offset(tty: *mut tty, ox: *mut u32, oy: *mut u32, sx: *mut u32, sy: *mut u32) -> bool {
     *ox = (*tty).offset_x;
     *oy = (*tty).offset_y;
     *sx = (*tty).offset_width;
@@ -2156,10 +2302,10 @@ pub unsafe fn tty_window_offset(
 /// The part of a window a terminal shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct WindowView {
-    x: u_int,
-    y: u_int,
-    width: u_int,
-    height: u_int,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
 }
 
 /// Works out which part of the current window the client's terminal shows,
@@ -2167,20 +2313,20 @@ struct WindowView {
 /// fit follows the client's pan position, or else the active pane's cursor.
 unsafe fn tty_window_view(tty: *mut tty) -> (bool, WindowView) {
     let c = (*tty).client;
-    let w = (*(*(*c).session).curw).window;
-    let pane = (*w).active;
-    // Wraps like C throughout: more status lines than rows, a negative pane
-    // offset or a window narrower than the terminal wrap as they did in C.
-    let rows = (*tty)
-        .height
-        .wrapping_sub(status_line_size(c));
-    if (*tty).width >= (*w).sx && rows >= (*w).sy {
+    let client = &*c;
+    let session = &*client.session;
+    let current = &*session.current();
+    let w = current.window();
+    let window = &*w;
+    let pane = window.active();
+    let rows = window_rows((*tty).height, status_line_size(c));
+    if (*tty).width >= window.sx && rows >= window.sy {
         (*c).pan_window = NULL;
         let view = WindowView {
             x: 0,
             y: 0,
-            width: (*w).sx,
-            height: (*w).sy,
+            width: window.sx,
+            height: window.sy,
         };
         return (false, view);
     }
@@ -2188,23 +2334,15 @@ unsafe fn tty_window_view(tty: *mut tty) -> (bool, WindowView) {
 
     // Step 1: the client has panned this window: keep the pan inside it.
     if (*c).pan_window == w.cast() {
-        if width >= (*w).sx {
+        if width >= window.sx {
             (*c).pan_ox = 0;
-        } else if (*c)
-            .pan_ox
-            .wrapping_add(width)
-            > (*w).sx
-        {
-            (*c).pan_ox = (*w).sx - width;
+        } else if (*c).pan_ox > window.sx - width {
+            (*c).pan_ox = window.sx - width;
         }
-        if height >= (*w).sy {
+        if height >= window.sy {
             (*c).pan_oy = 0;
-        } else if (*c)
-            .pan_oy
-            .wrapping_add(height)
-            > (*w).sy
-        {
-            (*c).pan_oy = (*w).sy - height;
+        } else if (*c).pan_oy > window.sy - height {
+            (*c).pan_oy = window.sy - height;
         }
         let view = WindowView {
             x: (*c).pan_ox,
@@ -2217,35 +2355,25 @@ unsafe fn tty_window_view(tty: *mut tty) -> (bool, WindowView) {
 
     // Step 2: otherwise keep the active pane's cursor in view.
     let (mut x, mut y) = (0, 0);
-    if (*(*pane).screen)
+    let pane = &*pane;
+    let screen = &*pane.screen;
+    if screen
         .mode
         .contains(ScreenMode::CURSOR)
     {
-        let cursor_x = ((*pane).xoff as u_int).wrapping_add((*(*pane).screen).cursor_x);
-        let cursor_y = ((*pane).yoff as u_int).wrapping_add((*(*pane).screen).cursor_y);
+        let cursor_x = pane.xoff as u32 + screen.cursor_x;
+        let cursor_y = pane.yoff as u32 + screen.cursor_y;
         if cursor_x < width {
             x = 0;
-        } else if cursor_x
-            > (*w)
-                .sx
-                .wrapping_sub(width)
-        {
-            x = (*w)
-                .sx
-                .wrapping_sub(width);
+        } else if cursor_x > window.sx - width {
+            x = window.sx - width;
         } else {
             x = cursor_x - width / 2;
         }
         if cursor_y < height {
             y = 0;
-        } else if cursor_y
-            > (*w)
-                .sy
-                .wrapping_sub(height)
-        {
-            y = (*w)
-                .sy
-                .wrapping_sub(height);
+        } else if cursor_y > window.sy - height {
+            y = window.sy - height;
         } else {
             y = cursor_y - height + 1;
         }
@@ -2266,14 +2394,16 @@ unsafe fn tty_window_view(tty: *mut tty) -> (bool, WindowView) {
 pub unsafe fn tty_update_window_offset(w: *mut window) {
     let mut c = server_clients.tqh_first;
     while !c.is_null() {
-        if !(*c)
-            .session
-            .is_null()
-            && !(*(*c).session)
-                .curw
-                .is_null()
-            && (*(*(*c).session).curw).window == w
-        {
+        let client = &*c;
+        let session_pointer = client.session;
+        let current = if session_pointer.is_null() {
+            ptr::null_mut()
+        } else {
+            let session = &*session_pointer;
+            session.current()
+        };
+        let shows_window = !current.is_null() && (&*current).window() == w;
+        if shows_window {
             tty_update_client_offset(c);
         }
         c = (*c)
@@ -2285,7 +2415,7 @@ pub unsafe fn tty_update_window_offset(w: *mut window) {
 /// Works out the client's view of its window again, and redraws it when the
 /// view moved.
 pub unsafe fn tty_update_client_offset(c: *mut client) {
-    if (*c).flags & CLIENT_TERMINAL as uint64_t == 0 {
+    if (*c).flags & CLIENT_TERMINAL as u64 == 0 {
         return;
     }
     let tty = &raw mut (*c).tty;
@@ -2316,15 +2446,15 @@ pub unsafe fn tty_update_client_offset(c: *mut client) {
     (*tty).offset_y = view.y;
     (*tty).offset_width = view.width;
     (*tty).offset_height = view.height;
-    (*c).flags |= (CLIENT_REDRAWWINDOW | CLIENT_REDRAWSTATUS) as uint64_t;
+    (*c).flags |= (CLIENT_REDRAWWINDOW | CLIENT_REDRAWSTATUS) as u64;
 }
 /// Whether `bg` or the cell's background must be drawn with spaces because
 /// the terminal does not erase with the current background.
-pub unsafe fn tty_fake_bce(tty: *const tty, gc: *const Cell, bg: Colour) -> ::core::ffi::c_int {
+pub unsafe fn tty_fake_bce(tty: *const tty, gc: *const Cell, bg: Colour) -> i32 {
     if tty_term_flag((*tty).term, tty_code_code::TTYC_BCE) != 0 {
         return 0;
     }
-    ::core::ffi::c_int::from(
+    i32::from(
         !bg.is_default_or_terminal()
             || !(*gc)
                 .background
@@ -2335,12 +2465,11 @@ pub unsafe fn tty_fake_bce(tty: *const tty, gc: *const Cell, bg: Colour) -> ::co
 /// Redraws the scroll region after a command the terminal cannot apply:
 /// line by line when it is small, otherwise through the redraw callback.
 unsafe fn tty_redraw_region(tty: *mut tty, ctx: *const tty_ctx) {
-    let name = LogBytes::c_str((*(*tty).client).name);
-    // Wraps like C: a region cut short by the window bottom may end above it.
-    let large = (*ctx)
-        .scroll_lower
-        .wrapping_sub((*ctx).scroll_upper)
-        >= (*ctx).height / 2;
+    let terminal = &*tty;
+    let client = &*terminal.client;
+    let name = LogBytes::c_str(client.name);
+    let large = (*ctx).scroll_lower < (*ctx).scroll_upper
+        || (*ctx).scroll_lower - (*ctx).scroll_upper >= (*ctx).height / 2;
     if large
         || (*ctx)
             .flags
@@ -2364,34 +2493,38 @@ unsafe fn tty_redraw_region(tty: *mut tty, ctx: *const tty_ctx) {
 
 /// Whether any of the `nx` by `ny` cells at `px`,`py` in the target region
 /// show on the terminal.
-unsafe fn tty_is_visible(ctx: *const tty_ctx, px: u_int, py: u_int, nx: u_int, ny: u_int) -> bool {
+unsafe fn tty_is_visible(ctx: *const tty_ctx, px: u32, py: u32, nx: u32, ny: u32) -> bool {
+    if nx == 0 || ny == 0 {
+        return false;
+    }
     if !(*ctx)
         .flags
         .contains(TtyContextFlags::WINDOW_BIGGER)
     {
         return true;
     }
-    // Wraps like C: negative region offsets are cast to u_int.
-    let x = ((*ctx).window_offset_x as u_int).wrapping_add(px);
-    let y = ((*ctx).window_offset_y as u_int).wrapping_add(py);
+    let x = (*ctx).window_offset_x + px as i32;
+    let y = (*ctx).window_offset_y + py as i32;
     let ctx = &*ctx;
-    !(x.wrapping_add(nx) <= ctx.visible_x
-        || x >= ctx
-            .visible_x
-            .wrapping_add(ctx.visible_width)
-        || y.wrapping_add(ny) <= ctx.visible_y
-        || y >= ctx
-            .visible_y
-            .wrapping_add(ctx.visible_height))
+    if ctx.visible_width == 0 || ctx.visible_height == 0 || x < 0 || y < 0 {
+        // C treats a negative origin as an unsigned coordinate beyond the view.
+        return false;
+    }
+    let visible_right = i64::from(ctx.visible_x) + i64::from(ctx.visible_width);
+    let visible_bottom = i64::from(ctx.visible_y) + i64::from(ctx.visible_height);
+    x + nx as i32 > ctx.visible_x as i32
+        && i64::from(x) < visible_right
+        && y + ny as i32 > ctx.visible_y as i32
+        && i64::from(y) < visible_bottom
 }
 /// One axis of a span of the target region clipped to what the terminal shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ClippedSpan {
     /// Cells of the span left off at its start.
-    skip: u_int,
+    skip: u32,
     /// Where what is left starts on the terminal.
-    start: u_int,
-    length: u_int,
+    start: u32,
+    length: u32,
 }
 
 /// Clips `length` cells starting at `window_start` in the window
@@ -2400,18 +2533,19 @@ struct ClippedSpan {
 /// inside it because tmux compares line columns signed and the rest unsigned.
 fn clip_span(
     starts_visible: bool,
-    window_start: u_int,
-    terminal_start: u_int,
-    length: u_int,
-    visible_start: u_int,
-    visible_length: u_int,
+    window_start: i32,
+    terminal_start: i32,
+    length: u32,
+    visible_start: u32,
+    visible_length: u32,
 ) -> ClippedSpan {
-    // Wraps like C throughout: negative region offsets arrive cast to u_int.
-    let ends_visible = window_start.wrapping_add(length) <= visible_start.wrapping_add(visible_length);
+    let visible_end = i64::from(visible_start) + i64::from(visible_length);
+    let ends_visible = i64::from(window_start + length as i32) <= visible_end;
     match (starts_visible, ends_visible) {
         (true, true) => ClippedSpan {
             skip: 0,
-            start: terminal_start.wrapping_sub(visible_start),
+            // Negative terminal positions are deliberately clipped at the drawing boundary.
+            start: (terminal_start - visible_start as i32).max(0) as u32,
             length,
         },
         // Cut at both ends: tmux skips `visible_start` cells.
@@ -2421,19 +2555,19 @@ fn clip_span(
             length: visible_length,
         },
         (false, true) => {
-            let skip = visible_start.wrapping_sub(terminal_start);
+            let skip = u32::try_from(visible_start as i32 - terminal_start).unwrap_or(length);
             ClippedSpan {
                 skip,
                 start: 0,
-                length: length.wrapping_sub(skip),
+                length: length.saturating_sub(skip),
             }
         }
         (true, false) => {
-            let start = terminal_start.wrapping_sub(visible_start);
+            let start = (terminal_start - visible_start as i32).max(0) as u32;
             ClippedSpan {
                 skip: 0,
                 start,
-                length: visible_length.wrapping_sub(start),
+                length: visible_length.saturating_sub(start),
             }
         }
     }
@@ -2442,17 +2576,16 @@ fn clip_span(
 /// Clips `nx` cells at `px`,`py` of the target region to the part the
 /// terminal shows, returning the columns and the terminal row; `None` when
 /// none of them show.
-unsafe fn tty_clamp_line(ctx: *const tty_ctx, px: u_int, py: u_int, nx: u_int) -> Option<(ClippedSpan, u_int)> {
+unsafe fn tty_clamp_line(ctx: *const tty_ctx, px: u32, py: u32, nx: u32) -> Option<(ClippedSpan, u32)> {
     if !tty_is_visible(ctx, px, py, nx, 1) {
         return None;
     }
     let ctx = &*ctx;
-    // Wraps like C throughout: negative region offsets are cast to u_int.
-    let window_x = (ctx.window_offset_x as u_int).wrapping_add(px);
+    let window_x = ctx.window_offset_x + px as i32;
     let columns = clip_span(
-        window_x as ::core::ffi::c_int >= ctx.visible_x as ::core::ffi::c_int,
+        window_x >= ctx.visible_x as i32,
         window_x,
-        (ctx.offset_x as u_int).wrapping_add(px),
+        ctx.offset_x + px as i32,
         nx,
         ctx.visible_x,
         ctx.visible_width,
@@ -2460,12 +2593,12 @@ unsafe fn tty_clamp_line(ctx: *const tty_ctx, px: u_int, py: u_int, nx: u_int) -
     if columns.length > nx {
         crate::fatalx!("tty_clamp_line: x too big, {} > {nx}", columns.length);
     }
-    Some((columns, ctx.terminal_y(py)))
+    Some((columns, ctx.terminal_y(py)?))
 }
 
 /// Clears `nx` cells at `px`,`py` on the terminal, erasing where the terminal
 /// can and nothing covers the line, otherwise writing spaces.
-unsafe fn tty_clear_line(tty: *mut tty, defaults: *const Cell, py: u_int, px: u_int, nx: u_int, bg: Colour) {
+unsafe fn tty_clear_line(tty: *mut tty, defaults: *const Cell, py: u32, px: u32, nx: u32, bg: Colour) {
     let c = (*tty).client;
     crate::log_debug!("tty_clear_line: {}, {nx} at {px},{py}", LogBytes::c_str((*c).name));
     if nx == 0 {
@@ -2476,8 +2609,9 @@ unsafe fn tty_clear_line(tty: *mut tty, defaults: *const Cell, py: u_int, px: u_
         .is_none()
         && tty_fake_bce(tty, defaults, bg) == 0
     {
-        // Wraps like C: a clipped span may start at a wrapped column.
-        if px.wrapping_add(nx) >= (*tty).width && tty_term_has((*tty).term, tty_code_code::TTYC_EL) != 0 {
+        if (px >= (*tty).width || nx >= (*tty).width - px)
+            && tty_term_has((*tty).term, tty_code_code::TTYC_EL) != 0
+        {
             tty_cursor(tty, px, py);
             tty_putcode(tty, tty_code_code::TTYC_EL);
             return;
@@ -2489,7 +2623,7 @@ unsafe fn tty_clear_line(tty: *mut tty, defaults: *const Cell, py: u_int, px: u_
         }
         if tty_term_has((*tty).term, tty_code_code::TTYC_ECH) != 0 {
             tty_cursor(tty, px, py);
-            tty_putcode_i(tty, tty_code_code::TTYC_ECH, nx as ::core::ffi::c_int);
+            tty_putcode_i(tty, tty_code_code::TTYC_ECH, nx as i32);
             return;
         }
     }
@@ -2516,8 +2650,10 @@ unsafe fn for_each_range(ranges: *mut visible_ranges, mut draw: impl FnMut(visib
 }
 
 /// Clears `nx` cells at `px`,`py` of the target region where they show.
-unsafe fn tty_clear_pane_line(tty: *mut tty, ctx: *const tty_ctx, py: u_int, px: u_int, nx: u_int, bg: Colour) {
-    crate::log_debug!("tty_clear_pane_line: {}, {nx} at {px},{py}", LogBytes::c_str((*(*tty).client).name));
+unsafe fn tty_clear_pane_line(tty: *mut tty, ctx: *const tty_ctx, py: u32, px: u32, nx: u32, bg: Colour) {
+    let terminal = &*tty;
+    let client = &*terminal.client;
+    crate::log_debug!("tty_clear_pane_line: {}, {nx} at {px},{py}", LogBytes::c_str(client.name));
     let Some((columns, row)) = tty_clamp_line(ctx, px, py, nx) else {
         return;
     };
@@ -2531,33 +2667,48 @@ unsafe fn tty_clear_pane_line(tty: *mut tty, ctx: *const tty_ctx, py: u_int, px:
 /// the terminal shows; `None` when none of them show.
 unsafe fn tty_clamp_area(
     ctx: *const tty_ctx,
-    px: u_int,
-    py: u_int,
-    nx: u_int,
-    ny: u_int,
+    px: u32,
+    py: u32,
+    nx: u32,
+    ny: u32,
 ) -> Option<(ClippedSpan, ClippedSpan)> {
     if !tty_is_visible(ctx, px, py, nx, ny) {
         return None;
     }
     let ctx = &*ctx;
-    // Wraps like C throughout: negative region offsets are cast to u_int.
-    let window_x = (ctx.window_offset_x as u_int).wrapping_add(px);
-    let window_y = (ctx.window_offset_y as u_int).wrapping_add(py);
-    let columns = clip_span(
-        window_x >= ctx.visible_x,
+    let window_x = ctx.window_offset_x + px as i32;
+    let window_y = ctx.window_offset_y + py as i32;
+    let mut columns = clip_span(
+        window_x >= ctx.visible_x as i32,
         window_x,
-        (ctx.offset_x as u_int).wrapping_add(px),
+        ctx.offset_x + px as i32,
         nx,
         ctx.visible_x,
         ctx.visible_width,
     );
+    if !ctx
+        .flags
+        .contains(TtyContextFlags::WINDOW_BIGGER)
+        && window_x < 0
+        && window_x + nx as i32 >= 0
+    {
+        // C's area clamp uses unsigned origins, unlike its signed line clamp.
+        columns = ClippedSpan {
+            skip: 0,
+            // Wraps like C: a negative pane offset crosses this unsigned area-clamp boundary.
+            start: (ctx.offset_x as u32)
+                .wrapping_add(px)
+                .wrapping_sub(ctx.visible_x),
+            length: nx,
+        };
+    }
     if columns.length > nx {
         crate::fatalx!("tty_clamp_area: x too big, {} > {nx}", columns.length);
     }
     let rows = clip_span(
-        window_y >= ctx.visible_y,
+        window_y >= ctx.visible_y as i32,
         window_y,
-        (ctx.offset_y as u_int).wrapping_add(py),
+        ctx.offset_y + py as i32,
         ny,
         ctx.visible_y,
         ctx.visible_height,
@@ -2572,10 +2723,10 @@ unsafe fn tty_clamp_area(
 unsafe fn tty_clear_area(
     tty: *mut tty,
     ctx: *const tty_ctx,
-    py: u_int,
-    ny: u_int,
-    px: u_int,
-    nx: u_int,
+    py: u32,
+    mut ny: u32,
+    px: u32,
+    mut nx: u32,
     bg: Colour,
 ) {
     let c = (*tty).client;
@@ -2584,9 +2735,13 @@ unsafe fn tty_clear_area(
     if nx == 0 || ny == 0 {
         return;
     }
-    // Wraps like C throughout: a clipped area may start at a wrapped position.
-    let right = px.wrapping_add(nx);
-    let bottom = py.wrapping_add(ny);
+    if px >= (*tty).width || py >= (*tty).height {
+        return;
+    }
+    let right = px + nx.min((*tty).width - px);
+    let bottom = py + ny.min((*tty).height - py);
+    nx = right - px;
+    ny = bottom - py;
     if (*c)
         .overlay_check
         .is_none()
@@ -2603,12 +2758,14 @@ unsafe fn tty_clear_area(
             return;
         }
         // Step 2: a rectangle filled with the background (DECFRA).
-        if (*(*tty).term)
+        let terminal = &*tty;
+        let term = &*terminal.term;
+        if term
             .flags
             .contains(TermFlags::DECFRA)
             && !bg.is_default_or_terminal()
         {
-            let sequence = format!("\x1B[32;{};{};{bottom};{right}$x", py.wrapping_add(1), px.wrapping_add(1));
+            let sequence = format!("\x1B[32;{};{};{bottom};{right}$x", py + 1, px + 1);
             tty_put_bytes(tty, sequence.as_bytes());
             return;
         }
@@ -2616,7 +2773,7 @@ unsafe fn tty_clear_area(
         // a region with margins.
         let full_width = px == 0 && right >= (*tty).width;
         let with_margins = nx > 2
-            && (*(*tty).term)
+            && term
                 .flags
                 .contains(TermFlags::DECSLRM);
         if ny > 2
@@ -2624,13 +2781,13 @@ unsafe fn tty_clear_area(
             && tty_term_has((*tty).term, tty_code_code::TTYC_CSR) != 0
             && tty_term_has((*tty).term, tty_code_code::TTYC_INDN) != 0
         {
-            tty_region(tty, py, bottom.wrapping_sub(1));
+            tty_region(tty, py, bottom - 1);
             if full_width {
                 tty_margin_off(tty);
             } else {
-                tty_margin(tty, px, right.wrapping_sub(1));
+                tty_margin(tty, px, right - 1);
             }
-            tty_putcode_i(tty, tty_code_code::TTYC_INDN, ny as ::core::ffi::c_int);
+            tty_putcode_i(tty, tty_code_code::TTYC_INDN, ny as i32);
             return;
         }
     }
@@ -2646,10 +2803,10 @@ unsafe fn tty_clear_area(
 unsafe fn tty_clear_pane_area(
     tty: *mut tty,
     ctx: *const tty_ctx,
-    py: u_int,
-    ny: u_int,
-    px: u_int,
-    nx: u_int,
+    py: u32,
+    ny: u32,
+    px: u32,
+    nx: u32,
     bg: Colour,
 ) {
     if let Some((columns, rows)) = tty_clamp_area(ctx, px, py, nx, ny) {
@@ -2658,22 +2815,22 @@ unsafe fn tty_clear_pane_area(
 }
 
 /// Draws line `py` of the target region where it shows.
-unsafe fn tty_draw_pane(tty: *mut tty, ctx: *const tty_ctx, py: u_int) {
+unsafe fn tty_draw_pane(tty: *mut tty, ctx: *const tty_ctx, py: u32) {
     let screen = (*ctx).screen;
     let width = (*ctx).width;
     let style = &raw const (*ctx).style;
-    crate::log_debug!("tty_draw_pane: {} {py}", LogBytes::c_str((*(*tty).client).name));
-    // Wraps like C throughout: negative region offsets are cast to u_int.
+    let terminal = &*tty;
+    let client = &*terminal.client;
+    crate::log_debug!("tty_draw_pane: {} {py}", LogBytes::c_str(client.name));
     if !(*ctx)
         .flags
         .contains(TtyContextFlags::WINDOW_BIGGER)
     {
-        let x = (*ctx).offset_x as u_int;
-        let y = ((*ctx).offset_y as u_int).wrapping_add(py);
+        let (Some(x), Some(y)) = ((*ctx).terminal_x(0), (*ctx).terminal_y(py)) else {
+            return;
+        };
         for_each_range(tty_check_overlay_range(tty, x, y, width), |range| {
-            let column = range
-                .px
-                .wrapping_sub(x);
+            let column = range.px - x;
             tty_draw_line(tty, screen, column, py, range.nx, range.px, y, style);
         });
         return;
@@ -2683,10 +2840,7 @@ unsafe fn tty_draw_pane(tty: *mut tty, ctx: *const tty_ctx, py: u_int) {
     };
     let ranges = tty_check_overlay_range(tty, columns.start, row, columns.length);
     for_each_range(ranges, |range| {
-        let column = columns
-            .skip
-            .wrapping_add(range.px)
-            .wrapping_sub(columns.start);
+        let column = columns.skip + range.px - columns.start;
         tty_draw_line(tty, screen, column, py, range.nx, range.px, row, style);
     });
 }
@@ -2706,11 +2860,7 @@ pub unsafe fn tty_cmd_redrawline(tty: *mut tty, ctx: *const tty_ctx) {
     };
     let ranges = tty_check_overlay_range(tty, columns.start, row, columns.length);
     for_each_range(ranges, |range| {
-        // Wraps like C: the columns are offsets that may have wrapped.
-        let column = cursor_x
-            .wrapping_add(columns.skip)
-            .wrapping_add(range.px)
-            .wrapping_sub(columns.start);
+        let column = cursor_x + columns.skip + range.px - columns.start;
         tty_draw_line(tty, (*ctx).screen, column, cursor_y, range.nx, range.px, row, &raw const (*ctx).style);
     });
 }
@@ -2734,7 +2884,9 @@ pub unsafe fn tty_check_codeset(tty: *mut tty, gc: &Cell) -> Cell {
     {
         return *gc;
     }
-    if (*(*tty).client).flags & CLIENT_UTF8 as uint64_t != 0 {
+    let terminal = &*tty;
+    let client = &*terminal.client;
+    if client.flags & CLIENT_UTF8 as u64 != 0 {
         return *gc;
     }
     let mut cell = *gc;
@@ -2755,13 +2907,13 @@ pub unsafe fn tty_check_codeset(tty: *mut tty, gc: &Cell) -> Cell {
 }
 
 /// Whether no overlay covers the cell at `px`,`py` on the terminal.
-unsafe fn tty_check_overlay(tty: *mut tty, px: u_int, py: u_int) -> bool {
+unsafe fn tty_check_overlay(tty: *mut tty, px: u32, py: u32) -> bool {
     server_client_ranges_is_empty(tty_check_overlay_range(tty, px, py, 1)) == 0
 }
 
 /// The parts of `nx` cells at `px`,`py` on the terminal that no overlay
 /// covers. The list is reused by the next check.
-pub unsafe fn tty_check_overlay_range(tty: *mut tty, px: u_int, py: u_int, nx: u_int) -> *mut visible_ranges {
+pub unsafe fn tty_check_overlay_range(tty: *mut tty, px: u32, py: u32, nx: u32) -> *mut visible_ranges {
     let c = (*tty).client;
     let Some(overlay_check) = (*c).overlay_check else {
         // Nothing covers the terminal: the whole span is one range.
@@ -2791,7 +2943,9 @@ pub unsafe fn tty_sync_start(tty: *mut tty) {
     }
     (*tty).flags |= TtyFlags::SYNCING;
     if tty_term_has((*tty).term, tty_code_code::TTYC_SYNC) != 0 {
-        crate::log_debug!("{} sync start", LogBytes::c_str((*(*tty).client).name));
+        let terminal = &*tty;
+        let client = &*terminal.client;
+        crate::log_debug!("{} sync start", LogBytes::c_str(client.name));
         tty_putcode_i(tty, tty_code_code::TTYC_SYNC, 1);
     }
 }
@@ -2809,7 +2963,9 @@ pub unsafe fn tty_sync_end(tty: *mut tty) {
     }
     (*tty).flags &= !TtyFlags::SYNCING;
     if tty_term_has((*tty).term, tty_code_code::TTYC_SYNC) != 0 {
-        crate::log_debug!("{} sync end", LogBytes::c_str((*(*tty).client).name));
+        let terminal = &*tty;
+        let client = &*terminal.client;
+        crate::log_debug!("{} sync end", LogBytes::c_str(client.name));
         tty_putcode_i(tty, tty_code_code::TTYC_SYNC, 2);
     }
 }
@@ -2826,7 +2982,7 @@ unsafe fn tty_client_ready(ctx: *const tty_ctx, c: *mut client) -> bool {
     {
         return false;
     }
-    if (*c).flags & CLIENT_SUSPENDED as uint64_t != 0 {
+    if (*c).flags & CLIENT_SUSPENDED as u64 != 0 {
         return false;
     }
     if (*ctx)
@@ -2835,7 +2991,7 @@ unsafe fn tty_client_ready(ctx: *const tty_ctx, c: *mut client) -> bool {
     {
         return true;
     }
-    (*c).flags & CLIENT_REDRAWWINDOW as uint64_t == 0
+    (*c).flags & CLIENT_REDRAWWINDOW as u64 == 0
         && !(*c)
             .tty
             .flags
@@ -2871,13 +3027,15 @@ unsafe fn tty_full_width(tty: *const tty, ctx: *const tty_ctx) -> bool {
 /// Inserts (`ICH`) or deletes (`DCH`) the command's count of characters at
 /// its cursor where the terminal can, otherwise redraws the line.
 unsafe fn tty_edit_characters(tty: *mut tty, ctx: *const tty_ctx, code: tty_code_code, code1: tty_code_code) {
+    let terminal = &*tty;
+    let client = &*terminal.client;
     if (*ctx)
         .flags
         .contains(TtyContextFlags::WINDOW_BIGGER)
         || !tty_full_width(tty, ctx)
         || tty_fake_bce(tty, &raw const (*ctx).defaults, (*ctx).background) != 0
         || tty_term_has((*tty).term, code) == 0 && tty_term_has((*tty).term, code1) == 0
-        || (*(*tty).client)
+        || client
             .overlay_check
             .is_some()
     {
@@ -2929,6 +3087,8 @@ pub unsafe fn tty_cmd_clearcharacter(tty: *mut tty, ctx: *const tty_ctx) {
 /// cursor within the scroll region where the terminal can, otherwise redraws
 /// the region. The terminal's cursor is unknown afterwards.
 unsafe fn tty_edit_lines(tty: *mut tty, ctx: *const tty_ctx, code: tty_code_code, code1: tty_code_code) {
+    let terminal = &*tty;
+    let client = &*terminal.client;
     if (*ctx)
         .flags
         .contains(TtyContextFlags::WINDOW_BIGGER)
@@ -2938,7 +3098,7 @@ unsafe fn tty_edit_lines(tty: *mut tty, ctx: *const tty_ctx, code: tty_code_code
         || tty_term_has((*tty).term, code1) == 0
         || (*ctx).width == 1
         || (*ctx).height == 1
-        || (*(*tty).client)
+        || client
             .overlay_check
             .is_some()
     {
@@ -2957,8 +3117,8 @@ unsafe fn tty_edit_lines(tty: *mut tty, ctx: *const tty_ctx, code: tty_code_code
             .argument
             .count(),
     );
-    (*tty).cursor_x = u_int::MAX;
-    (*tty).cursor_y = u_int::MAX;
+    (*tty).cursor_x = None;
+    (*tty).cursor_y = None;
 }
 
 /// Inserts the command's count of blank lines at its cursor.
@@ -2979,10 +3139,7 @@ pub unsafe fn tty_cmd_clearline(tty: *mut tty, ctx: *const tty_ctx) {
 
 /// Clears from the cursor to the end of its line.
 pub unsafe fn tty_cmd_clearendofline(tty: *mut tty, ctx: *const tty_ctx) {
-    // Wraps like C: a cursor past the last column (KEEP_POSITION) wraps.
-    let nx = (*ctx)
-        .width
-        .wrapping_sub((*ctx).cursor_x);
+    let nx = (*ctx).width - (*ctx).cursor_x;
     tty_default_attributes(tty, (*ctx).background, &raw const (*ctx).style);
     tty_clear_pane_line(tty, ctx, (*ctx).cursor_y, (*ctx).cursor_x, nx, (*ctx).background);
 }
@@ -2990,10 +3147,7 @@ pub unsafe fn tty_cmd_clearendofline(tty: *mut tty, ctx: *const tty_ctx) {
 /// Clears from the start of the cursor's line through the cursor.
 pub unsafe fn tty_cmd_clearstartofline(tty: *mut tty, ctx: *const tty_ctx) {
     tty_default_attributes(tty, (*ctx).background, &raw const (*ctx).style);
-    // Wraps like C: an unknown cursor column (u_int::MAX) clears nothing.
-    let nx = (*ctx)
-        .cursor_x
-        .wrapping_add(1);
+    let nx = (*ctx).cursor_x + 1;
     tty_clear_pane_line(tty, ctx, (*ctx).cursor_y, 0, nx, (*ctx).background);
 }
 /// Whether the terminal cannot scroll the target region itself, so a
@@ -3001,18 +3155,21 @@ pub unsafe fn tty_cmd_clearstartofline(tty: *mut tty, ctx: *const tty_ctx) {
 /// the terminal's width or left and right margins, a scroll region, erasing
 /// with the default background and more than one row and column.
 unsafe fn tty_cannot_scroll(tty: *mut tty, ctx: *const tty_ctx) -> bool {
+    let terminal = &*tty;
+    let term = &*terminal.term;
+    let client = &*terminal.client;
     (*ctx)
         .flags
         .contains(TtyContextFlags::WINDOW_BIGGER)
         || !tty_full_width(tty, ctx)
-            && !(*(*tty).term)
+            && !term
                 .flags
                 .contains(TermFlags::DECSLRM)
         || tty_fake_bce(tty, &raw const (*ctx).defaults, Colour::Default) != 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_CSR) == 0
         || (*ctx).width == 1
         || (*ctx).height == 1
-        || (*(*tty).client)
+        || client
             .overlay_check
             .is_some()
 }
@@ -3059,13 +3216,16 @@ pub unsafe fn tty_cmd_linefeed(tty: *mut tty, ctx: *const tty_ctx) {
         return;
     }
     tty_prepare_scroll(tty, ctx);
-    // Wraps like C: negative region offsets are cast to u_int.
-    let x = ((*ctx).offset_x as u_int).wrapping_add((*ctx).cursor_x);
-    if x > (*tty).scroll_right {
+    let x = (*ctx).offset_x + (*ctx).cursor_x as i32;
+    if i64::from(x) > i64::from((*tty).scroll_right) {
         // The cursor is right of the margin, where a newline would not
         // scroll: go to the margin (or column 0 without margins) first.
-        let y = ((*ctx).offset_y as u_int).wrapping_add((*ctx).cursor_y);
-        if (*(*tty).term)
+        let Some(y) = (*ctx).terminal_y((*ctx).cursor_y) else {
+            return;
+        };
+        let terminal = &*tty;
+        let term = &*terminal.term;
+        if term
             .flags
             .contains(TermFlags::DECSLRM)
         {
@@ -3090,7 +3250,9 @@ pub unsafe fn tty_cmd_scrollup(tty: *mut tty, ctx: *const tty_ctx) {
         .argument
         .count();
     if count == 1 || tty_term_has((*tty).term, tty_code_code::TTYC_INDN) == 0 {
-        if (*(*tty).term)
+        let terminal = &*tty;
+        let term = &*terminal.term;
+        if term
             .flags
             .contains(TermFlags::DECSLRM)
         {
@@ -3102,13 +3264,11 @@ pub unsafe fn tty_cmd_scrollup(tty: *mut tty, ctx: *const tty_ctx) {
             tty_putc(tty, b'\n');
         }
     } else {
-        let y = if (*tty).cursor_y == u_int::MAX {
-            0
-        } else {
-            (*tty).cursor_y
-        };
+        let y = (*tty)
+            .cursor_y
+            .unwrap_or(0);
         tty_cursor(tty, 0, y);
-        tty_putcode_i(tty, tty_code_code::TTYC_INDN, count as ::core::ffi::c_int);
+        tty_putcode_i(tty, tty_code_code::TTYC_INDN, count as i32);
     }
 }
 
@@ -3124,7 +3284,7 @@ pub unsafe fn tty_cmd_scrolldown(tty: *mut tty, ctx: *const tty_ctx) {
         .argument
         .count();
     if tty_term_has((*tty).term, tty_code_code::TTYC_RIN) != 0 {
-        tty_putcode_i(tty, tty_code_code::TTYC_RIN, count as ::core::ffi::c_int);
+        tty_putcode_i(tty, tty_code_code::TTYC_RIN, count as i32);
     } else {
         for _ in 0..count {
             tty_putcode(tty, tty_code_code::TTYC_RI);
@@ -3136,15 +3296,7 @@ pub unsafe fn tty_cmd_scrolldown(tty: *mut tty, ctx: *const tty_ctx) {
 /// margins off, before the target's screen is cleared.
 unsafe fn tty_prepare_screen_clear(tty: *mut tty, ctx: *const tty_ctx) {
     tty_default_attributes(tty, (*ctx).background, &raw const (*ctx).style);
-    // Wraps like C: a zero-height screen gives a region ending at u_int::MAX.
-    tty_region_pane(
-        tty,
-        ctx,
-        0,
-        (*ctx)
-            .height
-            .wrapping_sub(1),
-    );
+    tty_region_pane(tty, ctx, 0, (*ctx).height - 1);
     tty_margin_off(tty);
 }
 
@@ -3153,11 +3305,10 @@ pub unsafe fn tty_cmd_clearendofscreen(tty: *mut tty, ctx: *const tty_ctx) {
     let (cursor_x, cursor_y) = ((*ctx).cursor_x, (*ctx).cursor_y);
     let (width, height, background) = ((*ctx).width, (*ctx).height, (*ctx).background);
     tty_prepare_screen_clear(tty, ctx);
-    // Wraps like C throughout: the cursor may be past the screen.
-    let below = height
-        .wrapping_sub(cursor_y)
-        .wrapping_sub(1);
-    tty_clear_pane_area(tty, ctx, cursor_y.wrapping_add(1), below, 0, width, background);
+    let below = height - cursor_y - 1;
+    tty_clear_pane_area(tty, ctx, cursor_y + 1, below, 0, width, background);
+    // Wraps like C: a pane narrowed while in the alternate screen keeps its old
+    // cursor column (screen_resize_cursor does not clamp without reflow).
     let rest = width.wrapping_sub(cursor_x);
     tty_clear_pane_line(tty, ctx, cursor_y, cursor_x, rest, background);
 }
@@ -3168,8 +3319,7 @@ pub unsafe fn tty_cmd_clearstartofscreen(tty: *mut tty, ctx: *const tty_ctx) {
     let (width, background) = ((*ctx).width, (*ctx).background);
     tty_prepare_screen_clear(tty, ctx);
     tty_clear_pane_area(tty, ctx, 0, cursor_y, 0, width, background);
-    // Wraps like C: an unknown cursor column (u_int::MAX) clears nothing.
-    let through_cursor = cursor_x.wrapping_add(1);
+    let through_cursor = cursor_x + 1;
     tty_clear_pane_line(tty, ctx, cursor_y, 0, through_cursor, background);
 }
 
@@ -3183,10 +3333,12 @@ pub unsafe fn tty_cmd_clearscreen(tty: *mut tty, ctx: *const tty_ctx) {
 /// Fills the target with `E`s (DECALN), or has it redrawn when it is not all
 /// on the terminal.
 pub unsafe fn tty_cmd_alignmenttest(tty: *mut tty, ctx: *const tty_ctx) {
+    let terminal = &*tty;
+    let client = &*terminal.client;
     if (*ctx)
         .flags
         .contains(TtyContextFlags::WINDOW_BIGGER)
-        || (*(*tty).client)
+        || client
             .overlay_check
             .is_some()
     {
@@ -3196,15 +3348,7 @@ pub unsafe fn tty_cmd_alignmenttest(tty: *mut tty, ctx: *const tty_ctx) {
         return;
     }
     tty_attributes(tty, &raw const grid_default_cell, &raw const (*ctx).style);
-    // Wraps like C: a zero-height screen gives a region ending at u_int::MAX.
-    tty_region_pane(
-        tty,
-        ctx,
-        0,
-        (*ctx)
-            .height
-            .wrapping_sub(1),
-    );
+    tty_region_pane(tty, ctx, 0, (*ctx).height - 1);
     tty_margin_off(tty);
     for y in 0..(*ctx).height {
         tty_cursor_pane(tty, ctx, 0, y);
@@ -3219,11 +3363,13 @@ pub unsafe fn tty_cmd_cell(tty: *mut tty, ctx: *const tty_ctx) {
     let cell = &*(*ctx).cell;
     let screen = (*ctx).screen;
     let (cursor_x, cursor_y) = ((*ctx).cursor_x, (*ctx).cursor_y);
-    let (px, py) = ((*ctx).terminal_x(cursor_x), (*ctx).terminal_y(cursor_y));
     if !tty_is_visible(ctx, cursor_x, cursor_y, 1, 1) {
         return;
     }
-    let width = u_int::from(
+    let (Some(px), Some(py)) = ((*ctx).terminal_x(cursor_x), (*ctx).terminal_y(cursor_y)) else {
+        return;
+    };
+    let width = u32::from(
         cell.character
             .width(),
     );
@@ -3243,7 +3389,12 @@ pub unsafe fn tty_cmd_cell(tty: *mut tty, ctx: *const tty_ctx) {
 
     // In the last column of the bottom line the terminal may scroll, so it
     // needs the right region.
-    if px > (*tty).last_column() && cursor_y == (*ctx).scroll_lower && tty_full_width(tty, ctx) {
+    if (*tty)
+        .last_column()
+        .is_some_and(|last| px > last)
+        && cursor_y == (*ctx).scroll_lower
+        && tty_full_width(tty, ctx)
+    {
         tty_region_pane(tty, ctx, (*ctx).scroll_upper, (*ctx).scroll_lower);
     }
     tty_margin_off(tty);
@@ -3268,20 +3419,17 @@ pub unsafe fn tty_cmd_cells(tty: *mut tty, ctx: *const tty_ctx) {
         .argument
         .bytes();
     let (cursor_x, cursor_y) = ((*ctx).cursor_x, (*ctx).cursor_y);
-    let count = bytes.len();
-    if !tty_is_visible(ctx, cursor_x, cursor_y, count as u_int, 1) {
+    // screen_write_collect supplies at most one pane-width run of cells.
+    let count = bytes.len() as u32;
+    if !tty_is_visible(ctx, cursor_x, cursor_y, count, 1) {
         return;
     }
-    // Wraps like C throughout: negative region offsets are cast to u_int.
-    let x = ((*ctx).offset_x as u_int).wrapping_add(cursor_x);
+    let x = (*ctx).offset_x + cursor_x as i32;
     if (*ctx)
         .flags
         .contains(TtyContextFlags::WINDOW_BIGGER)
-        && (x < (*ctx).visible_x
-            || (x as size_t).wrapping_add(count)
-                > (*ctx)
-                    .visible_x
-                    .wrapping_add((*ctx).visible_width) as size_t)
+        && (x < (*ctx).visible_x as i32
+            || i64::from(x + count as i32) > i64::from((*ctx).visible_x) + i64::from((*ctx).visible_width))
     {
         if tty_will_wrap(tty, ctx, cursor_x, cursor_y) {
             (*ctx)
@@ -3296,12 +3444,11 @@ pub unsafe fn tty_cmd_cells(tty: *mut tty, ctx: *const tty_ctx) {
     tty_margin_off(tty);
     tty_cursor_pane_unless_wrap(tty, ctx, cursor_x, cursor_y);
     tty_attributes(tty, (*ctx).cell, &raw const (*ctx).style);
-    let (px, py) = ((*ctx).terminal_x(cursor_x), (*ctx).terminal_y(cursor_y));
-    for_each_range(tty_check_overlay_range(tty, px, py, count as u_int), |range| {
-        let column = range
-            .px
-            .wrapping_sub((*ctx).offset_x as u_int)
-            .wrapping_add((*ctx).visible_x);
+    let (Some(px), Some(py)) = ((*ctx).terminal_x(cursor_x), (*ctx).terminal_y(cursor_y)) else {
+        return;
+    };
+    for_each_range(tty_check_overlay_range(tty, px, py, count), |range| {
+        let column = cursor_x + range.px - px;
         tty_cursor_pane_unless_wrap(tty, ctx, column, cursor_y);
         // The overlay ranges lie within the `count` columns from `px`.
         let visible = &bytes[(range.px - px) as usize..][..range.nx as usize];
@@ -3335,7 +3482,7 @@ pub unsafe fn tty_set_selection(
     tty: *mut tty,
     clip: *const ::core::ffi::c_char,
     buf: *const ::core::ffi::c_char,
-    len: size_t,
+    len: usize,
 ) {
     if !(*tty)
         .flags
@@ -3379,11 +3526,13 @@ pub unsafe fn tty_cmd_rawstring(tty: *mut tty, ctx: *const tty_ctx) {
 /// command while an overlay is drawn.
 pub unsafe fn tty_cmd_syncstart(tty: *mut tty, ctx: *const tty_ctx) {
     let flags = (*ctx).flags;
+    let terminal = &*tty;
+    let client = &*terminal.client;
     let wanted = if flags.contains(TtyContextFlags::OVERLAY_SYNC) {
         flags.contains(TtyContextFlags::SYNC)
     } else {
         flags.contains(TtyContextFlags::SYNC)
-            || (*(*tty).client)
+            || client
                 .overlay_draw
                 .is_some()
     };
@@ -3396,10 +3545,18 @@ pub unsafe fn tty_cmd_syncstart(tty: *mut tty, ctx: *const tty_ctx) {
 /// default style), unless an overlay covers it or it would scroll a terminal
 /// without automatic margins.
 pub unsafe fn tty_cell(tty: *mut tty, gc: *const Cell, style_ctx: *const tty_style_ctx) {
-    if (*(*tty).term)
+    let terminal = &*tty;
+    let term = &*terminal.term;
+    if term
         .flags
         .contains(TermFlags::NO_AM)
+        && (*tty)
+            .cursor_y
+            .is_some()
         && (*tty).cursor_y == (*tty).last_row()
+        && (*tty)
+            .cursor_x
+            .is_some()
         && (*tty).cursor_x == (*tty).last_column()
     {
         return;
@@ -3410,7 +3567,15 @@ pub unsafe fn tty_cell(tty: *mut tty, gc: *const Cell, style_ctx: *const tty_sty
     {
         return;
     }
-    if !tty_check_overlay(tty, (*tty).cursor_x, (*tty).cursor_y) {
+    if !tty_check_overlay(
+        tty,
+        (*tty)
+            .cursor_x
+            .unwrap_or(u32::MAX),
+        (*tty)
+            .cursor_y
+            .unwrap_or(u32::MAX),
+    ) {
         return;
     }
     let cell = tty_check_codeset(tty, &*gc);
@@ -3427,8 +3592,8 @@ pub unsafe fn tty_cell(tty: *mut tty, gc: *const Cell, style_ctx: *const tty_sty
         character
             .as_ptr()
             .cast(),
-        character.len() as size_t,
-        u_int::from(character.width()),
+        character.len(),
+        u32::from(character.width()),
     );
 }
 
@@ -3460,12 +3625,12 @@ pub unsafe fn tty_reset(tty: *mut tty) {
 pub unsafe fn tty_invalidate(tty: *mut tty) {
     (*tty).cell = grid_default_cell;
     (*tty).last_cell = grid_default_cell;
-    (*tty).cursor_x = u_int::MAX;
-    (*tty).cursor_y = u_int::MAX;
-    (*tty).scroll_upper = u_int::MAX;
-    (*tty).scroll_left = u_int::MAX;
-    (*tty).scroll_lower = u_int::MAX;
-    (*tty).scroll_right = u_int::MAX;
+    (*tty).cursor_x = None;
+    (*tty).cursor_y = None;
+    (*tty).scroll_upper = u32::MAX;
+    (*tty).scroll_left = u32::MAX;
+    (*tty).scroll_lower = u32::MAX;
+    (*tty).scroll_right = u32::MAX;
     if !(*tty)
         .flags
         .contains(TtyFlags::STARTED)
@@ -3473,7 +3638,9 @@ pub unsafe fn tty_invalidate(tty: *mut tty) {
         (*tty).mode = ScreenMode::CURSOR;
         return;
     }
-    if (*(*tty).term)
+    let terminal = &*tty;
+    let term = &*terminal.term;
+    if term
         .flags
         .contains(TermFlags::DECSLRM)
     {
@@ -3481,7 +3648,7 @@ pub unsafe fn tty_invalidate(tty: *mut tty) {
     }
     tty_putcode(tty, tty_code_code::TTYC_SGR0);
     (*tty).mode = ScreenMode::ALL_MODES;
-    tty_update_mode(tty, ScreenMode::CURSOR, ::core::ptr::null_mut());
+    tty_update_mode(tty, ScreenMode::CURSOR, ptr::null_mut());
     tty_cursor(tty, 0, 0);
     tty_region_off(tty);
     tty_margin_off(tty);
@@ -3489,17 +3656,21 @@ pub unsafe fn tty_invalidate(tty: *mut tty) {
 
 /// Sets the scroll region to the whole terminal.
 pub unsafe fn tty_region_off(tty: *mut tty) {
-    tty_region(tty, 0, (*tty).last_row());
+    if let Some(last_row) = (*tty).last_row() {
+        tty_region(tty, 0, last_row);
+    }
 }
 
 /// Sets the scroll region to rows `upper` to `lower` of the target region.
-unsafe fn tty_region_pane(tty: *mut tty, ctx: *const tty_ctx, upper: u_int, lower: u_int) {
-    tty_region(tty, (*ctx).terminal_y(upper), (*ctx).terminal_y(lower));
+unsafe fn tty_region_pane(tty: *mut tty, ctx: *const tty_ctx, upper: u32, lower: u32) {
+    if let (Some(upper), Some(lower)) = ((*ctx).terminal_y(upper), (*ctx).terminal_y(lower)) {
+        tty_region(tty, upper, lower);
+    }
 }
 
 /// Sets the scroll region to rows `upper` to `lower`; the cursor is unknown
 /// afterwards.
-unsafe fn tty_region(tty: *mut tty, upper: u_int, lower: u_int) {
+unsafe fn tty_region(tty: *mut tty, upper: u32, lower: u32) {
     if (*tty).scroll_lower == lower && (*tty).scroll_upper == upper {
         return;
     }
@@ -3510,46 +3681,53 @@ unsafe fn tty_region(tty: *mut tty, upper: u_int, lower: u_int) {
     (*tty).scroll_lower = lower;
     // Some terminals wrap a cursor past the last column when the region is
     // set, so move it back first.
-    if (*tty).cursor_x >= (*tty).width {
-        let y = if (*tty).cursor_y == u_int::MAX {
-            0
-        } else {
-            (*tty).cursor_y
-        };
+    if (*tty)
+        .cursor_x
+        .is_none_or(|x| x >= (*tty).width)
+    {
+        let y = (*tty)
+            .cursor_y
+            .unwrap_or(0);
         tty_cursor(tty, 0, y);
     }
-    tty_putcode_ii(tty, tty_code_code::TTYC_CSR, upper as ::core::ffi::c_int, lower as ::core::ffi::c_int);
-    (*tty).cursor_x = u_int::MAX;
-    (*tty).cursor_y = u_int::MAX;
+    tty_putcode_ii(tty, tty_code_code::TTYC_CSR, upper as i32, lower as i32);
+    (*tty).cursor_x = None;
+    (*tty).cursor_y = None;
 }
 
 /// Sets the margins to the whole terminal.
 pub unsafe fn tty_margin_off(tty: *mut tty) {
-    tty_margin(tty, 0, (*tty).last_column());
+    if let Some(last_column) = (*tty).last_column() {
+        tty_margin(tty, 0, last_column);
+    }
 }
 
 /// Sets the margins to the target region's columns that the terminal shows.
 unsafe fn tty_margin_pane(tty: *mut tty, ctx: *const tty_ctx) {
-    // Wraps like C: the u_int differences are read back as signed columns,
-    // then clamped to the part of the window shown.
-    let offset = ((*ctx).offset_x as u_int).wrapping_sub((*ctx).visible_x);
-    let left = offset as ::core::ffi::c_int;
-    let right = offset
-        .wrapping_add((*ctx).width)
-        .wrapping_sub(1) as ::core::ffi::c_int;
-    let widest = (*ctx).visible_width as ::core::ffi::c_int;
-    let clamp = |column: ::core::ffi::c_int| {
+    let (left, right) = pane_margin_bounds(&*ctx);
+    tty_margin(tty, left, right);
+}
+
+/// The margins of a pane after clipping its signed offset to the visible window.
+fn pane_margin_bounds(ctx: &tty_ctx) -> (u32, u32) {
+    let offset = ctx.offset_x - ctx.visible_x as i32;
+    let left = offset;
+    let right = offset + ctx.width as i32 - 1;
+    let widest = ctx.visible_width as i32;
+    let clamp = |column: i32| {
         column
             .max(0)
-            .min(widest) as u_int
+            .min(widest) as u32
     };
-    tty_margin(tty, clamp(left), clamp(right));
+    (clamp(left), clamp(right))
 }
 
 /// Sets the left and right margins when the terminal has them; the cursor is
 /// unknown afterwards.
-unsafe fn tty_margin(tty: *mut tty, left: u_int, right: u_int) {
-    if !(*(*tty).term)
+unsafe fn tty_margin(tty: *mut tty, left: u32, right: u32) {
+    let terminal = &*tty;
+    let term = &*terminal.term;
+    if !term
         .flags
         .contains(TermFlags::DECSLRM)
     {
@@ -3558,60 +3736,59 @@ unsafe fn tty_margin(tty: *mut tty, left: u_int, right: u_int) {
     if (*tty).scroll_left == left && (*tty).scroll_right == right {
         return;
     }
-    tty_putcode_ii(
-        tty,
-        tty_code_code::TTYC_CSR,
-        (*tty).scroll_upper as ::core::ffi::c_int,
-        (*tty).scroll_lower as ::core::ffi::c_int,
-    );
+    tty_putcode_ii(tty, tty_code_code::TTYC_CSR, (*tty).scroll_upper as i32, (*tty).scroll_lower as i32);
     (*tty).scroll_left = left;
     (*tty).scroll_right = right;
-    if left == 0 && right == (*tty).last_column() {
+    if left == 0 && Some(right) == (*tty).last_column() {
         tty_putcode(tty, tty_code_code::TTYC_CLMG);
     } else {
-        tty_putcode_ii(tty, tty_code_code::TTYC_CMG, left as ::core::ffi::c_int, right as ::core::ffi::c_int);
+        tty_putcode_ii(tty, tty_code_code::TTYC_CMG, left as i32, right as i32);
     }
-    (*tty).cursor_x = u_int::MAX;
-    (*tty).cursor_y = u_int::MAX;
+    (*tty).cursor_x = None;
+    (*tty).cursor_y = None;
 }
 
 /// Whether writing at `cx`,`cy` of the target will land where the terminal
 /// already is: the text continues a wrapped line and the terminal's cursor
 /// sits past the end of the line above, so it wraps there by itself.
-unsafe fn tty_will_wrap(tty: *mut tty, ctx: *const tty_ctx, cx: u_int, cy: u_int) -> bool {
-    // Wraps like C: an unknown cursor row (u_int::MAX) plus one is row 0.
+unsafe fn tty_will_wrap(tty: *mut tty, ctx: *const tty_ctx, cx: u32, cy: u32) -> bool {
+    let terminal = &*tty;
+    let term = &*terminal.term;
     (*ctx)
         .flags
         .contains(TtyContextFlags::WRAPPED)
         && tty_full_width(tty, ctx)
-        && !(*(*tty).term)
-            .flags
-            .contains(TermFlags::NO_AM)
-        && ((*ctx).offset_x as u_int).wrapping_add(cx) == 0
-        && ((*ctx).offset_y as u_int).wrapping_add(cy)
-            == (*tty)
+        && !term.flags.contains(TermFlags::NO_AM)
+        && (*ctx).offset_x + cx as i32 == 0
+        && i64::from((*ctx).offset_y + cy as i32)
+            == i64::from((*tty)
                 .cursor_y
-                .wrapping_add(1)
-        && (*tty).cursor_x >= (*tty).width
-        && (*tty).cursor_y != (*tty).scroll_lower
+                .map_or(0, |row| row + 1))
+        // C also treats its unknown-column sentinel as past the right edge.
+        && (*tty)
+            .cursor_x
+            .is_none_or(|x| x >= (*tty).width)
+        && (*tty).cursor_y != Some((*tty).scroll_lower)
 }
 
 /// Moves to `cx`,`cy` of the target, unless the terminal will wrap there.
-unsafe fn tty_cursor_pane_unless_wrap(tty: *mut tty, ctx: *const tty_ctx, cx: u_int, cy: u_int) {
+unsafe fn tty_cursor_pane_unless_wrap(tty: *mut tty, ctx: *const tty_ctx, cx: u32, cy: u32) {
     if !tty_will_wrap(tty, ctx, cx, cy) {
         tty_cursor_pane(tty, ctx, cx, cy);
         return;
     }
-    crate::log_debug!("tty_cursor_pane_unless_wrap: will wrap at {},{}", (*tty).cursor_x, (*tty).cursor_y);
+    crate::log_debug!("tty_cursor_pane_unless_wrap: will wrap at {:?},{:?}", (*tty).cursor_x, (*tty).cursor_y);
 }
 
 /// Moves to `cx`,`cy` of the target region.
-unsafe fn tty_cursor_pane(tty: *mut tty, ctx: *const tty_ctx, cx: u_int, cy: u_int) {
-    tty_cursor(tty, (*ctx).terminal_x(cx), (*ctx).terminal_y(cy));
+unsafe fn tty_cursor_pane(tty: *mut tty, ctx: *const tty_ctx, cx: u32, cy: u32) {
+    if let (Some(x), Some(y)) = ((*ctx).terminal_x(cx), (*ctx).terminal_y(cy)) {
+        tty_cursor(tty, x, y);
+    }
 }
 /// Moves the terminal's cursor to `cx`,`cy` with the shortest sequence the
 /// terminal has; a column past the last one is pulled back to it.
-pub unsafe fn tty_cursor(tty: *mut tty, mut cx: u_int, cy: u_int) {
+pub unsafe fn tty_cursor(tty: *mut tty, mut cx: u32, cy: u32) {
     if (*tty)
         .flags
         .contains(TtyFlags::BLOCK)
@@ -3620,29 +3797,39 @@ pub unsafe fn tty_cursor(tty: *mut tty, mut cx: u_int, cy: u_int) {
     }
     let (this_x, this_y) = ((*tty).cursor_x, (*tty).cursor_y);
     // Already in the automatic margin space and wanted there: do not move.
-    if cx == this_x && cy == this_y && cx == (*tty).width {
+    if Some(cx) == this_x && Some(cy) == this_y && cx == (*tty).width {
         return;
     }
-    let last_column = (*tty).last_column();
+    let Some(last_column) = (*tty).last_column() else {
+        return;
+    };
     if cx > last_column {
         crate::log_debug!("tty_cursor: x too big {cx} > {last_column}");
         cx = last_column;
     }
-    if cx == this_x && cy == this_y {
+    if Some(cx) == this_x && Some(cy) == this_y {
         return;
     }
-    // Relative moves need a cursor inside the line; otherwise move absolutely.
-    if this_x > last_column || !tty_cursor_relative(tty, this_x, this_y, cx, cy) {
-        tty_putcode_ii(tty, tty_code_code::TTYC_CUP, cy as ::core::ffi::c_int, cx as ::core::ffi::c_int);
+    // Relative moves need a known column inside the line; otherwise move absolutely.
+    // The row may still be unknown: C keeps it as UINT_MAX and compares it anyway, so
+    // `tty_putn` from an unknown cursor (column known, row not) can still take a
+    // relative path whose "next row" is row 0. Keep that quirk.
+    let relative_row = this_y.unwrap_or(UNKNOWN_ROW);
+    if !matches!(this_x, Some(x) if x <= last_column && tty_cursor_relative(tty, x, relative_row, cx, cy)) {
+        tty_putcode_ii(tty, tty_code_code::TTYC_CUP, cy as i32, cx as i32);
     }
-    (*tty).cursor_x = cx;
-    (*tty).cursor_y = cy;
+    (*tty).cursor_x = Some(cx);
+    (*tty).cursor_y = Some(cy);
 }
+
+/// How C stores an outer-terminal row it does not know. Only `tty_cursor`'s
+/// relative-move choice still sees it, because C compares that value as a row.
+const UNKNOWN_ROW: u32 = u32::MAX;
 
 /// Moves the cursor from `this_x`,`this_y` (inside the line) to `cx`,`cy` with
 /// a short relative sequence; false when there is none and an absolute move
-/// is needed.
-unsafe fn tty_cursor_relative(tty: *mut tty, this_x: u_int, this_y: u_int, cx: u_int, cy: u_int) -> bool {
+/// is needed. `this_y` is [`UNKNOWN_ROW`] when the row is not known.
+unsafe fn tty_cursor_relative(tty: *mut tty, this_x: u32, this_y: u32, cx: u32, cy: u32) -> bool {
     let term = (*tty).term;
     let has = |code| tty_term_has(term, code) != 0;
     let margins = (*term)
@@ -3650,9 +3837,7 @@ unsafe fn tty_cursor_relative(tty: *mut tty, this_x: u_int, this_y: u_int, cx: u
         .contains(TermFlags::DECSLRM);
     // Carriage return goes to column 0 unless a left margin is set.
     let return_reaches_edge = !margins || (*tty).scroll_left == 0;
-    // Wraps like C throughout: the row may be unknown (u_int::MAX) while the
-    // column is known, and a terminal that reported a size of 0 has every
-    // column inside its line.
+    // An unknown row (UINT_MAX) advances to row 0, as in C.
     let next_row = this_y.wrapping_add(1);
 
     if cx == 0 && cy == 0 && has(tty_code_code::TTYC_HOME) {
@@ -3671,18 +3856,19 @@ unsafe fn tty_cursor_relative(tty: *mut tty, this_x: u_int, this_y: u_int, cx: u
             tty_putc(tty, b'\r');
             return true;
         }
-        if cx == this_x.wrapping_sub(1) && has(tty_code_code::TTYC_CUB1) {
+        if this_x > 0 && cx == this_x - 1 && has(tty_code_code::TTYC_CUB1) {
             tty_putcode(tty, tty_code_code::TTYC_CUB1);
             return true;
         }
-        if cx == this_x.wrapping_add(1) && has(tty_code_code::TTYC_CUF1) {
+        if cx == this_x + 1 && has(tty_code_code::TTYC_CUF1) {
             tty_putcode(tty, tty_code_code::TTYC_CUF1);
             return true;
         }
-        let left = this_x.wrapping_sub(cx) as ::core::ffi::c_int;
+        // C narrows the signed difference before choosing a terminfo capability.
+        let left = this_x.wrapping_sub(cx) as i32;
         // HPA when the move is longer than the column itself, else CUB/CUF.
         if left.unsigned_abs() > cx && has(tty_code_code::TTYC_HPA) {
-            tty_putcode_i(tty, tty_code_code::TTYC_HPA, cx as ::core::ffi::c_int);
+            tty_putcode_i(tty, tty_code_code::TTYC_HPA, cx as i32);
             return true;
         }
         if left > 0 && has(tty_code_code::TTYC_CUB) && !margins {
@@ -3695,12 +3881,13 @@ unsafe fn tty_cursor_relative(tty: *mut tty, this_x: u_int, this_y: u_int, cx: u
             return true;
         }
         if left < 0 && has(tty_code_code::TTYC_CUF) && !margins {
+            // A terminal reply may put the column at the signed boundary.
             tty_putcode_i(tty, tty_code_code::TTYC_CUF, left.wrapping_neg());
             return true;
         }
     } else if cx == this_x {
         // Step 2: the row alone moves.
-        if this_y != (*tty).scroll_upper && cy == this_y.wrapping_sub(1) && has(tty_code_code::TTYC_CUU1) {
+        if this_y != (*tty).scroll_upper && this_y > 0 && cy == this_y - 1 && has(tty_code_code::TTYC_CUU1) {
             tty_putcode(tty, tty_code_code::TTYC_CUU1);
             return true;
         }
@@ -3708,22 +3895,24 @@ unsafe fn tty_cursor_relative(tty: *mut tty, this_x: u_int, this_y: u_int, cx: u
             tty_putcode(tty, tty_code_code::TTYC_CUD1);
             return true;
         }
-        let up = this_y.wrapping_sub(cy) as ::core::ffi::c_int;
-        let target = cy.wrapping_sub(up as u_int);
+        // C narrows the signed distance; the target comparison is unsigned in C.
+        let up = this_y.wrapping_sub(cy) as i32;
+        let target = i64::from(cy) - i64::from(up);
         // VPA when the move is longer than the row itself or would cross the
         // scroll region, else CUU/CUD.
         if up.unsigned_abs() > cy
-            || up < 0 && target > (*tty).scroll_lower
-            || up > 0 && target < (*tty).scroll_upper
+            || up < 0 && target > i64::from((*tty).scroll_lower)
+            || up > 0 && target >= 0 && target < i64::from((*tty).scroll_upper)
         {
             if has(tty_code_code::TTYC_VPA) {
-                tty_putcode_i(tty, tty_code_code::TTYC_VPA, cy as ::core::ffi::c_int);
+                tty_putcode_i(tty, tty_code_code::TTYC_VPA, cy as i32);
                 return true;
             }
         } else if up > 0 && has(tty_code_code::TTYC_CUU) {
             tty_putcode_i(tty, tty_code_code::TTYC_CUU, up);
             return true;
         } else if up < 0 && has(tty_code_code::TTYC_CUD) {
+            // A terminal reply may put the row at the signed boundary.
             tty_putcode_i(tty, tty_code_code::TTYC_CUD, up.wrapping_neg());
             return true;
         }
@@ -3776,7 +3965,9 @@ unsafe fn tty_dim_default_colour(tty: *mut tty, colour: Colour, foreground: bool
         return reported;
     }
     let (light, dark) = (Colour::Basic(AnsiColour::White), Colour::Basic(AnsiColour::Black));
-    let theme = (*(*tty).client).theme;
+    let terminal = &*tty;
+    let client = &*terminal.client;
+    let theme = client.theme;
     if theme.0 == client_theme::THEME_DARK.0 {
         return if foreground { light } else { dark };
     }
@@ -3791,27 +3982,29 @@ unsafe fn tty_dim_default_colour(tty: *mut tty, colour: Colour, foreground: bool
 pub unsafe fn tty_attributes(tty: *mut tty, gc: *const Cell, style_ctx: *const tty_style_ctx) {
     let default_style = tty_style_ctx {
         defaults: &raw const grid_default_cell,
-        palette: ::core::ptr::null_mut(),
+        palette: ptr::null_mut(),
         dim: 0,
-        hyperlinks: ::core::ptr::null_mut(),
+        hyperlinks: ptr::null_mut(),
     };
     let style_ctx = if style_ctx.is_null() {
         &raw const default_style
     } else {
         style_ctx
     };
+    let style = &*style_ctx;
+    let defaults = &*style.defaults;
     let tc: *mut Cell = &raw mut (*tty).cell;
-    let palette = (*style_ctx).palette;
+    let palette = style.palette;
     let mut gc2 = *gc;
     if !(*gc)
         .flags
         .contains(CellFlags::NO_PALETTE)
     {
         if gc2.foreground == Colour::Default {
-            gc2.foreground = (*(*style_ctx).defaults).foreground;
+            gc2.foreground = defaults.foreground;
         }
         if gc2.background == Colour::Default {
-            gc2.background = (*(*style_ctx).defaults).background;
+            gc2.background = defaults.background;
         }
         if let Some(palette) = palette.as_ref() {
             if let Some(colour) = palette.get(gc2.foreground) {
@@ -3825,15 +4018,15 @@ pub unsafe fn tty_attributes(tty: *mut tty, gc: *const Cell, style_ctx: *const t
     gc2.foreground = tty_map_theme_colour(tty, gc2.foreground);
     gc2.background = tty_map_theme_colour(tty, gc2.background);
     gc2.underline_colour = tty_map_theme_colour(tty, gc2.underline_colour);
-    if (*style_ctx).dim != 0 {
+    if style.dim != 0 {
         gc2.foreground = tty_dim_default_colour(tty, gc2.foreground, true);
         gc2.background = tty_dim_default_colour(tty, gc2.background, false);
         gc2.foreground = gc2
             .foreground
-            .dimmed((*style_ctx).dim);
+            .dimmed(style.dim);
         gc2.background = gc2
             .background
-            .dimmed((*style_ctx).dim);
+            .dimmed(style.dim);
     }
     if gc2.attributes
         == (*tty)
@@ -3945,7 +4138,7 @@ pub unsafe fn tty_attributes(tty: *mut tty, gc: *const Cell, style_ctx: *const t
     if added.contains(CellAttributes::CHARSET) && tty_acs_needed(tty) {
         tty_putcode(tty, tty_code_code::TTYC_SMACS);
     }
-    tty_hyperlink(tty, gc, (*style_ctx).hyperlinks);
+    tty_hyperlink(tty, gc, style.hyperlinks);
     (*tty).last_cell = gc2;
 }
 /// The outer terminal's colour support, read once per cell so that choosing
@@ -3953,7 +4146,7 @@ pub unsafe fn tty_attributes(tty: *mut tty, gc: *const Cell, style_ctx: *const t
 #[derive(Clone, Copy, Debug)]
 struct ColourCapabilities {
     /// Colours the terminal shows: 256 with `TermFlags::COLOURS_256`, else its `colors`.
-    count: u_int,
+    count: u32,
     /// `TermFlags::COLOURS_256`: bright colours go out as aixterm SGR 90-97 and 100-107.
     has_256_colours: bool,
     /// `TermFlags::RGB_COLOURS`: RGB colours need no downgrade.
@@ -3987,7 +4180,7 @@ impl ColourCapabilities {
             count: if has_256_colours {
                 256
             } else {
-                tty_term_number(term, tty_code_code::TTYC_COLORS) as u_int
+                tty_term_number(term, tty_code_code::TTYC_COLORS) as u32
             },
             has_256_colours,
             has_rgb_colours: (*term)
@@ -4011,14 +4204,18 @@ impl ColourCapabilities {
 /// # Safety
 /// `tty` is null or points at a live tty whose client is null or live.
 unsafe fn tty_theme_colours(tty: *const tty) -> Option<[Colour; ThemeColour::COUNT]> {
-    if tty.is_null()
-        || (*tty)
-            .client
-            .is_null()
+    if tty.is_null() {
+        return None;
+    }
+    let terminal = &*tty;
+    if terminal
+        .client
+        .is_null()
     {
         return None;
     }
-    Some((*(*tty).client).theme_colours)
+    let client = &*terminal.client;
+    Some(client.theme_colours)
 }
 
 /// A theme colour resolved through the client's theme; the default colour
@@ -4178,7 +4375,7 @@ trait ColourWriter {
     /// A literal `ESC [ parameter m`.
     fn sgr(&mut self, parameter: u32);
     fn code(&mut self, code: tty_code_code);
-    fn code_number(&mut self, code: tty_code_code, number: ::core::ffi::c_int);
+    fn code_number(&mut self, code: tty_code_code, number: i32);
     fn code_rgb(&mut self, code: tty_code_code, red: u8, green: u8, blue: u8);
 }
 
@@ -4208,7 +4405,7 @@ impl ColourWriter for TtyColourWriter<'_> {
         unsafe { tty_putcode(self.0, code) }
     }
 
-    fn code_number(&mut self, code: tty_code_code, number: ::core::ffi::c_int) {
+    fn code_number(&mut self, code: tty_code_code, number: i32) {
         // SAFETY: as in `reset`.
         unsafe { tty_putcode_i(self.0, code, number) }
     }
@@ -4359,9 +4556,7 @@ fn write_underline(writer: &mut impl ColourWriter, us: Colour, capabilities: &Co
     match us {
         Colour::Default | Colour::Terminal => writer.code(tty_code_code::TTYC_OL),
         Colour::Rgb(red, green, blue) => {
-            let packed = ::core::ffi::c_int::from(red) << 16
-                | ::core::ffi::c_int::from(green) << 8
-                | ::core::ffi::c_int::from(blue);
+            let packed = i32::from(red) << 16 | i32::from(green) << 8 | i32::from(blue);
             if capabilities.setulc {
                 writer.code_number(tty_code_code::TTYC_SETULC, packed);
             } else if capabilities.setal_rgb {
@@ -4439,23 +4634,19 @@ unsafe fn tty_style_changed(wp: *mut window_pane) {
             .id
             .get()
     );
-    (*wp).flags &= !PANE_STYLECHANGED;
+    (*wp)
+        .flags
+        .remove(crate::mux::window::PaneFlags::STYLECHANGED);
     let ft = format_create_no_jobs(
-        ::core::ptr::null_mut::<client>(),
-        ::core::ptr::null_mut::<cmdq_item>(),
+        ptr::null_mut(),
+        ptr::null_mut(),
         (FORMAT_PANE
             | (*wp)
                 .id
-                .get()) as ::core::ffi::c_int,
+                .get()) as i32,
         FORMAT_NOJOBS,
     );
-    format_defaults(
-        ft,
-        ::core::ptr::null_mut::<client>(),
-        ::core::ptr::null_mut::<session>(),
-        ::core::ptr::null_mut::<winlink>(),
-        wp,
-    );
+    format_defaults(ft, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), wp);
     (*wp).cached_active_gc = tty_window_default_style(wp);
     let active_style = style_add(&raw mut (*wp).cached_active_gc, options, c"window-active-style".as_ptr(), ft);
     (*wp).cached_active_dim = active_style.dim;
@@ -4468,45 +4659,47 @@ unsafe fn tty_style_changed(wp: *mut window_pane) {
 /// Fills `gc` with the pane's default colours from its window style (the
 /// active style for the active pane where it sets one), and `dim` (unless
 /// null) with how much the style dims.
-pub unsafe fn tty_default_colours(gc: *mut Cell, wp: *mut window_pane, dim: *mut u_int) {
-    if (*wp).flags & PANE_STYLECHANGED != 0 {
+pub unsafe fn tty_default_colours(gc: *mut Cell, wp: *mut window_pane, dim: *mut u32) {
+    if (*wp)
+        .flags
+        .contains(crate::mux::window::PaneFlags::STYLECHANGED)
+    {
         tty_style_changed(wp);
     }
-    let active = wp == (*(*wp).window).active;
-    *gc = grid_default_cell;
-    (*gc).foreground = if active
-        && (*wp)
+    let pane = &*wp;
+    let window = &*pane.window();
+    let active = wp == window.active();
+    let cell = &mut *gc;
+    *cell = grid_default_cell;
+    cell.foreground = if active
+        && pane
             .cached_active_gc
             .foreground
             != Colour::Default
     {
-        (*wp)
-            .cached_active_gc
+        pane.cached_active_gc
             .foreground
     } else {
-        (*wp)
-            .cached_gc
+        pane.cached_gc
             .foreground
     };
-    (*gc).background = if active
-        && (*wp)
+    cell.background = if active
+        && pane
             .cached_active_gc
             .background
             != Colour::Default
     {
-        (*wp)
-            .cached_active_gc
+        pane.cached_active_gc
             .background
     } else {
-        (*wp)
-            .cached_gc
+        pane.cached_gc
             .background
     };
     if !dim.is_null() {
         *dim = if active {
-            (*wp).cached_active_dim
+            pane.cached_active_dim
         } else {
-            (*wp).cached_dim
+            pane.cached_dim
         };
     }
 }
@@ -4543,7 +4736,7 @@ pub unsafe fn tty_set_progress_bar(tty: *mut tty, pb: *mut progress_bar) {
             tty_code_code::TTYC_SPB,
             (*pb)
                 .state
-                .0 as ::core::ffi::c_int,
+                .0 as i32,
             (*pb).progress,
         );
     }
@@ -4567,10 +4760,10 @@ mod tests {
             let handle = core.handle();
             let mut client = Box::<MaybeUninit<client>>::new(MaybeUninit::zeroed());
             let client_ptr = client.as_mut_ptr();
-            std::ptr::addr_of_mut!((*client_ptr).core_handle).write(Some(handle));
-            std::ptr::addr_of_mut!((*client_ptr).name).write(c"tty-deadline-test".as_ptr());
-            std::ptr::addr_of_mut!((*client_ptr).flags).write(0);
-            std::ptr::addr_of_mut!((*client_ptr).discarded).write(0);
+            ptr::addr_of_mut!((*client_ptr).core_handle).write(Some(handle));
+            ptr::addr_of_mut!((*client_ptr).name).write(c"tty-deadline-test".as_ptr());
+            ptr::addr_of_mut!((*client_ptr).flags).write(0);
+            ptr::addr_of_mut!((*client_ptr).discarded).write(0);
 
             let mut tty = Box::new(super::tty::new());
             tty.client = client_ptr;
@@ -4706,17 +4899,121 @@ mod tests {
         }
     }
 
+    #[test]
+    fn unknown_cursor_uses_absolute_position_and_zero_width_has_no_last_column() {
+        use crate::app::server::tests::message::global_options_guard;
+        use crate::config::options::{options_create, options_default, options_free, options_search};
+        use crate::environment::{environ_create, environ_free};
+
+        let _guard = global_options_guard();
+        unsafe {
+            global_options = options_create(None);
+            for name in [c"terminal-overrides", c"terminal-features"] {
+                options_default(global_options, options_search(name.as_ptr()));
+            }
+            let mut fixture = Fixture::new();
+            let tty = fixture.tty_ptr();
+            let terminal = &mut *tty;
+            let client = &mut *terminal.client;
+            client.environ = environ_create();
+            let caps = [
+                c"clear=\x1B[H\x1B[2J"
+                    .as_ptr()
+                    .cast_mut(),
+                c"cup=\x1B[%i%p1%d;%p2%dH"
+                    .as_ptr()
+                    .cast_mut(),
+            ];
+            (*tty).term = tty_term_create(
+                tty,
+                c"test"
+                    .as_ptr()
+                    .cast_mut(),
+                caps.as_ptr()
+                    .cast_mut(),
+                2,
+            )
+            .expect("test terminal has clear and cup");
+            (*tty).cursor_x = None;
+            (*tty).cursor_y = None;
+            tty_cursor(tty, 3, 4);
+            let terminal = &*tty;
+            let output = terminal
+                .native
+                .output_backlog
+                .iter()
+                .flatten()
+                .copied()
+                .collect::<Vec<_>>();
+            assert_eq!(output, b"\x1B[5;4H");
+            assert_eq!(((*tty).cursor_x, (*tty).cursor_y), (Some(3), Some(4)));
+
+            // A known column with an unknown row still moves relatively, as C's
+            // UINT_MAX row does: row 0 is "the next line", so C writes CR LF.
+            let terminal = &mut *tty;
+            terminal
+                .native
+                .output_backlog
+                .clear();
+            (*tty).cursor_x = Some(3);
+            (*tty).cursor_y = None;
+            (*tty).scroll_lower = 23;
+            tty_cursor(tty, 0, 0);
+            let terminal = &*tty;
+            let output = terminal
+                .native
+                .output_backlog
+                .iter()
+                .flatten()
+                .copied()
+                .collect::<Vec<_>>();
+            assert_eq!(output, b"\r\n");
+            assert_eq!(((*tty).cursor_x, (*tty).cursor_y), (Some(0), Some(0)));
+
+            (*tty).width = 0;
+            assert_eq!((*tty).last_column(), None);
+            assert_eq!((*tty).last_row(), Some(23));
+            let terminal = &mut *tty;
+            terminal
+                .native
+                .output_backlog
+                .clear();
+            tty_cursor(tty, 0, 0);
+            let terminal = &*tty;
+            assert!(
+                terminal
+                    .native
+                    .output_backlog
+                    .is_empty()
+            );
+
+            drop(Box::from_raw((*tty).term));
+            let terminal = &*tty;
+            let client = &*terminal.client;
+            environ_free(client.environ);
+            options_free(global_options);
+            global_options = ptr::null_mut();
+        }
+    }
+
+    #[test]
+    fn status_lines_cannot_create_rows_beyond_terminal_height() {
+        assert_eq!(window_rows(4, 5), 0);
+        assert_eq!(window_rows(4, 4), 0);
+        assert_eq!(window_rows(4, 2), 2);
+    }
+
     /// Clipping target regions to the part of the window a terminal shows.
     mod clamp {
         use super::*;
 
         fn context(bigger: bool) -> tty_ctx {
             tty_ctx {
-                screen: ::core::ptr::null_mut(),
+                screen: ptr::null_mut(),
                 redraw: None,
                 set_client: None,
-                callback_data: ::core::ptr::null_mut(),
-                cell: ::core::ptr::null(),
+                callback_data: ptr::null_mut(),
+                cell: ptr::null(),
                 flags: if bigger {
                     TtyContextFlags::WINDOW_BIGGER
                 } else {
@@ -4736,10 +5033,10 @@ mod tests {
                 background: Colour::Default,
                 defaults: Cell::ZEROED,
                 style: tty_style_ctx {
-                    defaults: ::core::ptr::null(),
-                    palette: ::core::ptr::null_mut(),
+                    defaults: ptr::null(),
+                    palette: ptr::null_mut(),
                     dim: 0,
-                    hyperlinks: ::core::ptr::null_mut(),
+                    hyperlinks: ptr::null_mut(),
                 },
                 visible_x: 0,
                 visible_y: 0,
@@ -4765,7 +5062,7 @@ mod tests {
 
         /// Representative cases, pinned from the C-shaped clamps the rewrite
         /// replaced, which it matched over 90,000 mixes of offsets, positions,
-        /// lengths and visible parts before they were deleted (evidence `B3.F3`).
+        /// lengths and visible parts before they were deleted.
         #[test]
         fn pinned_clipping() {
             // [skip, start on the terminal, length, row]
@@ -4786,6 +5083,32 @@ mod tests {
             let (columns, rows) = unsafe { tty_clamp_area(&floating, 0, 0, 10, 2) }.unwrap();
             assert_eq!((columns.start, columns.length), ((-3_i32) as u32, 10));
             assert_eq!((rows.skip, rows.start, rows.length), (0, 0, 2));
+
+            floating.flags = TtyContextFlags::WINDOW_BIGGER;
+            assert_eq!(line(&floating, 0, 0, 10), None, "C's unsigned visibility rejects a negative origin");
+            assert!(unsafe { tty_clamp_area(&floating, 0, 0, 10, 2) }.is_none());
+        }
+
+        #[test]
+        fn empty_spans_and_views_draw_nothing() {
+            let mut ctx = panned(10);
+            assert_eq!(line(&ctx, 0, 0, 0), None);
+            assert!(unsafe { tty_clamp_area(&ctx, 0, 0, 10, 0) }.is_none());
+            ctx.visible_width = 0;
+            assert_eq!(line(&ctx, 0, 0, 10), None);
+            assert!(unsafe { tty_clamp_area(&ctx, 0, 0, 10, 2) }.is_none());
+        }
+
+        #[test]
+        fn pane_margins_keep_signed_offsets_and_c_narrowing() {
+            let mut ctx = context(true);
+            ctx.offset_x = -3;
+            ctx.visible_width = 20;
+            ctx.width = 10;
+            assert_eq!(pane_margin_bounds(&ctx), (0, 6));
+
+            ctx.offset_x = 30;
+            assert_eq!(pane_margin_bounds(&ctx), (20, 20));
         }
     }
 

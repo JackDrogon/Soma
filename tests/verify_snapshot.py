@@ -70,6 +70,7 @@ class VerifySnapshotTest(unittest.TestCase):
                             printf '%s\\n' "$$" >_ref/tmp/owned-cargo.pid
                             while [[ ! -e _ref/tmp/owned-cli.pid ||
                                      ! -e _ref/tmp/owned-pty.pid ||
+                                     ! -e _ref/tmp/owned-lifecycle.pid ||
                                      ! -e _ref/tmp/owned-upstream.pid ]]; do
                                 sleep 0.01
                             done
@@ -81,7 +82,7 @@ class VerifySnapshotTest(unittest.TestCase):
                             chmod 0755 target/debug/tmux.relinked
                             mv -f target/debug/tmux.relinked target/debug/tmux
                             : >_ref/tmp/cargo-test-relinked
-                            for role in cli pty upstream; do
+                            for role in cli pty lifecycle upstream; do
                                 printf 'relinked\\n' >"_ref/tmp/relink-$role.fifo"
                             done
                         fi
@@ -105,6 +106,7 @@ class VerifySnapshotTest(unittest.TestCase):
             case $SCRIPT in
                 */e2e/cli-smoke.sh) role=cli ;;
                 */e2e/run-pty.sh) role=pty ;;
+                */e2e/lifecycle-contracts.sh) role=lifecycle ;;
                 */upstream/run-regress.sh) role=upstream ;;
                 *) exit 2 ;;
             esac
@@ -143,6 +145,7 @@ class VerifySnapshotTest(unittest.TestCase):
         for relative in (
             "tests/e2e/cli-smoke.sh",
             "tests/e2e/run-pty.sh",
+            "tests/e2e/lifecycle-contracts.sh",
             "tests/upstream/run-regress.sh",
         ):
             script = project / relative
@@ -152,7 +155,7 @@ class VerifySnapshotTest(unittest.TestCase):
         if snapshot_failure:
             (tmp / "failure-mode").touch()
         else:
-            for role in ("cli", "pty", "upstream"):
+            for role in ("cli", "pty", "lifecycle", "upstream"):
                 os.mkfifo(tmp / f"relink-{role}.fifo")
         if stalled:
             (tmp / "stall-mode").touch()
@@ -222,7 +225,7 @@ class VerifySnapshotTest(unittest.TestCase):
         )
         self.assertTrue((project / "_ref/tmp/cargo-test-relinked").exists())
 
-        for role in ("cli", "pty", "upstream"):
+        for role in ("cli", "pty", "lifecycle", "upstream"):
             observed = dict(
                 line.split("=", 1)
                 for line in (project / f"_ref/tmp/observed-{role}.txt")
@@ -245,7 +248,7 @@ class VerifySnapshotTest(unittest.TestCase):
         self.assertFalse((project / "_ref/tmp/runtime-ran").exists())
         cargo_build = (run_root / "stages/cargo-build.tsv").read_text().split("\t")
         self.assertEqual(cargo_build[1], "FAIL")
-        for stage in ("cli-smoke", "pty-32-facts", "upstream-regress"):
+        for stage in ("cli-smoke", "pty-32-facts", "lifecycle-contracts", "upstream-regress"):
             fields = (run_root / f"stages/{stage}.tsv").read_text().split("\t")
             self.assertEqual(fields[1], "SKIP")
 
@@ -274,7 +277,7 @@ class VerifySnapshotTest(unittest.TestCase):
         diagnostic = f"harness: {harness_root}\nevidence: {evidence}"
         self.assertEqual(result.returncode, 124, diagnostic)
         self.assertTrue((project / "_ref/tmp/stalled-ready").exists(), diagnostic)
-        self.assertEqual(len(pid_records), 4, diagnostic)
+        self.assertEqual(len(pid_records), 5, diagnostic)
         self.assertEqual(lingering, [], diagnostic)
 
 

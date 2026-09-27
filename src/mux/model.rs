@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::{CStr, CString};
 use std::num::NonZeroU64;
 use std::ptr::NonNull;
 
@@ -13,8 +14,8 @@ use crate::runtime::slots::{GenerationalKey, GenerationalSlots};
 // fields and call sites import CoreHandle directly.
 pub(crate) use crate::app::core::CoreHandle as ModelHandle;
 
-use super::session::session;
-use super::window::{window, window_pane};
+use super::session::{SessionGroup, session};
+use super::window::{window, window_pane, winlink};
 
 macro_rules! model_key {
     ($name:ident) => {
@@ -31,23 +32,22 @@ macro_rules! model_key {
             }
 
             fn slot(self) -> u32 {
-                self.0
-                    .get() as u32
+                self.0.get() as u32
             }
 
             fn generation(self) -> u32 {
-                (self
-                    .0
-                    .get()
-                    >> 32) as u32
+                (self.0.get() >> 32) as u32
             }
         }
     };
 }
 
 model_key!(SessionKey);
+model_key!(SessionGroupKey);
 model_key!(WindowKey);
 model_key!(PaneKey);
+model_key!(WinLinkKey);
+model_key!(LayoutNodeKey);
 model_key!(ClientKey);
 model_key!(MonitorKey);
 model_key!(RunShellKey);
@@ -262,13 +262,16 @@ impl<K: GenerationalKey, T> WindowOwners<K, T> {
 #[derive(Default)]
 pub(crate) struct ModelRegistry {
     sessions: Owners<SessionKey, session>,
+    groups: Owners<SessionGroupKey, SessionGroup>,
+    group_names: BTreeMap<CString, SessionGroupKey>,
     windows: WindowOwners<WindowKey, window>,
     panes: Owners<PaneKey, window_pane>,
+    winlinks: Owners<WinLinkKey, winlink>,
     clients: GenerationalSlots<ClientKey, NonNull<client>>,
     monitors: Owners<MonitorKey, monitor_set>,
     run_shells: Owners<RunShellKey, cmd_run_shell_data>,
     client_files: Owners<ClientFileKey, client_file>,
-    client_file_index: BTreeMap<(FileScope, core::ffi::c_int), ClientFileKey>,
+    client_file_index: BTreeMap<(FileScope, i32), ClientFileKey>,
     format_jobs: Owners<FormatJobKey, format_job>,
     format_job_index: BTreeMap<(FormatJobScope, u32, Vec<u8>), FormatJobKey>,
 }
@@ -298,6 +301,63 @@ impl ModelRegistry {
             .remove(key)
     }
 
+    pub(crate) fn insert_group(&mut self, value: Box<SessionGroup>) -> SessionGroupKey {
+        let name = value
+            .name
+            .clone();
+        let key = self
+            .groups
+            .try_insert(value)
+            .unwrap_or_else(|_| panic!("session group slots exhausted"));
+        self.group_names
+            .insert(name, key);
+        key
+    }
+
+    pub(crate) fn group(&self, key: SessionGroupKey) -> Option<&SessionGroup> {
+        self.groups
+            .get(key)
+    }
+
+    pub(crate) fn group_mut(&mut self, key: SessionGroupKey) -> Option<&mut SessionGroup> {
+        self.groups
+            .get_mut(key)
+    }
+
+    pub(crate) fn group_key(&self, name: &CStr) -> Option<SessionGroupKey> {
+        self.group_names
+            .get(name)
+            .copied()
+    }
+
+    pub(crate) fn first_group(&self) -> Option<SessionGroupKey> {
+        self.group_names
+            .values()
+            .next()
+            .copied()
+    }
+
+    pub(crate) fn next_group(&self, name: &CStr) -> Option<SessionGroupKey> {
+        use std::ops::Bound;
+        self.group_names
+            .range::<CStr, _>((Bound::Excluded(name), Bound::Unbounded))
+            .next()
+            .map(|(_, key)| *key)
+    }
+
+    pub(crate) fn remove_group(&mut self, key: SessionGroupKey) -> Option<Box<SessionGroup>> {
+        let value = self
+            .groups
+            .remove(key)?;
+        self.group_names
+            .remove(
+                value
+                    .name
+                    .as_c_str(),
+            );
+        Some(value)
+    }
+
     pub(crate) fn try_insert_window(&mut self, value: Box<window>) -> Result<WindowKey, Box<window>> {
         self.windows
             .try_insert(value)
@@ -306,11 +366,19 @@ impl ModelRegistry {
     pub(crate) fn window(&self, key: WindowKey) -> Option<&window> {
         self.windows
             .get(key)
+            .filter(|window| !window.destroyed)
     }
 
     pub(crate) fn window_mut(&mut self, key: WindowKey) -> Option<&mut window> {
         self.windows
             .get_mut(key)
+            .filter(|window| !window.destroyed)
+    }
+
+    /// Storage remains addressable to panes after public window identity is gone.
+    pub(crate) fn window_storage(&self, key: WindowKey) -> Option<&window> {
+        self.windows
+            .get(key)
     }
 
     pub(crate) fn retain_window_link(&mut self, key: WindowKey) -> Result<usize, WindowUseError> {
@@ -338,9 +406,27 @@ impl ModelRegistry {
             .usage(key)
     }
 
-    pub(crate) fn remove_window(&mut self, key: WindowKey) -> Result<Box<window>, WindowRemoveError> {
+    /// Take only the storage whose semantic teardown finished and whose panes are gone.
+    pub(crate) fn take_destroyed_window_if_orphaned(
+        &mut self,
+        key: WindowKey,
+    ) -> Result<Option<Box<window>>, WindowRemoveError> {
+        let window = self
+            .windows
+            .get(key)
+            .ok_or(WindowRemoveError::Missing)?;
+        if !window.destroyed
+            || self
+                .panes
+                .entries
+                .values()
+                .any(|pane| pane.window == Some(key))
+        {
+            return Ok(None);
+        }
         self.windows
             .remove(key)
+            .map(Some)
     }
 
     pub(crate) fn try_insert_pane(&mut self, value: Box<window_pane>) -> Result<PaneKey, Box<window_pane>> {
@@ -360,6 +446,21 @@ impl ModelRegistry {
 
     pub(crate) fn remove_pane(&mut self, key: PaneKey) -> Option<Box<window_pane>> {
         self.panes
+            .remove(key)
+    }
+
+    pub(crate) fn try_insert_winlink(&mut self, value: Box<winlink>) -> Result<WinLinkKey, Box<winlink>> {
+        self.winlinks
+            .try_insert(value)
+    }
+
+    pub(crate) fn winlink(&self, key: WinLinkKey) -> Option<&winlink> {
+        self.winlinks
+            .get(key)
+    }
+
+    pub(crate) fn remove_winlink(&mut self, key: WinLinkKey) -> Option<Box<winlink>> {
+        self.winlinks
             .remove(key)
     }
 
@@ -439,7 +540,7 @@ impl ModelRegistry {
     pub(crate) fn try_insert_client_file(
         &mut self,
         scope: FileScope,
-        stream: core::ffi::c_int,
+        stream: i32,
         value: Box<client_file>,
     ) -> Result<ClientFileKey, Box<client_file>> {
         if self
@@ -466,7 +567,7 @@ impl ModelRegistry {
             .get_mut(key)
     }
 
-    pub(crate) fn client_file_key(&self, scope: FileScope, stream: core::ffi::c_int) -> Option<ClientFileKey> {
+    pub(crate) fn client_file_key(&self, scope: FileScope, stream: i32) -> Option<ClientFileKey> {
         self.client_file_index
             .get(&(scope, stream))
             .copied()
@@ -594,6 +695,7 @@ mod tests {
         _session: Option<SessionKey>,
         _window: Option<WindowKey>,
         _pane: Option<PaneKey>,
+        _winlink: Option<WinLinkKey>,
         _client: Option<ClientKey>,
         _monitor: Option<MonitorKey>,
         _run_shell: Option<RunShellKey>,
@@ -606,6 +708,7 @@ mod tests {
     fn model_keys_have_ffi_safe_nullable_word_representation() {
         assert_eq!(size_of::<SessionKey>(), size_of::<u64>());
         assert_eq!(size_of::<Option<SessionKey>>(), size_of::<u64>());
+        assert_eq!(size_of::<Option<WinLinkKey>>(), size_of::<u64>());
         assert_eq!(size_of::<Option<MonitorKey>>(), size_of::<u64>());
         assert_eq!(size_of::<Option<RunShellKey>>(), size_of::<u64>());
         assert_eq!(size_of::<Option<ClientFileKey>>(), size_of::<u64>());

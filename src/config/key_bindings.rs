@@ -17,12 +17,12 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::ops::Bound;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 use std::rc::Rc;
 
 pub use crate::command::cmd_queue::cmdq_item;
 
-pub use crate::platform::libc_bindings::{timeval, u_int, uint64_t};
+pub use crate::platform::libc_bindings::timeval;
 /// One named key table: its current bindings and the snapshot of the built-in
 /// bindings that a reset returns to.
 ///
@@ -41,7 +41,7 @@ pub struct KeyTable {
     default_bindings: BTreeMap<Key, Box<KeyBinding>>,
     /// One reference while the table is listed, plus one per client or
     /// dispatch using it.
-    references: u_int,
+    references: u32,
 }
 
 impl KeyTable {
@@ -155,7 +155,7 @@ impl KeyBinding {
     }
 }
 
-pub const CLIENT_READONLY: ::core::ffi::c_int = 0x800 as ::core::ffi::c_int;
+pub const CLIENT_READONLY: u64 = 0x800;
 
 /// Every listed table by name, in the byte order C's `strcmp` tree kept. Each
 /// entry owns one of its table's references; see [`KeyTable`].
@@ -169,7 +169,7 @@ unsafe fn key_tables() -> &'static mut BTreeMap<CString, NonNull<KeyTable>> {
 
 /// The address callers hold a looked-up binding by; null when there is none.
 fn binding_pointer(binding: Option<&mut Box<KeyBinding>>) -> *mut KeyBinding {
-    binding.map_or(::core::ptr::null_mut(), |binding| &raw mut **binding)
+    binding.map_or(ptr::null_mut(), |binding| &raw mut **binding)
 }
 
 /// A key code as C's `%#llx` logged it: `0x`-prefixed hex, except plain `0`.
@@ -193,7 +193,7 @@ pub unsafe fn key_bindings_get_table(name: *const ::core::ffi::c_char, create: b
         return table.as_ptr();
     }
     if !create {
-        return ::core::ptr::null_mut();
+        return ptr::null_mut();
     }
     let table = NonNull::from(Box::leak(Box::new(KeyTable::new(name))));
     key_tables().insert(name.to_owned(), table);
@@ -203,13 +203,13 @@ pub unsafe fn key_bindings_first_table() -> *mut KeyTable {
     key_tables()
         .values()
         .next()
-        .map_or(::core::ptr::null_mut(), |table| table.as_ptr())
+        .map_or(ptr::null_mut(), |table| table.as_ptr())
 }
 pub unsafe fn key_bindings_next_table(table: *mut KeyTable) -> *mut KeyTable {
     key_tables()
         .range::<CStr, _>((Bound::Excluded((*table).name()), Bound::Unbounded))
         .next()
-        .map_or(::core::ptr::null_mut(), |(_, table)| table.as_ptr())
+        .map_or(ptr::null_mut(), |(_, table)| table.as_ptr())
 }
 /// Gives back a reference from [`KeyTable::add_reference`] or the table list,
 /// freeing the table with the last one.
@@ -355,7 +355,7 @@ pub unsafe fn key_bindings_remove_table(name: *const ::core::ffi::c_char) {
     let mut client = server_clients.tqh_first;
     while !client.is_null() {
         if (*client).keytable == table {
-            server_client_set_key_table(client, ::core::ptr::null());
+            server_client_set_key_table(client, ptr::null());
         }
         client = (*client)
             .entry
@@ -387,16 +387,6 @@ pub unsafe fn key_bindings_reset_table(name: *const ::core::ffi::c_char) {
     for key in keys {
         key_bindings_reset(name, key);
     }
-}
-unsafe fn key_bindings_init_done(
-    _item: *mut cmdq_item,
-    _data: *mut ::core::ffi::c_void,
-    _io: &mut crate::app::driver::IoContext<'_>,
-) -> CmdResult {
-    for table in key_tables().values() {
-        (*table.as_ptr()).save_defaults();
-    }
-    Ok(CmdFlow::Normal)
 }
 /// Queues the built-in bindings, then records them as the defaults a reset
 /// returns to once they have run.
@@ -712,7 +702,7 @@ pub unsafe fn key_bindings_init() {
         c"bind -Tcopy-mode-vi C-Down { send -X scroll-down }",
     ];
     for binding in DEFAULT_BINDINGS {
-        let list = match cmd_parse_from_string(binding.as_ptr(), ::core::ptr::null_mut()) {
+        let list = match cmd_parse_from_string(binding.as_ptr(), ptr::null_mut()) {
             Ok(list) => list,
             Err(error) => {
                 crate::log_debug!(
@@ -726,19 +716,20 @@ pub unsafe fn key_bindings_init() {
                 crate::fatalx!("bad default key: {}", LogBytes(binding.to_bytes()));
             }
         };
-        cmdq_append(
-            ::core::ptr::null_mut(),
-            cmdq_get_command(Rc::as_ptr(&list).cast_mut(), ::core::ptr::null_mut()),
-        );
+        cmdq_append(ptr::null_mut(), cmdq_get_command(Rc::as_ptr(&list).cast_mut(), ptr::null_mut()));
     }
     cmdq_append(
-        ::core::ptr::null_mut(),
-        cmdq_get_callback1(c"key_bindings_init_done".as_ptr(), key_bindings_init_done, ::core::ptr::null_mut()),
+        ptr::null_mut(),
+        cmdq_get_callback1(c"key_bindings_init_done".as_ptr(), |_, _| {
+            for table in key_tables().values() {
+                (*table.as_ptr()).save_defaults();
+            }
+            Ok(CmdFlow::Normal)
+        }),
     );
 }
 unsafe fn key_bindings_read_only(
     item: *mut cmdq_item,
-    _data: *mut ::core::ffi::c_void,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
     cmdq_error_fmt(item, |message| message.bytes(b"client is read-only"));
@@ -752,10 +743,10 @@ pub unsafe fn key_bindings_dispatch(
     item: *mut cmdq_item,
     client: *mut client,
     event: *mut key_event,
-    target: *mut cmd_find_state,
+    target: *const cmd_find_state,
 ) -> *mut cmdq_item {
     let allowed = client.is_null()
-        || (*client).flags & CLIENT_READONLY as uint64_t == 0
+        || (*client).flags & CLIENT_READONLY == 0
         || (*binding)
             .command_list
             .all_have(CmdEntryFlags::READ_ONLY);
@@ -770,7 +761,7 @@ pub unsafe fn key_bindings_dispatch(
         cmdq_free_state(state);
         commands
     } else {
-        cmdq_get_callback1(c"key_bindings_read_only".as_ptr(), key_bindings_read_only, ::core::ptr::null_mut())
+        cmdq_get_callback1(c"key_bindings_read_only".as_ptr(), |item, io| key_bindings_read_only(item, io))
     };
     if item.is_null() {
         cmdq_append(client, queued)
@@ -779,7 +770,7 @@ pub unsafe fn key_bindings_dispatch(
     }
 }
 /// Whether any of the `count` bindings in `list` repeats.
-pub unsafe fn key_bindings_has_repeat(list: *mut *mut KeyBinding, count: u_int) -> bool {
+pub unsafe fn key_bindings_has_repeat(list: *mut *mut KeyBinding, count: u32) -> bool {
     (0..count as usize).any(|index| (**list.add(index)).repeat)
 }
 
@@ -809,7 +800,7 @@ mod tests {
         key_bindings_add(
             table.as_ptr(),
             key,
-            note.map_or(::core::ptr::null(), CStr::as_ptr),
+            note.map_or(ptr::null(), CStr::as_ptr),
             repeat,
             Rc::into_raw(Rc::clone(&list)).cast_mut(),
         );
@@ -875,7 +866,7 @@ mod tests {
             assert_eq!(Rc::strong_count(&first), 2);
 
             // No commands: only the note and repeat flag change.
-            key_bindings_add(name.as_ptr(), key, c"second note".as_ptr(), false, ::core::ptr::null_mut());
+            key_bindings_add(name.as_ptr(), key, c"second note".as_ptr(), false, ptr::null_mut());
             assert_eq!(key_bindings_get(table, key), binding);
             assert_eq!((*binding).note(), Some(c"second note"));
             assert!((*binding).repeat());
@@ -1063,7 +1054,7 @@ mod tests {
                 [key_bindings_get(table, Key::from_char('a')), key_bindings_get(table, Key::from_char('b'))];
             assert!(!key_bindings_has_repeat(bindings.as_mut_ptr(), 1));
             assert!(key_bindings_has_repeat(bindings.as_mut_ptr(), 2));
-            assert!(!key_bindings_has_repeat(::core::ptr::null_mut(), 0));
+            assert!(!key_bindings_has_repeat(ptr::null_mut(), 0));
 
             key_bindings_remove_table(name.as_ptr());
             for list in lists {

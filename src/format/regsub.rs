@@ -1,83 +1,42 @@
-use crate::platform::libc_bindings::{memcpy, regcomp, regexec, regfree, strlen};
-pub use crate::platform::libc_bindings::{re_dfa_t, regex_t, regmatch_t, size_t, ssize_t, u_int};
-use crate::platform::xmalloc::{xrealloc, xstrdup};
-unsafe extern "C" fn regsub_copy(
-    mut buf: *mut *mut ::core::ffi::c_char,
-    mut len: *mut ssize_t,
-    mut text: *const ::core::ffi::c_char,
-    mut start: size_t,
-    mut end: size_t,
-) {
-    let mut add: size_t = end.wrapping_sub(start);
-    *buf = xrealloc(
-        *buf as *mut ::core::ffi::c_void,
-        (*len as size_t)
-            .wrapping_add(add)
-            .wrapping_add(1 as size_t),
-    ) as *mut ::core::ffi::c_char;
-    memcpy(
-        (*buf).offset(*len as isize) as *mut ::core::ffi::c_void,
-        text.offset(start as isize) as *const ::core::ffi::c_void,
-        add,
-    );
-    *len = (*len as size_t).wrapping_add(add) as ssize_t;
-}
-unsafe extern "C" fn regsub_expand(
-    mut buf: *mut *mut ::core::ffi::c_char,
-    mut len: *mut ssize_t,
-    mut with: *const ::core::ffi::c_char,
-    mut text: *const ::core::ffi::c_char,
-    mut m: *mut regmatch_t,
-    mut n: u_int,
-) {
-    let mut cp: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut i: u_int = 0;
-    cp = with;
-    while *cp as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-        's_8: {
-            if *cp.offset(0isize) as ::core::ffi::c_int == '\\' as ::core::ffi::c_int
-                && *cp.offset(1isize) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
-            {
-                cp = cp.offset(1);
-                if *cp as ::core::ffi::c_int >= '0' as ::core::ffi::c_int
-                    && *cp as ::core::ffi::c_int <= '9' as ::core::ffi::c_int
-                {
-                    i = (*cp as ::core::ffi::c_int - '0' as ::core::ffi::c_int) as u_int;
-                    if i < n && (*m.offset(i as isize)).rm_so != (*m.offset(i as isize)).rm_eo {
-                        regsub_copy(
-                            buf,
-                            len,
-                            text,
-                            (*m.offset(i as isize)).rm_so as size_t,
-                            (*m.offset(i as isize)).rm_eo as size_t,
-                        );
-                        break 's_8;
-                    }
+use crate::platform::libc_bindings::{regcomp, regexec, regfree};
+pub use crate::platform::libc_bindings::{regex_t, regmatch_t};
+use crate::platform::xmalloc::xmemdup;
+use std::ffi::CStr;
+use std::ptr;
+
+unsafe fn regsub_expand(output: &mut Vec<u8>, replacement: &[u8], text: &[u8], matches: &[regmatch_t; 10]) {
+    let mut index = 0;
+    while index < replacement.len() {
+        if replacement[index] == b'\\' && index + 1 < replacement.len() {
+            index += 1;
+            if replacement[index].is_ascii_digit() {
+                let capture = matches[usize::from(replacement[index] - b'0')];
+                if capture.rm_so != capture.rm_eo {
+                    output.extend_from_slice(&text[capture.rm_so as usize..capture.rm_eo as usize]);
+                    index += 1;
+                    continue;
                 }
             }
-            *buf = xrealloc(*buf as *mut ::core::ffi::c_void, (*len + 2 as ssize_t) as size_t)
-                as *mut ::core::ffi::c_char;
-            let c2rust_fresh0 = *len;
-            *len += 1;
-            *(*buf).offset(c2rust_fresh0) = *cp;
         }
-        cp = cp.offset(1);
+        output.push(replacement[index]);
+        index += 1;
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn regsub(
+
+/// Replace regex matches while preserving tmux's byte-oriented backreference rules.
+pub unsafe fn regsub(
     mut pattern: *const ::core::ffi::c_char,
     mut with: *const ::core::ffi::c_char,
     mut text: *const ::core::ffi::c_char,
-    mut flags: ::core::ffi::c_int,
+    flags: i32,
 ) -> *mut ::core::ffi::c_char {
     let mut r: regex_t = regex_t {
-        buffer: ::core::ptr::null_mut::<re_dfa_t>(),
+        buffer: ptr::null_mut(),
         allocated: 0,
         used: 0,
         syntax: 0,
-        fastmap: ::core::ptr::null_mut::<::core::ffi::c_char>(),
-        translate: ::core::ptr::null_mut::<::core::ffi::c_uchar>(),
+        fastmap: ptr::null_mut(),
+        translate: ptr::null_mut(),
         re_nsub: 0,
         can_be_null_regs_allocated_fastmap_accurate_no_sub_not_bol_not_eol_newline_anchor: [0; 1],
         c2rust_padding: [0; 7],
@@ -86,80 +45,84 @@ pub unsafe extern "C" fn regsub(
         rm_so: 0,
         rm_eo: 0,
     }; 10];
-    let mut start: ssize_t = 0;
-    let mut end: ssize_t = 0;
-    let mut last: ssize_t = 0;
-    let mut len: ssize_t = 0 as ssize_t;
-    let mut empty: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut buf: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    if *text as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-        return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
+    let text_bytes = CStr::from_ptr(text).to_bytes();
+    let replacement = CStr::from_ptr(with).to_bytes();
+    let mut output = Vec::new();
+    let mut start = 0;
+    let mut last = 0;
+    // Set when the previous match was empty, so the next search steps one byte.
+    let mut empty = false;
+    if text_bytes.is_empty() || *pattern == 0 {
+        return xmemdup(
+            text_bytes
+                .as_ptr()
+                .cast(),
+            text_bytes.len(),
+        );
     }
-    if *pattern as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-        return xstrdup(text);
+    if regcomp(&raw mut r, pattern, flags) != 0 as i32 {
+        return ptr::null_mut();
     }
-    if regcomp(&raw mut r, pattern, flags) != 0 as ::core::ffi::c_int {
-        return ::core::ptr::null_mut::<::core::ffi::c_char>();
-    }
-    start = 0 as ssize_t;
-    last = 0 as ssize_t;
-    end = strlen(text) as ssize_t;
-    while start <= end {
-        if regexec(
-            &raw mut r,
-            text.offset(start as isize),
-            ::core::mem::size_of::<[regmatch_t; 10]>().wrapping_div(::core::mem::size_of::<regmatch_t>()),
-            &raw mut m as *mut regmatch_t,
-            0 as ::core::ffi::c_int,
-        ) != 0 as ::core::ffi::c_int
-        {
-            regsub_copy(&raw mut buf, &raw mut len, text, start as size_t, end as size_t);
+    while start <= text_bytes.len() {
+        if regexec(&raw mut r, text.add(start), m.len(), m.as_mut_ptr(), 0) != 0 {
+            output.extend_from_slice(&text_bytes[start..]);
             break;
         } else {
-            regsub_copy(
-                &raw mut buf,
-                &raw mut len,
-                text,
-                last as size_t,
-                (m[0usize].rm_so as ssize_t + start) as size_t,
-            );
-            if *pattern as ::core::ffi::c_int == '^' as ::core::ffi::c_int {
-                regsub_expand(
-                    &raw mut buf,
-                    &raw mut len,
-                    with,
-                    text.offset(start as isize),
-                    &raw mut m as *mut regmatch_t,
-                    ::core::mem::size_of::<[regmatch_t; 10]>().wrapping_div(::core::mem::size_of::<regmatch_t>())
-                        as u_int,
-                );
-                last = start + m[0usize].rm_eo as ssize_t;
-                regsub_copy(&raw mut buf, &raw mut len, text, last as size_t, end as size_t);
+            output.extend_from_slice(&text_bytes[last..start + m[0].rm_so as usize]);
+            if *pattern == b'^' as i8 {
+                regsub_expand(&mut output, replacement, &text_bytes[start..], &m);
+                last = start + m[0].rm_eo as usize;
+                output.extend_from_slice(&text_bytes[last..]);
                 break;
-            } else if empty != 0
-                || start + m[0usize].rm_so as ssize_t != last
-                || m[0usize].rm_so != m[0usize].rm_eo
-            {
-                regsub_expand(
-                    &raw mut buf,
-                    &raw mut len,
-                    with,
-                    text.offset(start as isize),
-                    &raw mut m as *mut regmatch_t,
-                    ::core::mem::size_of::<[regmatch_t; 10]>().wrapping_div(::core::mem::size_of::<regmatch_t>())
-                        as u_int,
-                );
-                last = start + m[0usize].rm_eo as ssize_t;
-                start += m[0usize].rm_eo as ssize_t;
-                empty = 0 as ::core::ffi::c_int;
+            } else if empty || start + m[0].rm_so as usize != last || m[0].rm_so != m[0].rm_eo {
+                regsub_expand(&mut output, replacement, &text_bytes[start..], &m);
+                last = start + m[0].rm_eo as usize;
+                start += m[0].rm_eo as usize;
+                empty = false;
             } else {
-                last = start + m[0usize].rm_eo as ssize_t;
-                start += (m[0usize].rm_eo + 1 as ::core::ffi::c_int) as ssize_t;
-                empty = 1 as ::core::ffi::c_int;
+                last = start + m[0].rm_eo as usize;
+                start += m[0].rm_eo as usize + 1;
+                empty = true;
             }
         }
     }
-    *buf.offset(len) = '\0' as ::core::ffi::c_char;
     regfree(&raw mut r);
-    return buf;
+    xmemdup(
+        output
+            .as_ptr()
+            .cast(),
+        output.len(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::libc_bindings::free;
+
+    #[test]
+    fn replaces_captures_and_advances_past_empty_matches() {
+        unsafe {
+            for (pattern, replacement, text, expected) in [
+                (b"(a)\0".as_slice(), b"[\\1]\0".as_slice(), b"aba\0".as_slice(), b"[a]b[a]".as_slice()),
+                (b"^a\0", b"X\0", b"aaa\0", b"Xaa"),
+                (b"z\0", b"X\0", b"abc\0", b"abc"),
+                (b"a\0", b"\\q\0", b"a\0", b"q"),
+            ] {
+                let result = regsub(
+                    pattern
+                        .as_ptr()
+                        .cast(),
+                    replacement
+                        .as_ptr()
+                        .cast(),
+                    text.as_ptr()
+                        .cast(),
+                    1,
+                );
+                assert_eq!(CStr::from_ptr(result).to_bytes(), expected);
+                free(result.cast());
+            }
+        }
+    }
 }

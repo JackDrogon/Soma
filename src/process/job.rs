@@ -1,6 +1,7 @@
 use std::ffi::{CStr, CString};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream as StdUnixStream;
+use std::ptr;
 
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
@@ -40,19 +41,17 @@ use crate::config::options::{OptionStore, options_get_string};
 use crate::mux::session::session;
 use crate::platform::compat::fdforkpty::fdforkpty;
 
-use crate::platform::libc_bindings::{__socket_type, pid_t, sigset_t, termios, u_int, winsize};
+use crate::platform::libc_bindings::{__socket_type, pid_t, sigset_t, winsize};
 pub struct job {
     pub(crate) id: JobId,
     pub state: C2Rust_Unnamed_37,
-    pub flags: ::core::ffi::c_int,
+    pub flags: i32,
     command: CString,
-    pub pid: pid_t,
+    // Process id returned by fork. pid_t is i32 here.
+    pub pid: i32,
     pub tty: [::core::ffi::c_char; 32],
-    pub status: ::core::ffi::c_int,
-    pub updatecb: job_update_cb,
-    pub completecb: job_complete_cb,
-    pub freecb: job_free_cb,
-    pub data: *mut ::core::ffi::c_void,
+    pub status: i32,
+    callbacks: JobCallbacks,
     resource: ResourceId,
     source: crate::runtime::flow::ResourceEpoch,
     output: JobOutputSender,
@@ -61,7 +60,7 @@ pub struct job {
     terminal: Option<JobTerminalCause>,
     child_reaped: bool,
     release: Option<JobRelease>,
-    pending_resize: Option<(u_int, u_int)>,
+    pending_resize: Option<(u32, u32)>,
 }
 /// Opaque reference to a registry-owned `job` for the transitional
 /// `#[repr(C)]` owners (`format_job`, `popup_data`) that still travel through
@@ -72,7 +71,7 @@ pub struct job {
 pub struct JobHandle(*mut ::core::ffi::c_void);
 
 impl JobHandle {
-    pub const NULL: Self = Self(::core::ptr::null_mut());
+    pub const NULL: Self = Self(ptr::null_mut());
 
     pub fn new(job: *mut job) -> Self {
         Self(job.cast())
@@ -89,12 +88,16 @@ impl JobHandle {
     }
 }
 
-pub type job_free_cb = Option<unsafe extern "C" fn(*mut ::core::ffi::c_void) -> ()>;
-pub type job_complete_cb = Option<unsafe fn(*mut job, &mut crate::app::driver::IoContext<'_>) -> ()>;
-pub type job_update_cb = Option<unsafe fn(*mut job, &mut crate::app::driver::IoContext<'_>) -> ()>;
+/// Holds the typed job context in callbacks until the job is finalized.
+#[derive(Default)]
+pub struct JobCallbacks {
+    pub update: Option<Box<dyn for<'a> FnMut(*mut job, &mut IoContext<'a>)>>,
+    pub complete: Option<Box<dyn for<'a> FnOnce(*mut job, &mut IoContext<'a>)>>,
+    pub on_release: Option<Box<dyn FnOnce()>>,
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct C2Rust_Unnamed_37(pub ::core::ffi::c_uint);
+pub struct C2Rust_Unnamed_37(pub u32);
 impl C2Rust_Unnamed_37 {
     pub const JOB_RUNNING: Self = Self(0);
     pub const JOB_DEAD: Self = Self(1);
@@ -142,7 +145,7 @@ impl JobRegistry {
     fn get_mut(&mut self, job: *mut job) -> Option<&mut job> {
         self.jobs
             .iter_mut()
-            .find(|candidate| std::ptr::eq(&***candidate, job))
+            .find(|candidate| ptr::eq(&***candidate, job))
             .map(Box::as_mut)
     }
 
@@ -153,7 +156,7 @@ impl JobRegistry {
             .map(Box::as_mut)
     }
 
-    fn by_pid_mut(&mut self, pid: pid_t) -> Option<&mut job> {
+    fn by_pid_mut(&mut self, pid: i32) -> Option<&mut job> {
         self.jobs
             .iter_mut()
             .find(|job| job.pid == pid)
@@ -180,7 +183,7 @@ impl JobRegistry {
         let index = self
             .jobs
             .iter()
-            .position(|candidate| std::ptr::eq(&**candidate, job))?;
+            .position(|candidate| ptr::eq(&**candidate, job))?;
         Some(
             self.jobs
                 .swap_remove(index),
@@ -203,11 +206,11 @@ use crate::platform::libc_bindings::_PATH_BSHELL;
 use crate::platform::libc_bindings::{
     AF_UNIX, PF_UNSPEC, SIG_BLOCK, SIG_SETMASK, SIGCONT, SIGTERM, SIGTTIN, SIGTTOU, TIOCSWINSZ,
 };
-pub const JOB_NOWAIT: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const JOB_KEEPWRITE: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const JOB_PTY: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const JOB_DEFAULTSHELL: ::core::ffi::c_int = 0x8 as ::core::ffi::c_int;
-pub const JOB_SHOWSTDERR: ::core::ffi::c_int = 0x10 as ::core::ffi::c_int;
+pub const JOB_NOWAIT: i32 = 0x1 as i32;
+pub const JOB_KEEPWRITE: i32 = 0x2 as i32;
+pub const JOB_PTY: i32 = 0x4 as i32;
+pub const JOB_DEFAULTSHELL: i32 = 0x8 as i32;
+pub const JOB_SHOWSTDERR: i32 = 0x10 as i32;
 
 unsafe fn prepare_job_environment_variant(
     environment: Option<&PreparedEnvironment>,
@@ -261,31 +264,28 @@ fn job_exec_view(prepared: Option<&PreparedExec<'_>>) -> JobEnvironment {
 pub unsafe fn job_run(
     io: &mut IoContext<'_>,
     mut cmd: *const ::core::ffi::c_char,
-    mut argc: ::core::ffi::c_int,
+    mut argc: i32,
     mut argv: *mut *mut ::core::ffi::c_char,
     mut e: *mut Environment,
     mut s: *mut session,
     mut cwd: *const ::core::ffi::c_char,
-    mut updatecb: job_update_cb,
-    mut completecb: job_complete_cb,
-    mut freecb: job_free_cb,
-    mut data: *mut ::core::ffi::c_void,
-    mut flags: ::core::ffi::c_int,
-    mut sx: ::core::ffi::c_int,
-    mut sy: ::core::ffi::c_int,
+    callbacks: JobCallbacks,
+    mut flags: i32,
+    mut sx: i32,
+    mut sy: i32,
 ) -> *mut job {
     if io
         .jobs
         .closing
     {
-        return ::core::ptr::null_mut();
+        return ptr::null_mut();
     }
-    let mut job: *mut job = ::core::ptr::null_mut::<job>();
-    let mut env: *mut Environment = ::core::ptr::null_mut::<Environment>();
-    let mut pid: pid_t = 0;
-    let mut out: [::core::ffi::c_int; 2] = [0; 2];
-    let mut master: ::core::ffi::c_int = 0;
-    let mut shell: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
+    let mut job: *mut job = ptr::null_mut();
+    let mut env: *mut Environment = ptr::null_mut();
+    let mut pid: i32 = 0;
+    let mut out: [i32; 2] = [0; 2];
+    let mut master: i32 = 0;
+    let mut shell: *const ::core::ffi::c_char = ptr::null();
     let mut set: sigset_t = sigset_t {
         __val: [0; 16],
     };
@@ -299,8 +299,8 @@ pub unsafe fn job_run(
         ws_ypixel: 0,
     };
     let mut tty: [::core::ffi::c_char; 32] = [0; 32];
-    let mut argv0: *mut ::core::ffi::c_char = ::core::ptr::null_mut();
-    let mut oo: *mut OptionStore = ::core::ptr::null_mut::<OptionStore>();
+    let mut argv0: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut oo: *mut OptionStore = ptr::null_mut();
 
     env = environ_for_session(s, cfg_finished != 0);
     if !e.is_null() {
@@ -320,7 +320,7 @@ pub unsafe fn job_run(
         }
     }
 
-    argv0 = shell_argv0(shell, 0 as ::core::ffi::c_int);
+    argv0 = shell_argv0(shell, 0 as i32);
     let mut command_argv = [
         argv0,
         c"-c"
@@ -331,7 +331,7 @@ pub unsafe fn job_run(
     let prepared_argv = if cmd.is_null() {
         PreparedArgv::prepare(argc, argv).ok()
     } else {
-        PreparedArgv::prepare(command_argv.len() as ::core::ffi::c_int, command_argv.as_mut_ptr()).ok()
+        PreparedArgv::prepare(command_argv.len() as i32, command_argv.as_mut_ptr()).ok()
     };
     let argv_view = prepared_argv
         .as_ref()
@@ -353,7 +353,7 @@ pub unsafe fn job_run(
             Some(home) => home.child_view(),
             None => ChildCString::failed(home),
         },
-        HomeCandidate::Missing => ChildCString::borrowed(::core::ptr::null()),
+        HomeCandidate::Missing => ChildCString::borrowed(ptr::null()),
     };
 
     let prepared_environment = PreparedEnvironment::prepare(env).ok();
@@ -449,11 +449,7 @@ pub unsafe fn job_run(
         #[cfg(feature = "usdt-probes")]
         crate::runtime::trace::probes::spawn__start!(|| crate::runtime::trace::SPAWN_JOB);
         if flags & JOB_PTY != 0 {
-            memset(
-                &raw mut ws as *mut ::core::ffi::c_void,
-                0 as ::core::ffi::c_int,
-                ::core::mem::size_of::<winsize>(),
-            );
+            memset(&raw mut ws as *mut ::core::ffi::c_void, 0 as ::core::ffi::c_int, size_of::<winsize>());
             ws.ws_col = sx as ::core::ffi::c_ushort;
             ws.ws_row = sy as ::core::ffi::c_ushort;
             spawn_data = JobSpawnData::prepare(
@@ -469,7 +465,7 @@ pub unsafe fn job_run(
                 ptm_fd,
                 &raw mut master,
                 &raw mut tty as *mut ::core::ffi::c_char,
-                ::core::ptr::null_mut::<termios>(),
+                ptr::null_mut(),
                 &raw mut ws,
             );
         } else if socketpair(
@@ -550,7 +546,7 @@ pub unsafe fn job_run(
             _ => {
                 #[cfg(feature = "usdt-probes")]
                 crate::runtime::trace::probes::spawn__parent!(|| (crate::runtime::trace::SPAWN_JOB, pid, 0,));
-                sigprocmask(SIG_SETMASK, &raw mut oldset, ::core::ptr::null_mut::<sigset_t>());
+                sigprocmask(SIG_SETMASK, &raw mut oldset, ptr::null_mut());
                 environ_free(env);
                 free(argv0 as *mut ::core::ffi::c_void);
                 let command = if !cmd.is_null() {
@@ -572,7 +568,7 @@ pub unsafe fn job_run(
                         close(out[0]);
                         close(out[1]);
                     }
-                    return ::core::ptr::null_mut();
+                    return ptr::null_mut();
                 };
                 let (resource, source, transport, task_kind) = if flags & JOB_PTY != 0 {
                     // Upstream job_run: the PTY master must be nonblocking before
@@ -587,7 +583,7 @@ pub unsafe fn job_run(
                         Err(error) => {
                             drop(error.into_resource());
                             kill(pid, SIGTERM);
-                            return ::core::ptr::null_mut();
+                            return ptr::null_mut();
                         }
                     };
                     let source = io
@@ -607,13 +603,13 @@ pub unsafe fn job_run(
                         .is_err()
                     {
                         kill(pid, SIGTERM);
-                        return ::core::ptr::null_mut();
+                        return ptr::null_mut();
                     }
                     let stream = match UnixStream::from_std(stream) {
                         Ok(stream) => stream,
                         Err(_) => {
                             kill(pid, SIGTERM);
-                            return ::core::ptr::null_mut();
+                            return ptr::null_mut();
                         }
                     };
                     let resource = match io
@@ -624,7 +620,7 @@ pub unsafe fn job_run(
                         Err(error) => {
                             drop(error.into_resource());
                             kill(pid, SIGTERM);
-                            return ::core::ptr::null_mut();
+                            return ptr::null_mut();
                         }
                     };
                     let source = io
@@ -671,7 +667,7 @@ pub unsafe fn job_run(
                         .resources_mut()
                         .finish_quiesce(resource);
                     kill(pid, SIGTERM);
-                    return ::core::ptr::null_mut();
+                    return ptr::null_mut();
                 }
                 let mut native_job = Box::new(job {
                     id,
@@ -681,10 +677,7 @@ pub unsafe fn job_run(
                     pid,
                     tty: [0; 32],
                     status: 0,
-                    updatecb,
-                    completecb,
-                    freecb,
-                    data,
+                    callbacks,
                     resource,
                     source,
                     output,
@@ -721,13 +714,14 @@ pub unsafe fn job_run(
             }
         }
     }
-    sigprocmask(SIG_SETMASK, &raw mut oldset, ::core::ptr::null_mut::<sigset_t>());
+    sigprocmask(SIG_SETMASK, &raw mut oldset, ptr::null_mut());
     environ_free(env);
     free(argv0 as *mut ::core::ffi::c_void);
-    return ::core::ptr::null_mut::<job>();
+    return ptr::null_mut();
 }
 pub struct JobTransfer {
-    pub pid: pid_t,
+    // Process id returned by fork. pid_t is i32 here.
+    pub pid: i32,
     pub tty: [::core::ffi::c_char; 32],
     pub endpoint: HandoffEndpoint,
     pub output: Vec<u8>,
@@ -889,7 +883,7 @@ pub unsafe fn job_free(pointer: *mut job) {
         .send(JobControl::Close);
 }
 
-pub unsafe fn job_resize(pointer: *mut job, sx: u_int, sy: u_int) {
+pub unsafe fn job_resize(pointer: *mut job, sx: u32, sy: u32) {
     if !(*pointer).flags & JOB_PTY != 0 {
         return;
     }
@@ -897,17 +891,15 @@ pub unsafe fn job_resize(pointer: *mut job, sx: u_int, sy: u_int) {
     (*pointer).pending_resize = Some((sx, sy));
 }
 
-pub unsafe fn job_check_died(io: &mut IoContext<'_>, pid: pid_t, status: ::core::ffi::c_int) {
+pub unsafe fn job_check_died(io: &mut IoContext<'_>, pid: i32, status: i32) {
     let Some(job) = io
         .jobs
         .by_pid_mut(pid)
     else {
         return;
     };
-    if status & 0xff as ::core::ffi::c_int == 0x7f as ::core::ffi::c_int {
-        if (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int == SIGTTIN
-            || (status & 0xff00 as ::core::ffi::c_int) >> 8 as ::core::ffi::c_int == SIGTTOU
-        {
+    if status & 0xff as i32 == 0x7f as i32 {
+        if (status & 0xff00 as i32) >> 8 as i32 == SIGTTIN || (status & 0xff00 as i32) >> 8 as i32 == SIGTTOU {
             return;
         }
         killpg(job.pid, SIGCONT);
@@ -933,12 +925,8 @@ pub unsafe fn job_check_died(io: &mut IoContext<'_>, pid: pid_t, status: ::core:
     }
 }
 
-pub unsafe fn job_get_status(pointer: *mut job) -> ::core::ffi::c_int {
+pub unsafe fn job_get_status(pointer: *mut job) -> i32 {
     (*pointer).status
-}
-
-pub unsafe fn job_get_data(pointer: *mut job) -> *mut ::core::ffi::c_void {
-    (*pointer).data
 }
 
 pub unsafe fn job_take_output(pointer: *mut job) -> Vec<u8> {
@@ -990,7 +978,7 @@ pub unsafe fn job_kill_all(io: &mut IoContext<'_>) {
     }
 }
 
-pub unsafe fn job_still_running(io: &IoContext<'_>) -> ::core::ffi::c_int {
+pub unsafe fn job_still_running(io: &IoContext<'_>) -> i32 {
     for job in &io
         .jobs
         .jobs
@@ -1001,21 +989,21 @@ pub unsafe fn job_still_running(io: &IoContext<'_>) -> ::core::ffi::c_int {
                 .0
                 == C2Rust_Unnamed_37::JOB_RUNNING.0
         {
-            return 1 as ::core::ffi::c_int;
+            return 1 as i32;
         }
     }
     0
 }
 
-pub unsafe fn job_print_summary(io: &IoContext<'_>, mut item: *mut cmdq_item, mut blank: ::core::ffi::c_int) {
-    let mut n: u_int = 0 as u_int;
+pub unsafe fn job_print_summary(io: &IoContext<'_>, mut item: *mut cmdq_item, mut blank: i32) {
+    let mut n: u32 = 0 as u32;
     for job in &io
         .jobs
         .jobs
     {
         if blank != 0 {
             cmdq_print_data(item, b"");
-            blank = 0 as ::core::ffi::c_int;
+            blank = 0 as i32;
         }
         let descriptor = io
             .resources()
@@ -1031,7 +1019,7 @@ pub unsafe fn job_print_summary(io: &IoContext<'_>, mut item: *mut cmdq_item, mu
             );
             write!(message, " [fd={descriptor}, pid={pid}, status={status}]");
         });
-        n = n.wrapping_add(1);
+        n += 1;
     }
 }
 
@@ -1086,7 +1074,9 @@ unsafe fn dispatch_job_event(io: &mut IoContext<'_>, event: JobDriverEvent) {
             } => {
                 job.input
                     .extend_from_slice(&bytes);
-                job.updatecb
+                job.callbacks
+                    .update
+                    .take()
             }
             JobDriverEvent::WriteProgress {
                 ..
@@ -1102,8 +1092,17 @@ unsafe fn dispatch_job_event(io: &mut IoContext<'_>, event: JobDriverEvent) {
         };
         (pointer, update)
     };
-    if let Some(update) = update {
+    // The callback is taken out while it runs because it borrows `io` and may free the
+    // job; it goes back only if the job still exists.
+    if let Some(mut update) = update {
         update(pointer, io);
+        if let Some(job) = io
+            .jobs
+            .get_mut(pointer)
+        {
+            job.callbacks
+                .update = Some(update);
+        }
     }
 }
 
@@ -1134,7 +1133,7 @@ unsafe fn drive_job(io: &mut IoContext<'_>, pointer: *mut job) {
             );
         }
     }
-    let (source, resource, release, complete, ready) = {
+    let (source, resource, release, ready) = {
         let Some(job) = io
             .jobs
             .get_mut(pointer)
@@ -1150,7 +1149,6 @@ unsafe fn drive_job(io: &mut IoContext<'_>, pointer: *mut job) {
                     JobRelease::Close => 1,
                     JobRelease::Handoff(_) => 2,
                 }),
-            job.completecb,
             job.terminal
                 .is_some()
                 && job.child_reaped,
@@ -1185,6 +1183,16 @@ unsafe fn drive_job(io: &mut IoContext<'_>, pointer: *mut job) {
     if !ready {
         return;
     }
+    let complete = match io
+        .jobs
+        .get_mut(pointer)
+    {
+        Some(job) => job
+            .callbacks
+            .complete
+            .take(),
+        None => None,
+    };
     if let Some(complete) = complete {
         complete(pointer, io);
     }
@@ -1201,17 +1209,17 @@ unsafe fn drive_job(io: &mut IoContext<'_>, pointer: *mut job) {
 }
 
 unsafe fn finalize_job(io: &mut IoContext<'_>, pointer: *mut job) {
-    let Some(job) = io
+    let Some(mut job) = io
         .jobs
         .remove(pointer)
     else {
         return;
     };
-    if let Some(freecb) = job.freecb
-        && !job
-            .data
-            .is_null()
+    if let Some(on_release) = job
+        .callbacks
+        .on_release
+        .take()
     {
-        freecb(job.data);
+        on_release();
     }
 }

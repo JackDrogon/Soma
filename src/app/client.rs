@@ -6,7 +6,7 @@ use crate::app::file::{
 pub use crate::app::server_client::{client, msg_command};
 use crate::command::arguments::args_from_vector;
 use crate::command::cmd::{CmdEntryFlags, cmd_pack_argv};
-use crate::command::cmd_parse::{cmd_parse_from_arguments, cmd_parse_input};
+use crate::command::cmd_parse::cmd_parse_from_arguments;
 use crate::config::options::options_free;
 use crate::environment::environ_free;
 use crate::ipc::owned::PeerMessage;
@@ -22,6 +22,7 @@ use crate::process::proc::{
     proc_add_peer, proc_clear_signals, proc_exit, proc_flush_peer, proc_loop, proc_prepare_signals,
     proc_restore_signal_mask, proc_send, proc_set_original_signal_mask, proc_shutdown, proc_start,
 };
+use std::{mem, ptr};
 
 use crate::app::log::{fatal, fatalx, log_debug};
 use crate::app::server::server_start;
@@ -31,10 +32,9 @@ use crate::app::tmux::{
 };
 use crate::control::control_wait_exit;
 pub use crate::platform::libc_bindings::{
-    __CONST_SOCKADDR_ARG, __sighandler_t, __sigset_t, __socket_type, cc_t, pid_t, sa_family_t, sigaction,
-    sigaction_handler as C2Rust_Unnamed_10, size_t, sockaddr, sockaddr_un, socklen_t, ssize_t, tcflag_t,
-    termios, termios_input_speed as C2Rust_Unnamed_12, termios_output_speed as C2Rust_Unnamed_11, u_int,
-    uint32_t, uint64_t,
+    __CONST_SOCKADDR_ARG, __sighandler_t, __sigset_t, __socket_type, cc_t, sa_family_t, sigaction,
+    sigaction_handler as C2Rust_Unnamed_10, sockaddr, sockaddr_un, socklen_t, tcflag_t, termios,
+    termios_input_speed as C2Rust_Unnamed_12, termios_output_speed as C2Rust_Unnamed_11, uint64_t,
 };
 use crate::platform::xmalloc::{xasprintf, xmalloc, xsnprintf, xstrdup};
 use crate::terminal::tty_term::{tty_term_free_list, tty_term_read_list};
@@ -60,85 +60,75 @@ pub use crate::platform::libc_bindings::{
     SIGTSTP, SIGWINCH, STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO, TCSAFLUSH, TCSANOW, VMIN, VTIME, WAIT_ANY,
     WNOHANG,
 };
-pub const PROTOCOL_VERSION: ::core::ffi::c_int = 8 as ::core::ffi::c_int;
-pub const CLIENT_LOGIN: ::core::ffi::c_int = 0x2 as ::core::ffi::c_int;
-pub const CLIENT_NOSTARTSERVER: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
-pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-pub const CLIENT_CONTROLCONTROL: ::core::ffi::c_int = 0x4000 as ::core::ffi::c_int;
-pub const CLIENT_STARTSERVER: ::core::ffi::c_int = 0x10000000 as ::core::ffi::c_int;
-pub const CLIENT_CONTROL_WAITEXIT: ::core::ffi::c_ulonglong = 0x200000000 as ::core::ffi::c_ulonglong;
-pub const CLIENT_WRITE_ACK: ::core::ffi::c_ulonglong = 0x4000000000 as ::core::ffi::c_ulonglong;
-static mut client_proc: *mut tmuxproc = ::core::ptr::null_mut::<tmuxproc>();
-static mut client_peer: *mut tmuxpeer = ::core::ptr::null_mut::<tmuxpeer>();
-static mut client_flags: uint64_t = 0;
-static mut client_suspended: ::core::ffi::c_int = 0;
+pub const PROTOCOL_VERSION: i32 = 8 as i32;
+pub const CLIENT_LOGIN: i32 = 0x2 as i32;
+pub const CLIENT_NOSTARTSERVER: i32 = 0x1000 as i32;
+pub const CLIENT_CONTROL: i32 = 0x2000 as i32;
+pub const CLIENT_CONTROLCONTROL: i32 = 0x4000 as i32;
+pub const CLIENT_STARTSERVER: i32 = 0x10000000 as i32;
+pub const CLIENT_CONTROL_WAITEXIT: u64 = 0x200000000 as u64;
+pub const CLIENT_WRITE_ACK: u64 = 0x4000000000 as u64;
+static mut client_proc: *mut tmuxproc = ptr::null_mut();
+static mut client_peer: *mut tmuxpeer = ptr::null_mut();
+static mut client_flags: u64 = 0;
+static mut client_suspended: i32 = 0;
 static mut client_exitreason: C2Rust_Unnamed_50 = C2Rust_Unnamed_50::CLIENT_EXIT_NONE;
-static mut client_exitflag: ::core::ffi::c_int = 0;
-static mut client_exitval: ::core::ffi::c_int = 0;
+static mut client_exitflag: i32 = 0;
+static mut client_exitval: i32 = 0;
 static mut client_exittype: msgtype = msgtype(0);
-static mut client_exitsession: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-static mut client_exitmessage: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-static mut client_execshell: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-static mut client_execcmd: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-static mut client_attached: ::core::ffi::c_int = 0;
+static mut client_exitsession: *const ::core::ffi::c_char = ptr::null();
+static mut client_exitmessage: *mut ::core::ffi::c_char = ptr::null_mut();
+static mut client_execshell: *const ::core::ffi::c_char = ptr::null();
+static mut client_execcmd: *const ::core::ffi::c_char = ptr::null();
+static mut client_attached: i32 = 0;
 enum ClientRoleExit {
-    Finished(::core::ffi::c_int),
+    Finished(i32),
     Exec(termios),
 }
-unsafe extern "C" fn client_get_lock(mut lockfile: *mut ::core::ffi::c_char) -> ::core::ffi::c_int {
-    let mut lockfd: ::core::ffi::c_int = 0;
+unsafe extern "C" fn client_get_lock(mut lockfile: *mut ::core::ffi::c_char) -> i32 {
+    let mut lockfd: i32 = 0;
     log_debug(b"lock file is %s\0".as_ptr() as *const ::core::ffi::c_char, lockfile);
-    lockfd = open(lockfile, O_WRONLY | O_CREAT, 0o600 as ::core::ffi::c_int);
-    if lockfd == -1 as ::core::ffi::c_int {
+    lockfd = open(lockfile, O_WRONLY | O_CREAT, 0o600 as i32);
+    if lockfd == -1 as i32 {
         log_debug(b"open failed: %s\0".as_ptr() as *const ::core::ffi::c_char, strerror(*__errno_location()));
-        return -1 as ::core::ffi::c_int;
+        return -1 as i32;
     }
-    if flock(lockfd, LOCK_EX | LOCK_NB) == -1 as ::core::ffi::c_int {
+    if flock(lockfd, LOCK_EX | LOCK_NB) == -1 as i32 {
         log_debug(b"flock failed: %s\0".as_ptr() as *const ::core::ffi::c_char, strerror(*__errno_location()));
         if *__errno_location() != EAGAIN {
             return lockfd;
         }
-        while flock(lockfd, LOCK_EX) == -1 as ::core::ffi::c_int && *__errno_location() == EINTR {}
+        while flock(lockfd, LOCK_EX) == -1 as i32 && *__errno_location() == EINTR {}
         close(lockfd);
-        return -2 as ::core::ffi::c_int;
+        return -2 as i32;
     }
     log_debug(b"flock succeeded\0".as_ptr() as *const ::core::ffi::c_char);
     return lockfd;
 }
-unsafe extern "C" fn client_connect(
-    mut path: *const ::core::ffi::c_char,
-    mut flags: uint64_t,
-) -> ::core::ffi::c_int {
+unsafe extern "C" fn client_connect(mut path: *const ::core::ffi::c_char, mut flags: u64) -> i32 {
     let mut sa: sockaddr_un = sockaddr_un {
         sun_family: 0,
         sun_path: [0; 108],
     };
-    let mut size: size_t = 0;
-    let mut fd: ::core::ffi::c_int = 0;
-    let mut lockfd: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-    let mut locked: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-    let mut lockfile: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    memset(
-        &raw mut sa as *mut ::core::ffi::c_void,
-        0 as ::core::ffi::c_int,
-        ::core::mem::size_of::<sockaddr_un>(),
-    );
+    let mut size: usize = 0;
+    let mut fd: i32 = 0;
+    let mut lockfd: i32 = -1 as i32;
+    let mut locked: i32 = 0 as i32;
+    let mut lockfile: *mut ::core::ffi::c_char = ptr::null_mut();
     sa.sun_family = AF_UNIX as sa_family_t;
-    size = strlcpy(
-        &raw mut sa.sun_path as *mut ::core::ffi::c_char,
-        path,
-        ::core::mem::size_of::<[::core::ffi::c_char; 108]>(),
-    ) as size_t;
-    if size >= ::core::mem::size_of::<[::core::ffi::c_char; 108]>() {
+    size =
+        strlcpy(&raw mut sa.sun_path as *mut ::core::ffi::c_char, path, size_of::<[::core::ffi::c_char; 108]>())
+            as usize;
+    if size >= size_of::<[::core::ffi::c_char; 108]>() {
         *__errno_location() = ENAMETOOLONG;
-        return -1 as ::core::ffi::c_int;
+        return -1 as i32;
     }
     log_debug(b"socket is %s\0".as_ptr() as *const ::core::ffi::c_char, path);
     '_failed: {
         loop {
-            fd = socket(AF_UNIX, __socket_type::SOCK_STREAM.0 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
-            if fd == -1 as ::core::ffi::c_int {
-                return -1 as ::core::ffi::c_int;
+            fd = socket(AF_UNIX, __socket_type::SOCK_STREAM.0 as i32, 0 as i32);
+            if fd == -1 as i32 {
+                return -1 as i32;
             }
             log_debug(b"trying connect\0".as_ptr() as *const ::core::ffi::c_char);
             if connect(
@@ -146,8 +136,8 @@ unsafe extern "C" fn client_connect(
                 __CONST_SOCKADDR_ARG {
                     __sockaddr__: &raw mut sa as *mut sockaddr as *const sockaddr,
                 },
-                ::core::mem::size_of::<sockaddr_un>() as socklen_t,
-            ) != -1 as ::core::ffi::c_int
+                size_of::<sockaddr_un>() as socklen_t,
+            ) != -1 as i32
             {
                 break;
             }
@@ -158,44 +148,41 @@ unsafe extern "C" fn client_connect(
             if *__errno_location() != ECONNREFUSED && *__errno_location() != ENOENT {
                 break '_failed;
             }
-            if flags & CLIENT_NOSTARTSERVER as uint64_t != 0 {
+            if flags & CLIENT_NOSTARTSERVER as u64 != 0 {
                 break '_failed;
             }
-            if !flags & CLIENT_STARTSERVER as uint64_t != 0 {
+            if !flags & CLIENT_STARTSERVER as u64 != 0 {
                 break '_failed;
             }
             close(fd);
             if locked == 0 {
                 xasprintf(&raw mut lockfile, b"%s.lock\0".as_ptr() as *const ::core::ffi::c_char, path);
                 lockfd = client_get_lock(lockfile);
-                if lockfd < 0 as ::core::ffi::c_int {
+                if lockfd < 0 as i32 {
                     log_debug(b"didn't get lock (%d)\0".as_ptr() as *const ::core::ffi::c_char, lockfd);
                     free(lockfile as *mut ::core::ffi::c_void);
-                    lockfile = ::core::ptr::null_mut::<::core::ffi::c_char>();
-                    if lockfd == -2 as ::core::ffi::c_int {
+                    lockfile = ptr::null_mut();
+                    if lockfd == -2 as i32 {
                         continue;
                     }
                 }
                 log_debug(b"got lock (%d)\0".as_ptr() as *const ::core::ffi::c_char, lockfd);
-                locked = 1 as ::core::ffi::c_int;
+                locked = 1 as i32;
             } else {
-                if lockfd >= 0 as ::core::ffi::c_int
-                    && unlink(path) != 0 as ::core::ffi::c_int
-                    && *__errno_location() != ENOENT
-                {
+                if lockfd >= 0 as i32 && unlink(path) != 0 as i32 && *__errno_location() != ENOENT {
                     free(lockfile as *mut ::core::ffi::c_void);
                     close(lockfd);
-                    return -1 as ::core::ffi::c_int;
+                    return -1 as i32;
                 }
                 fd = server_start(client_proc, flags, lockfd, lockfile);
                 break;
             }
         }
-        if locked != 0 && lockfd >= 0 as ::core::ffi::c_int {
+        if locked != 0 && lockfd >= 0 as i32 {
             free(lockfile as *mut ::core::ffi::c_void);
             close(lockfd);
         }
-        setblocking(fd, 0 as ::core::ffi::c_int);
+        setblocking(fd, 0 as i32);
         return fd;
     }
     if locked != 0 {
@@ -203,7 +190,7 @@ unsafe extern "C" fn client_connect(
         close(lockfd);
     }
     close(fd);
-    return -1 as ::core::ffi::c_int;
+    return -1 as i32;
 }
 unsafe extern "C" fn client_exit_message() -> *const ::core::ffi::c_char {
     static mut msg: [::core::ffi::c_char; 256] = [0; 256];
@@ -212,7 +199,7 @@ unsafe extern "C" fn client_exit_message() -> *const ::core::ffi::c_char {
             if !client_exitsession.is_null() {
                 xsnprintf(
                     &raw mut msg as *mut ::core::ffi::c_char,
-                    ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
+                    size_of::<[::core::ffi::c_char; 256]>(),
                     b"detached (from session %s)\0".as_ptr() as *const ::core::ffi::c_char,
                     client_exitsession,
                 );
@@ -224,7 +211,7 @@ unsafe extern "C" fn client_exit_message() -> *const ::core::ffi::c_char {
             if !client_exitsession.is_null() {
                 xsnprintf(
                     &raw mut msg as *mut ::core::ffi::c_char,
-                    ::core::mem::size_of::<[::core::ffi::c_char; 256]>(),
+                    size_of::<[::core::ffi::c_char; 256]>(),
                     b"detached and SIGHUP (from session %s)\0".as_ptr() as *const ::core::ffi::c_char,
                     client_exitsession,
                 );
@@ -264,22 +251,22 @@ pub unsafe extern "C" fn client_main(
     mut flags: uint64_t,
     mut feat: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
-    let mut fd: ::core::ffi::c_int = 0;
+    let mut fd: i32 = 0;
     let mut msg: msgtype = msgtype(0);
     if !shell_command.is_null() {
         msg = msgtype::MSG_SHELL;
-        flags |= CLIENT_STARTSERVER as uint64_t;
-    } else if argc == 0 as ::core::ffi::c_int {
+        flags |= CLIENT_STARTSERVER as u64;
+    } else if argc == 0 as i32 {
         msg = msgtype::MSG_COMMAND;
-        flags |= CLIENT_STARTSERVER as uint64_t;
+        flags |= CLIENT_STARTSERVER as u64;
     } else {
         msg = msgtype::MSG_COMMAND;
         let values = args_from_vector(argc, argv);
-        let parsed = cmd_parse_from_arguments(&values, ::core::ptr::null_mut::<cmd_parse_input>());
+        let parsed = cmd_parse_from_arguments(&values, ptr::null_mut());
         if let Ok(list) = parsed
             && list.any_have(CmdEntryFlags::START_SERVER)
         {
-            flags |= CLIENT_STARTSERVER as uint64_t;
+            flags |= CLIENT_STARTSERVER as u64;
         }
     }
     if let Err(error) = crate::runtime::bootstrap::block_signals() {
@@ -294,13 +281,10 @@ pub unsafe extern "C" fn client_main(
         crate::runtime::bootstrap::original_mask().expect("Tokio client created outside bootstrap signal guard"),
     );
     proc_prepare_signals(client_proc as *mut crate::process::proc::tmuxproc, Some(client_signal));
-    client_flags = (flags as ::core::ffi::c_ulonglong | CLIENT_WRITE_ACK) as uint64_t;
-    log_debug(
-        b"flags are %#llx\0".as_ptr() as *const ::core::ffi::c_char,
-        client_flags as ::core::ffi::c_ulonglong,
-    );
+    client_flags = (flags as u64 | CLIENT_WRITE_ACK) as u64;
+    log_debug(b"flags are %#llx\0".as_ptr() as *const ::core::ffi::c_char, client_flags as u64);
     fd = client_connect(socket_path, client_flags);
-    if fd == -1 as ::core::ffi::c_int {
+    if fd == -1 as i32 {
         if let Err(error) = crate::runtime::bootstrap::restore_signals() {
             *__errno_location() = error
                 .raw_os_error()
@@ -317,7 +301,7 @@ pub unsafe extern "C" fn client_main(
                 strerror(*__errno_location()),
             );
         }
-        return 1 as ::core::ffi::c_int;
+        return 1 as i32;
     }
     let role_exit = match run_role(|| client_role_main(argc, argv, fd, msg, feat)) {
         Ok(Ok(role_exit)) => role_exit,
@@ -332,7 +316,7 @@ pub unsafe extern "C" fn client_main(
     match role_exit {
         ClientRoleExit::Finished(exitval) => exitval,
         ClientRoleExit::Exec(mut saved_tio) => {
-            if client_flags & CLIENT_CONTROLCONTROL as uint64_t != 0 {
+            if client_flags & CLIENT_CONTROLCONTROL as u64 != 0 {
                 tcsetattr(STDOUT_FILENO, TCSAFLUSH, &raw mut saved_tio as *const termios);
             }
             client_exec(client_execshell, client_execcmd);
@@ -340,27 +324,27 @@ pub unsafe extern "C" fn client_main(
     }
 }
 
-unsafe fn client_finish(mut saved_tio: termios) -> ::core::ffi::c_int {
-    let mut ppid: pid_t = 0;
+unsafe fn client_finish(mut saved_tio: termios) -> i32 {
+    let mut ppid: i32 = 0;
     if client_attached != 0 {
         if client_exitreason.0 != C2Rust_Unnamed_50::CLIENT_EXIT_NONE.0 {
             printf(b"[%s]\n\0".as_ptr() as *const ::core::ffi::c_char, client_exit_message());
         }
-        ppid = getppid() as pid_t;
-        if client_exittype.0 == msgtype::MSG_DETACHKILL.0 && ppid > 1 as ::core::ffi::c_int {
+        ppid = getppid() as i32;
+        if client_exittype.0 == msgtype::MSG_DETACHKILL.0 && ppid > 1 as i32 {
             kill(ppid, SIGHUP);
         }
-    } else if client_flags & CLIENT_CONTROL as uint64_t != 0 {
+    } else if client_flags & CLIENT_CONTROL as u64 != 0 {
         if client_exitreason.0 != C2Rust_Unnamed_50::CLIENT_EXIT_NONE.0 {
             printf(b"%%exit %s\n\0".as_ptr() as *const ::core::ffi::c_char, client_exit_message());
         } else {
             printf(b"%%exit\n\0".as_ptr() as *const ::core::ffi::c_char);
         }
         fflush(stdout);
-        if client_flags as ::core::ffi::c_ulonglong & CLIENT_CONTROL_WAITEXIT != 0 {
+        if client_flags as u64 & CLIENT_CONTROL_WAITEXIT != 0 {
             control_wait_exit(STDIN_FILENO);
         }
-        if client_flags & CLIENT_CONTROLCONTROL as uint64_t != 0 {
+        if client_flags & CLIENT_CONTROLCONTROL as u64 != 0 {
             printf(b"\x1B\\\0".as_ptr() as *const ::core::ffi::c_char);
             fflush(stdout);
             tcsetattr(STDOUT_FILENO, TCSAFLUSH, &raw mut saved_tio as *const termios);
@@ -368,19 +352,19 @@ unsafe fn client_finish(mut saved_tio: termios) -> ::core::ffi::c_int {
     } else if client_exitreason.0 != C2Rust_Unnamed_50::CLIENT_EXIT_NONE.0 {
         fprintf(stderr, b"%s\n\0".as_ptr() as *const ::core::ffi::c_char, client_exit_message());
     }
-    setblocking(STDIN_FILENO, 1 as ::core::ffi::c_int);
-    setblocking(STDOUT_FILENO, 1 as ::core::ffi::c_int);
-    setblocking(STDERR_FILENO, 1 as ::core::ffi::c_int);
+    setblocking(STDIN_FILENO, 1 as i32);
+    setblocking(STDOUT_FILENO, 1 as i32);
+    setblocking(STDERR_FILENO, 1 as i32);
     client_exitval
 }
 
 async unsafe fn client_role_main(
-    argc: ::core::ffi::c_int,
+    argc: i32,
     argv: *mut *mut ::core::ffi::c_char,
-    fd: ::core::ffi::c_int,
+    fd: i32,
     msg: msgtype,
-    feat: ::core::ffi::c_int,
-) -> Result<ClientRoleExit, ::core::ffi::c_int> {
+    feat: i32,
+) -> Result<ClientRoleExit, i32> {
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__start!(|| crate::runtime::trace::ROLE_CLIENT);
     let mut driver = match RoleDriver::start() {
@@ -403,7 +387,7 @@ async unsafe fn client_role_main(
     crate::runtime::trace::probes::runtime__ready!(|| crate::runtime::trace::ROLE_CLIENT);
 
     client_peer = proc_add_peer(client_proc, fd, Some(client_dispatch), NULL, &mut driver);
-    let role_result: Result<termios, ::core::ffi::c_int> = async {
+    let role_result: Result<termios, i32> = async {
         let mut cwd = find_cwd();
         if cwd.is_null() && {
             cwd = find_home();
@@ -419,23 +403,23 @@ async unsafe fn client_role_main(
         if termname.is_null() {
             termname = b"\0".as_ptr() as *const ::core::ffi::c_char;
         }
-        if 0 as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
+        if 0 as i32 != 0 as i32 {
             fatal(b"pledge failed\0".as_ptr() as *const ::core::ffi::c_char);
         }
 
-        let mut caps = ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
-        let mut cause = ::core::ptr::null_mut::<::core::ffi::c_char>();
-        let mut ncaps = 0 as u_int;
+        let mut caps = ptr::null_mut();
+        let mut cause = ptr::null_mut();
+        let mut ncaps = 0 as u32;
         if isatty(STDIN_FILENO) != 0
-            && *termname as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
+            && *termname as i32 != '\0' as i32
             && tty_term_read_list(termname, STDIN_FILENO, &raw mut caps, &raw mut ncaps, &raw mut cause)
-                != 0 as ::core::ffi::c_int
+                != 0 as i32
         {
             fprintf(stderr, b"%s\n\0".as_ptr() as *const ::core::ffi::c_char, cause);
             free(cause as *mut ::core::ffi::c_void);
             return Err(1);
         }
-        if ptm_fd != -1 as ::core::ffi::c_int {
+        if ptm_fd != -1 as i32 {
             close(ptm_fd);
         }
         options_free(global_options);
@@ -458,8 +442,8 @@ async unsafe fn client_role_main(
             },
         };
         let mut saved_tio = tio;
-        if client_flags & CLIENT_CONTROLCONTROL as uint64_t != 0 {
-            if tcgetattr(STDIN_FILENO, &raw mut saved_tio) != 0 as ::core::ffi::c_int {
+        if client_flags & CLIENT_CONTROLCONTROL as u64 != 0 {
+            if tcgetattr(STDIN_FILENO, &raw mut saved_tio) != 0 as i32 {
                 fprintf(
                     stderr,
                     b"tcgetattr failed: %s\n\0".as_ptr() as *const ::core::ffi::c_char,
@@ -493,46 +477,32 @@ async unsafe fn client_role_main(
         }
 
         if msg.0 == msgtype::MSG_COMMAND.0 {
-            let mut size = 0 as size_t;
-            let mut i = 0 as ::core::ffi::c_int;
-            while i < argc {
-                size = size.wrapping_add(strlen(*argv.offset(i as isize)).wrapping_add(1 as size_t));
-                i += 1;
+            let mut size = 0usize;
+            for i in 0..argc {
+                size += strlen(*argv.offset(i as isize)) + 1;
             }
-            if size > (MAX_IMSGSIZE as usize).wrapping_sub(::core::mem::size_of::<msg_command>()) {
+            if size > (MAX_IMSGSIZE as usize) - size_of::<msg_command>() {
                 fprintf(stderr, b"command too long\n\0".as_ptr() as *const ::core::ffi::c_char);
                 return Err(1);
             }
-            let data = xmalloc(::core::mem::size_of::<msg_command>().wrapping_add(size)) as *mut msg_command;
+            let data = xmalloc(size_of::<msg_command>() + size) as *mut msg_command;
             (*data).argc = argc;
-            if cmd_pack_argv(
-                argc,
-                argv,
-                data.offset(1 as ::core::ffi::c_int as isize) as *mut ::core::ffi::c_char,
-                size,
-            ) != 0 as ::core::ffi::c_int
+            if cmd_pack_argv(argc, argv, data.offset(1 as i32 as isize) as *mut ::core::ffi::c_char, size)
+                != 0 as i32
             {
                 fprintf(stderr, b"command too long\n\0".as_ptr() as *const ::core::ffi::c_char);
                 free(data as *mut ::core::ffi::c_void);
                 return Err(1);
             }
-            size = size.wrapping_add(::core::mem::size_of::<msg_command>());
-            if proc_send(client_peer, msg, -1 as ::core::ffi::c_int, data as *const ::core::ffi::c_void, size)
-                != 0 as ::core::ffi::c_int
-            {
+            size += size_of::<msg_command>();
+            if proc_send(client_peer, msg, -1 as i32, data as *const ::core::ffi::c_void, size) != 0 as i32 {
                 fprintf(stderr, b"failed to send command\n\0".as_ptr() as *const ::core::ffi::c_char);
                 free(data as *mut ::core::ffi::c_void);
                 return Err(1);
             }
             free(data as *mut ::core::ffi::c_void);
         } else if msg.0 == msgtype::MSG_SHELL.0 {
-            proc_send(
-                client_peer,
-                msg,
-                -1 as ::core::ffi::c_int,
-                ::core::ptr::null::<::core::ffi::c_void>(),
-                0 as size_t,
-            );
+            proc_send(client_peer, msg, -1 as i32, ptr::null(), 0 as usize);
         }
 
         if let Err(error) = proc_loop(client_proc, &mut driver, |driver| {
@@ -587,7 +557,7 @@ async unsafe fn client_role_main(
     match role_result {
         Err(exitval) => {
             crate::process::proc::proc_free(client_proc);
-            client_proc = core::ptr::null_mut();
+            client_proc = ptr::null_mut();
             crate::app::driver::record_shutdown_completed();
             #[cfg(feature = "usdt-probes")]
             crate::runtime::trace::probes::runtime__stopped!(|| ());
@@ -597,7 +567,7 @@ async unsafe fn client_role_main(
         Ok(saved_tio) => {
             let exitval = client_finish(saved_tio);
             crate::process::proc::proc_free(client_proc);
-            client_proc = core::ptr::null_mut();
+            client_proc = ptr::null_mut();
             crate::app::driver::record_shutdown_completed();
             #[cfg(feature = "usdt-probes")]
             crate::runtime::trace::probes::runtime__stopped!(|| ());
@@ -610,135 +580,117 @@ unsafe extern "C" fn client_send_identify(
     mut ttynam: *const ::core::ffi::c_char,
     mut termname: *const ::core::ffi::c_char,
     mut caps: *mut *mut ::core::ffi::c_char,
-    mut ncaps: u_int,
+    mut ncaps: u32,
     mut cwd: *const ::core::ffi::c_char,
-    mut feat: ::core::ffi::c_int,
+    mut feat: i32,
 ) {
-    let mut ss: *mut *mut ::core::ffi::c_char = ::core::ptr::null_mut::<*mut ::core::ffi::c_char>();
-    let mut sslen: size_t = 0;
-    let mut fd: ::core::ffi::c_int = 0;
-    let mut flags: uint64_t = client_flags;
-    let mut pid: pid_t = 0;
-    let mut i: u_int = 0;
+    let mut ss: *mut *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut sslen: usize = 0;
+    let mut fd: i32 = 0;
+    let mut flags: u64 = client_flags;
+    let mut pid: i32 = 0;
+    let mut i: u32 = 0;
     proc_send(
         client_peer,
         msgtype::MSG_IDENTIFY_LONGFLAGS,
-        -1 as ::core::ffi::c_int,
+        -1 as i32,
         &raw mut flags as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<uint64_t>(),
+        size_of::<u64>(),
     );
     proc_send(
         client_peer,
         msgtype::MSG_IDENTIFY_LONGFLAGS,
-        -1 as ::core::ffi::c_int,
+        -1 as i32,
         &raw mut client_flags as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<uint64_t>(),
+        size_of::<u64>(),
     );
     proc_send(
         client_peer,
         msgtype::MSG_IDENTIFY_TERM,
-        -1 as ::core::ffi::c_int,
+        -1 as i32,
         termname as *const ::core::ffi::c_void,
-        strlen(termname).wrapping_add(1 as size_t),
+        strlen(termname) + 1,
     );
     proc_send(
         client_peer,
         msgtype::MSG_IDENTIFY_FEATURES,
-        -1 as ::core::ffi::c_int,
+        -1 as i32,
         &raw mut feat as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<::core::ffi::c_int>(),
+        size_of::<i32>(),
     );
     proc_send(
         client_peer,
         msgtype::MSG_IDENTIFY_TTYNAME,
-        -1 as ::core::ffi::c_int,
+        -1 as i32,
         ttynam as *const ::core::ffi::c_void,
-        strlen(ttynam).wrapping_add(1 as size_t),
+        strlen(ttynam) + 1,
     );
     proc_send(
         client_peer,
         msgtype::MSG_IDENTIFY_CWD,
-        -1 as ::core::ffi::c_int,
+        -1 as i32,
         cwd as *const ::core::ffi::c_void,
-        strlen(cwd).wrapping_add(1 as size_t),
+        strlen(cwd) + 1,
     );
-    i = 0 as u_int;
+    i = 0 as u32;
     while i < ncaps {
         proc_send(
             client_peer,
             msgtype::MSG_IDENTIFY_TERMINFO,
-            -1 as ::core::ffi::c_int,
+            -1 as i32,
             *caps.offset(i as isize) as *const ::core::ffi::c_void,
-            strlen(*caps.offset(i as isize)).wrapping_add(1 as size_t),
+            strlen(*caps.offset(i as isize)) + 1,
         );
-        i = i.wrapping_add(1);
+        i += 1;
     }
     fd = dup(STDIN_FILENO);
-    if fd == -1 as ::core::ffi::c_int {
+    if fd == -1 as i32 {
         fatal(b"dup failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
-    proc_send(
-        client_peer,
-        msgtype::MSG_IDENTIFY_STDIN,
-        fd,
-        ::core::ptr::null::<::core::ffi::c_void>(),
-        0 as size_t,
-    );
+    proc_send(client_peer, msgtype::MSG_IDENTIFY_STDIN, fd, ptr::null(), 0 as usize);
     fd = dup(STDOUT_FILENO);
-    if fd == -1 as ::core::ffi::c_int {
+    if fd == -1 as i32 {
         fatal(b"dup failed\0".as_ptr() as *const ::core::ffi::c_char);
     }
-    proc_send(
-        client_peer,
-        msgtype::MSG_IDENTIFY_STDOUT,
-        fd,
-        ::core::ptr::null::<::core::ffi::c_void>(),
-        0 as size_t,
-    );
-    pid = getpid() as pid_t;
+    proc_send(client_peer, msgtype::MSG_IDENTIFY_STDOUT, fd, ptr::null(), 0 as usize);
+    pid = getpid() as i32;
     proc_send(
         client_peer,
         msgtype::MSG_IDENTIFY_CLIENTPID,
-        -1 as ::core::ffi::c_int,
+        -1 as i32,
         &raw mut pid as *const ::core::ffi::c_void,
-        ::core::mem::size_of::<pid_t>(),
+        size_of::<i32>(),
     );
     ss = environ;
     while !(*ss).is_null() {
-        sslen = strlen(*ss).wrapping_add(1 as size_t);
-        if sslen <= (MAX_IMSGSIZE as usize).wrapping_sub(WIRE_HEADER_LEN) {
+        sslen = strlen(*ss) + 1;
+        if sslen <= (MAX_IMSGSIZE as usize) - WIRE_HEADER_LEN {
             proc_send(
                 client_peer,
                 msgtype::MSG_IDENTIFY_ENVIRON,
-                -1 as ::core::ffi::c_int,
+                -1 as i32,
                 *ss as *const ::core::ffi::c_void,
                 sslen,
             );
         }
         ss = ss.offset(1);
     }
-    proc_send(
-        client_peer,
-        msgtype::MSG_IDENTIFY_DONE,
-        -1 as ::core::ffi::c_int,
-        ::core::ptr::null::<::core::ffi::c_void>(),
-        0 as size_t,
-    );
+    proc_send(client_peer, msgtype::MSG_IDENTIFY_DONE, -1 as i32, ptr::null(), 0 as usize);
 }
 unsafe extern "C" fn client_exec(
     mut shell: *const ::core::ffi::c_char,
     mut shellcmd: *const ::core::ffi::c_char,
 ) -> ! {
-    let mut argv0: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut argv0: *mut ::core::ffi::c_char = ptr::null_mut();
     log_debug(b"shell %s, command %s\0".as_ptr() as *const ::core::ffi::c_char, shell, shellcmd);
-    argv0 = shell_argv0(shell, (client_flags & CLIENT_LOGIN as uint64_t != 0) as ::core::ffi::c_int);
-    setenv(b"SHELL\0".as_ptr() as *const ::core::ffi::c_char, shell, 1 as ::core::ffi::c_int);
-    proc_clear_signals(client_proc, 1 as ::core::ffi::c_int);
+    argv0 = shell_argv0(shell, (client_flags & CLIENT_LOGIN as u64 != 0) as i32);
+    setenv(b"SHELL\0".as_ptr() as *const ::core::ffi::c_char, shell, 1 as i32);
+    proc_clear_signals(client_proc, 1 as i32);
     proc_restore_signal_mask(client_proc as *mut crate::process::proc::tmuxproc);
-    setblocking(STDIN_FILENO, 1 as ::core::ffi::c_int);
-    setblocking(STDOUT_FILENO, 1 as ::core::ffi::c_int);
-    setblocking(STDERR_FILENO, 1 as ::core::ffi::c_int);
-    closefrom(STDERR_FILENO + 1 as ::core::ffi::c_int);
+    setblocking(STDIN_FILENO, 1 as i32);
+    setblocking(STDOUT_FILENO, 1 as i32);
+    setblocking(STDERR_FILENO, 1 as i32);
+    closefrom(STDERR_FILENO + 1 as i32);
     execl(
         shell,
         argv0,
@@ -748,7 +700,7 @@ unsafe extern "C" fn client_exec(
     );
     fatal(b"execl failed\0".as_ptr() as *const ::core::ffi::c_char);
 }
-unsafe fn client_signal(mut sig: ::core::ffi::c_int, _io: &mut crate::app::driver::IoContext<'_>) {
+unsafe fn client_signal(mut sig: i32, _io: &mut crate::app::driver::IoContext<'_>) {
     let mut sigact: sigaction = sigaction {
         __sigaction_handler: C2Rust_Unnamed_10 {
             sa_handler: None,
@@ -759,8 +711,8 @@ unsafe fn client_signal(mut sig: ::core::ffi::c_int, _io: &mut crate::app::drive
         sa_flags: 0,
         sa_restorer: None,
     };
-    let mut status: ::core::ffi::c_int = 0;
-    let mut pid: pid_t = 0;
+    let mut status: i32 = 0;
+    let mut pid: i32 = 0;
     log_debug(
         b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
         b"client_signal\0".as_ptr() as *const ::core::ffi::c_char,
@@ -768,11 +720,11 @@ unsafe fn client_signal(mut sig: ::core::ffi::c_int, _io: &mut crate::app::drive
     );
     if sig == SIGCHLD {
         loop {
-            pid = waitpid(WAIT_ANY, &raw mut status, WNOHANG) as pid_t;
-            if pid == 0 as ::core::ffi::c_int {
+            pid = waitpid(WAIT_ANY, &raw mut status, WNOHANG) as i32;
+            if pid == 0 as i32 {
                 break;
             }
-            if pid != -1 as ::core::ffi::c_int {
+            if pid != -1 as i32 {
                 continue;
             }
             if *__errno_location() == ECHILD {
@@ -791,62 +743,31 @@ unsafe fn client_signal(mut sig: ::core::ffi::c_int, _io: &mut crate::app::drive
         match sig {
             SIGHUP => {
                 client_exitreason = C2Rust_Unnamed_50::CLIENT_EXIT_LOST_TTY;
-                client_exitval = 1 as ::core::ffi::c_int;
-                proc_send(
-                    client_peer,
-                    msgtype::MSG_EXITING,
-                    -1 as ::core::ffi::c_int,
-                    ::core::ptr::null::<::core::ffi::c_void>(),
-                    0 as size_t,
-                );
+                client_exitval = 1 as i32;
+                proc_send(client_peer, msgtype::MSG_EXITING, -1 as i32, ptr::null(), 0 as usize);
             }
             SIGTERM => {
                 if client_suspended == 0 {
                     client_exitreason = C2Rust_Unnamed_50::CLIENT_EXIT_TERMINATED;
                 }
-                client_exitval = 1 as ::core::ffi::c_int;
-                proc_send(
-                    client_peer,
-                    msgtype::MSG_EXITING,
-                    -1 as ::core::ffi::c_int,
-                    ::core::ptr::null::<::core::ffi::c_void>(),
-                    0 as size_t,
-                );
+                client_exitval = 1 as i32;
+                proc_send(client_peer, msgtype::MSG_EXITING, -1 as i32, ptr::null(), 0 as usize);
             }
             SIGWINCH => {
-                proc_send(
-                    client_peer,
-                    msgtype::MSG_RESIZE,
-                    -1 as ::core::ffi::c_int,
-                    ::core::ptr::null::<::core::ffi::c_void>(),
-                    0 as size_t,
-                );
+                proc_send(client_peer, msgtype::MSG_RESIZE, -1 as i32, ptr::null(), 0 as usize);
             }
             SIGCONT => {
-                memset(
-                    &raw mut sigact as *mut ::core::ffi::c_void,
-                    0 as ::core::ffi::c_int,
-                    ::core::mem::size_of::<sigaction>(),
-                );
+                memset(&raw mut sigact as *mut ::core::ffi::c_void, 0 as i32, size_of::<sigaction>());
                 sigemptyset(&raw mut sigact.sa_mask);
                 sigact.sa_flags = SA_RESTART;
                 sigact
                     .__sigaction_handler
-                    .sa_handler =
-                    ::core::mem::transmute::<intptr_t, __sighandler_t>(1 as ::core::ffi::c_int as intptr_t);
-                if sigaction(SIGTSTP, &raw mut sigact, ::core::ptr::null_mut::<sigaction>())
-                    != 0 as ::core::ffi::c_int
-                {
+                    .sa_handler = mem::transmute::<intptr_t, __sighandler_t>(1 as i32 as intptr_t);
+                if sigaction(SIGTSTP, &raw mut sigact, ptr::null_mut()) != 0 as i32 {
                     fatal(b"sigaction failed\0".as_ptr() as *const ::core::ffi::c_char);
                 }
-                proc_send(
-                    client_peer,
-                    msgtype::MSG_WAKEUP,
-                    -1 as ::core::ffi::c_int,
-                    ::core::ptr::null::<::core::ffi::c_void>(),
-                    0 as size_t,
-                );
-                client_suspended = 0 as ::core::ffi::c_int;
+                proc_send(client_peer, msgtype::MSG_WAKEUP, -1 as i32, ptr::null(), 0 as usize);
+                client_suspended = 0 as i32;
             }
             _ => {}
         }
@@ -856,10 +777,9 @@ unsafe fn client_file_check_cb(
     core: crate::app::core::CoreHandle,
     _c: *mut client,
     _path: *const ::core::ffi::c_char,
-    _error: ::core::ffi::c_int,
-    _closed: ::core::ffi::c_int,
+    _error: i32,
+    _closed: i32,
     _buffer: &[u8],
-    _data: *mut ::core::ffi::c_void,
 ) -> usize {
     if client_exitflag != 0 {
         client_exit(core);
@@ -874,7 +794,7 @@ unsafe fn client_dispatch(
     let Some(message) = message else {
         if client_exitflag == 0 {
             client_exitreason = C2Rust_Unnamed_50::CLIENT_EXIT_LOST_SERVER;
-            client_exitval = 1 as ::core::ffi::c_int;
+            client_exitval = 1 as i32;
         }
         proc_exit(client_proc);
         return;
@@ -885,113 +805,94 @@ unsafe fn client_dispatch(
         client_dispatch_wait(message, _driver);
     };
 }
-unsafe extern "C" fn client_dispatch_exit_message(mut data: *mut ::core::ffi::c_char, mut datalen: size_t) {
-    let mut retval: ::core::ffi::c_int = 0;
-    if datalen < ::core::mem::size_of::<::core::ffi::c_int>() && datalen != 0 as size_t {
+unsafe extern "C" fn client_dispatch_exit_message(mut data: *mut ::core::ffi::c_char, mut datalen: usize) {
+    let mut retval: i32 = 0;
+    if datalen < size_of::<i32>() && datalen != 0 as usize {
         fatalx(b"bad MSG_EXIT size\0".as_ptr() as *const ::core::ffi::c_char);
     }
-    if datalen >= ::core::mem::size_of::<::core::ffi::c_int>() {
+    if datalen >= size_of::<i32>() {
         memcpy(
             &raw mut retval as *mut ::core::ffi::c_void,
             data as *const ::core::ffi::c_void,
-            ::core::mem::size_of::<::core::ffi::c_int>(),
+            size_of::<i32>(),
         );
         client_exitval = retval;
     }
-    if datalen > ::core::mem::size_of::<::core::ffi::c_int>() {
-        datalen = (datalen as ::core::ffi::c_ulong)
-            .wrapping_sub(::core::mem::size_of::<::core::ffi::c_int>() as ::core::ffi::c_ulong)
-            as size_t;
-        data = data.offset(::core::mem::size_of::<::core::ffi::c_int>() as isize);
+    if datalen > size_of::<i32>() {
+        datalen -= size_of::<i32>();
+        data = data.offset(size_of::<i32>() as isize);
         client_exitmessage = xmalloc(datalen) as *mut ::core::ffi::c_char;
-        memcpy(client_exitmessage as *mut ::core::ffi::c_void, data as *const ::core::ffi::c_void, datalen);
-        *client_exitmessage.offset(datalen.wrapping_sub(1 as size_t) as isize) = '\0' as ::core::ffi::c_char;
+        ptr::copy_nonoverlapping(data, client_exitmessage, datalen);
+        *client_exitmessage.offset((datalen - 1) as isize) = '\0' as ::core::ffi::c_char;
         client_exitreason = C2Rust_Unnamed_50::CLIENT_EXIT_MESSAGE_PROVIDED;
     }
 }
 unsafe fn client_dispatch_wait(message: &mut PeerMessage, driver: &mut RoleDriver) {
-    let mut data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut datalen: ssize_t = 0;
-    static mut pledge_applied: ::core::ffi::c_int = 0;
+    let mut data: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut datalen: isize = 0;
+    static mut pledge_applied: i32 = 0;
     let core = driver
         .io_context()
         .core_handle();
     if pledge_applied == 0 {
-        if 0 as ::core::ffi::c_int != 0 as ::core::ffi::c_int {
+        if 0 as i32 != 0 as i32 {
             fatal(b"pledge failed\0".as_ptr() as *const ::core::ffi::c_char);
         }
-        pledge_applied = 1 as ::core::ffi::c_int;
+        pledge_applied = 1 as i32;
     }
     let header = message.header();
     datalen = message
         .payload()
-        .len() as ssize_t;
+        .len() as isize;
     data = message
         .payload_mut()
         .as_mut_ptr()
         .cast::<::core::ffi::c_char>();
     match header.message_type {
         203 | 210 => {
-            client_dispatch_exit_message(data, datalen as size_t);
-            client_exitflag = 1 as ::core::ffi::c_int;
+            client_dispatch_exit_message(data, datalen as usize);
+            client_exitflag = 1 as i32;
             client_exit(core);
         }
         207 => {
-            if datalen != 0 as ssize_t {
+            if datalen != 0 as isize {
                 fatalx(b"bad MSG_READY size\0".as_ptr() as *const ::core::ffi::c_char);
             }
-            client_attached = 1 as ::core::ffi::c_int;
-            proc_send(
-                client_peer,
-                msgtype::MSG_RESIZE,
-                -1 as ::core::ffi::c_int,
-                ::core::ptr::null::<::core::ffi::c_void>(),
-                0 as size_t,
-            );
+            client_attached = 1 as i32;
+            proc_send(client_peer, msgtype::MSG_RESIZE, -1 as i32, ptr::null(), 0 as usize);
         }
         12 => {
-            if datalen != 0 as ssize_t {
+            if datalen != 0 as isize {
                 fatalx(b"bad MSG_VERSION size\0".as_ptr() as *const ::core::ffi::c_char);
             }
             fprintf(
                 stderr,
                 b"protocol version mismatch (client %d, server %u)\n\0".as_ptr() as *const ::core::ffi::c_char,
                 PROTOCOL_VERSION,
-                header.peer_id & 0xff as uint32_t,
+                header.peer_id & 0xff as u32,
             );
-            client_exitval = 1 as ::core::ffi::c_int;
+            client_exitval = 1 as i32;
             proc_exit(client_proc);
         }
         218 => {
-            if datalen as usize != ::core::mem::size_of::<uint64_t>() {
+            if datalen as usize != size_of::<u64>() {
                 fatalx(b"bad MSG_FLAGS string\0".as_ptr() as *const ::core::ffi::c_char);
             }
             memcpy(
                 &raw mut client_flags as *mut ::core::ffi::c_void,
                 data as *const ::core::ffi::c_void,
-                ::core::mem::size_of::<uint64_t>(),
+                size_of::<u64>(),
             );
-            log_debug(
-                b"new flags are %#llx\0".as_ptr() as *const ::core::ffi::c_char,
-                client_flags as ::core::ffi::c_ulonglong,
-            );
+            log_debug(b"new flags are %#llx\0".as_ptr() as *const ::core::ffi::c_char, client_flags as u64);
         }
         209 => {
-            if datalen == 0 as ssize_t
-                || *data.offset(datalen - 1 as ssize_t) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
-            {
+            if datalen == 0 as isize || *data.offset(datalen - 1 as isize) as i32 != '\0' as i32 {
                 fatalx(b"bad MSG_SHELL string\0".as_ptr() as *const ::core::ffi::c_char);
             }
             client_exec(data, shell_command);
         }
         201 | 202 => {
-            proc_send(
-                client_peer,
-                msgtype::MSG_EXITING,
-                -1 as ::core::ffi::c_int,
-                ::core::ptr::null::<::core::ffi::c_void>(),
-                0 as size_t,
-            );
+            proc_send(client_peer, msgtype::MSG_EXITING, -1 as i32, ptr::null(), 0 as usize);
         }
         204 => {
             proc_exit(client_proc);
@@ -1002,10 +903,11 @@ unsafe fn client_dispatch_wait(message: &mut PeerMessage, driver: &mut RoleDrive
                 &mut driver.io_context(),
                 client_peer,
                 message,
-                1 as ::core::ffi::c_int,
-                (client_flags & CLIENT_CONTROL as uint64_t == 0) as ::core::ffi::c_int,
-                Some(client_file_check_cb),
-                NULL,
+                1 as i32,
+                (client_flags & CLIENT_CONTROL as u64 == 0) as i32,
+                Some(Box::new(|core, c, path, error, closed, buffer| {
+                    client_file_check_cb(core, c, path, error, closed, buffer)
+                })),
             );
         }
         307 => {
@@ -1017,10 +919,11 @@ unsafe fn client_dispatch_wait(message: &mut PeerMessage, driver: &mut RoleDrive
                 &mut driver.io_context(),
                 client_peer,
                 message,
-                1 as ::core::ffi::c_int,
-                (client_flags & CLIENT_CONTROL as uint64_t == 0) as ::core::ffi::c_int,
-                Some(client_file_check_cb),
-                NULL,
+                1 as i32,
+                (client_flags & CLIENT_CONTROL as u64 == 0) as i32,
+                Some(Box::new(|core, c, path, error, closed, buffer| {
+                    client_file_check_cb(core, c, path, error, closed, buffer)
+                })),
             );
         }
         304 => {
@@ -1049,142 +952,98 @@ unsafe fn client_dispatch_attached(message: &mut PeerMessage) {
         sa_flags: 0,
         sa_restorer: None,
     };
-    let mut data: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
-    let mut datalen: ssize_t = 0;
+    let mut data: *mut ::core::ffi::c_char = ptr::null_mut();
+    let mut datalen: isize = 0;
     let header = message.header();
     datalen = message
         .payload()
-        .len() as ssize_t;
+        .len() as isize;
     data = message
         .payload_mut()
         .as_mut_ptr()
         .cast::<::core::ffi::c_char>();
     match header.message_type {
         218 => {
-            if datalen as usize != ::core::mem::size_of::<uint64_t>() {
+            if datalen as usize != size_of::<u64>() {
                 fatalx(b"bad MSG_FLAGS string\0".as_ptr() as *const ::core::ffi::c_char);
             }
             memcpy(
                 &raw mut client_flags as *mut ::core::ffi::c_void,
                 data as *const ::core::ffi::c_void,
-                ::core::mem::size_of::<uint64_t>(),
+                size_of::<u64>(),
             );
-            log_debug(
-                b"new flags are %#llx\0".as_ptr() as *const ::core::ffi::c_char,
-                client_flags as ::core::ffi::c_ulonglong,
-            );
+            log_debug(b"new flags are %#llx\0".as_ptr() as *const ::core::ffi::c_char, client_flags as u64);
         }
         201 | 202 => {
-            if datalen == 0 as ssize_t
-                || *data.offset(datalen - 1 as ssize_t) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
-            {
+            if datalen == 0 as isize || *data.offset(datalen - 1 as isize) as i32 != '\0' as i32 {
                 fatalx(b"bad MSG_DETACH string\0".as_ptr() as *const ::core::ffi::c_char);
             }
             client_exitsession = xstrdup(data);
-            client_exittype = msgtype(header.message_type as ::core::ffi::c_uint);
-            if header.message_type == msgtype::MSG_DETACHKILL.0 as ::core::ffi::c_int as uint32_t {
+            client_exittype = msgtype(header.message_type as u32);
+            if header.message_type == msgtype::MSG_DETACHKILL.0 as i32 as u32 {
                 client_exitreason = C2Rust_Unnamed_50::CLIENT_EXIT_DETACHED_HUP;
             } else {
                 client_exitreason = C2Rust_Unnamed_50::CLIENT_EXIT_DETACHED;
             }
-            proc_send(
-                client_peer,
-                msgtype::MSG_EXITING,
-                -1 as ::core::ffi::c_int,
-                ::core::ptr::null::<::core::ffi::c_void>(),
-                0 as size_t,
-            );
+            proc_send(client_peer, msgtype::MSG_EXITING, -1 as i32, ptr::null(), 0 as usize);
         }
         217 => {
-            if datalen == 0 as ssize_t
-                || *data.offset(datalen - 1 as ssize_t) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
-                || strlen(data).wrapping_add(1 as size_t) == datalen as size_t
+            if datalen == 0 as isize
+                || *data.offset(datalen - 1 as isize) as i32 != '\0' as i32
+                || strlen(data) + 1 == datalen as usize
             {
                 fatalx(b"bad MSG_EXEC string\0".as_ptr() as *const ::core::ffi::c_char);
             }
             client_execcmd = xstrdup(data);
             client_execshell = xstrdup(
                 data.offset(strlen(data) as isize)
-                    .offset(1 as ::core::ffi::c_int as isize),
+                    .offset(1 as i32 as isize),
             );
-            client_exittype = msgtype(header.message_type as ::core::ffi::c_uint);
-            proc_send(
-                client_peer,
-                msgtype::MSG_EXITING,
-                -1 as ::core::ffi::c_int,
-                ::core::ptr::null::<::core::ffi::c_void>(),
-                0 as size_t,
-            );
+            client_exittype = msgtype(header.message_type as u32);
+            proc_send(client_peer, msgtype::MSG_EXITING, -1 as i32, ptr::null(), 0 as usize);
         }
         203 => {
-            client_dispatch_exit_message(data, datalen as size_t);
+            client_dispatch_exit_message(data, datalen as usize);
             if client_exitreason.0 == C2Rust_Unnamed_50::CLIENT_EXIT_NONE.0 {
                 client_exitreason = C2Rust_Unnamed_50::CLIENT_EXIT_EXITED;
             }
-            proc_send(
-                client_peer,
-                msgtype::MSG_EXITING,
-                -1 as ::core::ffi::c_int,
-                ::core::ptr::null::<::core::ffi::c_void>(),
-                0 as size_t,
-            );
+            proc_send(client_peer, msgtype::MSG_EXITING, -1 as i32, ptr::null(), 0 as usize);
         }
         204 => {
-            if datalen != 0 as ssize_t {
+            if datalen != 0 as isize {
                 fatalx(b"bad MSG_EXITED size\0".as_ptr() as *const ::core::ffi::c_char);
             }
             proc_exit(client_proc);
         }
         210 => {
-            if datalen != 0 as ssize_t {
+            if datalen != 0 as isize {
                 fatalx(b"bad MSG_SHUTDOWN size\0".as_ptr() as *const ::core::ffi::c_char);
             }
-            proc_send(
-                client_peer,
-                msgtype::MSG_EXITING,
-                -1 as ::core::ffi::c_int,
-                ::core::ptr::null::<::core::ffi::c_void>(),
-                0 as size_t,
-            );
+            proc_send(client_peer, msgtype::MSG_EXITING, -1 as i32, ptr::null(), 0 as usize);
             client_exitreason = C2Rust_Unnamed_50::CLIENT_EXIT_SERVER_EXITED;
-            client_exitval = 1 as ::core::ffi::c_int;
+            client_exitval = 1 as i32;
         }
         214 => {
-            if datalen != 0 as ssize_t {
+            if datalen != 0 as isize {
                 fatalx(b"bad MSG_SUSPEND size\0".as_ptr() as *const ::core::ffi::c_char);
             }
-            memset(
-                &raw mut sigact as *mut ::core::ffi::c_void,
-                0 as ::core::ffi::c_int,
-                ::core::mem::size_of::<sigaction>(),
-            );
             sigemptyset(&raw mut sigact.sa_mask);
             sigact.sa_flags = SA_RESTART;
             sigact
                 .__sigaction_handler
                 .sa_handler = SIG_DFL;
-            if sigaction(SIGTSTP, &raw mut sigact, ::core::ptr::null_mut::<sigaction>())
-                != 0 as ::core::ffi::c_int
-            {
+            if sigaction(SIGTSTP, &raw mut sigact, ptr::null_mut()) != 0 as i32 {
                 fatal(b"sigaction failed\0".as_ptr() as *const ::core::ffi::c_char);
             }
-            client_suspended = 1 as ::core::ffi::c_int;
+            client_suspended = 1 as i32;
             kill(getpid(), SIGTSTP);
         }
         206 => {
-            if datalen == 0 as ssize_t
-                || *data.offset(datalen - 1 as ssize_t) as ::core::ffi::c_int != '\0' as ::core::ffi::c_int
-            {
+            if datalen == 0 as isize || *data.offset(datalen - 1 as isize) as i32 != '\0' as i32 {
                 fatalx(b"bad MSG_LOCK string\0".as_ptr() as *const ::core::ffi::c_char);
             }
             system(data);
-            proc_send(
-                client_peer,
-                msgtype::MSG_UNLOCK,
-                -1 as ::core::ffi::c_int,
-                ::core::ptr::null::<::core::ffi::c_void>(),
-                0 as size_t,
-            );
+            proc_send(client_peer, msgtype::MSG_UNLOCK, -1 as i32, ptr::null(), 0 as usize);
         }
         _ => {
             log_debug(b"unknown message type %u\0".as_ptr() as *const ::core::ffi::c_char, header.message_type);

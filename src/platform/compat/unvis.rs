@@ -114,8 +114,7 @@ impl Decoder {
                 self.state = State::Octal3;
                 Step::Pending
             }
-            // A third digit past `\377` wraps within the byte, as the C `char`
-            // arithmetic did.
+            // Wraps like C: a third octal digit past `\377` wraps within the byte.
             State::Octal3 => Step::Char(
                 self.acc
                     .wrapping_shl(3)

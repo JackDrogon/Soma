@@ -267,7 +267,7 @@ fn normalize_extended_names(bytes: &mut [u8]) -> Option<()> {
         _ => return None,
     };
     let count = |at: usize| -> Option<usize> {
-        let word = bytes.get(at..at.checked_add(2)?)?;
+        let word = bytes.get(at..at + 2)?;
         usize::try_from(i16::from_le_bytes([word[0], word[1]])).ok()
     };
     let align = |at: usize| -> Option<usize> {
@@ -275,16 +275,10 @@ fn normalize_extended_names(bytes: &mut [u8]) -> Option<()> {
         if padding != 0 && bytes.get(at) != Some(&0) {
             return None;
         }
-        at.checked_add(padding)
+        Some(at + padding)
     };
-    let standard_end = align(
-        12usize
-            .checked_add(count(2)?)?
-            .checked_add(count(4)?)?,
-    )?
-    .checked_add(count(6)?.checked_mul(number_width)?)?
-    .checked_add(count(8)?.checked_mul(2)?)?
-    .checked_add(count(10)?)?;
+    let standard_end =
+        align(12 + count(2)? + count(4)?)? + count(6)? * number_width + count(8)? * 2 + count(10)?;
     if standard_end == bytes.len() {
         return Some(());
     }
@@ -293,21 +287,14 @@ fn normalize_extended_names(bytes: &mut [u8]) -> Option<()> {
         return Some(());
     }
     let booleans = count(extended)?;
-    let numbers = count(extended.checked_add(2)?)?;
-    let strings = count(extended.checked_add(4)?)?;
-    let table_size = count(extended.checked_add(8)?)?;
-    let value_offsets = align(
-        extended
-            .checked_add(10)?
-            .checked_add(booleans)?,
-    )?
-    .checked_add(numbers.checked_mul(number_width)?)?;
-    let offsets_end = value_offsets.checked_add(strings.checked_mul(2)?)?;
-    let names = booleans
-        .checked_add(numbers)?
-        .checked_add(strings)?;
-    let table_start = offsets_end.checked_add(names.checked_mul(2)?)?;
-    let table_end = table_start.checked_add(table_size)?;
+    let numbers = count(extended + 2)?;
+    let strings = count(extended + 4)?;
+    let table_size = count(extended + 8)?;
+    let value_offsets = align(extended + 10 + booleans)? + numbers * number_width;
+    let offsets_end = value_offsets + strings * 2;
+    let names = booleans + numbers + strings;
+    let table_start = offsets_end + names * 2;
+    let table_end = table_start + table_size;
     if table_end != bytes.len() {
         return None;
     }
@@ -327,11 +314,11 @@ fn normalize_extended_names(bytes: &mut [u8]) -> Option<()> {
             .get(start..)?
             .iter()
             .position(|&byte| byte == 0)?
-            .checked_add(1)?;
+            + 1;
         value_owned
-            .get_mut(start..start.checked_add(length)?)?
+            .get_mut(start..start + length)?
             .fill(true);
-        name_base = name_base.checked_add(length)?;
+        name_base += length;
     }
     table.get(name_base..)?;
     // Value offsets may alias the names area. Never rewrite value-owned bytes:

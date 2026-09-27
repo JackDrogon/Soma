@@ -1,8 +1,9 @@
 //! Decoding what a client terminal sends: keys, mouse reports and the replies
 //! to tmux's own queries.
 
-use core::ffi::{CStr, c_char, c_void};
+use core::ffi::{CStr, c_void};
 use std::ffi::CString;
+use std::ptr;
 
 use nix::sys::termios::Termios;
 
@@ -1606,20 +1607,23 @@ fn is_partial_paste_end(input: &[u8]) -> bool {
 /// before the tty has its termios.
 fn erase_character(termios: Option<&Termios>) -> Option<cc_t> {
     let erase = termios.map_or(_POSIX_VDISABLE as cc_t, |termios| termios.control_chars[VERASE as usize]);
-    (::core::ffi::c_int::from(erase) != _POSIX_VDISABLE).then_some(erase)
+    (i32::from(erase) != _POSIX_VDISABLE).then_some(erase)
 }
 
 /// A key from the tty's key table, or else a UTF-8 character. Without
 /// `expired`, a key that a longer sequence continues from waits for more.
 unsafe fn tty_keys_lookup(tty: *mut tty, input: &[u8], expired: bool) -> ParseResult<Key> {
-    let name = LogBytes::c_str((*(*tty).client).name);
+    let terminal = &*tty;
+    let client = &*terminal.client;
+    let name = LogBytes::c_str(client.name);
     crate::log_debug!(
         "{name}: next key is {} ({}) (expired={})",
         input.len(),
         LogBytes(until_nul(input)),
         i32::from(expired),
     );
-    if let Some((node, matched)) = (*(*tty).key_trie).find(input)
+    let key_trie = &*terminal.key_trie;
+    if let Some((node, matched)) = key_trie.find(input)
         && let Some(key) = node.key
     {
         for link in std::iter::successors(Some(node), |link| {
@@ -1742,9 +1746,11 @@ unsafe fn tty_keys_winsz(tty: *mut tty, input: &[u8]) -> ParseResult<()> {
             (*tty).flags &= !TtyFlags::WINSIZE_QUERY;
         }
         None => {
+            let terminal = &*tty;
+            let client = &*terminal.client;
             crate::log_debug!(
                 "{}: unrecognized window size sequence: {}",
-                LogBytes::c_str((*(*tty).client).name),
+                LogBytes::c_str(client.name),
                 LogBytes(parameters),
             );
             return Err(Unparsed::NoMatch);
@@ -1775,9 +1781,11 @@ unsafe fn tty_keys_extended_key(tty: *mut tty, input: &[u8]) -> ParseResult<Key>
             .as_ref(),
     );
     let key = extended_key(number, modifiers, erase).ok_or(Unparsed::NoMatch)?;
+    let terminal = &*tty;
+    let client = &*terminal.client;
     crate::log_debug!(
         "{}: extended key {} is {:x} ({})",
-        LogBytes::c_str((*(*tty).client).name),
+        LogBytes::c_str(client.name),
         LogBytes(until_nul(&input[..size])),
         u64::from(key),
         LogBytes(&key_to_string(key, true)),
@@ -1941,9 +1949,11 @@ unsafe fn tty_keys_mouse(tty: *mut tty, input: &[u8]) -> ParseResult<Option<Mous
         value,
     } = parse_mouse(input)?;
     let encoding = if input[2] == b'<' { " (SGR)" } else { "" };
+    let terminal = &*tty;
+    let client = &*terminal.client;
     crate::log_debug!(
         "{}: mouse input{encoding}: {}",
-        LogBytes::c_str((*(*tty).client).name),
+        LogBytes::c_str(client.name),
         LogBytes(until_nul(&input[..size])),
     );
     let MouseReport::Event {
@@ -2043,7 +2053,7 @@ unsafe fn tty_keys_clipboard(tty: *mut tty, input: &[u8]) -> ParseResult<()> {
     // The buffer is malloc'd because paste_add takes ownership of it; it is
     // zeroed so it can be viewed as initialised bytes.
     let decoded = xmalloc(capacity).cast::<u8>();
-    core::ptr::write_bytes(decoded, 0, capacity);
+    ptr::write_bytes(decoded, 0, capacity);
     let target = core::slice::from_raw_parts_mut(decoded, capacity);
     let Some(length) = b64_pton(until_nul(reply.data), target) else {
         free(decoded.cast());
@@ -2051,9 +2061,9 @@ unsafe fn tty_keys_clipboard(tty: *mut tty, input: &[u8]) -> ParseResult<()> {
     };
     crate::log_debug!("tty_keys_clipboard: {}", LogBytes(until_nul(&target[..length])));
     let mut data = input_request_clipboard_data {
-        buf: decoded.cast(),
+        buf: decoded,
         len: length,
-        clip: reply.selection as c_char,
+        clip: reply.selection,
     };
     input_request_reply(
         (*tty).client,
@@ -2064,7 +2074,7 @@ unsafe fn tty_keys_clipboard(tty: *mut tty, input: &[u8]) -> ParseResult<()> {
         .flags
         .contains(TtyFlags::OSC52_QUERY)
     {
-        paste_add(core::ptr::null(), decoded.cast(), length);
+        paste_add(ptr::null(), decoded.cast(), length);
         tty_cancel_deadline(tty, DeadlineKind::TtyClipboard);
         (*tty).flags &= !TtyFlags::OSC52_QUERY;
     } else {
@@ -2575,7 +2585,9 @@ unsafe fn tty_keys_plain(tty: *mut tty, input: &[u8], expired: bool) -> NextKey 
     } else {
         (1, Key::from(u64::from(input[0])))
     };
-    let client_name = CStr::from_ptr((*(*tty).client).name).to_bytes();
+    let terminal = &*tty;
+    let client = &*terminal.client;
+    let client_name = CStr::from_ptr(client.name).to_bytes();
     let erase = erase_character(
         (*tty)
             .tio
@@ -2627,11 +2639,15 @@ unsafe fn tty_keys_timer_expired(tty: *mut tty, input: &[u8]) -> bool {
         .flags
         .contains(TtyFlags::KEY_TIMER)
     {
-        return (*(*tty).native).key_expired;
+        let terminal = &*tty;
+        return terminal
+            .native
+            .key_expired;
     }
     let client = (*tty).client;
     let name = LogBytes::c_str((*client).name);
-    let mut delay = options_get_number(global_options, c"escape-time".as_ptr()) as ::core::ffi::c_int;
+    // C keeps escape-time in an int: the low 32 bits of the option number.
+    let mut delay = options_get_number(global_options, c"escape-time".as_ptr()) as i32;
     if delay == 0 {
         delay = 1;
     }
@@ -2679,12 +2695,18 @@ unsafe fn tty_keys_dispatch(tty: *mut tty, sequence: &[u8], key: Key, mouse: Mou
     (*tty).flags &= !TtyFlags::KEY_TIMER;
     if key == Key::FOCUS_OUT {
         (*client).flags &= !(CLIENT_FOCUSED as u64);
-        window_update_focus((*(*(*client).session).curw).window);
+        let client_ref = &*client;
+        let session = &*client_ref.session;
+        let current = &*session.current();
+        window_update_focus(current.window());
         events_fire_client(c"client-focus-out".as_ptr(), client);
     } else if key == Key::FOCUS_IN {
         (*client).flags |= CLIENT_FOCUSED as u64;
         events_fire_client(c"client-focus-in".as_ptr(), client);
-        window_update_focus((*(*(*client).session).curw).window);
+        let client_ref = &*client;
+        let session = &*client_ref.session;
+        let current = &*session.current();
+        window_update_focus(current.window());
     }
     if key == Key::UNKNOWN {
         return;
@@ -2696,7 +2718,7 @@ unsafe fn tty_keys_dispatch(tty: *mut tty, sequence: &[u8], key: Key, mouse: Mou
     (*event).m = mouse;
     (*event).buf = xmalloc(sequence.len()).cast();
     (*event).len = sequence.len();
-    core::ptr::copy_nonoverlapping(
+    ptr::copy_nonoverlapping(
         sequence.as_ptr(),
         (*event)
             .buf
@@ -2719,8 +2741,13 @@ pub(crate) unsafe fn tty_keys_feed(
     tty: *mut tty,
     bytes: &[u8],
 ) -> Result<(), std::collections::TryReserveError> {
-    (*(*tty).input).try_reserve(bytes.len())?;
-    (*(*tty).input).extend_from_slice(bytes);
+    let terminal = &mut *tty;
+    terminal
+        .input
+        .try_reserve(bytes.len())?;
+    terminal
+        .input
+        .extend_from_slice(bytes);
     while tty_keys_next(tty) {}
     Ok(())
 }
@@ -2730,11 +2757,14 @@ pub(crate) unsafe fn tty_keys_feed(
 /// for more.
 pub unsafe fn tty_keys_next(tty: *mut tty) -> bool {
     // Nothing below touches the input buffer until its bytes are drained.
-    let input = core::slice::from_raw_parts((*(*tty).input).as_ptr(), (*(*tty).input).len());
+    let terminal = &*tty;
+    let input_buffer = &*terminal.input;
+    let input = core::slice::from_raw_parts(input_buffer.as_ptr(), input_buffer.len());
     if input.is_empty() {
         return false;
     }
-    let name = LogBytes::c_str((*(*tty).client).name);
+    let client = &*terminal.client;
+    let name = LogBytes::c_str(client.name);
     crate::log_debug!("{name}: keys are {} ({})", input.len(), LogBytes(until_nul(input)));
 
     // Step 1: replies and value-carrying sequences, else plain keys.
@@ -2773,7 +2803,10 @@ pub unsafe fn tty_keys_next(tty: *mut tty) -> bool {
             }
         }
     };
-    (*(*tty).input).drain(..size);
+    let terminal = &mut *tty;
+    terminal
+        .input
+        .drain(..size);
     true
 }
 
@@ -2872,8 +2905,8 @@ mod tests {
     }
 
     mod replies {
-        //! The reply parsers on cases whose C results the B3.F2 differential
-        //! run recorded (evidence/B3.F2), and on hostile input.
+        //! The reply parsers on cases whose C results a differential run
+        //! recorded, and on hostile input.
 
         use super::super::*;
         use crate::app::server_client::client;
@@ -3132,7 +3165,7 @@ mod tests {
         //! looked up both before and after the escape timer expires.
         //!
         //! The transcript hash was recorded from the C-shaped `tty_key` tree
-        //! before B3.T3 changed its representation.
+        //! before its representation changed.
 
         use std::collections::BTreeSet;
         use std::ffi::{CStr, CString, c_char};
@@ -3325,7 +3358,15 @@ mod tests {
                 }
             }
             let mut out = Vec::new();
-            unsafe { walk(&(*(*tty).key_trie).roots, &mut Vec::new(), &mut out) };
+            // SAFETY: callers keep the terminal and its key trie alive for this traversal.
+            let terminal = unsafe { &*tty };
+            walk(
+                &terminal
+                    .key_trie
+                    .roots,
+                &mut Vec::new(),
+                &mut out,
+            );
             out.sort_by(|left, right| {
                 left.0
                     .cmp(&right.0)
@@ -3337,7 +3378,12 @@ mod tests {
         /// whether longer sequences continue, and the keys its "keys in list"
         /// log line walks.
         unsafe fn describe_find(tty: *mut tty, bytes: &[u8]) -> String {
-            let Some((node, size)) = (unsafe { (*(*tty).key_trie).find(bytes) }) else {
+            // SAFETY: callers keep the terminal and its key trie alive for this lookup.
+            let terminal = unsafe { &*tty };
+            let Some((node, size)) = terminal
+                .key_trie
+                .find(bytes)
+            else {
                 return "none".into();
             };
             let chain: Vec<String> = std::iter::successors(Some(node), |link| {
@@ -3428,6 +3474,7 @@ mod tests {
             bytes
                 .iter()
                 .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                    // FNV-1a mix is modular by definition.
                     (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
                 })
         }
@@ -3438,7 +3485,7 @@ mod tests {
             let mut transcript = String::new();
             unsafe {
                 assert!(global_options.is_null(), "another test left server options behind");
-                global_options = options_create(core::ptr::null_mut());
+                global_options = options_create(None);
                 for name in [c"terminal-overrides", c"terminal-features"] {
                     assert!(!options_default(global_options, options_search(name.as_ptr())).is_null());
                 }
@@ -3480,7 +3527,7 @@ mod tests {
 
                 drop(terminals);
                 options_free(global_options);
-                global_options = core::ptr::null_mut();
+                global_options = ptr::null_mut();
             }
 
             if let Some(path) = std::env::var_os(TRANSCRIPT_ENV) {

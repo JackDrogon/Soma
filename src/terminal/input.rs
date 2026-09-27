@@ -1,6 +1,6 @@
 pub use crate::app::server_client::client;
 use std::cell::RefCell;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 
 use nix::errno::Errno;
 use tokio::time::{Duration, Instant};
@@ -43,11 +43,13 @@ pub use crate::app::server_client::input_requests;
 use crate::config::options::OptionStore;
 use crate::mux::alerts::alerts_queue;
 use crate::mux::session::session_has;
-pub use crate::mux::window::{window, window_pane};
+
 use crate::mux::window::{
-    window_pane_get_bg, window_pane_get_fg, window_pane_get_fg_control_client, window_pane_get_new_data,
-    window_pane_get_theme, window_pane_update_used_data, window_set_name, window_update_activity,
+    PaneFlags, window_pane_get_bg, window_pane_get_fg, window_pane_get_fg_control_client,
+    window_pane_get_new_data, window_pane_get_theme, window_pane_update_used_data, window_set_name,
+    window_update_activity,
 };
+pub use crate::mux::window::{window, window_pane};
 pub use crate::terminal::grid::{Cell, Line, LineFlags, Osc133Marks};
 pub use crate::terminal::screen::{CursorStyle, Screen, progress_bar_state};
 use crate::terminal::screen::{
@@ -69,7 +71,6 @@ use crate::app::tmux::{get_timer, getversion, global_options, global_w_options};
 use crate::config::options::{
     options_get_number, options_get_only, options_remove_or_default, options_set_number,
 };
-pub use crate::platform::libc_bindings::{size_t, time_t, u_char, u_int, u_short, uint64_t};
 use crate::platform::xmalloc::xmalloc;
 use crate::terminal::colour::{AnsiColour, Colour, ColourPalette};
 use crate::terminal::grid::{
@@ -119,7 +120,7 @@ pub struct InputParser {
     state: InputState,
     flags: InputFlags,
     requests: input_requests,
-    request_count: u_int,
+    request_count: u32,
     deadline_state: InputDeadlineState,
     /// Replies kept for the caller instead of written to the pane; popups
     /// collect them this way.
@@ -143,7 +144,7 @@ bitflags::bitflags! {
 /// `struct input_param`).
 enum InputParam {
     Missing,
-    Number(::core::ffi::c_int),
+    Number(i32),
     /// A parameter with `:` sub-parameters, kept as its bytes for SGR.
     String(Vec<u8>),
 }
@@ -276,9 +277,9 @@ pub struct input_request {
     pub c: *mut client,
     pub ictx: *mut InputParser,
     pub r#type: input_request_type,
-    pub t: uint64_t,
+    pub t: u64,
     pub end: input_end_type,
-    pub idx: ::core::ffi::c_int,
+    pub idx: i32,
     /// The complete reply an `INPUT_REQUEST_QUEUE` request holds back until the
     /// requests queued before it have been answered.
     ///
@@ -307,7 +308,7 @@ pub struct C2Rust_Unnamed_31 {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct input_end_type(pub ::core::ffi::c_uint);
+pub struct input_end_type(pub u32);
 impl input_end_type {
     pub const INPUT_END_ST: Self = Self(0);
     pub const INPUT_END_BEL: Self = Self(1);
@@ -323,7 +324,7 @@ impl input_end_type {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct input_request_type(pub ::core::ffi::c_uint);
+pub struct input_request_type(pub u32);
 impl input_request_type {
     pub const INPUT_REQUEST_PALETTE: Self = Self(0);
     pub const INPUT_REQUEST_CLIPBOARD: Self = Self(1);
@@ -358,22 +359,23 @@ impl InputCell {
 #[derive(Clone, Copy, Default)]
 struct SavedCursor {
     cell: InputCell,
-    cursor_x: u_int,
-    cursor_y: u_int,
+    cursor_x: u32,
+    cursor_y: u32,
     mode: ScreenMode,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct input_request_palette_data {
-    pub idx: ::core::ffi::c_int,
-    pub c: ::core::ffi::c_int,
+    pub idx: i32,
+    pub c: i32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct input_request_clipboard_data {
-    pub buf: *mut ::core::ffi::c_char,
-    pub len: size_t,
-    pub clip: ::core::ffi::c_char,
+    pub buf: *mut u8,
+    pub len: usize,
+    /// The OSC 52 selection byte.
+    pub clip: u8,
 }
 /// An ESC sequence tmux acts on (tmux `enum input_esc_type`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -500,19 +502,13 @@ fn dispatch_lookup<Command: Copy>(
 }
 
 pub use crate::platform::libc_bindings::INT_MAX;
-pub const PANE_CHANGED: ::core::ffi::c_int = 0x80 as ::core::ffi::c_int;
-pub const PANE_STYLECHANGED: ::core::ffi::c_int = 0x1000 as ::core::ffi::c_int;
-pub const PANE_THEMECHANGED: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-pub const PANE_UNSEENCHANGES: ::core::ffi::c_int = 0x4000 as ::core::ffi::c_int;
-pub const PANE_CMDRUNNING: ::core::ffi::c_int = 0x20000 as ::core::ffi::c_int;
-pub const PANE_ACTIVITY: ::core::ffi::c_int = 0x40000 as ::core::ffi::c_int;
-pub const WINDOW_BELL: ::core::ffi::c_int = 0x1 as ::core::ffi::c_int;
-pub const CLIENT_EXIT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const CLIENT_SUSPENDED: ::core::ffi::c_int = 0x40 as ::core::ffi::c_int;
-pub const CLIENT_DEAD: ::core::ffi::c_int = 0x200 as ::core::ffi::c_int;
-pub const CLIENT_UNATTACHEDFLAGS: ::core::ffi::c_int = CLIENT_DEAD | CLIENT_SUSPENDED | CLIENT_EXIT;
-pub const INPUT_BUF_DEFAULT_SIZE: ::core::ffi::c_int = 1048576 as ::core::ffi::c_int;
-pub const INPUT_REQUEST_TIMEOUT: ::core::ffi::c_int = 500 as ::core::ffi::c_int;
+pub const WINDOW_BELL: i32 = 0x1;
+pub const CLIENT_EXIT: i32 = 0x4;
+pub const CLIENT_SUSPENDED: i32 = 0x40;
+pub const CLIENT_DEAD: i32 = 0x200;
+pub const CLIENT_UNATTACHEDFLAGS: i32 = CLIENT_DEAD | CLIENT_SUSPENDED | CLIENT_EXIT;
+pub const INPUT_BUF_DEFAULT_SIZE: usize = 1_048_576;
+pub const INPUT_REQUEST_TIMEOUT: u64 = 500;
 /// The string buffer's first space, doubled as a string grows.
 const INPUT_BUF_START: usize = 32;
 /// tmux `input_esc_table`, row for row.
@@ -973,7 +969,7 @@ mod transition_tables {
         row(0x20, 0xff, None, None),
     ];
 }
-static mut input_buffer_size: size_t = INPUT_BUF_DEFAULT_SIZE as size_t;
+static mut input_buffer_size: usize = INPUT_BUF_DEFAULT_SIZE;
 
 struct InputDeadlineState {
     core: CoreHandle,
@@ -1027,7 +1023,7 @@ impl InputParser {
         client: *mut client,
     ) -> Box<Self> {
         let mut allocation = Box::<Self>::try_new_uninit().unwrap_or_else(|_| {
-            crate::fatal!(Errno::ENOMEM, "xcalloc: allocating {} bytes", ::core::mem::size_of::<Self>(),)
+            crate::fatal!(Errno::ENOMEM, "xcalloc: allocating {} bytes", size_of::<Self>(),)
         });
         let address = NonNull::new_unchecked(allocation.as_mut_ptr());
         let (owner, orders) = core
@@ -1052,8 +1048,8 @@ impl InputParser {
             state: InputState::Ground,
             flags: InputFlags::empty(),
             requests: input_requests {
-                tqh_first: ::core::ptr::null_mut(),
-                tqh_last: ::core::ptr::null_mut(),
+                tqh_first: ptr::null_mut(),
+                tqh_last: ptr::null_mut(),
             },
             request_count: 0,
             deadline_state: InputDeadlineState::new(core, owner, orders),
@@ -1212,21 +1208,16 @@ unsafe fn input_stop_utf8(parser: *mut InputParser) {
     (*parser).utf8_started = false;
 }
 
-unsafe fn input_fire_pane_title_changed(pane: *mut window_pane, title: &[u8]) {
-    let mut target = cmd_find_state {
-        flags: crate::command::cmd_find::FindFlags::empty(),
-        current: ::core::ptr::null_mut(),
-        s: ::core::ptr::null_mut(),
-        wl: ::core::ptr::null_mut(),
-        w: ::core::ptr::null_mut(),
-        wp: ::core::ptr::null_mut(),
-        idx: 0,
-    };
+unsafe fn input_fire_pane_title_changed(pane: &window_pane, title: &[u8]) {
+    let pane_pointer = ptr::from_ref(pane).cast_mut();
+    let window = &*pane.window();
+    let window_pointer = ptr::from_ref(window).cast_mut();
+    let mut target = cmd_find_state::default();
     let payload = event_payload_create();
-    cmd_find_from_pane(&raw mut target, pane, crate::command::cmd_find::FindFlags::empty());
-    event_payload_set_target(payload, &raw mut target);
-    event_payload_set_pane(payload, c"pane".as_ptr(), pane);
-    event_payload_set_window(payload, c"window".as_ptr(), (*pane).window);
+    cmd_find_from_pane(&mut target, pane_pointer, crate::command::cmd_find::FindFlags::empty());
+    event_payload_set_target(payload, &target);
+    event_payload_set_pane(payload, c"pane".as_ptr(), pane_pointer);
+    event_payload_set_window(payload, c"window".as_ptr(), window_pointer);
     event_payload_set_string(payload, c"new_title".as_ptr(), |value| value.bytes(title));
     events_fire(c"pane-title-changed".as_ptr(), payload);
 }
@@ -1293,12 +1284,7 @@ unsafe fn input_restore_state(parser: *mut InputParser) {
     } else {
         screen_write_mode_clear(writer, ScreenMode::ORIGIN);
     }
-    screen_write_cursormove(
-        writer,
-        saved.cursor_x as ::core::ffi::c_int,
-        saved.cursor_y as ::core::ffi::c_int,
-        0,
-    );
+    screen_write_cursormove(writer, Some(saved.cursor_x), Some(saved.cursor_y), false);
 }
 unsafe fn input_deadline_state(ictx: *mut InputParser) -> &'static InputDeadlineState {
     &(*ictx).deadline_state
@@ -1326,7 +1312,7 @@ pub(crate) unsafe fn input_init(
     client: *mut client,
 ) -> *mut InputParser {
     let parser = Box::into_raw(InputParser::new(core, pane, palette, client));
-    input_reset(parser, 0 as ::core::ffi::c_int);
+    input_reset(parser, 0);
     parser
 }
 
@@ -1360,7 +1346,7 @@ pub(crate) unsafe fn input_free(parser: *mut InputParser) {
 }
 /// Drops any sequence in progress and resets the cell; with `clear` nonzero
 /// the pane's screen is reset too.
-pub unsafe fn input_reset(parser: *mut InputParser, clear: ::core::ffi::c_int) {
+pub unsafe fn input_reset(parser: *mut InputParser, clear: i32) {
     let pane = (*parser).pane;
     input_reset_cell(parser);
     if clear != 0 && !pane.is_null() {
@@ -1379,8 +1365,7 @@ pub unsafe fn input_reset(parser: *mut InputParser, clear: ::core::ffi::c_int) {
 unsafe fn input_pane_writer(pane: *mut window_pane) -> ScreenWriter {
     if (*pane)
         .modes
-        .tqh_first
-        .is_null()
+        .is_empty()
     {
         ScreenWriter::start_pane(pane, &raw mut (*pane).base)
     } else {
@@ -1405,7 +1390,7 @@ unsafe fn input_set_state(parser: *mut InputParser, next: InputState) {
 }
 /// Feeds `len` bytes at `buf` through the state machine; the writer must be
 /// started on the target screen.
-unsafe fn input_parse(parser: *mut InputParser, buf: *const u_char, len: size_t) {
+unsafe fn input_parse(parser: *mut InputParser, buf: *const u8, len: usize) {
     let writer: *mut ScreenWriter = &raw mut (*parser).writer;
     // The transition found for the previous byte, reused while the state is
     // unchanged and the next byte falls in the same range.
@@ -1446,37 +1431,44 @@ unsafe fn input_parse(parser: *mut InputParser, buf: *const u_char, len: size_t)
 }
 /// Parses the output the pane has received since the last call.
 pub unsafe fn input_parse_pane(pane: *mut window_pane) {
-    let mut new_size: size_t = 0;
+    let mut new_size: usize = 0;
     let new_data = window_pane_get_new_data(pane, &raw mut (*pane).offset, &raw mut new_size);
     if new_size != 0 {
-        (*pane).last_output_time = time(::core::ptr::null_mut::<time_t>());
+        (*pane).last_output_time = time(ptr::null_mut());
     }
-    input_parse_buffer(pane, new_data as *const u_char, new_size);
+    input_parse_buffer(pane, new_data as *const u8, new_size);
     window_pane_update_used_data(pane, &raw mut (*pane).offset, new_size);
 }
 
 /// Parses `len` bytes at `buf` into the pane's screen.
-pub unsafe fn input_parse_buffer(pane: *mut window_pane, buf: *const u_char, len: size_t) {
-    let parser = (*pane).ictx;
+pub unsafe fn input_parse_buffer(pane: *mut window_pane, buf: *const u8, len: usize) {
+    let parser = crate::mux::window::window_pane_parser(pane);
     if len == 0 {
         return;
     }
-    // A generation number (`pane_output_generation`); it wraps like C's uint64_t.
-    (*pane).output_generation = (*pane)
-        .output_generation
-        .wrapping_add(1);
-    window_update_activity((*pane).window);
-    if (*pane).flags & PANE_ACTIVITY == 0 {
-        (*pane).flags |= PANE_ACTIVITY;
+    (*pane).output_generation += 1;
+    let pane_ref = &*pane;
+    let window = &*pane_ref.window();
+    window_update_activity(ptr::from_ref(window).cast_mut());
+    if !(*pane)
+        .flags
+        .contains(PaneFlags::ACTIVITY)
+    {
+        (*pane)
+            .flags
+            .insert(PaneFlags::ACTIVITY);
         events_fire_pane(c"pane-activity".as_ptr(), pane);
     }
-    (*pane).flags |= PANE_CHANGED;
+    (*pane)
+        .flags
+        .insert(PaneFlags::CHANGED);
     if !(*pane)
         .modes
-        .tqh_first
-        .is_null()
+        .is_empty()
     {
-        (*pane).flags |= PANE_UNSEENCHANGES;
+        (*pane)
+            .flags
+            .insert(PaneFlags::UNSEENCHANGES);
     }
     (*parser).writer = input_pane_writer(pane);
     let bytes = ::core::slice::from_raw_parts(buf, len);
@@ -1505,8 +1497,8 @@ pub unsafe fn input_parse_screen(
     screen: *mut Screen,
     callback: Option<InitTtyContext>,
     callback_data: *mut ::core::ffi::c_void,
-    buf: *const u_char,
-    len: size_t,
+    buf: *const u8,
+    len: usize,
 ) {
     if len == 0 {
         return;
@@ -1544,7 +1536,7 @@ impl InputParser {
                 InputParam::String(field.to_vec())
             } else {
                 match strtonum_bytes(field, 0, i64::from(INT_MAX)) {
-                    Ok(number) => InputParam::Number(number as ::core::ffi::c_int),
+                    Ok(number) => InputParam::Number(number as i32),
                     Err(_) => return false,
                 }
             };
@@ -1575,21 +1567,16 @@ impl InputParser {
     /// `input_get`). Numbers are never negative, so -1 is only ambiguous with
     /// a default of -1, as in tmux.
     #[inline]
-    fn param(
-        &self,
-        index: usize,
-        minimum: ::core::ffi::c_int,
-        default: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int {
+    fn param(&self, index: usize, minimum: i32, default: i32) -> i32 {
         param_value(&self.params, index, minimum, default)
     }
 
     /// The count most cursor and editing sequences take from their first
     /// parameter: at least 1, 1 when absent; none when it has sub-parameters.
-    fn count_param(&self) -> Option<u_int> {
+    fn count_param(&self) -> Option<u32> {
         match self.param(0, 1, 1) {
             -1 => None,
-            count => Some(count as u_int),
+            count => Some(count as u32),
         }
     }
 
@@ -1607,12 +1594,7 @@ impl InputParser {
 }
 
 /// See [`InputParser::param`].
-fn param_value(
-    params: &[InputParam],
-    index: usize,
-    minimum: ::core::ffi::c_int,
-    default: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
+fn param_value(params: &[InputParam], index: usize, minimum: i32, default: i32) -> i32 {
     match params.get(index) {
         None | Some(InputParam::Missing) => default,
         Some(InputParam::String(_)) => -1,
@@ -1794,7 +1776,9 @@ unsafe fn input_c0_dispatch(parser: *mut InputParser) {
             let pane = (*parser).pane;
             if !pane.is_null() {
                 events_fire_pane(c"pane-bell".as_ptr(), pane);
-                alerts_queue((*pane).window, WINDOW_BELL);
+                let pane = &*pane;
+                let window = &*pane.window();
+                alerts_queue(ptr::from_ref(window).cast_mut(), WINDOW_BELL);
             }
         }
         // BS
@@ -1846,10 +1830,7 @@ unsafe fn input_horizontal_tab(parser: *mut InputParser) {
         .writer
         .screen;
     let grid = (*screen).grid;
-    // Wraps like C: a zero-width grid has no last column to stop short of.
-    let last_column = (*grid)
-        .width
-        .wrapping_sub(1);
+    let last_column = (*grid).width - 1;
     let start = (*screen).cursor_x;
     if start >= last_column {
         return;
@@ -1946,7 +1927,8 @@ unsafe fn input_esc_dispatch(parser: *mut InputParser) {
             screen_write_linefeed(writer, 0, background);
         }
         EscCommand::Hts => {
-            if (*screen).cursor_x < (*(*screen).grid).width {
+            let grid = &*(*screen).grid;
+            if (*screen).cursor_x < grid.width {
                 (*screen)
                     .tab_stops
                     .set((*screen).cursor_x);
@@ -2065,19 +2047,19 @@ unsafe fn input_csi_dispatch(parser: *mut InputParser) {
             let row = (*parser).param(0, 1, 1);
             let column = (*parser).param(1, 1, 1);
             if row != -1 && column != -1 {
-                screen_write_cursormove(writer, column - 1, row - 1, 1);
+                screen_write_cursormove(writer, Some((column - 1) as u32), Some((row - 1) as u32), true);
             }
         }
         CsiCommand::Hpa => {
             let column = (*parser).param(0, 1, 1);
             if column != -1 {
-                screen_write_cursormove(writer, column - 1, -1, 1);
+                screen_write_cursormove(writer, Some((column - 1) as u32), None, true);
             }
         }
         CsiCommand::Vpa => {
             let row = (*parser).param(0, 1, 1);
             if row != -1 {
-                screen_write_cursormove(writer, -1, row - 1, 1);
+                screen_write_cursormove(writer, None, Some((row - 1) as u32), true);
             }
         }
         CsiCommand::ModSet => input_csi_dispatch_modset(parser),
@@ -2137,9 +2119,10 @@ unsafe fn input_csi_dispatch(parser: *mut InputParser) {
         }
         CsiCommand::Decstbm => {
             let top = (*parser).param(0, 1, 1);
-            let bottom = (*parser).param(1, 1, (*(*screen).grid).height as ::core::ffi::c_int);
+            let grid = &*(*screen).grid;
+            let bottom = (*parser).param(1, 1, grid.height as i32);
             if top != -1 && bottom != -1 {
-                screen_write_scrollregion(writer, (top - 1) as u_int, (bottom - 1) as u_int);
+                screen_write_scrollregion(writer, (top - 1) as u32, (bottom - 1) as u32);
             }
         }
         CsiCommand::DsrPrivate => {
@@ -2210,7 +2193,8 @@ unsafe fn input_csi_dispatch(parser: *mut InputParser) {
         CsiCommand::Tbc => match (*parser).param(0, 0, 0) {
             -1 => {}
             0 => {
-                if (*screen).cursor_x < (*(*screen).grid).width {
+                let grid = &*(*screen).grid;
+                if (*screen).cursor_x < grid.width {
                     (*screen)
                         .tab_stops
                         .clear((*screen).cursor_x);
@@ -2224,7 +2208,8 @@ unsafe fn input_csi_dispatch(parser: *mut InputParser) {
         CsiCommand::Decscusr => {
             let style = (*parser).param(0, 0, 0);
             if style != -1 {
-                screen_set_cursor_style(style as u_int, &mut (*screen).cursor_style, &mut (*screen).mode);
+                let style = style as u32;
+                screen_set_cursor_style(style, &mut (*screen).cursor_style, &mut (*screen).mode);
                 if style == 0 {
                     screen_write_mode_clear(writer, ScreenMode::CURSOR_BLINKING_SET);
                 }
@@ -2269,10 +2254,8 @@ unsafe fn input_backward_tab(parser: *mut InputParser) {
     let screen = (*parser)
         .writer
         .screen;
-    // Wraps like C: a zero-width grid has no last column to clamp to.
-    let last_column = (*(*screen).grid)
-        .width
-        .wrapping_sub(1);
+    let grid = &*(*screen).grid;
+    let last_column = grid.width - 1;
     let mut column = (*screen)
         .cursor_x
         .min(last_column);
@@ -2304,11 +2287,11 @@ unsafe fn input_repeat(parser: *mut InputParser) {
     let screen = (*parser)
         .writer
         .screen;
-    // tmux subtracts unsigned and compares as int, so a cursor at or past the
-    // edge repeats nothing, as saturating does.
+    // A pane narrowed in the alternate screen keeps its old cursor column; C's
+    // int remainder is then negative and nothing is repeated.
+    let grid = &*(*screen).grid;
     let count = count.min(
-        (*(*screen).grid)
-            .width
+        grid.width
             .saturating_sub((*screen).cursor_x),
     );
     if !(*parser)
@@ -2344,13 +2327,13 @@ unsafe fn input_repeat(parser: *mut InputParser) {
 
 /// The DECRQM answer: 1 for a mode that is set, 2 for one that is reset.
 #[inline]
-fn decrqm_state(set: bool) -> ::core::ffi::c_int {
+fn decrqm_state(set: bool) -> i32 {
     if set { 1 } else { 2 }
 }
 
 /// The DECRQM answer for private mode `mode`; 4 is permanently reset and 0
 /// an unknown mode.
-unsafe fn input_private_mode_state(parser: *mut InputParser, mode: ::core::ffi::c_int) -> ::core::ffi::c_int {
+unsafe fn input_private_mode_state(parser: *mut InputParser, mode: i32) -> i32 {
     let screen = (*parser)
         .writer
         .screen;
@@ -2388,7 +2371,7 @@ unsafe fn input_private_mode_state(parser: *mut InputParser, mode: ::core::ffi::
 
 /// DECRQM for mode 12: the screen's own blinking once an application chose
 /// a cursor, otherwise what the `cursor-style` option says.
-unsafe fn input_cursor_blinking_state(parser: *mut InputParser) -> ::core::ffi::c_int {
+unsafe fn input_cursor_blinking_state(parser: *mut InputParser) -> i32 {
     let screen = (*parser)
         .writer
         .screen;
@@ -2447,12 +2430,12 @@ unsafe fn input_csi_dispatch_rm_private(parser: *mut InputParser) {
             -1 => {}
             1 => screen_write_mode_clear(writer, ScreenMode::CURSOR_KEYS),
             3 => {
-                screen_write_cursormove(writer, 0, 0, 1);
+                screen_write_cursormove(writer, Some(0), Some(0), true);
                 screen_write_clearscreen(writer, (*cell).background);
             }
             6 => {
                 screen_write_mode_clear(writer, ScreenMode::ORIGIN);
-                screen_write_cursormove(writer, 0, 0, 1);
+                screen_write_cursormove(writer, Some(0), Some(0), true);
             }
             7 => screen_write_mode_clear(writer, ScreenMode::WRAP),
             12 => {
@@ -2472,7 +2455,9 @@ unsafe fn input_csi_dispatch_rm_private(parser: *mut InputParser) {
                 screen_write_mode_clear(writer, ScreenMode::THEME_UPDATES);
                 let pane = (*parser).pane;
                 if !pane.is_null() {
-                    (*pane).flags &= !PANE_THEMECHANGED;
+                    (*pane)
+                        .flags
+                        .remove(PaneFlags::THEMECHANGED);
                 }
             }
             _ => (*parser).log_unknown("input_csi_dispatch_rm_private"),
@@ -2510,12 +2495,12 @@ unsafe fn input_csi_dispatch_sm_private(parser: *mut InputParser) {
             -1 => {}
             1 => screen_write_mode_set(writer, ScreenMode::CURSOR_KEYS),
             3 => {
-                screen_write_cursormove(writer, 0, 0, 1);
+                screen_write_cursormove(writer, Some(0), Some(0), true);
                 screen_write_clearscreen(writer, (*cell).background);
             }
             6 => {
                 screen_write_mode_set(writer, ScreenMode::ORIGIN);
-                screen_write_cursormove(writer, 0, 0, 1);
+                screen_write_cursormove(writer, Some(0), Some(0), true);
             }
             7 => screen_write_mode_set(writer, ScreenMode::WRAP),
             12 => {
@@ -2547,7 +2532,9 @@ unsafe fn input_csi_dispatch_sm_private(parser: *mut InputParser) {
                 let pane = (*parser).pane;
                 if !pane.is_null() {
                     (*pane).last_theme = window_pane_get_theme(pane);
-                    (*pane).flags &= !PANE_THEMECHANGED;
+                    (*pane)
+                        .flags
+                        .remove(PaneFlags::THEMECHANGED);
                 }
             }
             2026 => screen_write_start_sync((*parser).pane),
@@ -2563,14 +2550,16 @@ unsafe fn input_csi_dispatch_winops(parser: *mut InputParser) {
         .screen;
     let pane = (*parser).pane;
     let window: *mut window = if pane.is_null() {
-        ::core::ptr::null_mut()
+        ptr::null_mut()
     } else {
-        (*pane).window
+        let pane = &*pane;
+        pane.window()
     };
-    let width = (*(*screen).grid).width;
-    let height = (*(*screen).grid).height;
+    let grid = &*(*screen).grid;
+    let width = grid.width;
+    let height = grid.height;
     // Cells and pixels per cell both come from 16-bit terminal sizes, so
-    // their products fit a u_int.
+    // their products fit a u32.
     let window_pixels = || (height * (*window).ypixel, width * (*window).xpixel);
 
     let mut index = 0;
@@ -2630,7 +2619,7 @@ unsafe fn input_csi_dispatch_winops(parser: *mut InputParser) {
                             let title = (*screen)
                                 .title
                                 .clone();
-                            input_fire_pane_title_changed(pane, &title);
+                            input_fire_pane_title_changed(&*pane, &title);
                             server_redraw_window_borders(window);
                             server_status_window(window);
                         }
@@ -2694,7 +2683,7 @@ fn apply_sgr(cell: &mut Cell, params: &[InputParam], default_cell: Cell) {
 }
 
 /// One plain SGR number; unknown ones are ignored.
-fn apply_sgr_attribute(cell: &mut Cell, number: ::core::ffi::c_int, default_cell: Cell) {
+fn apply_sgr_attribute(cell: &mut Cell, number: i32, default_cell: Cell) {
     let attributes = &mut cell.attributes;
     match number {
         0 => {
@@ -2744,7 +2733,7 @@ fn set_underscore(cell: &mut Cell, style: CellAttributes) {
 /// SGR 38, 48 or 58 (`selector`) with 5 and palette `index`. An index out of
 /// range resets the foreground or background; the underline colour is then
 /// left alone, as in tmux.
-fn apply_sgr_256(cell: &mut Cell, selector: ::core::ffi::c_int, index: ::core::ffi::c_int) {
+fn apply_sgr_256(cell: &mut Cell, selector: i32, index: i32) {
     match (selector, u8::try_from(index)) {
         (38, Ok(index)) => cell.foreground = Colour::Palette(index),
         (48, Ok(index)) => cell.background = Colour::Palette(index),
@@ -2757,13 +2746,7 @@ fn apply_sgr_256(cell: &mut Cell, selector: ::core::ffi::c_int, index: ::core::f
 
 /// SGR 38, 48 or 58 (`selector`) with 2 and an RGB colour. False, leaving the
 /// cell alone, when a component is missing or past 255.
-fn apply_sgr_rgb(
-    cell: &mut Cell,
-    selector: ::core::ffi::c_int,
-    red: ::core::ffi::c_int,
-    green: ::core::ffi::c_int,
-    blue: ::core::ffi::c_int,
-) -> bool {
+fn apply_sgr_rgb(cell: &mut Cell, selector: i32, red: i32, green: i32, blue: i32) -> bool {
     let (Ok(red), Ok(green), Ok(blue)) = (u8::try_from(red), u8::try_from(green), u8::try_from(blue)) else {
         return false;
     };
@@ -2792,7 +2775,7 @@ fn apply_sgr_sub_parameters(cell: &mut Cell, param: &[u8]) {
     for field in param.split(|&byte| byte == b':') {
         if !field.is_empty() {
             match strtonum_bytes(field, 0, i64::from(INT_MAX)) {
-                Ok(value) => values[count] = value as ::core::ffi::c_int,
+                Ok(value) => values[count] = value as i32,
                 Err(_) => return,
             }
         }
@@ -2899,8 +2882,8 @@ unsafe fn input_handle_decrqss(parser: *mut InputParser) {
             }
         }
         CursorStyle::Default => {
-            let option =
-                options_get_number(input_options(parser), c"cursor-style".as_ptr()) as ::core::ffi::c_int;
+            // C keeps the option number in an int (low 32 bits).
+            let option = options_get_number(input_options(parser), c"cursor-style".as_ptr()) as i32;
             if (0..=6).contains(&option) { option } else { 0 }
         }
     };
@@ -2911,7 +2894,7 @@ unsafe fn input_handle_decrqss(parser: *mut InputParser) {
     let mode_prefix = if mode == 0 { "" } else { "0x" };
     crate::log_debug!(
         "input_handle_decrqss: DECRQSS cursor -> Ps={style} (cstyle={} mode={mode_prefix}{mode:x})",
-        (*screen).cursor_style as ::core::ffi::c_int,
+        (*screen).cursor_style as i32,
     );
     input_reply(parser, true, |reply| write!(reply, "\x1BP1$r q{style} q\x1B\\"));
 }
@@ -2954,13 +2937,16 @@ unsafe fn input_dcs_dispatch(parser: *mut InputParser) {
     crate::log_debug!("input_dcs_dispatch: \"{}\"", LogBytes(c_string_bytes(payload)));
     if let Some(passthrough) = payload.strip_prefix(b"tmux;") {
         // The writer only reads the passthrough bytes.
+        // C passes the length as a u_int (low 32 bits) and the flag as 0/1.
+        let length = passthrough.len() as u32;
+        let flag = i32::from(allow_passthrough == 2);
         screen_write_rawstring(
             &raw mut (*parser).writer,
             passthrough
                 .as_ptr()
                 .cast_mut(),
-            passthrough.len() as u_int,
-            (allow_passthrough == 2) as ::core::ffi::c_int,
+            length,
+            flag,
         );
     }
 }
@@ -2995,8 +2981,7 @@ unsafe fn input_exit_osc(parser: *mut InputParser) {
         .iter()
         .take_while(|byte| byte.is_ascii_digit())
         .count();
-    // tmux accumulates the number in a u_int, so an overlong one wraps:
-    // 4294967300 selects OSC 4.
+    // Wraps like C: OSC numbers accumulate in a u32, so 4294967300 selects OSC 4.
     let option = bytes[..digits]
         .iter()
         .fold(0u32, |option, &digit| {
@@ -3026,8 +3011,11 @@ unsafe fn input_exit_osc(parser: *mut InputParser) {
                     true,
                 )
             {
-                server_redraw_window_borders((*pane).window);
-                server_status_window((*pane).window);
+                let pane = &*pane;
+                let window = &*pane.window();
+                let window_pointer = ptr::from_ref(window).cast_mut();
+                server_redraw_window_borders(window_pointer);
+                server_status_window(window_pointer);
             }
         }
         8 => input_osc_8(parser, argument.to_bytes()),
@@ -3058,9 +3046,12 @@ unsafe fn input_set_title(parser: *mut InputParser, title: &CStr) {
             true,
         )
     {
-        input_fire_pane_title_changed(pane, title.to_bytes());
-        server_redraw_window_borders((*pane).window);
-        server_status_window((*pane).window);
+        input_fire_pane_title_changed(&*pane, title.to_bytes());
+        let pane = &*pane;
+        let window = &*pane.window();
+        let window_pointer = ptr::from_ref(window).cast_mut();
+        server_redraw_window_borders(window_pointer);
+        server_status_window(window_pointer);
     }
 }
 
@@ -3101,23 +3092,25 @@ unsafe fn input_exit_rename(parser: *mut InputParser) {
     if utf8_isvalid(name.as_ptr()) == 0 {
         return;
     }
-    let window = (*pane).window;
+    let pane_ref = &*pane;
+    let window = &*pane_ref.window();
+    let window_pointer = ptr::from_ref(window).cast_mut();
     let automatic_rename = c"automatic-rename".as_ptr();
     if name.is_empty() {
-        let entry = options_get_only((*window).options, automatic_rename);
+        let entry = options_get_only(window.options, automatic_rename);
         if !entry.is_null() {
             // Removing a whole option cannot fail.
             let _ = options_remove_or_default(entry, None);
         }
-        if options_get_number((*window).options, automatic_rename) == 0 {
-            window_set_name(window, c"".as_ptr(), 1);
+        if options_get_number(window.options, automatic_rename) == 0 {
+            window_set_name(window_pointer, c"".as_ptr(), 1);
         }
     } else {
-        options_set_number((*window).options, automatic_rename, 0);
-        window_set_name(window, name.as_ptr(), 1);
+        options_set_number(window.options, automatic_rename, 0);
+        window_set_name(window_pointer, name.as_ptr(), 1);
     }
-    server_redraw_window_borders(window);
-    server_status_window(window);
+    server_redraw_window_borders(window_pointer);
+    server_status_window(window_pointer);
 }
 /// A byte with the top bit set: the start or next byte of a UTF-8
 /// character, printed once complete.
@@ -3179,9 +3172,9 @@ unsafe fn input_top_bit_set(parser: *mut InputParser) {
 unsafe fn input_osc_colour_reply(
     parser: *mut InputParser,
     add: bool,
-    osc: u_int,
-    index: ::core::ffi::c_int,
-    colour: ::core::ffi::c_int,
+    osc: u32,
+    index: i32,
+    colour: i32,
     end: input_end_type,
 ) {
     let Some((red, green, blue)) = Colour::try_from(colour)
@@ -3372,15 +3365,15 @@ unsafe fn input_osc_8(parser: *mut InputParser, payload: &[u8]) {
     // An OSC payload never holds a NUL.
     let c_string = |bytes: &[u8]| CString::new(bytes).expect("an OSC payload has no NUL");
     let id = id.map(c_string);
-    let hyperlinks = (*(*parser)
+    let screen = &mut *(*parser)
         .writer
-        .screen)
-        .hyperlinks_ptr();
+        .screen;
+    let hyperlinks = screen.hyperlinks_ptr();
     (*cell).link = hyperlinks_put(
         hyperlinks,
         c_string(uri).as_ptr(),
         id.as_ref()
-            .map_or(::core::ptr::null(), |id| id.as_ptr()),
+            .map_or(ptr::null(), |id| id.as_ptr()),
     );
     // tmux logs "no link" as 0.
     let logged_link = (*cell)
@@ -3394,11 +3387,7 @@ unsafe fn input_osc_8(parser: *mut InputParser, payload: &[u8]) {
     }
 }
 
-unsafe fn input_set_progress_bar(
-    parser: *mut InputParser,
-    state: progress_bar_state,
-    progress: ::core::ffi::c_int,
-) {
+unsafe fn input_set_progress_bar(parser: *mut InputParser, state: progress_bar_state, progress: i32) {
     screen_set_progress_bar(
         (*parser)
             .writer
@@ -3408,8 +3397,11 @@ unsafe fn input_set_progress_bar(
     );
     let pane = (*parser).pane;
     if !pane.is_null() {
-        server_redraw_window_borders((*pane).window);
-        server_status_window((*pane).window);
+        let pane = &*pane;
+        let window = &*pane.window();
+        let window_pointer = ptr::from_ref(window).cast_mut();
+        server_redraw_window_borders(window_pointer);
+        server_status_window(window_pointer);
     }
 }
 
@@ -3420,7 +3412,7 @@ enum ProgressRequest {
     Ignored,
     Malformed,
     /// A state with its percentage, -1 when it gave none.
-    Set(u_int, ::core::ffi::c_int),
+    Set(u32, i32),
 }
 
 /// Reads an OSC 9 payload: `4;state[;percentage]`, state 0 to 4 and the
@@ -3441,7 +3433,7 @@ fn parse_osc_9(payload: &[u8]) -> ProgressRequest {
     else {
         return ProgressRequest::Malformed;
     };
-    let state = u_int::from(state - b'0');
+    let state = u32::from(state - b'0');
     if rest.is_empty() || rest == b";" {
         return ProgressRequest::Set(state, -1);
     }
@@ -3452,13 +3444,13 @@ fn parse_osc_9(payload: &[u8]) -> ProgressRequest {
         .iter()
         .take_while(|byte| byte.is_ascii_digit())
         .count();
-    let mut progress: ::core::ffi::c_int = 0;
+    let mut progress: i32 = 0;
     // tmux checks before each digit, so the value stays small.
     for &digit in &percentage[..digits] {
         if progress > 100 {
             return ProgressRequest::Malformed;
         }
-        progress = progress * 10 + ::core::ffi::c_int::from(digit - b'0');
+        progress = progress * 10 + i32::from(digit - b'0');
     }
     if digits != percentage.len() || progress > 100 {
         return ProgressRequest::Malformed;
@@ -3486,7 +3478,7 @@ unsafe fn input_osc_10(parser: *mut InputParser, payload: &[u8]) {
         let mut colour = window_pane_get_fg_control_client(pane);
         if colour == -1 {
             let mut defaults = Cell::default();
-            tty_default_colours(&raw mut defaults, pane, ::core::ptr::null_mut());
+            tty_default_colours(&raw mut defaults, pane, ptr::null_mut());
             colour = if defaults
                 .foreground
                 .is_default_or_terminal()
@@ -3506,13 +3498,17 @@ unsafe fn input_osc_10(parser: *mut InputParser, payload: &[u8]) {
         crate::log_debug!("bad OSC 10: {}", LogBytes(payload));
         return;
     };
-    input_set_default_colour(parser, |palette| palette.foreground = colour, PANE_STYLECHANGED);
+    input_set_default_colour(parser, |palette| palette.foreground = colour, PaneFlags::STYLECHANGED);
 }
 
 /// OSC 110: resets the pane's default foreground.
 unsafe fn input_osc_110(parser: *mut InputParser, payload: &[u8]) {
     if payload.is_empty() {
-        input_set_default_colour(parser, |palette| palette.foreground = Colour::Default, PANE_STYLECHANGED);
+        input_set_default_colour(
+            parser,
+            |palette| palette.foreground = Colour::Default,
+            PaneFlags::STYLECHANGED,
+        );
     }
 }
 
@@ -3535,7 +3531,7 @@ unsafe fn input_osc_11(parser: *mut InputParser, payload: &[u8]) {
     input_set_default_colour(
         parser,
         |palette| palette.background = colour,
-        PANE_STYLECHANGED | PANE_THEMECHANGED,
+        PaneFlags::STYLECHANGED | PaneFlags::THEMECHANGED,
     );
 }
 
@@ -3545,7 +3541,7 @@ unsafe fn input_osc_111(parser: *mut InputParser, payload: &[u8]) {
         input_set_default_colour(
             parser,
             |palette| palette.background = Colour::Default,
-            PANE_STYLECHANGED | PANE_THEMECHANGED,
+            PaneFlags::STYLECHANGED | PaneFlags::THEMECHANGED,
         );
     }
 }
@@ -3555,7 +3551,7 @@ unsafe fn input_osc_111(parser: *mut InputParser, payload: &[u8]) {
 unsafe fn input_set_default_colour(
     parser: *mut InputParser,
     change: impl FnOnce(&mut ColourPalette),
-    pane_flags: ::core::ffi::c_int,
+    pane_flags: PaneFlags,
 ) {
     let Some(palette) = (*parser)
         .palette
@@ -3566,7 +3562,9 @@ unsafe fn input_set_default_colour(
     change(palette);
     let pane = (*parser).pane;
     if !pane.is_null() {
-        (*pane).flags |= pane_flags;
+        (*pane)
+            .flags
+            .insert(pane_flags);
     }
     screen_write_fullredraw(&raw mut (*parser).writer);
 }
@@ -3612,7 +3610,7 @@ unsafe fn input_osc_112(parser: *mut InputParser, payload: &[u8]) {
 /// The exit status an OSC 133;D mark (`D;status[;key=value...]`) carries: 0
 /// when there is none or the first field is a `key=value`, 255 when it is
 /// not a number up to 255.
-fn osc_133_exit_status(payload: &[u8]) -> ::core::ffi::c_int {
+fn osc_133_exit_status(payload: &[u8]) -> i32 {
     let Some(rest) = payload
         .get(1..)
         .and_then(|rest| rest.strip_prefix(b";"))
@@ -3627,7 +3625,7 @@ fn osc_133_exit_status(payload: &[u8]) -> ::core::ffi::c_int {
         return 0;
     }
     match strtonum_bytes(field, 0, 255) {
-        Ok(status) => status as ::core::ffi::c_int,
+        Ok(status) => status as i32,
         Err(_) => 255,
     }
 }
@@ -3642,37 +3640,28 @@ fn osc_133_is_secondary_prompt(payload: &[u8]) -> bool {
         .is_some_and(|start| matches!(payload.get(start + KIND.len()), None | Some(b';')))
 }
 
-unsafe fn input_fire_command_event(pane: *mut window_pane, name: &CStr) {
-    let mut target = cmd_find_state {
-        flags: crate::command::cmd_find::FindFlags::empty(),
-        current: ::core::ptr::null_mut(),
-        s: ::core::ptr::null_mut(),
-        wl: ::core::ptr::null_mut(),
-        w: ::core::ptr::null_mut(),
-        wp: ::core::ptr::null_mut(),
-        idx: 0,
-    };
-    let start_time = (*pane).cmd_start_time;
-    let end_time = (*pane).cmd_end_time;
+unsafe fn input_fire_command_event(pane: &window_pane, name: &CStr) {
+    let pane_pointer = ptr::from_ref(pane).cast_mut();
+    let window = &*pane.window();
+    let window_pointer = ptr::from_ref(window).cast_mut();
+    let mut target = cmd_find_state::default();
+    let start_time = pane.cmd_start_time;
+    let end_time = pane.cmd_end_time;
     let payload = event_payload_create();
-    cmd_find_from_pane(&raw mut target, pane, crate::command::cmd_find::FindFlags::empty());
-    event_payload_set_target(payload, &raw mut target);
-    if !target
-        .s
-        .is_null()
-    {
-        event_payload_set_session(payload, c"session".as_ptr(), target.s);
+    cmd_find_from_pane(&mut target, pane_pointer, crate::command::cmd_find::FindFlags::empty());
+    event_payload_set_target(payload, &target);
+    let session = target.session();
+    if !session.is_null() {
+        event_payload_set_session(payload, c"session".as_ptr(), session);
     }
-    if !target
-        .wl
-        .is_null()
-    {
-        event_payload_set_int(payload, c"window_index".as_ptr(), (*target.wl).idx);
+    let winlink = target.winlink();
+    if !winlink.is_null() {
+        event_payload_set_int(payload, c"window_index".as_ptr(), (*winlink).idx);
     }
-    event_payload_set_window(payload, c"window".as_ptr(), (*pane).window);
-    event_payload_set_pane(payload, c"pane".as_ptr(), pane);
-    if (*pane).cmd_status != -1 {
-        event_payload_set_int(payload, c"command_status".as_ptr(), (*pane).cmd_status);
+    event_payload_set_window(payload, c"window".as_ptr(), window_pointer);
+    event_payload_set_pane(payload, c"pane".as_ptr(), pane_pointer);
+    if pane.cmd_status != -1 {
+        event_payload_set_int(payload, c"command_status".as_ptr(), pane.cmd_status);
     }
     if start_time != 0 {
         event_payload_set_time(payload, c"command_start_time".as_ptr(), start_time);
@@ -3682,13 +3671,17 @@ unsafe fn input_fire_command_event(pane: *mut window_pane, name: &CStr) {
     }
     if start_time != 0 {
         // A running command lasts until now; a clock that went back counts as 0.
-        let until = if (*pane).flags & PANE_CMDRUNNING != 0 {
-            time(::core::ptr::null_mut::<time_t>())
+        let until = if pane
+            .flags
+            .contains(PaneFlags::CMDRUNNING)
+        {
+            time(ptr::null_mut())
         } else {
             end_time
         };
         let duration = until.max(start_time) - start_time;
-        event_payload_set_uint(payload, c"command_duration".as_ptr(), duration as u_int);
+        // C reports the duration in a u_int: the low 32 bits.
+        event_payload_set_uint(payload, c"command_duration".as_ptr(), duration as u32);
     }
     events_fire(name.as_ptr(), payload);
 }
@@ -3705,10 +3698,10 @@ unsafe fn input_osc_133(parser: *mut InputParser, payload: &[u8]) {
     let line: *mut Line = if line_index < (*grid).history_size + (*grid).height {
         grid_get_line(grid, line_index)
     } else {
-        ::core::ptr::null_mut()
+        ptr::null_mut()
     };
     // Marks keep the column in 16 bits, as tmux does.
-    let column = (*screen).cursor_x as u_short;
+    let column = (*screen).cursor_x as u16;
     match payload.first() {
         Some(b'A' | b'N') => {
             if !line.is_null() {
@@ -3721,7 +3714,7 @@ unsafe fn input_osc_133(parser: *mut InputParser, payload: &[u8]) {
                     .insert(LineFlags::START_PROMPT);
             }
             if !pane.is_null() {
-                (*pane).last_prompt_time = time(::core::ptr::null_mut::<time_t>());
+                (*pane).last_prompt_time = time(ptr::null_mut());
                 events_fire_pane(c"pane-shell-prompt".as_ptr(), pane);
             }
         }
@@ -3761,20 +3754,24 @@ unsafe fn input_osc_133(parser: *mut InputParser, payload: &[u8]) {
                     .output_start_column = column;
             }
             if !pane.is_null() {
-                (*pane).cmd_start_time = time(::core::ptr::null_mut::<time_t>());
+                (*pane).cmd_start_time = time(ptr::null_mut());
                 (*pane).cmd_end_time = 0;
-                (*pane).flags |= PANE_CMDRUNNING;
+                (*pane)
+                    .flags
+                    .insert(PaneFlags::CMDRUNNING);
                 (*pane).cmd_status = -1;
-                input_fire_command_event(pane, c"pane-command-started");
+                input_fire_command_event(&*pane, c"pane-command-started");
             }
         }
         Some(b'D') => {
             let status = osc_133_exit_status(payload);
             if !pane.is_null() {
-                (*pane).cmd_end_time = time(::core::ptr::null_mut::<time_t>());
-                (*pane).flags &= !PANE_CMDRUNNING;
+                (*pane).cmd_end_time = time(ptr::null_mut());
+                (*pane)
+                    .flags
+                    .remove(PaneFlags::CMDRUNNING);
                 (*pane).cmd_status = status;
-                input_fire_command_event(pane, c"pane-command-finished");
+                input_fire_command_event(&*pane, c"pane-command-finished");
             }
             if !line.is_null() {
                 (*line)
@@ -3785,7 +3782,7 @@ unsafe fn input_osc_133(parser: *mut InputParser, payload: &[u8]) {
                     .output_end_column = column;
                 (*line)
                     .marks
-                    .exit_status = status as u_char;
+                    .exit_status = status as u8;
             }
         }
         _ => {}
@@ -3798,18 +3795,18 @@ unsafe fn input_osc_52_reply(parser: *mut InputParser, selection: u8) {
     match state {
         0 => {}
         1 => {
-            let buffer = paste_get_top(::core::ptr::null_mut());
+            let buffer = paste_get_top(ptr::null_mut());
             if buffer.is_null() {
                 return;
             }
-            let mut size: size_t = 0;
+            let mut size: usize = 0;
             let data = paste_buffer_data(buffer, &raw mut size);
             let end = (*parser).input_end;
             input_reply_clipboard(parser, raw_bytes(data.cast(), size), end, selection);
         }
         _ => {
             let end = (*parser).input_end;
-            input_add_request(parser, input_request_type::INPUT_REQUEST_CLIPBOARD, end.0 as ::core::ffi::c_int);
+            input_add_request(parser, input_request_type::INPUT_REQUEST_CLIPBOARD, end.0 as i32);
         }
     }
 }
@@ -3874,7 +3871,7 @@ unsafe fn input_osc_52(parser: *mut InputParser, payload: &[u8]) {
         * 3;
     let decoded = xmalloc(capacity).cast::<u8>();
     // Zeroed first so the fresh allocation can be viewed as an initialised slice.
-    ::core::ptr::write_bytes(decoded, 0, capacity);
+    ptr::write_bytes(decoded, 0, capacity);
     let Some(length) = b64_pton(request.data, ::core::slice::from_raw_parts_mut(decoded, capacity)) else {
         free(decoded.cast());
         return;
@@ -3893,12 +3890,13 @@ unsafe fn input_osc_52(parser: *mut InputParser, payload: &[u8]) {
         }
         tty_set_selection(&raw mut (*client).tty, selections, decoded.cast(), length);
     } else {
-        let mut writer = ScreenWriter::start_pane(pane, ::core::ptr::null_mut());
-        screen_write_setselection(&raw mut writer, selections, decoded, length as u_int);
+        let mut writer = ScreenWriter::start_pane(pane, ptr::null_mut());
+        // C passes the decoded length as a u_int (low 32 bits).
+        screen_write_setselection(&raw mut writer, selections, decoded, length as u32);
         writer.finish();
         events_fire_pane(c"pane-set-clipboard".as_ptr(), pane);
     }
-    paste_add(::core::ptr::null(), decoded.cast(), length);
+    paste_add(ptr::null(), decoded.cast(), length);
 }
 
 /// The palette indexes of an OSC 104 list (`index[;index...]`), stopping at
@@ -3999,7 +3997,7 @@ unsafe fn raw_bytes<'a>(data: *const u8, size: usize) -> &'a [u8] {
     }
 }
 /// `input-buffer-size` changed: the longest string a parser collects from now on.
-pub unsafe fn input_set_buffer_size(buffer_size: size_t) {
+pub unsafe fn input_set_buffer_size(buffer_size: usize) {
     let previous = input_buffer_size;
     crate::log_debug!("input_set_buffer_size: {previous} -> {buffer_size}");
     input_buffer_size = buffer_size;
@@ -4008,9 +4006,9 @@ pub unsafe fn input_set_buffer_size(buffer_size: size_t) {
 /// Drops requests the outer terminal has not answered in time, sending the
 /// replies queued behind them, and checks again while any are left.
 unsafe fn input_request_timer_expired(parser: *mut InputParser) {
-    // Wraps like C's uint64_t; the monotonic clock is past the timeout long
-    // before a server runs.
-    let expired_before = get_timer().wrapping_sub(INPUT_REQUEST_TIMEOUT as uint64_t);
+    // Wraps like C: the monotonic clock is a uint64; it passes the timeout
+    // long before a subtraction would wrap.
+    let expired_before = get_timer().wrapping_sub(INPUT_REQUEST_TIMEOUT);
     let mut request = (*parser)
         .requests
         .tqh_first;
@@ -4039,7 +4037,7 @@ unsafe fn input_start_request_timer(parser: *mut InputParser) {
 /// the first one.
 unsafe fn input_make_request(parser: *mut InputParser, request_type: input_request_type) -> *mut input_request {
     let request = Box::try_new(input_request {
-        c: ::core::ptr::null_mut(),
+        c: ptr::null_mut(),
         ictx: parser,
         r#type: request_type,
         t: get_timer(),
@@ -4047,12 +4045,12 @@ unsafe fn input_make_request(parser: *mut InputParser, request_type: input_reque
         idx: 0,
         reply: None,
         entry: C2Rust_Unnamed_31 {
-            tqe_next: ::core::ptr::null_mut(),
-            tqe_prev: ::core::ptr::null_mut(),
+            tqe_next: ptr::null_mut(),
+            tqe_prev: ptr::null_mut(),
         },
         centry: C2Rust_Unnamed_30 {
-            tqe_next: ::core::ptr::null_mut(),
-            tqe_prev: ::core::ptr::null_mut(),
+            tqe_next: ptr::null_mut(),
+            tqe_prev: ptr::null_mut(),
         },
     })
     .unwrap_or_else(|_| crate::fatalx!("out of memory"));
@@ -4093,10 +4091,10 @@ unsafe fn input_free_request(request: *mut input_request) {
                 .centry
                 .tqe_prev;
         } else {
-            (*(*request)
+            let next = &mut *(*request)
                 .centry
-                .tqe_next)
-                .centry
+                .tqe_next;
+            next.centry
                 .tqe_prev = (*request)
                 .centry
                 .tqe_prev;
@@ -4119,10 +4117,10 @@ unsafe fn input_free_request(request: *mut input_request) {
             .entry
             .tqe_prev;
     } else {
-        (*(*request)
+        let next = &mut *(*request)
             .entry
-            .tqe_next)
-            .entry
+            .tqe_next;
+        next.entry
             .tqe_prev = (*request)
             .entry
             .tqe_prev;
@@ -4138,24 +4136,22 @@ unsafe fn input_free_request(request: *mut input_request) {
 /// Asks the outer terminal of the most recently active client showing the
 /// pane (palette entry `index`, or the clipboard). A parser without a pane,
 /// or a pane no started client shows, asks nothing.
-unsafe fn input_add_request(
-    parser: *mut InputParser,
-    request_type: input_request_type,
-    index: ::core::ffi::c_int,
-) {
+unsafe fn input_add_request(parser: *mut InputParser, request_type: input_request_type, index: i32) {
     let pane = (*parser).pane;
     if pane.is_null() {
         return;
     }
-    let window = (*pane).window;
-    let mut chosen: *mut client = ::core::ptr::null_mut();
+    let pane = &*pane;
+    let window = &*pane.window();
+    let window_pointer = ptr::from_ref(window).cast_mut();
+    let mut chosen: *mut client = ptr::null_mut();
     let mut candidate = server_clients.tqh_first;
     while !candidate.is_null() {
-        let usable = (*candidate).flags & CLIENT_UNATTACHEDFLAGS as uint64_t == 0
+        let usable = (*candidate).flags & CLIENT_UNATTACHEDFLAGS as u64 == 0
             && !(*candidate)
                 .session
                 .is_null()
-            && session_has((*candidate).session, window) != 0
+            && session_has((*candidate).session, window_pointer) != 0
             && (*candidate)
                 .tty
                 .flags
@@ -4230,16 +4226,16 @@ unsafe fn input_request_clipboard_reply(request: *mut input_request, reply: &inp
     if state == 3 {
         // paste_add takes over a malloc'd copy.
         let copy = xmalloc(data.len()).cast::<u8>();
-        ::core::ptr::copy_nonoverlapping(data.as_ptr(), copy, data.len());
-        paste_add(::core::ptr::null(), copy.cast(), data.len());
+        ptr::copy_nonoverlapping(data.as_ptr(), copy, data.len());
+        paste_add(ptr::null(), copy.cast(), data.len());
     }
     // A clipboard request keeps the terminator of the query in its index.
-    let end = if (*request).idx == input_end_type::INPUT_END_BEL.0 as ::core::ffi::c_int {
+    let end = if (*request).idx == input_end_type::INPUT_END_BEL.0 as i32 {
         input_end_type::INPUT_END_BEL
     } else {
         input_end_type::INPUT_END_ST
     };
-    input_reply_clipboard((*request).ictx, data, end, reply.clip as u8);
+    input_reply_clipboard((*request).ictx, data, end, reply.clip);
 }
 
 /// The outer terminal of `c` answered a request of `request_type`; `data`
@@ -4256,7 +4252,7 @@ pub unsafe fn input_request_reply(
 ) {
     // Step 1: find the request answered among the client's.
     let palette = data.cast::<input_request_palette_data>();
-    let mut found: *mut input_request = ::core::ptr::null_mut();
+    let mut found: *mut input_request = ptr::null_mut();
     let mut request = (*c)
         .input_requests
         .tqh_first;
@@ -4281,7 +4277,9 @@ pub unsafe fn input_request_reply(
 
     // Step 2: drain the parser's queue in order through the answer.
     let mut complete = false;
-    let mut request = (*(*found).ictx)
+    let found_ref = &*found;
+    let parser = &*found_ref.ictx;
+    let mut request = parser
         .requests
         .tqh_first;
     while !request.is_null() {
@@ -4332,7 +4330,9 @@ unsafe fn input_report_current_theme(parser: *mut InputParser) {
         return;
     }
     (*pane).last_theme = window_pane_get_theme(pane);
-    (*pane).flags &= !PANE_THEMECHANGED;
+    (*pane)
+        .flags
+        .remove(PaneFlags::THEMECHANGED);
     let pane_id = (*pane)
         .id
         .get();
@@ -4361,11 +4361,12 @@ mod tests {
         //! Every observable result (screen cells, line marks, cursor, modes, palette,
         //! replies, the bytes kept since ground and the state the stream ends in) is
         //! rendered into one transcript whose hash is pinned. The hash was recorded
-        //! from the C-shaped `input_ctx` before B3.T1 changed its representation, so
+        //! from the C-shaped `input_ctx` before its representation changed, so
         //! the parser keeps exactly that behaviour, including where over-long
         //! parameters and strings stop being accepted.
 
         use std::fmt::Write as _;
+        use std::ptr;
 
         use crate::app::core::CoreState;
         use crate::app::server::tests::message::MessageLog;
@@ -4399,7 +4400,7 @@ mod tests {
             Case {
                 name,
                 bytes: bytes.to_vec(),
-                buffer_size: INPUT_BUF_DEFAULT_SIZE as usize,
+                buffer_size: INPUT_BUF_DEFAULT_SIZE,
             }
         }
 
@@ -4535,12 +4536,12 @@ mod tests {
             cases.push(Case {
                 name: "23 parameters",
                 bytes: params(23),
-                buffer_size: INPUT_BUF_DEFAULT_SIZE as usize,
+                buffer_size: INPUT_BUF_DEFAULT_SIZE,
             });
             cases.push(Case {
                 name: "24 parameters",
                 bytes: params(24),
-                buffer_size: INPUT_BUF_DEFAULT_SIZE as usize,
+                buffer_size: INPUT_BUF_DEFAULT_SIZE,
             });
             let digits = |count: usize| {
                 let mut bytes = b"\x1b[".to_vec();
@@ -4552,7 +4553,7 @@ mod tests {
                 cases.push(Case {
                     name,
                     bytes: digits(count),
-                    buffer_size: INPUT_BUF_DEFAULT_SIZE as usize,
+                    buffer_size: INPUT_BUF_DEFAULT_SIZE,
                 });
             }
 
@@ -4584,7 +4585,7 @@ mod tests {
             cases.push(Case {
                 name: "dcs within the default limit",
                 bytes: long_dcs,
-                buffer_size: INPUT_BUF_DEFAULT_SIZE as usize,
+                buffer_size: INPUT_BUF_DEFAULT_SIZE,
             });
             // A long string grows the buffer; the next one after ground starts
             // from the initial space again.
@@ -4626,6 +4627,7 @@ mod tests {
                         let mut chunks = Vec::new();
                         let mut rest = bytes;
                         while !rest.is_empty() {
+                            // Modular LCG step; the multiplier is odd, so it wraps.
                             seed = seed
                                 .wrapping_mul(6_364_136_223_846_793_005)
                                 .wrapping_add(1_442_695_040_888_963_407);
@@ -4764,21 +4766,13 @@ mod tests {
             let mut screen = Screen::default();
             unsafe { screen_init(&mut screen, 20, 5, 10) };
             let mut palette = ColourPalette::default();
-            let parser = unsafe {
-                input_init_bytes(core.handle(), core::ptr::null_mut(), &mut palette, core::ptr::null_mut())
-            };
+            let parser =
+                unsafe { input_init_bytes(core.handle(), ptr::null_mut(), &mut palette, ptr::null_mut()) };
 
             let mut replies = Vec::new();
             for chunk in split.chunks(&case.bytes) {
                 unsafe {
-                    input_parse_screen(
-                        parser,
-                        &mut screen,
-                        None,
-                        core::ptr::null_mut(),
-                        chunk.as_ptr(),
-                        chunk.len(),
-                    );
+                    input_parse_screen(parser, &mut screen, None, ptr::null_mut(), chunk.as_ptr(), chunk.len());
                     replies.extend(input_take_replies(parser));
                 }
             }
@@ -4796,7 +4790,7 @@ mod tests {
             unsafe {
                 input_free(parser);
                 screen_free(&mut screen);
-                input_set_buffer_size(INPUT_BUF_DEFAULT_SIZE as usize);
+                input_set_buffer_size(INPUT_BUF_DEFAULT_SIZE);
             }
             out
         }
@@ -4805,6 +4799,7 @@ mod tests {
             bytes
                 .iter()
                 .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                    // FNV-1a mix is modular by definition.
                     (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
                 })
         }
@@ -4821,7 +4816,7 @@ mod tests {
                     }
                 }
                 assert!(global_w_options.is_null(), "another test left window options behind");
-                global_w_options = options_create(core::ptr::null_mut());
+                global_w_options = options_create(None);
                 for (name, value) in [(c"cursor-style", None), (c"allow-passthrough", Some(1))] {
                     assert!(!options_default(global_w_options, options_search(name.as_ptr())).is_null());
                     if let Some(value) = value {
@@ -4855,7 +4850,7 @@ mod tests {
 
             unsafe {
                 options_free(global_w_options);
-                global_w_options = core::ptr::null_mut();
+                global_w_options = ptr::null_mut();
             }
             if let Some(path) = std::env::var_os(TRANSCRIPT_ENV) {
                 std::fs::write(path, &transcript).expect("failed to write the transcript");
@@ -4870,6 +4865,7 @@ mod tests {
 
     mod input_allocation {
         use std::process::Command;
+        use std::ptr;
 
         use crate::app::core::CoreState;
         use crate::app::log::{log_add_level, log_open};
@@ -4891,9 +4887,7 @@ mod tests {
             assert_eq!(core::mem::align_of::<InputParser>(), 64);
             let core = Box::new(CoreState::new());
             let handle = core.handle();
-            let parser = unsafe {
-                InputParser::new(handle, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
-            };
+            let parser = unsafe { InputParser::new(handle, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
             assert_eq!((&raw const *parser).addr() % 64, 0);
             assert_eq!(unsafe { handle.input_context_count() }, 1);
             drop(parser);
@@ -4906,8 +4900,7 @@ mod tests {
             let _entered = runtime.enter();
             let core = Box::new(CoreState::new());
             let handle = core.handle();
-            let input =
-                unsafe { input_init(handle, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
+            let input = unsafe { input_init(handle, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
             let owner = DeadlineOwner::Input(unsafe { input_deadline_state(input) }.owner);
 
             let request = unsafe { input_make_request(input, input_request_type::INPUT_REQUEST_QUEUE) };
@@ -5030,9 +5023,7 @@ mod tests {
             }
             let core = Box::new(CoreState::new());
             // The injected first allocation must fail before any event backend is touched.
-            let input = unsafe {
-                input_init(core.handle(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
-            };
+            let input = unsafe { input_init(core.handle(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
             unsafe { input_free(input) };
             panic!("input_init returned after injected posix_memalign failure");
         }
@@ -5041,6 +5032,7 @@ mod tests {
     mod pending {
         use std::path::Path;
         use std::process::Command;
+        use std::ptr;
 
         use crate::app::core::CoreState;
         use crate::app::tmux::global_options;
@@ -5067,7 +5059,7 @@ mod tests {
             unsafe fn new() -> Self {
                 assert!(unsafe { global_options.is_null() });
                 unsafe {
-                    global_options = options_create(core::ptr::null_mut());
+                    global_options = options_create(None);
                     let entry = options_search(c"extended-keys".as_ptr());
                     assert!(!entry.is_null());
                     assert!(!options_default(global_options, entry).is_null());
@@ -5090,7 +5082,7 @@ mod tests {
                         self.context,
                         &mut self.screen,
                         None,
-                        core::ptr::null_mut(),
+                        ptr::null_mut(),
                         bytes.as_ptr(),
                         bytes.len(),
                     )
@@ -5104,7 +5096,7 @@ mod tests {
                     input_free(self.context);
                     screen_free(&mut self.screen);
                     options_free(global_options);
-                    global_options = core::ptr::null_mut();
+                    global_options = ptr::null_mut();
                 }
             }
         }
@@ -5153,7 +5145,7 @@ mod tests {
         }
 
         unsafe fn parser(core: crate::app::core::CoreHandle) -> *mut InputParser {
-            input_init(core, core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut())
+            input_init(core, ptr::null_mut(), ptr::null_mut(), ptr::null_mut())
         }
 
         unsafe fn pending(context: *mut InputParser) -> Vec<u8> {
@@ -5230,6 +5222,8 @@ mod tests {
         //! failure ends the process, so it goes through the shared
         //! [`crate::platform::alloc_failure_harness`] rather than being observed here.
 
+        use std::ptr;
+
         use crate::app::core::CoreState;
         use crate::app::log::{log_add_level, log_open};
         use crate::app::server::tests::message::MessageLog;
@@ -5266,12 +5260,7 @@ mod tests {
                 let mut screen = Screen::default();
                 screen_init(&mut screen, 80, 24, 0);
                 let core = Box::new(CoreState::new());
-                let context = input_init_bytes(
-                    core.handle(),
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
-                );
+                let context = input_init_bytes(core.handle(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
                 Self {
                     context,
                     screen,
@@ -5285,7 +5274,7 @@ mod tests {
                     self.context,
                     &mut self.screen,
                     None,
-                    core::ptr::null_mut(),
+                    ptr::null_mut(),
                     bytes.as_ptr(),
                     bytes.len(),
                 );
@@ -5315,6 +5304,47 @@ mod tests {
                         .deadline_count(),
                     0
                 );
+            }
+        }
+
+        #[test]
+        fn repeat_after_narrowing_in_the_alternate_screen_writes_nothing() {
+            // A pane narrowed while in the alternate screen keeps its old cursor
+            // column (no reflow, no clamp). C's `int` remainder for REP is then
+            // negative, so nothing is repeated; this used to overflow in debug.
+            let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let mut fixture = unsafe { ReplyFixture::new() };
+            unsafe {
+                fixture.parse(b"a\x1B[?1049h\x1B[1;71H");
+                crate::terminal::screen::screen_resize(&mut fixture.screen, 1, 24, false);
+                assert_eq!(
+                    (
+                        fixture
+                            .screen
+                            .cursor_x,
+                        (*fixture
+                            .screen
+                            .grid)
+                            .width
+                    ),
+                    (70, 1)
+                );
+                fixture.parse(b"\x1B[5b");
+                assert_eq!(
+                    fixture
+                        .screen
+                        .cursor_x,
+                    70
+                );
+                assert_eq!(
+                    (*fixture
+                        .screen
+                        .grid)
+                        .width,
+                    1
+                );
+                fixture.free();
             }
         }
 
@@ -5599,14 +5629,8 @@ mod tests {
             }
 
             let core = Box::new(CoreState::new());
-            let context = unsafe {
-                input_init_bytes(
-                    core.handle(),
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
-                )
-            };
+            let context =
+                unsafe { input_init_bytes(core.handle(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
 
             // The payload is built with spare capacity, before arming, so neither its
             // own buffer nor its length can be confused with the reservations under
@@ -5635,6 +5659,7 @@ mod tests {
 
         use core::ffi::{CStr, c_char};
         use std::ffi::CString;
+        use std::ptr;
 
         use crate::platform::compat::strtonum::strtonum;
         use crate::platform::libc_bindings::{strchr, strncmp, strpbrk, strsep, strstr, strtol};
@@ -5701,7 +5726,7 @@ mod tests {
         fn palette_index_matches_strtol() {
             unsafe fn with_strtol(bytes: &[u8]) -> (Option<u8>, usize) {
                 let text = c_string(bytes);
-                let mut end: *mut c_char = core::ptr::null_mut();
+                let mut end: *mut c_char = ptr::null_mut();
                 let value = unsafe { strtol(text.as_ptr(), &raw mut end, 10) };
                 let consumed = unsafe { end.offset_from(text.as_ptr()) } as usize;
                 (
@@ -5740,7 +5765,7 @@ mod tests {
                     let mut s: *mut c_char = copy
                         .as_mut_ptr()
                         .cast();
-                    let mut next: *mut c_char = core::ptr::null_mut();
+                    let mut next: *mut c_char = ptr::null_mut();
                     let mut items = Vec::new();
                     while !s.is_null() && *s != 0 {
                         let index = strtol(s, &raw mut next, 10);
@@ -5954,7 +5979,7 @@ mod tests {
                         return 0;
                     }
                     let field = c_string(&field);
-                    let mut error: *const c_char = core::ptr::null();
+                    let mut error: *const c_char = ptr::null();
                     let status = strtonum(field.as_ptr(), 0, 255, &raw mut error);
                     if error.is_null() { status as i32 } else { 255 }
                 }
@@ -6083,7 +6108,7 @@ mod tests {
                         .cast();
                     let mut p = [-1i32; 8];
                     let mut n = 0usize;
-                    let mut error: *const c_char = core::ptr::null();
+                    let mut error: *const c_char = ptr::null();
                     loop {
                         let out = strsep(&raw mut ptr, c":".as_ptr());
                         if out.is_null() {
@@ -6191,6 +6216,7 @@ mod tests {
             // Longer lists, drawn with a fixed pseudo-random sequence.
             let mut seed = 0x5eed_u64;
             for _ in 0..20_000 {
+                // Modular LCG step; the multiplier is odd, so it wraps.
                 seed = seed
                     .wrapping_mul(6_364_136_223_846_793_005)
                     .wrapping_add(1_442_695_040_888_963_407);
@@ -6322,7 +6348,7 @@ mod tests {
         use crate::terminal::screen_write::WriteLine;
 
         unsafe fn parser(core: CoreHandle) -> *mut InputParser {
-            input_init(core, ::core::ptr::null_mut(), ::core::ptr::null_mut(), ::core::ptr::null_mut())
+            input_init(core, ptr::null_mut(), ptr::null_mut(), ptr::null_mut())
         }
 
         #[test]

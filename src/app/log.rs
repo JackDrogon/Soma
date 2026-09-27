@@ -8,6 +8,7 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::ptr;
 
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
@@ -19,7 +20,7 @@ pub use crate::platform::libc_bindings::timeval;
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
 use crate::platform::libc_bindings::{free, getpid, gettimeofday, strerror, vasprintf};
 static mut LOG_FILE: Option<File> = None;
-static mut log_level: ::core::ffi::c_int = 0;
+static mut log_level: i32 = 0;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn log_add_level() {
     log_level += 1;
@@ -30,7 +31,7 @@ pub unsafe extern "C" fn log_get_level() -> ::core::ffi::c_int {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn log_open(mut name: *const ::core::ffi::c_char) {
-    if log_level == 0 as ::core::ffi::c_int {
+    if log_level == 0 as i32 {
         return;
     }
     log_close();
@@ -50,7 +51,7 @@ unsafe fn log_file_path(name: *const ::core::ffi::c_char) -> PathBuf {
     let path = try_build_bytes(|message| {
         message.bytes(b"tmux-");
         unsafe { message.c_str(name) };
-        write!(message, "-{}.log", getpid() as ::core::ffi::c_long);
+        write!(message, "-{}.log", getpid() as i64);
     })
     .unwrap_or_else(|_| unsafe { fatal(b"xvasprintf\0".as_ptr() as *const ::core::ffi::c_char) });
     PathBuf::from(OsString::from_vec(path))
@@ -71,13 +72,13 @@ fn log_file_open(path: &Path) -> std::io::Result<File> {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn log_toggle(mut name: *const ::core::ffi::c_char) {
-    if log_level == 0 as ::core::ffi::c_int {
-        log_level = 1 as ::core::ffi::c_int;
+    if log_level == 0 as i32 {
+        log_level = 1 as i32;
         log_open(name);
         log_debug(b"log opened\0".as_ptr() as *const ::core::ffi::c_char);
     } else {
         log_debug(b"log closed\0".as_ptr() as *const ::core::ffi::c_char);
-        log_level = 0 as ::core::ffi::c_int;
+        log_level = 0 as i32;
         log_close();
     };
 }
@@ -88,7 +89,7 @@ pub unsafe extern "C" fn log_close() {
     (*(&raw mut LOG_FILE)) = None;
 }
 /// Flags the log has always escaped messages with.
-const LOG_VIS_FLAGS: ::core::ffi::c_int = VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL;
+const LOG_VIS_FLAGS: i32 = VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL;
 
 /// Whether a logfile is open. Log macros test this before formatting anything,
 /// so a disabled log costs one load on the hot path.
@@ -205,13 +206,13 @@ fn log_write_bytes(prefix: &[u8], message: &[u8]) {
 }
 
 /// C variadic entry kept for callers not yet on the macros (adapter
-/// `log-variadic`, retired in B12). Formatting stays with `vasprintf`.
+/// `log-variadic`). Formatting stays with `vasprintf`.
 unsafe fn log_vwrite(mut msg: *const ::core::ffi::c_char, mut ap: ::core::ffi::VaList, prefix: &[u8]) {
-    let mut s: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut s: *mut ::core::ffi::c_char = ptr::null_mut();
     if !log_enabled() {
         return;
     }
-    if vasprintf(&raw mut s, msg, ap.clone()) == -1 as ::core::ffi::c_int {
+    if vasprintf(&raw mut s, msg, ap.clone()) == -1 as i32 {
         return;
     }
     log_write_bytes(prefix, ::core::ffi::CStr::from_ptr(s).to_bytes());
@@ -224,14 +225,10 @@ fn log_record(tv: &timeval, prefix: &[u8], message: &[u8]) -> Result<Vec<u8>, Tr
     // Escaping is bounded by 4 bytes per input byte; reserve it up front so a
     // refused allocation abandons the record instead of aborting.
     let mut escaped = Vec::new();
-    escaped.try_reserve(
-        message
-            .len()
-            .saturating_mul(4),
-    )?;
+    escaped.try_reserve(message.len() * 4)?;
     strvisx_into(&mut escaped, message, LOG_VIS_FLAGS);
     try_build_bytes(|record| {
-        write!(record, "{}.{:06} ", tv.tv_sec as ::core::ffi::c_longlong, tv.tv_usec as ::core::ffi::c_int,);
+        write!(record, "{}.{:06} ", tv.tv_sec as i64, tv.tv_usec as i32,);
         record.bytes(prefix);
         record.bytes(&escaped);
         record.bytes(b"\n");
@@ -1160,7 +1157,7 @@ mod tests {
             );
         }
 
-        fn errno_text(errno: ::core::ffi::c_int) -> String {
+        fn errno_text(errno: i32) -> String {
             // SAFETY: `strerror` returns a static C string for this thread.
             unsafe { CStr::from_ptr(strerror(errno)) }
                 .to_str()

@@ -7,6 +7,7 @@ pub use crate::terminal::tty::tty;
 pub use crate::terminal::tty::tty_code_code;
 use crate::terminal::tty_features::{tty_apply_features, tty_parse_features};
 use std::ffi::{CStr, CString};
+use std::ptr;
 
 use crate::config::options::{
     options_array_first, options_array_item_string, options_array_next, options_get_only,
@@ -15,7 +16,7 @@ use crate::config::options::{
 use crate::app::log::LogBytes;
 use crate::app::tmux::global_options;
 use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
-use crate::platform::libc_bindings::{fnmatch, free, size_t, u_int};
+use crate::platform::libc_bindings::{fnmatch, free};
 use crate::platform::xmalloc::{xasprintf, xreallocarray};
 
 bitflags::bitflags! {
@@ -47,7 +48,7 @@ pub enum TermCapValue {
     #[default]
     Missing,
     String(CString),
-    Number(::core::ffi::c_int),
+    Number(i32),
     /// A flag the description mentions; `false` when it was given as off.
     Flag(bool),
 }
@@ -62,7 +63,7 @@ pub struct TermCaps {
     /// The tty this description belongs to; it outlives the description.
     pub tty: *mut tty,
     /// Features applied so far, one bit per feature table index.
-    pub applied_features: ::core::ffi::c_int,
+    pub applied_features: i32,
     /// ACS translation: `acs[c]` is the byte the terminal draws `c` with, or 0
     /// when `acsc` does not map `c`.
     pub acs: [u8; 256],
@@ -109,7 +110,7 @@ impl TermCaps {
 
     /// The number `code` holds, 0 when it is missing; fatal for other kinds.
     #[must_use]
-    pub fn number(&self, code: tty_code_code) -> ::core::ffi::c_int {
+    pub fn number(&self, code: tty_code_code) -> i32 {
         match self.capability(code) {
             TermCapValue::Missing => 0,
             TermCapValue::Number(number) => *number,
@@ -627,7 +628,7 @@ pub fn tty_term_apply(term: &mut TermCaps, capabilities: &[u8], quiet: bool) {
             TermCapKind::Number => {
                 // An override that is not a number leaves the value as it was.
                 if let Ok(number) = strtonum_bytes(&value, 0, i64::from(i32::MAX)) {
-                    *capability = TermCapValue::Number(number as ::core::ffi::c_int);
+                    *capability = TermCapValue::Number(number as i32);
                 }
             }
             TermCapKind::Flag => *capability = TermCapValue::Flag(true),
@@ -722,7 +723,7 @@ fn capability_value(definition: &TermCapDefinition, value: &[u8]) -> TermCapValu
             TermCapValue::String(CString::new(strip_padding(value)).expect("a C string holds no NUL"))
         }
         TermCapKind::Number => match strtonum_bytes(value, 0, i64::from(i32::MAX)) {
-            Ok(number) => TermCapValue::Number(number as ::core::ffi::c_int),
+            Ok(number) => TermCapValue::Number(number as i32),
             Err(error) => {
                 crate::log_debug!(
                     "{}: {}",
@@ -758,7 +759,7 @@ pub unsafe fn tty_term_create(
     tty: *mut tty,
     name: *mut ::core::ffi::c_char,
     caps: *mut *mut ::core::ffi::c_char,
-    ncaps: u_int,
+    ncaps: u32,
 ) -> Result<*mut TermCaps, &'static CStr> {
     let client = (*tty).client;
     let name = CStr::from_ptr(name);
@@ -866,11 +867,11 @@ pub unsafe fn tty_term_create(
 /// The list stays in the C allocator the identify IPC frees it with.
 pub unsafe fn tty_term_read_list(
     name: *const ::core::ffi::c_char,
-    _fd: ::core::ffi::c_int,
+    _fd: i32,
     caps: *mut *mut *mut ::core::ffi::c_char,
-    ncaps: *mut u_int,
+    ncaps: *mut u32,
     cause: *mut *mut ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
+) -> i32 {
     let database = match crate::terminal::terminfo::load(CStr::from_ptr(name)) {
         Ok(database) => database,
         Err(error) => {
@@ -884,7 +885,7 @@ pub unsafe fn tty_term_read_list(
         }
     };
     *ncaps = 0;
-    *caps = ::core::ptr::null_mut();
+    *caps = ptr::null_mut();
     for definition in &TERM_CAPABILITIES {
         let key = definition.name;
         let value = match definition.kind {
@@ -904,12 +905,8 @@ pub unsafe fn tty_term_read_list(
         let Some(value) = value else { continue };
         // The decoder's string values are NUL-free; numbers and flags are ASCII.
         let value = CString::new(value).expect("NUL-free terminfo value");
-        *caps = xreallocarray(
-            (*caps).cast(),
-            (*ncaps + 1) as size_t,
-            ::core::mem::size_of::<*mut ::core::ffi::c_char>(),
-        )
-        .cast();
+        *caps =
+            xreallocarray((*caps).cast(), (*ncaps + 1) as usize, size_of::<*mut ::core::ffi::c_char>()).cast();
         // Keep the existing C allocator ownership for both sides of identify IPC.
         xasprintf((*caps).add(*ncaps as usize), c"%s=%s".as_ptr(), key.as_ptr(), value.as_ptr());
         *ncaps += 1;
@@ -917,7 +914,7 @@ pub unsafe fn tty_term_read_list(
     0
 }
 /// Frees a list [`tty_term_read_list`] made.
-pub unsafe fn tty_term_free_list(caps: *mut *mut ::core::ffi::c_char, ncaps: u_int) {
+pub unsafe fn tty_term_free_list(caps: *mut *mut ::core::ffi::c_char, ncaps: u32) {
     for index in 0..ncaps as usize {
         free((*caps.add(index)).cast());
     }
@@ -928,8 +925,8 @@ pub unsafe fn tty_term_free_list(caps: *mut *mut ::core::ffi::c_char, ncaps: u_i
 // `tty.term` as a raw pointer (adapter `term-caps-raw-owner`).
 
 /// Whether `code` holds a value, as a C boolean.
-pub unsafe fn tty_term_has(term: *mut TermCaps, code: tty_code_code) -> ::core::ffi::c_int {
-    ::core::ffi::c_int::from((*term).has(code))
+pub unsafe fn tty_term_has(term: *mut TermCaps, code: tty_code_code) -> i32 {
+    i32::from((*term).has(code))
 }
 
 /// Whether the capability named exactly `name` holds a value; false for a
@@ -962,30 +959,19 @@ fn expand_capability(term: &TermCaps, code: tty_code_code, params: &[Param<'_>])
 
 /// `code` expanded with one number.
 #[must_use]
-pub fn tty_term_string_i(term: &TermCaps, code: tty_code_code, a: ::core::ffi::c_int) -> Vec<u8> {
+pub fn tty_term_string_i(term: &TermCaps, code: tty_code_code, a: i32) -> Vec<u8> {
     expand_capability(term, code, &[Param::Number(a)])
 }
 
 /// `code` expanded with two numbers.
 #[must_use]
-pub fn tty_term_string_ii(
-    term: &TermCaps,
-    code: tty_code_code,
-    a: ::core::ffi::c_int,
-    b: ::core::ffi::c_int,
-) -> Vec<u8> {
+pub fn tty_term_string_ii(term: &TermCaps, code: tty_code_code, a: i32, b: i32) -> Vec<u8> {
     expand_capability(term, code, &[Param::Number(a), Param::Number(b)])
 }
 
 /// `code` expanded with three numbers.
 #[must_use]
-pub fn tty_term_string_iii(
-    term: &TermCaps,
-    code: tty_code_code,
-    a: ::core::ffi::c_int,
-    b: ::core::ffi::c_int,
-    c: ::core::ffi::c_int,
-) -> Vec<u8> {
+pub fn tty_term_string_iii(term: &TermCaps, code: tty_code_code, a: i32, b: i32, c: i32) -> Vec<u8> {
     expand_capability(term, code, &[Param::Number(a), Param::Number(b), Param::Number(c)])
 }
 
@@ -1002,13 +988,13 @@ pub fn tty_term_string_ss(term: &TermCaps, code: tty_code_code, a: &[u8], b: &[u
 }
 
 /// The number `code` holds; see [`TermCaps::number`].
-pub unsafe fn tty_term_number(term: *mut TermCaps, code: tty_code_code) -> ::core::ffi::c_int {
+pub unsafe fn tty_term_number(term: *mut TermCaps, code: tty_code_code) -> i32 {
     (*term).number(code)
 }
 
 /// The flag `code` holds as a C boolean; see [`TermCaps::flag`].
-pub unsafe fn tty_term_flag(term: *mut TermCaps, code: tty_code_code) -> ::core::ffi::c_int {
-    ::core::ffi::c_int::from((*term).flag(code))
+pub unsafe fn tty_term_flag(term: *mut TermCaps, code: tty_code_code) -> i32 {
+    i32::from((*term).flag(code))
 }
 
 /// `show-messages -T` escapes at most this many bytes of a string value,
@@ -1052,11 +1038,12 @@ mod tests {
         //! flags, applied features, the ACS table, parameterised expansions, feature
         //! queries, a later feature update and the registry order) is rendered into
         //! one transcript whose hash is pinned. The hash was recorded from the
-        //! C-shaped `tty_term` before B3.T2 changed its representation.
+        //! C-shaped `tty_term` before its representation changed.
 
-        use std::ffi::{CStr, CString, c_char, c_int};
+        use std::ffi::{CStr, CString, c_char};
         use std::fmt::Write as _;
         use std::mem::MaybeUninit;
+        use std::ptr;
 
         use crate::app::server::tests::message::global_options_guard;
         use crate::app::server_client::client;
@@ -1512,7 +1499,7 @@ mod tests {
                     Ok(term) => term,
                     Err(cause) => {
                         let _ = writeln!(out, "cause: {}", escaped(cause.to_bytes()));
-                        return core::ptr::null_mut();
+                        return ptr::null_mut();
                     }
                 };
                 render_term(out, terminal, term);
@@ -1563,7 +1550,7 @@ mod tests {
         }
 
         unsafe fn render_parse_features(out: &mut String) {
-            let inputs: [(&CStr, &CStr, c_int, Option<c_int>); 8] = [
+            let inputs: [(&CStr, &CStr, i32, Option<i32>); 8] = [
                 (c"RGB,256", c",", 0, None),
                 (c"rgb,SYNC", c",", 0, Some(0)),
                 (c"title,bogus,mouse", c",", 0, Some(0)),
@@ -1593,7 +1580,7 @@ mod tests {
         /// The process-wide options the terminal description reads, set for the corpus.
         unsafe fn install_options() {
             unsafe {
-                global_options = options_create(core::ptr::null_mut());
+                global_options = options_create(None);
                 for (name, values, first) in
                     [(c"terminal-overrides", &OVERRIDES[..], 1), (c"terminal-features", &FEATURES[..], 3)]
                 {
@@ -1614,6 +1601,7 @@ mod tests {
             bytes
                 .iter()
                 .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                    // FNV-1a mix is modular by definition.
                     (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
                 })
         }
@@ -1654,7 +1642,7 @@ mod tests {
                 render_default_features(&mut transcript);
                 render_parse_features(&mut transcript);
                 options_free(global_options);
-                global_options = core::ptr::null_mut();
+                global_options = ptr::null_mut();
             }
 
             if let Some(path) = std::env::var_os(TRANSCRIPT_ENV) {
@@ -1670,12 +1658,13 @@ mod tests {
 
     // `strip_padding`, `OverrideFields`, `tty_term_apply` and `tty_term_describe`
     // replaced the C-shaped buffer code after a differential run against it
-    // (B3.F4): 200,031 strip inputs, 150,032 override entries (fields,
+    // (200,031 strip inputs, 150,032 override entries (fields,
     // offsets and the applied capabilities) and 93,600 described values, fixed
-    // corpora plus xorshift-generated ones, all identical. These cases pin the
+    // corpora plus xorshift-generated ones), all identical. These cases pin the
     // rules that run exercised.
     mod padding_and_overrides {
         use std::ffi::CString;
+        use std::ptr;
 
         use crate::terminal::tty::tty_code_code;
 
@@ -1735,7 +1724,7 @@ mod tests {
 
         #[test]
         fn overrides_set_remove_and_decode() {
-            let mut term = TermCaps::new(core::ptr::null_mut(), c"override");
+            let mut term = TermCaps::new(ptr::null_mut(), c"override");
             let value = |term: &TermCaps, name: &[u8]| {
                 term.capability(tty_code_code(capability_index(name).unwrap() as u32))
                     .clone()
@@ -1762,7 +1751,7 @@ mod tests {
 
         #[test]
         fn describe_formats_each_kind() {
-            let mut term = TermCaps::new(core::ptr::null_mut(), c"describe");
+            let mut term = TermCaps::new(ptr::null_mut(), c"describe");
             let set = |term: &mut TermCaps, name: &[u8], value| {
                 term.capabilities[capability_index(name).unwrap()] = value;
             };

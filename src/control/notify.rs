@@ -1,47 +1,42 @@
 pub use crate::app::server_client::client;
 use crate::platform::libc_bindings::free;
+use std::ptr;
 
-pub use crate::command::cmd_queue::cmdq_item;
 pub use crate::format::format_tree;
 use crate::format::{format_create, format_defaults, format_expand, format_free};
 pub use crate::mux::session::session;
+
 use crate::mux::window::winlink_find_by_window_id;
 pub use crate::mux::window::{window, window_pane, winlink};
 
 use crate::app::server::clients as server_clients;
 use crate::control::control_notify_fmt;
+use crate::events::events_add_sink;
 pub use crate::events::payload::event_payload;
 use crate::events::payload::{
     event_payload_get_client, event_payload_get_pane, event_payload_get_session, event_payload_get_string,
     event_payload_get_window, event_payload_print,
 };
-use crate::events::{events_add_sink, events_cb};
 
-pub use crate::platform::libc_bindings::{u_int, uint64_t};
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct C2Rust_Unnamed_35 {
     pub name: *const ::core::ffi::c_char,
-    pub cb: events_cb,
+    pub cb: unsafe fn(*const ::core::ffi::c_char, *mut event_payload),
 }
-pub use crate::platform::libc_bindings::NULL;
-pub const CLIENT_EXIT: ::core::ffi::c_int = 0x4 as ::core::ffi::c_int;
-pub const CLIENT_CONTROL: ::core::ffi::c_int = 0x2000 as ::core::ffi::c_int;
-pub const FORMAT_NONE: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
-unsafe fn control_pane_mode_changed_cb(
-    _name: *const ::core::ffi::c_char,
-    mut ep: *mut event_payload,
-    _sink_data: *mut ::core::ffi::c_void,
-) {
-    let mut wp: *mut window_pane = ::core::ptr::null_mut::<window_pane>();
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
+pub const CLIENT_EXIT: u64 = 0x4;
+pub const CLIENT_CONTROL: u64 = 0x2000;
+pub const FORMAT_NONE: i32 = 0;
+unsafe fn control_pane_mode_changed_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
+    let mut wp: *mut window_pane = ptr::null_mut();
+    let mut c: *mut client = ptr::null_mut();
     wp = event_payload_get_pane(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char);
     if !wp.is_null() {
         c = server_clients.tqh_first;
         while !c.is_null() {
             if !c.is_null()
-                && (*c).flags & CLIENT_CONTROL as uint64_t != 0
-                && !(*c).flags & CLIENT_EXIT as uint64_t != 0
+                && (*c).flags & CLIENT_CONTROL != 0
+                && !(*c).flags & CLIENT_EXIT != 0
                 && !(*c)
                     .control_state
                     .is_null()
@@ -70,8 +65,8 @@ unsafe fn control_pane_mode_changed_cb(
     c = server_clients.tqh_first;
     while !c.is_null() {
         if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL as uint64_t != 0
-            && !(*c).flags & CLIENT_EXIT as uint64_t != 0
+            && (*c).flags & CLIENT_CONTROL != 0
+            && !(*c).flags & CLIENT_EXIT != 0
             && !(*c)
                 .control_state
                 .is_null()
@@ -86,18 +81,14 @@ unsafe fn control_pane_mode_changed_cb(
             .tqe_next;
     }
 }
-unsafe fn control_window_layout_changed_cb(
-    _name: *const ::core::ffi::c_char,
-    mut ep: *mut event_payload,
-    _sink_data: *mut ::core::ffi::c_void,
-) {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut s: *mut session = ::core::ptr::null_mut::<session>();
-    let mut wl: *mut winlink = ::core::ptr::null_mut::<winlink>();
+unsafe fn control_window_layout_changed_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
+    let mut c: *mut client = ptr::null_mut();
+    let mut s: *mut session = ptr::null_mut();
+    let mut wl: *mut winlink = ptr::null_mut();
     let mut w: *mut window = event_payload_get_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char);
-    let mut ft: *mut format_tree = ::core::ptr::null_mut::<format_tree>();
-    let mut template: *const ::core::ffi::c_char = ::core::ptr::null::<::core::ffi::c_char>();
-    let mut cp: *mut ::core::ffi::c_char = ::core::ptr::null_mut::<::core::ffi::c_char>();
+    let mut ft: *mut format_tree = ptr::null_mut();
+    let mut template: *const ::core::ffi::c_char = ptr::null();
+    let mut cp: *mut ::core::ffi::c_char = ptr::null_mut();
     if w.is_null() {
         return;
     }
@@ -105,19 +96,18 @@ unsafe fn control_window_layout_changed_cb(
         .as_ptr() as *const ::core::ffi::c_char;
     if (*w)
         .winlinks
-        .tqh_first
-        .is_null()
+        .is_empty()
         || (*w)
-            .layout_root
-            .is_null()
+            .layout_root()
+            .is_none()
     {
         return;
     }
     c = server_clients.tqh_first;
     while !c.is_null() {
         if !(!(!c.is_null()
-            && (*c).flags & CLIENT_CONTROL as uint64_t != 0
-            && !(*c).flags & CLIENT_EXIT as uint64_t != 0
+            && (*c).flags & CLIENT_CONTROL != 0
+            && !(*c).flags & CLIENT_EXIT != 0
             && !(*c)
                 .control_state
                 .is_null())
@@ -132,11 +122,11 @@ unsafe fn control_window_layout_changed_cb(
                     (*c).core_handle
                         .expect("control notification client missing core handle"),
                     c,
-                    ::core::ptr::null_mut::<cmdq_item>(),
+                    ptr::null_mut(),
                     FORMAT_NONE,
-                    0 as ::core::ffi::c_int,
+                    0,
                 );
-                format_defaults(ft, c, s, wl, ::core::ptr::null_mut::<window_pane>());
+                format_defaults(ft, c, s, wl, ptr::null_mut());
                 cp = format_expand(ft, template);
                 format_free(ft);
                 control_notify_fmt(c, |line| line.c_str(cp));
@@ -148,25 +138,25 @@ unsafe fn control_window_layout_changed_cb(
             .tqe_next;
     }
 }
-unsafe fn control_window_pane_changed_cb(
-    _name: *const ::core::ffi::c_char,
-    mut ep: *mut event_payload,
-    _sink_data: *mut ::core::ffi::c_void,
-) {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut w: *mut window = event_payload_get_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char);
-    if w.is_null()
-        || (*w)
-            .active
-            .is_null()
-    {
+unsafe fn control_window_pane_changed_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
+    let mut c: *mut client = ptr::null_mut();
+    let w = event_payload_get_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char);
+    // SAFETY: the payload retains the window, and the registry keeps its active pane alive; notifying
+    // control clients mutates neither.
+    let Some(window) = w.as_ref() else {
         return;
-    }
+    };
+    let Some(active_pane) = window
+        .active()
+        .as_ref()
+    else {
+        return;
+    };
     c = server_clients.tqh_first;
     while !c.is_null() {
         if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL as uint64_t != 0
-            && !(*c).flags & CLIENT_EXIT as uint64_t != 0
+            && (*c).flags & CLIENT_CONTROL != 0
+            && !(*c).flags & CLIENT_EXIT != 0
             && !(*c)
                 .control_state
                 .is_null()
@@ -175,9 +165,10 @@ unsafe fn control_window_pane_changed_cb(
                 write!(
                     line,
                     "%window-pane-changed @{} %{}",
-                    (*w).id
+                    window
+                        .id
                         .get(),
-                    (*(*w).active)
+                    active_pane
                         .id
                         .get()
                 )
@@ -188,13 +179,9 @@ unsafe fn control_window_pane_changed_cb(
             .tqe_next;
     }
 }
-unsafe fn control_window_unlinked_cb(
-    _name: *const ::core::ffi::c_char,
-    mut ep: *mut event_payload,
-    _sink_data: *mut ::core::ffi::c_void,
-) {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut cs: *mut session = ::core::ptr::null_mut::<session>();
+unsafe fn control_window_unlinked_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
+    let mut c: *mut client = ptr::null_mut();
+    let mut cs: *mut session = ptr::null_mut();
     let mut w: *mut window = event_payload_get_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char);
     if w.is_null() {
         return;
@@ -202,8 +189,8 @@ unsafe fn control_window_unlinked_cb(
     c = server_clients.tqh_first;
     while !c.is_null() {
         if !(!(!c.is_null()
-            && (*c).flags & CLIENT_CONTROL as uint64_t != 0
-            && !(*c).flags & CLIENT_EXIT as uint64_t != 0
+            && (*c).flags & CLIENT_CONTROL != 0
+            && !(*c).flags & CLIENT_EXIT != 0
             && !(*c)
                 .control_state
                 .is_null())
@@ -237,13 +224,9 @@ unsafe fn control_window_unlinked_cb(
             .tqe_next;
     }
 }
-unsafe fn control_window_linked_cb(
-    _name: *const ::core::ffi::c_char,
-    mut ep: *mut event_payload,
-    _sink_data: *mut ::core::ffi::c_void,
-) {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut cs: *mut session = ::core::ptr::null_mut::<session>();
+unsafe fn control_window_linked_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
+    let mut c: *mut client = ptr::null_mut();
+    let mut cs: *mut session = ptr::null_mut();
     let mut w: *mut window = event_payload_get_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char);
     if w.is_null() {
         return;
@@ -251,8 +234,8 @@ unsafe fn control_window_linked_cb(
     c = server_clients.tqh_first;
     while !c.is_null() {
         if !(!(!c.is_null()
-            && (*c).flags & CLIENT_CONTROL as uint64_t != 0
-            && !(*c).flags & CLIENT_EXIT as uint64_t != 0
+            && (*c).flags & CLIENT_CONTROL != 0
+            && !(*c).flags & CLIENT_EXIT != 0
             && !(*c)
                 .control_state
                 .is_null())
@@ -286,13 +269,9 @@ unsafe fn control_window_linked_cb(
             .tqe_next;
     }
 }
-unsafe fn control_window_renamed_cb(
-    _name: *const ::core::ffi::c_char,
-    mut ep: *mut event_payload,
-    _sink_data: *mut ::core::ffi::c_void,
-) {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut cs: *mut session = ::core::ptr::null_mut::<session>();
+unsafe fn control_window_renamed_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
+    let mut c: *mut client = ptr::null_mut();
+    let mut cs: *mut session = ptr::null_mut();
     let mut w: *mut window = event_payload_get_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char);
     if w.is_null() {
         return;
@@ -300,8 +279,8 @@ unsafe fn control_window_renamed_cb(
     c = server_clients.tqh_first;
     while !c.is_null() {
         if !(!(!c.is_null()
-            && (*c).flags & CLIENT_CONTROL as uint64_t != 0
-            && !(*c).flags & CLIENT_EXIT as uint64_t != 0
+            && (*c).flags & CLIENT_CONTROL != 0
+            && !(*c).flags & CLIENT_EXIT != 0
             && !(*c)
                 .control_state
                 .is_null())
@@ -337,14 +316,10 @@ unsafe fn control_window_renamed_cb(
             .tqe_next;
     }
 }
-unsafe fn control_client_session_changed_cb(
-    _name: *const ::core::ffi::c_char,
-    mut ep: *mut event_payload,
-    _sink_data: *mut ::core::ffi::c_void,
-) {
+unsafe fn control_client_session_changed_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
     let mut cc: *mut client = event_payload_get_client(ep, b"client\0".as_ptr() as *const ::core::ffi::c_char);
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    let mut s: *mut session = ::core::ptr::null_mut::<session>();
+    let mut c: *mut client = ptr::null_mut();
+    let mut s: *mut session = ptr::null_mut();
     if cc.is_null()
         || (*cc)
             .session
@@ -356,8 +331,8 @@ unsafe fn control_client_session_changed_cb(
     c = server_clients.tqh_first;
     while !c.is_null() {
         if !(!(!c.is_null()
-            && (*c).flags & CLIENT_CONTROL as uint64_t != 0
-            && !(*c).flags & CLIENT_EXIT as uint64_t != 0
+            && (*c).flags & CLIENT_CONTROL != 0
+            && !(*c).flags & CLIENT_EXIT != 0
             && !(*c)
                 .control_state
                 .is_null())
@@ -373,7 +348,10 @@ unsafe fn control_client_session_changed_cb(
                         (*s).id
                             .get()
                     );
-                    line.c_str((*s).name);
+                    line.c_str(
+                        (*s).name
+                            .as_ptr(),
+                    );
                 });
             } else {
                 control_notify_fmt(c, |line| {
@@ -385,7 +363,10 @@ unsafe fn control_client_session_changed_cb(
                         (*s).id
                             .get()
                     );
-                    line.c_str((*s).name);
+                    line.c_str(
+                        (*s).name
+                            .as_ptr(),
+                    );
                 });
             }
         }
@@ -394,21 +375,17 @@ unsafe fn control_client_session_changed_cb(
             .tqe_next;
     }
 }
-unsafe fn control_client_detached_cb(
-    _name: *const ::core::ffi::c_char,
-    mut ep: *mut event_payload,
-    _sink_data: *mut ::core::ffi::c_void,
-) {
+unsafe fn control_client_detached_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
     let mut cc: *mut client = event_payload_get_client(ep, b"client\0".as_ptr() as *const ::core::ffi::c_char);
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
+    let mut c: *mut client = ptr::null_mut();
     if cc.is_null() {
         return;
     }
     c = server_clients.tqh_first;
     while !c.is_null() {
         if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL as uint64_t != 0
-            && !(*c).flags & CLIENT_EXIT as uint64_t != 0
+            && (*c).flags & CLIENT_CONTROL != 0
+            && !(*c).flags & CLIENT_EXIT != 0
             && !(*c)
                 .control_state
                 .is_null()
@@ -423,21 +400,17 @@ unsafe fn control_client_detached_cb(
             .tqe_next;
     }
 }
-unsafe fn control_session_renamed_cb(
-    _name: *const ::core::ffi::c_char,
-    mut ep: *mut event_payload,
-    _sink_data: *mut ::core::ffi::c_void,
-) {
+unsafe fn control_session_renamed_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
     let mut s: *mut session = event_payload_get_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char);
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
+    let mut c: *mut client = ptr::null_mut();
     if s.is_null() {
         return;
     }
     c = server_clients.tqh_first;
     while !c.is_null() {
         if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL as uint64_t != 0
-            && !(*c).flags & CLIENT_EXIT as uint64_t != 0
+            && (*c).flags & CLIENT_CONTROL != 0
+            && !(*c).flags & CLIENT_EXIT != 0
             && !(*c)
                 .control_state
                 .is_null()
@@ -449,7 +422,10 @@ unsafe fn control_session_renamed_cb(
                     (*s).id
                         .get()
                 );
-                line.c_str((*s).name);
+                line.c_str(
+                    (*s).name
+                        .as_ptr(),
+                );
             });
         }
         c = (*c)
@@ -457,17 +433,13 @@ unsafe fn control_session_renamed_cb(
             .tqe_next;
     }
 }
-unsafe fn control_session_created_cb(
-    _name: *const ::core::ffi::c_char,
-    _ep: *mut event_payload,
-    _sink_data: *mut ::core::ffi::c_void,
-) {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
+unsafe fn control_session_created_cb(_name: *const ::core::ffi::c_char, _ep: *mut event_payload) {
+    let mut c: *mut client = ptr::null_mut();
     c = server_clients.tqh_first;
     while !c.is_null() {
         if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL as uint64_t != 0
-            && !(*c).flags & CLIENT_EXIT as uint64_t != 0
+            && (*c).flags & CLIENT_CONTROL != 0
+            && !(*c).flags & CLIENT_EXIT != 0
             && !(*c)
                 .control_state
                 .is_null()
@@ -479,17 +451,13 @@ unsafe fn control_session_created_cb(
             .tqe_next;
     }
 }
-unsafe fn control_session_closed_cb(
-    _name: *const ::core::ffi::c_char,
-    _ep: *mut event_payload,
-    _sink_data: *mut ::core::ffi::c_void,
-) {
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
+unsafe fn control_session_closed_cb(_name: *const ::core::ffi::c_char, _ep: *mut event_payload) {
+    let mut c: *mut client = ptr::null_mut();
     c = server_clients.tqh_first;
     while !c.is_null() {
         if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL as uint64_t != 0
-            && !(*c).flags & CLIENT_EXIT as uint64_t != 0
+            && (*c).flags & CLIENT_CONTROL != 0
+            && !(*c).flags & CLIENT_EXIT != 0
             && !(*c)
                 .control_state
                 .is_null()
@@ -501,25 +469,26 @@ unsafe fn control_session_closed_cb(
             .tqe_next;
     }
 }
-unsafe fn control_session_window_changed_cb(
-    _name: *const ::core::ffi::c_char,
-    mut ep: *mut event_payload,
-    _sink_data: *mut ::core::ffi::c_void,
-) {
-    let mut s: *mut session = event_payload_get_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char);
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
-    if s.is_null()
-        || (*s)
-            .curw
-            .is_null()
-    {
+unsafe fn control_session_window_changed_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
+    let s = event_payload_get_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char);
+    let mut c: *mut client = ptr::null_mut();
+    // SAFETY: the payload retains the session, and the registry keeps its current link and window alive;
+    // notifying control clients mutates neither.
+    let Some(session) = s.as_ref() else {
         return;
-    }
+    };
+    let Some(current) = session
+        .current()
+        .as_ref()
+    else {
+        return;
+    };
+    let window = &*current.window();
     c = server_clients.tqh_first;
     while !c.is_null() {
         if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL as uint64_t != 0
-            && !(*c).flags & CLIENT_EXIT as uint64_t != 0
+            && (*c).flags & CLIENT_CONTROL != 0
+            && !(*c).flags & CLIENT_EXIT != 0
             && !(*c)
                 .control_state
                 .is_null()
@@ -528,9 +497,10 @@ unsafe fn control_session_window_changed_cb(
                 write!(
                     line,
                     "%session-window-changed ${} @{}",
-                    (*s).id
+                    session
+                        .id
                         .get(),
-                    (*(*(*s).curw).window)
+                    window
                         .id
                         .get()
                 )
@@ -541,22 +511,18 @@ unsafe fn control_session_window_changed_cb(
             .tqe_next;
     }
 }
-unsafe fn control_paste_buffer_changed_cb(
-    _name: *const ::core::ffi::c_char,
-    mut ep: *mut event_payload,
-    _sink_data: *mut ::core::ffi::c_void,
-) {
+unsafe fn control_paste_buffer_changed_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
     let mut pbname: *const ::core::ffi::c_char =
         event_payload_get_string(ep, b"paste_buffer\0".as_ptr() as *const ::core::ffi::c_char);
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
+    let mut c: *mut client = ptr::null_mut();
     if pbname.is_null() {
         return;
     }
     c = server_clients.tqh_first;
     while !c.is_null() {
         if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL as uint64_t != 0
-            && !(*c).flags & CLIENT_EXIT as uint64_t != 0
+            && (*c).flags & CLIENT_CONTROL != 0
+            && !(*c).flags & CLIENT_EXIT != 0
             && !(*c)
                 .control_state
                 .is_null()
@@ -571,22 +537,18 @@ unsafe fn control_paste_buffer_changed_cb(
             .tqe_next;
     }
 }
-unsafe fn control_paste_buffer_deleted_cb(
-    _name: *const ::core::ffi::c_char,
-    mut ep: *mut event_payload,
-    _sink_data: *mut ::core::ffi::c_void,
-) {
+unsafe fn control_paste_buffer_deleted_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
     let mut pbname: *const ::core::ffi::c_char =
         event_payload_get_string(ep, b"paste_buffer\0".as_ptr() as *const ::core::ffi::c_char);
-    let mut c: *mut client = ::core::ptr::null_mut::<client>();
+    let mut c: *mut client = ptr::null_mut();
     if pbname.is_null() {
         return;
     }
     c = server_clients.tqh_first;
     while !c.is_null() {
         if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL as uint64_t != 0
-            && !(*c).flags & CLIENT_EXIT as uint64_t != 0
+            && (*c).flags & CLIENT_CONTROL != 0
+            && !(*c).flags & CLIENT_EXIT != 0
             && !(*c)
                 .control_state
                 .is_null()
@@ -601,73 +563,66 @@ unsafe fn control_paste_buffer_deleted_cb(
             .tqe_next;
     }
 }
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn control_build_events() {
     static mut events: [C2Rust_Unnamed_35; 14] = [
         C2Rust_Unnamed_35 {
             name: b"pane-mode-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(control_pane_mode_changed_cb),
+            cb: control_pane_mode_changed_cb,
         },
         C2Rust_Unnamed_35 {
             name: b"window-layout-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(control_window_layout_changed_cb),
+            cb: control_window_layout_changed_cb,
         },
         C2Rust_Unnamed_35 {
             name: b"window-pane-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(control_window_pane_changed_cb),
+            cb: control_window_pane_changed_cb,
         },
         C2Rust_Unnamed_35 {
             name: b"window-unlinked\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(control_window_unlinked_cb),
+            cb: control_window_unlinked_cb,
         },
         C2Rust_Unnamed_35 {
             name: b"window-linked\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(control_window_linked_cb),
+            cb: control_window_linked_cb,
         },
         C2Rust_Unnamed_35 {
             name: b"window-renamed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(control_window_renamed_cb),
+            cb: control_window_renamed_cb,
         },
         C2Rust_Unnamed_35 {
             name: b"client-session-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(control_client_session_changed_cb),
+            cb: control_client_session_changed_cb,
         },
         C2Rust_Unnamed_35 {
             name: b"client-detached\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(control_client_detached_cb),
+            cb: control_client_detached_cb,
         },
         C2Rust_Unnamed_35 {
             name: b"session-renamed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(control_session_renamed_cb),
+            cb: control_session_renamed_cb,
         },
         C2Rust_Unnamed_35 {
             name: b"session-created\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(control_session_created_cb),
+            cb: control_session_created_cb,
         },
         C2Rust_Unnamed_35 {
             name: b"session-closed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(control_session_closed_cb),
+            cb: control_session_closed_cb,
         },
         C2Rust_Unnamed_35 {
             name: b"session-window-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(control_session_window_changed_cb),
+            cb: control_session_window_changed_cb,
         },
         C2Rust_Unnamed_35 {
             name: b"paste-buffer-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(control_paste_buffer_changed_cb),
+            cb: control_paste_buffer_changed_cb,
         },
         C2Rust_Unnamed_35 {
             name: b"paste-buffer-deleted\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: Some(control_paste_buffer_deleted_cb),
+            cb: control_paste_buffer_deleted_cb,
         },
     ];
-    let mut i: u_int = 0;
-    i = 0 as u_int;
-    while (i as usize)
-        < ::core::mem::size_of::<[C2Rust_Unnamed_35; 14]>()
-            .wrapping_div(::core::mem::size_of::<C2Rust_Unnamed_35>())
-    {
-        events_add_sink(events[i as usize].name, events[i as usize].cb, NULL);
-        i = i.wrapping_add(1);
+    for event in events {
+        events_add_sink(event.name, move |name, ep| (event.cb)(name, ep));
     }
 }

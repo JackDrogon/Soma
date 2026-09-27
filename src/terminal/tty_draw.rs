@@ -7,6 +7,7 @@ use crate::terminal::tty::{
     tty_repeat_space, tty_style_ctx, tty_update_mode,
 };
 use crate::terminal::tty_term::tty_term_has;
+use std::ptr;
 
 use crate::terminal::grid::{
     CellAttributes, CellFlags, LineFlags, grid_cells_look_equal, grid_default_cell, grid_get_line,
@@ -65,14 +66,18 @@ unsafe fn tty_draw_line_clear(
     if count == 0 {
         return;
     }
-    if (*(*tty).client)
+    let terminal = &*tty;
+    let client = &*terminal.client;
+    if client
         .overlay_check
         .is_none()
         && !wrapped
         && count >= 10
         && tty_fake_bce(tty, defaults, background) == 0
     {
-        if x + count >= (*tty).width && tty_term_has((*tty).term, tty_code_code::TTYC_EL) != 0 {
+        if (x >= (*tty).width || count >= (*tty).width - x)
+            && tty_term_has((*tty).term, tty_code_code::TTYC_EL) != 0
+        {
             tty_cursor(tty, x, y);
             tty_putcode(tty, tty_code_code::TTYC_EL);
             return;
@@ -84,7 +89,7 @@ unsafe fn tty_draw_line_clear(
         }
         if tty_term_has((*tty).term, tty_code_code::TTYC_ECH) != 0 {
             tty_cursor(tty, x, y);
-            tty_putcode_i(tty, tty_code_code::TTYC_ECH, count as ::core::ffi::c_int);
+            tty_putcode_i(tty, tty_code_code::TTYC_ECH, count as i32);
             return;
         }
     }
@@ -179,7 +184,7 @@ pub unsafe fn tty_draw_line(
     let grid: *mut Grid = (*s).grid;
     let mut default_style_ctx = tty_style_ctx {
         defaults: &raw const grid_default_cell,
-        palette: ::core::ptr::null_mut(),
+        palette: ptr::null_mut(),
         dim: 0,
         hyperlinks: (*s).hyperlinks_ptr(),
     };
@@ -193,14 +198,15 @@ pub unsafe fn tty_draw_line(
     if atx >= (*tty).width {
         return;
     }
-    if atx + count >= (*tty).width {
+    if count >= (*tty).width - atx {
         count = (*tty).width - atx;
     }
     if count == 0 {
         return;
     }
     let stored = (*grid_get_line(grid, (*grid).history_size + py)).stored_cell_count();
-    let end = (*(*s).grid)
+    let grid_ref = &*grid;
+    let end = grid_ref
         .width
         .min(stored);
     crate::log_debug!(
@@ -273,9 +279,17 @@ pub unsafe fn tty_draw_line(
         }
 
         // Whether the terminal cursor is already here, having wrapped from
-        // the end of the line above.
+        // the end of the line above. C also takes an unknown cursor (UINT_MAX)
+        // as past the end, so after a region reset it writes without moving,
+        // wherever the terminal cursor really is; keep that.
         let mut wrapped = false;
-        if py != 0 && atx == 0 && (*tty).cursor_x >= (*tty).width && count == (*tty).width {
+        if py != 0
+            && atx == 0
+            && (*tty)
+                .cursor_x
+                .is_none_or(|x| x >= (*tty).width)
+            && count == (*tty).width
+        {
             let above = grid_get_line(grid, (*grid).history_size + py - 1);
             wrapped = (*above)
                 .flags

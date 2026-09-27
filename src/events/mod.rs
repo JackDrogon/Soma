@@ -28,11 +28,13 @@ use crate::app::log::{fatal, log_get_level};
 use crate::app::server_client::client;
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::mux::session::session;
+
 pub use crate::mux::window::{window, window_pane, winlink};
 use crate::platform::libc_bindings::{__errno_location, ENOMEM};
-use core::ffi::{c_char, c_void};
+use core::ffi::c_char;
 use std::collections::TryReserveError;
 use std::ffi::{CStr, CString};
+use std::ptr;
 
 use crate::command::cmd_find::{
     FindFlags, cmd_find_from_client, cmd_find_from_pane, cmd_find_from_session, cmd_find_from_window,
@@ -45,8 +47,6 @@ use crate::events::payload::{
     event_payload_set_target, event_payload_set_window,
 };
 use crate::mux::session::session_alive;
-
-pub use crate::platform::libc_bindings::u_int;
 
 /// Refusing one of this domain's own allocations keeps `xcalloc`'s contract:
 /// the errno, the byte count and the exit status C reported.
@@ -82,22 +82,18 @@ enum SinkRole {
     HookEvent,
 }
 
-/// One registered sink: the event it waits for, what to call, and the data to
-/// call it with.
+/// One registered sink: the event it waits for and what to call.
 ///
 /// A caller reaches its sink through the `*mut events_sink` [`events_add_sink`]
 /// returned, and nothing else: the fields are the registry's business.
 pub struct events_sink {
     name: CString,
-    cb: events_cb,
-    /// Borrowed from whoever registered the sink. The registry never releases
-    /// it; the owner removes the sink before dropping what this points at.
-    data: *mut c_void,
+    cb: Box<dyn Fn(*const c_char, *mut event_payload)>,
     role: SinkRole,
     /// Set by a removal that arrived while a fire was running. The sink is
     /// skipped from then on and dropped once the outermost fire returns.
     dead: bool,
-    generation: u_int,
+    generation: u32,
     /// Told when this sink is dropped, so a test can see the registry release
     /// a sink rather than infer it from what the registry still lists.
     #[cfg(test)]
@@ -108,7 +104,7 @@ impl events_sink {
     /// Whether a fire of `name` must call this sink. `generation` is the
     /// counter as it stood when that fire started, so a sink registered during
     /// the fire is not one of its sinks.
-    fn wants(&self, name: &CStr, generation: u_int) -> bool {
+    fn wants(&self, name: &CStr, generation: u32) -> bool {
         !self.dead
             && self.generation <= generation
             && self
@@ -161,13 +157,6 @@ impl Drop for events_sink {
     }
 }
 
-/// What a sink is called with: the event name, the payload the dispatcher owns
-/// for the duration of the call, and the data the sink was registered with.
-///
-/// Every sink lives in this crate, so this is an ordinary Rust function rather
-/// than a C callback. A sink borrows the payload: it reads items and may add or
-/// remove sinks, but the dispatcher frees the payload once the fire is over.
-pub type events_cb = Option<unsafe fn(*const ::core::ffi::c_char, *mut event_payload, *mut ::core::ffi::c_void)>;
 /// Every sink the process has, and what one fire of an event is allowed to see.
 struct EventRegistry {
     /// Sinks in the order they were registered, which is the order a fire
@@ -175,11 +164,11 @@ struct EventRegistry {
     sinks: Vec<Box<events_sink>>,
     /// Stamped onto each new sink, so a fire can tell which sinks already
     /// existed when it started. It wraps, as the counter it replaces did.
-    generation: u_int,
+    generation: u32,
     /// How many fires are on the stack. A sink may only be dropped at zero,
     /// because an outer fire may still hold the address of one an inner fire
     /// removed.
-    dispatch_depth: u_int,
+    dispatch_depth: u32,
 }
 
 static mut EVENTS: EventRegistry = EventRegistry {
@@ -198,12 +187,12 @@ unsafe fn events_registry() -> &'static mut EventRegistry {
     &mut *&raw mut EVENTS
 }
 
-/// Registers `cb` for the event called `name`, to be called with `data`.
-///
-/// `data` stays the caller's: the registry borrows it for as long as the sink
-/// is registered, and releases nothing when the sink goes away.
-pub(crate) unsafe fn events_add_sink(name: *const c_char, cb: events_cb, data: *mut c_void) -> *mut events_sink {
-    events_insert_sink(name, cb, data, SinkRole::Ordinary)
+/// Registers a repeatable callback for `name`; captured raw pointers remain the caller's.
+pub(crate) unsafe fn events_add_sink(
+    name: *const c_char,
+    cb: impl Fn(*const c_char, *mut event_payload) + 'static,
+) -> *mut events_sink {
+    events_insert_sink(name, cb, SinkRole::Ordinary)
 }
 
 /// Whether `name` is one of the hook events this registry dispatches.
@@ -225,11 +214,14 @@ pub(crate) unsafe fn events_is_hook_event(name: *const c_char) -> bool {
 /// this has to be repeatable: a name that is already a hook event is left
 /// exactly as it stands, with nothing allocated, the generation where it was
 /// and the order a fire walks its sinks in unchanged.
-pub(crate) unsafe fn events_add_hook_event(name: *const c_char, cb: events_cb) {
+pub(crate) unsafe fn events_add_hook_event(
+    name: *const c_char,
+    cb: impl Fn(*const c_char, *mut event_payload) + 'static,
+) {
     if events_is_hook_event(name) {
         return;
     }
-    events_insert_sink(name, cb, ::core::ptr::null_mut(), SinkRole::HookEvent);
+    events_insert_sink(name, cb, SinkRole::HookEvent);
 }
 
 /// Puts one sink in the registry, whichever role it is there in. Every sink
@@ -237,8 +229,7 @@ pub(crate) unsafe fn events_add_hook_event(name: *const c_char, cb: events_cb) {
 /// the failure policy do not depend on who asked.
 unsafe fn events_insert_sink(
     name: *const c_char,
-    cb: events_cb,
-    data: *mut c_void,
+    cb: impl Fn(*const c_char, *mut event_payload) + 'static,
     role: SinkRole,
 ) -> *mut events_sink {
     // Everything that can fail happens before the registry changes, so a
@@ -248,21 +239,21 @@ unsafe fn events_insert_sink(
     registry
         .sinks
         .try_reserve(1)
-        .unwrap_or_else(|_| events_out_of_memory(::core::mem::size_of::<Box<events_sink>>()));
-    let generation = registry
-        .generation
-        .wrapping_add(1);
+        .unwrap_or_else(|_| events_out_of_memory(size_of::<Box<events_sink>>()));
+    let callback_size = size_of_val(&cb);
+    let cb: Box<dyn Fn(*const c_char, *mut event_payload)> =
+        Box::try_new(cb).unwrap_or_else(|_| events_out_of_memory(callback_size));
+    let generation = registry.generation + 1;
     let mut sink = Box::try_new(events_sink {
         name,
         cb,
-        data,
         role,
         dead: false,
         generation,
         #[cfg(test)]
         drop_witness: None,
     })
-    .unwrap_or_else(|_| events_out_of_memory(::core::mem::size_of::<events_sink>()));
+    .unwrap_or_else(|_| events_out_of_memory(size_of::<events_sink>()));
 
     let handle: *mut events_sink = &raw mut *sink;
     registry.generation = generation;
@@ -278,7 +269,7 @@ pub(crate) unsafe fn events_remove_sink(es: *mut events_sink) {
     let Some(index) = registry
         .sinks
         .iter()
-        .position(|sink| ::core::ptr::eq(&raw const **sink, es))
+        .position(|sink| ptr::eq(&raw const **sink, es))
     else {
         return;
     };
@@ -298,7 +289,7 @@ pub(crate) unsafe fn events_remove_sink(es: *mut events_sink) {
 pub(crate) unsafe fn events_fire(name: *const c_char, ep: *mut event_payload) {
     let generation = events_registry().generation;
     event_payload_set_string(ep, c"event".as_ptr(), |value| value.c_str(name));
-    if log_get_level() != 0 as ::core::ffi::c_int {
+    if log_get_level() != 0 {
         event_payload_log(ep, |prefix| {
             prefix.bytes(b"events_fire: ");
             prefix.c_str(name);
@@ -329,7 +320,7 @@ pub(crate) unsafe fn events_fire(name: *const c_char, ep: *mut event_payload) {
 /// leaves the walk on an index, which is sound because nothing is dropped or
 /// reordered while a fire is running: a removal only marks, and a registration
 /// appends a sink the generation stamp then excludes.
-unsafe fn events_call_sinks(name: *const c_char, ep: *mut event_payload, generation: u_int) {
+unsafe fn events_call_sinks(name: *const c_char, ep: *mut event_payload, generation: u32) {
     let wanted = CStr::from_ptr(name);
     let mut index = 0;
     loop {
@@ -342,11 +333,11 @@ unsafe fn events_call_sinks(name: *const c_char, ep: *mut event_payload, generat
                 return;
             };
             sink.wants(wanted, generation)
-                .then_some((sink.cb, sink.data))
+                .then_some(&raw const *sink.cb)
         };
         index += 1;
-        if let Some((cb, data)) = call {
-            cb.expect("non-null function pointer")(name, ep, data);
+        if let Some(cb) = call {
+            (*cb)(name, ep);
         }
     }
 }
@@ -372,7 +363,7 @@ unsafe fn events_sink_count(name: &CStr) -> usize {
 /// The registration counter, which a test reads to tell a registration that
 /// allocated a sink from one that decided there was nothing to do.
 #[cfg(test)]
-unsafe fn events_generation() -> u_int {
+unsafe fn events_generation() -> u32 {
     events_registry().generation
 }
 
@@ -384,119 +375,74 @@ unsafe fn events_watch_sink_drop(es: *mut events_sink, witness: &'static DropWit
     (*es).drop_witness = Some(witness);
 }
 pub(crate) unsafe fn events_fire_client(mut name: *const ::core::ffi::c_char, mut c: *mut client) {
-    let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
-    let mut fs: cmd_find_state = cmd_find_state {
-        flags: FindFlags::empty(),
-        current: ::core::ptr::null_mut::<cmd_find_state>(),
-        s: ::core::ptr::null_mut::<session>(),
-        wl: ::core::ptr::null_mut::<winlink>(),
-        w: ::core::ptr::null_mut::<window>(),
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        idx: 0,
-    };
+    let mut ep: *mut event_payload = ptr::null_mut();
+    let mut state = cmd_find_state::default();
     ep = event_payload_create();
-    cmd_find_from_client(&raw mut fs, c, FindFlags::empty());
-    event_payload_set_target(ep, &raw mut fs);
+    cmd_find_from_client(&mut state, c, FindFlags::empty());
+    event_payload_set_target(ep, &state);
     event_payload_set_client(ep, b"client\0".as_ptr() as *const ::core::ffi::c_char, c);
-    if !fs
-        .s
-        .is_null()
-    {
-        event_payload_set_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char, fs.s);
+    let session = state.session();
+    if !session.is_null() {
+        event_payload_set_session(ep, c"session".as_ptr(), session);
     }
-    if !fs
-        .w
-        .is_null()
-    {
-        event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, fs.w);
+    let window = state.window();
+    if !window.is_null() {
+        event_payload_set_window(ep, c"window".as_ptr(), window);
     }
-    if !fs
-        .wl
-        .is_null()
-    {
-        event_payload_set_int(ep, b"window_index\0".as_ptr() as *const ::core::ffi::c_char, (*fs.wl).idx);
-    } else if fs.idx != -1 as ::core::ffi::c_int {
-        event_payload_set_int(ep, b"window_index\0".as_ptr() as *const ::core::ffi::c_char, fs.idx);
+    let winlink = state.winlink();
+    if !winlink.is_null() {
+        event_payload_set_int(ep, c"window_index".as_ptr(), (*winlink).idx);
+    } else if state.index != -1 {
+        event_payload_set_int(ep, c"window_index".as_ptr(), state.index);
     }
-    if !fs
-        .wp
-        .is_null()
-    {
-        event_payload_set_pane(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char, fs.wp);
+    let pane = state.pane();
+    if !pane.is_null() {
+        event_payload_set_pane(ep, c"pane".as_ptr(), pane);
     }
     events_fire(name, ep);
 }
 pub(crate) unsafe fn events_fire_session(mut name: *const ::core::ffi::c_char, mut s: *mut session) {
-    let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
-    let mut fs: cmd_find_state = cmd_find_state {
-        flags: FindFlags::empty(),
-        current: ::core::ptr::null_mut::<cmd_find_state>(),
-        s: ::core::ptr::null_mut::<session>(),
-        wl: ::core::ptr::null_mut::<winlink>(),
-        w: ::core::ptr::null_mut::<window>(),
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        idx: 0,
-    };
+    let mut ep: *mut event_payload = ptr::null_mut();
+    let mut state = cmd_find_state::default();
     ep = event_payload_create();
     if session_alive(s) != 0 {
-        cmd_find_from_session(&raw mut fs, s, FindFlags::empty());
-        event_payload_set_target(ep, &raw mut fs);
+        cmd_find_from_session(&mut state, s, FindFlags::empty());
+        event_payload_set_target(ep, &state);
     }
     event_payload_set_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char, s);
     events_fire(name, ep);
 }
 pub(crate) unsafe fn events_fire_window(mut name: *const ::core::ffi::c_char, mut w: *mut window) {
-    let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
-    let mut fs: cmd_find_state = cmd_find_state {
-        flags: FindFlags::empty(),
-        current: ::core::ptr::null_mut::<cmd_find_state>(),
-        s: ::core::ptr::null_mut::<session>(),
-        wl: ::core::ptr::null_mut::<winlink>(),
-        w: ::core::ptr::null_mut::<window>(),
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        idx: 0,
-    };
+    let mut ep: *mut event_payload = ptr::null_mut();
+    let mut state = cmd_find_state::default();
     ep = event_payload_create();
-    cmd_find_from_window(&raw mut fs, w, FindFlags::empty());
-    event_payload_set_target(ep, &raw mut fs);
+    cmd_find_from_window(&mut state, w, FindFlags::empty());
+    event_payload_set_target(ep, &state);
     event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, w);
     events_fire(name, ep);
 }
 pub(crate) unsafe fn events_fire_pane(mut name: *const ::core::ffi::c_char, mut wp: *mut window_pane) {
-    let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
-    let mut fs: cmd_find_state = cmd_find_state {
-        flags: FindFlags::empty(),
-        current: ::core::ptr::null_mut::<cmd_find_state>(),
-        s: ::core::ptr::null_mut::<session>(),
-        wl: ::core::ptr::null_mut::<winlink>(),
-        w: ::core::ptr::null_mut::<window>(),
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        idx: 0,
-    };
+    let mut ep: *mut event_payload = ptr::null_mut();
+    let mut state = cmd_find_state::default();
     ep = event_payload_create();
-    cmd_find_from_pane(&raw mut fs, wp, FindFlags::empty());
-    event_payload_set_target(ep, &raw mut fs);
+    cmd_find_from_pane(&mut state, wp, FindFlags::empty());
+    event_payload_set_target(ep, &state);
     event_payload_set_pane(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char, wp);
-    event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, (*wp).window);
+    let pane = &*wp;
+    event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, pane.window());
     events_fire(name, ep);
 }
 pub(crate) unsafe fn events_fire_winlink(mut name: *const ::core::ffi::c_char, mut wl: *mut winlink) {
-    let mut ep: *mut event_payload = ::core::ptr::null_mut::<event_payload>();
-    let mut fs: cmd_find_state = cmd_find_state {
-        flags: FindFlags::empty(),
-        current: ::core::ptr::null_mut::<cmd_find_state>(),
-        s: ::core::ptr::null_mut::<session>(),
-        wl: ::core::ptr::null_mut::<winlink>(),
-        w: ::core::ptr::null_mut::<window>(),
-        wp: ::core::ptr::null_mut::<window_pane>(),
-        idx: 0,
-    };
+    let mut ep: *mut event_payload = ptr::null_mut();
+    let mut state = cmd_find_state::default();
     ep = event_payload_create();
-    cmd_find_from_winlink(&raw mut fs, wl, FindFlags::empty());
-    event_payload_set_target(ep, &raw mut fs);
-    event_payload_set_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char, (*wl).session);
-    event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, (*wl).window);
-    event_payload_set_int(ep, b"window_index\0".as_ptr() as *const ::core::ffi::c_char, (*wl).idx);
+    cmd_find_from_winlink(&mut state, wl, FindFlags::empty());
+    event_payload_set_target(ep, &state);
+    // The payload retains the session and window; the winlink itself is only read.
+    let winlink = &*wl;
+    event_payload_set_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char, winlink.session());
+    event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, winlink.window());
+    event_payload_set_int(ep, b"window_index\0".as_ptr() as *const ::core::ffi::c_char, winlink.idx);
     events_fire(name, ep);
 }
 /// What one fire owes its sinks, now that a sink is an ordinary Rust callback.
@@ -532,19 +478,14 @@ pub(crate) mod tests {
         log: *mut Vec<&'static str>,
     }
 
-    unsafe fn record_cb(_name: *const c_char, _ep: *mut event_payload, data: *mut c_void) {
-        let tagged = &*data.cast::<Tagged>();
+    unsafe fn record_cb(_name: *const c_char, _ep: *mut event_payload, tagged: *const Tagged) {
+        let tagged = &*tagged;
         (*tagged.log).push(tagged.tag);
     }
 
     unsafe fn add_tagged(name: &CStr, tagged: &Tagged) -> *mut events_sink {
-        events_add_sink(
-            name.as_ptr(),
-            Some(record_cb),
-            (&raw const *tagged)
-                .cast_mut()
-                .cast::<c_void>(),
-        )
+        let tagged = &raw const *tagged;
+        events_add_sink(name.as_ptr(), move |name, ep| record_cb(name, ep, tagged))
     }
 
     #[test]
@@ -645,8 +586,8 @@ pub(crate) mod tests {
             late_tag: Tagged,
         }
 
-        unsafe fn outer_cb(_name: *const c_char, _ep: *mut event_payload, data: *mut c_void) {
-            let state = &mut *data.cast::<Nested>();
+        unsafe fn outer_cb(_name: *const c_char, _ep: *mut event_payload, state: *mut Nested) {
+            let state = &mut *state;
             (*state.log).push("outer");
             state.late = add_tagged(INNER, &state.late_tag);
             fire(INNER);
@@ -662,7 +603,7 @@ pub(crate) mod tests {
             };
             let mut state = Nested {
                 log,
-                late: ::core::ptr::null_mut::<events_sink>(),
+                late: ptr::null_mut(),
                 late_tag: Tagged {
                     tag: "late",
                     log,
@@ -670,7 +611,8 @@ pub(crate) mod tests {
             };
 
             let early_sink = add_tagged(INNER, &early);
-            let outer_sink = events_add_sink(OUTER.as_ptr(), Some(outer_cb), (&raw mut state).cast::<c_void>());
+            let state_ptr = &raw mut state;
+            let outer_sink = events_add_sink(OUTER.as_ptr(), move |name, ep| outer_cb(name, ep, state_ptr));
 
             fire(OUTER);
             assert_eq!(*log, ["outer", "early", "late"]);
@@ -704,12 +646,12 @@ pub(crate) mod tests {
         late_calls: u32,
     }
 
-    unsafe fn dispatch_of(data: *mut c_void) -> &'static mut Dispatch {
-        &mut *data.cast::<Dispatch>()
+    unsafe fn dispatch_of(data: *mut Dispatch) -> &'static mut Dispatch {
+        &mut *data
     }
 
     /// Removes one sink and adds another, both while the event is dispatching.
-    unsafe fn driver_cb(_name: *const c_char, _ep: *mut event_payload, data: *mut c_void) {
+    unsafe fn driver_cb(_name: *const c_char, _ep: *mut event_payload, data: *mut Dispatch) {
         let state = dispatch_of(data);
         state.driver_calls += 1;
         if state
@@ -719,11 +661,11 @@ pub(crate) mod tests {
             events_remove_sink(state.victim);
             // Removing an already-dead sink is a no-op, not a second drop.
             events_remove_sink(state.victim);
-            state.late = events_add_sink(EVENT.as_ptr(), Some(late_cb), data);
+            state.late = events_add_sink(EVENT.as_ptr(), move |name, ep| late_cb(name, ep, data));
         }
     }
 
-    unsafe fn checker_cb(_name: *const c_char, _ep: *mut event_payload, data: *mut c_void) {
+    unsafe fn checker_cb(_name: *const c_char, _ep: *mut event_payload, data: *mut Dispatch) {
         let state = dispatch_of(data);
         if state
             .victim
@@ -734,14 +676,14 @@ pub(crate) mod tests {
         state.victim_dead_mid_fire = (*state.victim).dead;
         state.victim_held_mid_fire = !VICTIM_DROPPED.dropped();
         state.sinks_mid_fire = events_sink_count(EVENT);
-        state.victim = ::core::ptr::null_mut::<events_sink>();
+        state.victim = ptr::null_mut();
     }
 
-    unsafe fn victim_cb(_name: *const c_char, _ep: *mut event_payload, data: *mut c_void) {
+    unsafe fn victim_cb(_name: *const c_char, _ep: *mut event_payload, data: *mut Dispatch) {
         dispatch_of(data).victim_calls += 1;
     }
 
-    unsafe fn late_cb(_name: *const c_char, _ep: *mut event_payload, data: *mut c_void) {
+    unsafe fn late_cb(_name: *const c_char, _ep: *mut event_payload, data: *mut Dispatch) {
         dispatch_of(data).late_calls += 1;
     }
 
@@ -755,23 +697,23 @@ pub(crate) mod tests {
         let _turn = registry_turn();
         unsafe {
             let mut state = Dispatch {
-                victim: ::core::ptr::null_mut::<events_sink>(),
+                victim: ptr::null_mut(),
                 victim_dead_mid_fire: false,
                 victim_held_mid_fire: false,
                 sinks_mid_fire: 0,
-                late: ::core::ptr::null_mut::<events_sink>(),
+                late: ptr::null_mut(),
                 driver_calls: 0,
                 victim_calls: 0,
                 late_calls: 0,
             };
-            let data = (&raw mut state).cast::<c_void>();
+            let data = &raw mut state;
 
             // Sinks are called in the order they were added, so the driver
             // runs before the sink it removes and before the checker that
             // observes the removal.
-            let driver = events_add_sink(EVENT.as_ptr(), Some(driver_cb), data);
-            let checker = events_add_sink(EVENT.as_ptr(), Some(checker_cb), data);
-            state.victim = events_add_sink(EVENT.as_ptr(), Some(victim_cb), data);
+            let driver = events_add_sink(EVENT.as_ptr(), move |name, ep| driver_cb(name, ep, data));
+            let checker = events_add_sink(EVENT.as_ptr(), move |name, ep| checker_cb(name, ep, data));
+            state.victim = events_add_sink(EVENT.as_ptr(), move |name, ep| victim_cb(name, ep, data));
             events_watch_sink_drop(driver, &DRIVER_DROPPED);
             events_watch_sink_drop(state.victim, &VICTIM_DROPPED);
 
@@ -871,7 +813,7 @@ pub(crate) mod tests {
         const TABLE_HOOK: &CStr = c"alert-bell";
 
         /// Membership, count and generation in the isolated registry.
-        unsafe fn hook_state(name: &CStr) -> (bool, usize, u_int) {
+        unsafe fn hook_state(name: &CStr) -> (bool, usize, u32) {
             (events_is_hook_event(name.as_ptr()), events_sink_count(name), events_generation())
         }
 
@@ -919,8 +861,8 @@ pub(crate) mod tests {
             }
         }
 
-        unsafe fn borrowed_cb(_name: *const c_char, _ep: *mut event_payload, data: *mut c_void) {
-            *data.cast::<u32>() += 1;
+        unsafe fn borrowed_cb(_name: *const c_char, _ep: *mut event_payload, calls: *mut u32) {
+            *calls += 1;
         }
 
         /// Somebody subscribing to a name says nothing about the name. The subscriber
@@ -933,8 +875,8 @@ pub(crate) mod tests {
             let _registry = IsolatedRegistry::new();
             unsafe {
                 let mut calls: u32 = 0;
-                let ordinary =
-                    events_add_sink(NAME.as_ptr(), Some(borrowed_cb), (&raw mut calls).cast::<c_void>());
+                let calls_ptr = &raw mut calls;
+                let ordinary = events_add_sink(NAME.as_ptr(), move |name, ep| borrowed_cb(name, ep, calls_ptr));
                 assert_eq!(
                     hooks_is_event(NAME.as_ptr()),
                     0,
@@ -976,7 +918,7 @@ pub(crate) mod tests {
             /// its own and has nowhere but here to report from.
             static HOOK_CALLS: ::core::sync::atomic::AtomicU32 = ::core::sync::atomic::AtomicU32::new(0);
 
-            unsafe fn hook_cb(_name: *const c_char, _ep: *mut event_payload, _data: *mut c_void) {
+            unsafe fn hook_cb(_name: *const c_char, _ep: *mut event_payload) {
                 HOOK_CALLS.fetch_add(1, ::core::sync::atomic::Ordering::Relaxed);
             }
 
@@ -984,13 +926,13 @@ pub(crate) mod tests {
                 HOOK_CALLS.load(::core::sync::atomic::Ordering::Relaxed)
             }
 
-            unsafe fn driver_cb(name: *const c_char, _ep: *mut event_payload, data: *mut c_void) {
-                let state = &mut *data.cast::<Late>();
+            unsafe fn driver_cb(name: *const c_char, _ep: *mut event_payload, state: *mut Late) {
+                let state = &mut *state;
                 if state.registered {
                     return;
                 }
                 state.registered = true;
-                events_add_hook_event(name, Some(hook_cb));
+                events_add_hook_event(name, |name, ep| hook_cb(name, ep));
                 state.known_when_registered = events_is_hook_event(name);
             }
 
@@ -1001,8 +943,8 @@ pub(crate) mod tests {
                     registered: false,
                     known_when_registered: false,
                 };
-                let data = (&raw mut state).cast::<c_void>();
-                let driver = events_add_sink(NAME.as_ptr(), Some(driver_cb), data);
+                let data = &raw mut state;
+                let driver = events_add_sink(NAME.as_ptr(), move |name, ep| driver_cb(name, ep, data));
 
                 events_fire(NAME.as_ptr(), event_payload_create());
                 assert!(state.known_when_registered, "a hook event was not answerable for until the fire ended",);
@@ -1315,7 +1257,7 @@ pub(crate) mod tests {
             run_child(run_root, CHILD_ENV, site.child_test(entry), site.fail_size(), preload)
         }
 
-        unsafe fn idle_cb(_name: *const c_char, _ep: *mut event_payload, _data: *mut c_void) {}
+        unsafe fn idle_cb(_name: *const c_char, _ep: *mut event_payload) {}
 
         /// Registers one sink in the child with the interposer already armed, so the
         /// only reservation that can be refused is the case's own.
@@ -1342,7 +1284,7 @@ pub(crate) mod tests {
                 arm_interposer();
                 match entry {
                     Entry::AddSink => {
-                        let sink = events_add_sink(name.as_ptr(), Some(idle_cb), ::core::ptr::null_mut());
+                        let sink = events_add_sink(name.as_ptr(), |name, ep| idle_cb(name, ep));
                         std::fs::write(PROCEEDED, b"1").expect("failed to record sink allocation progress");
                         events_remove_sink(sink);
                     }

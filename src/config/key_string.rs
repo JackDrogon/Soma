@@ -287,9 +287,8 @@ impl TryFrom<u32> for MouseLocation {
 
     /// The location with discriminant `value`; the value back if there is none.
     fn try_from(value: u32) -> Result<Self, u32> {
-        usize::try_from(value)
-            .ok()
-            .and_then(|index| Self::ALL.get(index))
+        Self::ALL
+            .get(value as usize)
             .copied()
             .ok_or(value)
     }
@@ -301,7 +300,7 @@ impl TryFrom<u32> for MouseLocation {
 /// instead of restating the table.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct c0_control(pub ::core::ffi::c_uint);
+pub struct c0_control(pub u32);
 impl c0_control {
     pub const C0_NUL: Self = Self(0);
     pub const C0_SOH: Self = Self(1);
