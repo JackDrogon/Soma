@@ -26,7 +26,7 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Check repository formatting
-        uses: dprint/check@v2.2
+        uses: dprint/check@v2.5
 
       - name: Run typos
         uses: crate-ci/typos@v1.35.5
