@@ -1,15 +1,15 @@
-use std::ffi::{CStr, CString};
+use bstr::BString;
+use std::ffi::CStr;
 use std::ptr;
 
 use crate::platform::libc_bindings::{
-    __errno_location, _PATH_BSHELL, close, environ as libc_environ, fork, free, memcpy, sigfillset, sigprocmask,
+    __errno_location, _PATH_BSHELL, close, environ as libc_environ, fork, memcpy, sigfillset, sigprocmask,
     socketpair, strerror,
 };
 use crate::process::exec::{ChildExec, PreparedExec};
 use crate::process::{ChildEnvp, PipePaneSpawnData, PreparedArgv, pipe_pane_child_exec};
 
 use crate::app::server_fn::server_destroy_pane;
-use crate::command::arguments::{args_count, args_has, args_string};
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
@@ -17,10 +17,11 @@ use crate::command::cmd_queue::{
     cmdq_complete_pending, cmdq_defer_completion, cmdq_error_fmt, cmdq_get_client, cmdq_get_target,
     cmdq_get_target_client,
 };
-use crate::format::{format_create, format_defaults, format_expand_time, format_free};
+use crate::format::{format_create, format_defaults, format_free};
 pub use crate::mux::window::window_pane;
 use crate::mux::window::window_pane_exited;
 pub use crate::mux::window::window_pane_offset;
+use crate::platform::bytes::build_c_string_or_fatal;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
@@ -65,7 +66,8 @@ unsafe fn cmd_pipe_pane_exec(
     item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args = cmd_get_args((&raw const *command).cast_mut());
+    // SAFETY: command arguments remain live for the command execution.
+    let arguments = &*cmd_get_args((&raw const *command).cast_mut());
     let target = cmdq_get_target(item);
     let tc = cmdq_get_target_client(item);
     let wp = target.pane();
@@ -77,14 +79,18 @@ unsafe fn cmd_pipe_pane_exec(
     }
 
     let old_pipe = window_pane_pipe_fd(wp).is_some();
-    let empty_command = args_count(args) == 0 as u32 || *args_string(args, 0 as u32) as i32 == '\0' as i32;
-    let close_only = empty_command || (args_has(args, 'o' as u8) != 0 && old_pipe);
+    let command_format = arguments.string(0);
+    let empty_command = match command_format {
+        Some(value) => value.is_empty(),
+        None => true,
+    };
+    let close_only = empty_command || (arguments.flag_count(b'o') != 0 && old_pipe);
     if close_only && !old_pipe {
         return Ok(CmdFlow::Normal);
     }
 
-    let (r#in, out) = if args_has(args, 'I' as u8) != 0 {
-        (true, args_has(args, 'O' as u8) != 0)
+    let (r#in, out) = if arguments.flag_count(b'I') != 0 {
+        (true, arguments.flag_count(b'O') != 0)
     } else {
         (false, true)
     };
@@ -93,13 +99,14 @@ unsafe fn cmd_pipe_pane_exec(
     } else {
         let ft = format_create(io.core_handle(), cmdq_get_client(item), item, FORMAT_NONE, 0 as i32);
         format_defaults(ft, tc, s, wl, wp);
-        let formatted = format_expand_time(ft, args_string(args, 0 as u32));
+        // SAFETY: the format tree is live and uniquely used until it is freed below.
+        let tree = &mut *ft;
+        let formatted = tree.expand_time(command_format.expect("nonempty command must have a format"));
         format_free(ft);
-        let command = CStr::from_ptr(formatted).to_owned();
-        free(formatted.cast());
-        Some(command)
+        Some(formatted)
     };
-    let request = prepare_pipe_pane_request(item, wp, command, out, r#in);
+    // SAFETY: target resolution keeps the pane alive while this handler runs.
+    let request = prepare_pipe_pane_request(item, &*wp, command, out, r#in);
 
     if old_pipe {
         if !cmdq_defer_completion(item) {
@@ -116,21 +123,21 @@ unsafe fn cmd_pipe_pane_exec(
 pub(crate) struct OwnedPipePaneRequest {
     item: *mut cmdq_item,
     pane: PaneKey,
-    command: Option<CString>,
+    command: Option<BString>,
     pipe_to_stdin: bool,
     pipe_from_stdout: bool,
 }
 
-unsafe fn prepare_pipe_pane_request(
+fn prepare_pipe_pane_request(
     item: *mut cmdq_item,
-    wp: *mut window_pane,
-    command: Option<CString>,
+    pane: &window_pane,
+    command: Option<BString>,
     pipe_to_stdin: bool,
     pipe_from_stdout: bool,
 ) -> OwnedPipePaneRequest {
     OwnedPipePaneRequest {
         item,
-        pane: (*wp)
+        pane: pane
             .key
             .expect("registered pipe-pane must have a key"),
         command,
@@ -154,6 +161,7 @@ unsafe fn run_pipe_pane_request(
     else {
         return Ok(CmdFlow::Normal);
     };
+    let command = build_c_string_or_fatal(|output| output.bytes(command));
 
     let mut pipe_fd: [i32; 2] = [0; 2];
     #[cfg(feature = "usdt-probes")]

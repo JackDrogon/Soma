@@ -13,6 +13,7 @@ use std::ptr;
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 
+use crate::app::tmux::c_bytes;
 use crate::platform::bytes::try_build_bytes;
 use crate::platform::compat::vis::strvisx_into;
 pub use crate::platform::libc_bindings::NULL;
@@ -21,16 +22,13 @@ pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB}
 use crate::platform::libc_bindings::{free, getpid, gettimeofday, strerror, vasprintf};
 static mut LOG_FILE: Option<File> = None;
 static mut log_level: i32 = 0;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn log_add_level() {
+pub unsafe fn log_add_level() {
     log_level += 1;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn log_get_level() -> ::core::ffi::c_int {
+pub unsafe fn log_get_level() -> i32 {
     return log_level;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn log_open(mut name: *const ::core::ffi::c_char) {
+pub unsafe fn log_open(mut name: *const ::core::ffi::c_char) {
     if log_level == 0 as i32 {
         return;
     }
@@ -50,7 +48,7 @@ pub unsafe extern "C" fn log_open(mut name: *const ::core::ffi::c_char) {
 unsafe fn log_file_path(name: *const ::core::ffi::c_char) -> PathBuf {
     let path = try_build_bytes(|message| {
         message.bytes(b"tmux-");
-        unsafe { message.c_str(name) };
+        message.bytes(c_bytes!(name));
         write!(message, "-{}.log", getpid() as i64);
     })
     .unwrap_or_else(|_| unsafe { fatal(b"xvasprintf\0".as_ptr() as *const ::core::ffi::c_char) });
@@ -70,8 +68,7 @@ fn log_file_open(path: &Path) -> std::io::Result<File> {
     fcntl(file.as_fd(), FcntlArg::F_SETFD(FdFlag::empty()))?;
     Ok(file)
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn log_toggle(mut name: *const ::core::ffi::c_char) {
+pub unsafe fn log_toggle(mut name: *const ::core::ffi::c_char) {
     if log_level == 0 as i32 {
         log_level = 1 as i32;
         log_open(name);
@@ -82,8 +79,7 @@ pub unsafe extern "C" fn log_toggle(mut name: *const ::core::ffi::c_char) {
         log_close();
     };
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn log_close() {
+pub unsafe fn log_close() {
     // Dropping the owner closes the descriptor exactly once; every record was
     // already written whole, so there is no buffered tail to flush.
     (*(&raw mut LOG_FILE)) = None;
@@ -107,14 +103,24 @@ pub(crate) fn log_enabled() -> bool {
 pub(crate) struct LogBytes<'a>(pub(crate) &'a [u8]);
 
 impl<'a> LogBytes<'a> {
-    /// A C string argument.
+    /// Borrows raw bytes for one log argument without requiring UTF-8.
+    #[inline]
+    pub(crate) const fn new(value: &'a [u8]) -> Self {
+        Self(value)
+    }
+
+    /// A C string argument; null prints as `(null)`, as glibc's `%s` did (a
+    /// client's name is null until it identifies).
     ///
     /// # Safety
-    /// `value` must point at a NUL-terminated string that outlives the log call.
+    /// `value` must be null or point at a NUL-terminated string that outlives the log call.
     #[inline]
     pub(crate) unsafe fn c_str(value: *const ::core::ffi::c_char) -> Self {
+        if value.is_null() {
+            return Self::new(b"(null)");
+        }
         // SAFETY: guaranteed by the caller.
-        Self(unsafe { ::core::ffi::CStr::from_ptr(value) }.to_bytes())
+        Self::new(unsafe { ::core::ffi::CStr::from_ptr(value) }.to_bytes())
     }
 }
 
@@ -248,7 +254,6 @@ macro_rules! log_debug {
         }
     };
 }
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn log_debug(mut msg: *const ::core::ffi::c_char, mut c2rust_args: ...) {
     if !log_enabled() {
         return;
@@ -313,7 +318,6 @@ macro_rules! fatalx {
     };
 }
 
-#[unsafe(no_mangle)]
 #[cold]
 pub unsafe extern "C" fn fatal(mut msg: *const ::core::ffi::c_char, mut c2rust_args: ...) -> ! {
     // The C callers still report through `errno`; read it once, here.
@@ -321,7 +325,6 @@ pub unsafe extern "C" fn fatal(mut msg: *const ::core::ffi::c_char, mut c2rust_a
     log_vwrite(msg, c2rust_args.clone(), &prefix);
     exit_fatal()
 }
-#[unsafe(no_mangle)]
 #[cold]
 pub unsafe extern "C" fn fatalx(mut msg: *const ::core::ffi::c_char, mut c2rust_args: ...) -> ! {
     log_vwrite(msg, c2rust_args.clone(), FATALX_PREFIX);
@@ -332,6 +335,20 @@ pub unsafe extern "C" fn fatalx(mut msg: *const ::core::ffi::c_char, mut c2rust_
 mod tests {
     //! The logger is process-global, so most cases re-run this test binary as a
     //! child in a private directory under `_ref/tmp` and inspect what it wrote.
+
+    use crate::app::log::LogBytes;
+
+    #[test]
+    fn byte_argument_borrows_all_input_bytes() {
+        for value in [&b""[..], b"caf\xe9", b"head\0tail"] {
+            assert_eq!(LogBytes::new(value).0, value);
+        }
+    }
+
+    #[test]
+    fn old_null_c_string_entry_keeps_its_placeholder() {
+        assert_eq!(unsafe { LogBytes::c_str(core::ptr::null()) }.0, b"(null)");
+    }
 
     /// Allocation failure of the logfile path and record builders.
     ///
@@ -939,7 +956,7 @@ mod tests {
         unsafe fn child_macro_raw_bytes() {
             log_add_level();
             log_open(c"macro".as_ptr());
-            crate::log_debug!("raw {} tail {}\t{}", LogBytes(b"\xff"), 42, LogBytes(b"x"));
+            crate::log_debug!("raw {} tail {}\t{}", LogBytes::new(b"\xff"), 42, LogBytes::new(b"x"));
         }
 
         unsafe fn child_macro_disabled() {
@@ -951,7 +968,9 @@ mod tests {
             }
             crate::log_debug!("{}", Panics);
             // Outside a log message the wrapper falls back to a lossy rendering.
-            assert_eq!(LogBytes(b"a\xffb").to_string(), "a\u{fffd}b");
+            assert_eq!(LogBytes::new(b"a\xffb").to_string(), "a\u{fffd}b");
+            // A null C string prints like glibc's `%s`: an unidentified client has no name yet.
+            assert_eq!(LogBytes::c_str(ptr::null()).to_string(), "(null)");
         }
 
         unsafe fn child_macro_fatal() {
@@ -963,7 +982,7 @@ mod tests {
         unsafe fn child_macro_fatalx() {
             log_add_level();
             log_open(c"macro-fatalx".as_ptr());
-            crate::fatalx!("bad {}", LogBytes(b"\xff"));
+            crate::fatalx!("bad {}", LogBytes::new(b"\xff"));
         }
 
         // -- Child observation --------------------------------------------

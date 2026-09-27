@@ -10,7 +10,8 @@ use crate::app::driver::{
     ContinuationFailure, ContinuationOutcome, ContinuationRegistrationError, IoContext, PendingContinuationId,
 };
 use crate::app::tmux::{
-    HomeCandidate, checkshell, find_home_candidate, global_s_options, ptm_fd, setblocking, shell_argv0,
+    HomeCandidate, checkshell_bytes, find_home_candidate, global_s_options, ptm_fd, setblocking,
+    shell_argv0_bytes,
 };
 use crate::environment::{Environment, environ_copy, environ_for_session, environ_free};
 #[cfg(feature = "usdt-probes")]
@@ -37,8 +38,8 @@ use crate::app::log::{fatal, log_debug};
 use crate::command::cmd::{argv_words, cmd_log_argv, cmd_stringify_argv};
 use crate::command::cmd_queue::{cmdq_item, cmdq_print_data, cmdq_print_fmt};
 use crate::config::cfg::cfg_finished;
-use crate::config::options::{OptionStore, options_get_string};
 use crate::mux::session::session;
+use crate::platform::bytes::build_c_string_or_fatal;
 use crate::platform::compat::fdforkpty::fdforkpty;
 
 use crate::platform::libc_bindings::{__socket_type, pid_t, sigset_t, winsize};
@@ -215,7 +216,7 @@ pub const JOB_SHOWSTDERR: i32 = 0x10 as i32;
 unsafe fn prepare_job_environment_variant(
     environment: Option<&PreparedEnvironment>,
     pwd: PwdMode,
-    shell: *const ::core::ffi::c_char,
+    shell: &[u8],
     use_late_shell: bool,
 ) -> (Option<PreparedEnvironmentVariant>, Option<PreparedEnvironmentVariant>) {
     let base = match environment {
@@ -281,11 +282,10 @@ pub unsafe fn job_run(
         return ptr::null_mut();
     }
     let mut job: *mut job = ptr::null_mut();
-    let mut env: *mut Environment = ptr::null_mut();
+    let env = environ_for_session(s, cfg_finished != 0);
     let mut pid: i32 = 0;
     let mut out: [i32; 2] = [0; 2];
     let mut master: i32 = 0;
-    let mut shell: *const ::core::ffi::c_char = ptr::null();
     let mut set: sigset_t = sigset_t {
         __val: [0; 16],
     };
@@ -299,30 +299,26 @@ pub unsafe fn job_run(
         ws_ypixel: 0,
     };
     let mut tty: [::core::ffi::c_char; 32] = [0; 32];
-    let mut argv0: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut oo: *mut OptionStore = ptr::null_mut();
-
-    env = environ_for_session(s, cfg_finished != 0);
     if !e.is_null() {
         environ_copy(e, env);
     }
-    if !flags & JOB_DEFAULTSHELL != 0 {
-        shell = _PATH_BSHELL.as_ptr();
+    let configured_shell = if !flags & JOB_DEFAULTSHELL != 0 {
+        None
     } else {
-        if !s.is_null() {
-            oo = (*s).options;
-        } else {
-            oo = global_s_options;
-        }
-        shell = options_get_string(oo, b"default-shell\0".as_ptr() as *const ::core::ffi::c_char);
-        if checkshell(shell) == 0 {
-            shell = _PATH_BSHELL.as_ptr();
-        }
-    }
+        let options = if s.is_null() { global_s_options } else { (*s).options };
+        Some((&mut *options).string(b"default-shell"))
+    };
+    let shell: &[u8] = match configured_shell.as_ref() {
+        Some(shell) if checkshell_bytes(shell) => shell,
+        _ => b"/bin/sh",
+    };
 
-    argv0 = shell_argv0(shell, 0 as i32);
+    let shell_c = build_c_string_or_fatal(|value| value.bytes(shell));
+    let argv0_c = build_c_string_or_fatal(|value| value.bytes(&shell_argv0_bytes(shell, false)));
     let mut command_argv = [
-        argv0,
+        argv0_c
+            .as_ptr()
+            .cast_mut(),
         c"-c"
             .as_ptr()
             .cast_mut(),
@@ -413,7 +409,7 @@ pub unsafe fn job_run(
             Some(CStr::from_ptr(*argv_view.pointers()))
         }
     } else {
-        Some(CStr::from_ptr(shell))
+        Some(shell_c.as_c_str())
     };
     let preserve_path =
         exec_program.and_then(|program| PreparedExec::prepare_path_for(program, preserve_view).ok());
@@ -517,7 +513,7 @@ pub unsafe fn job_run(
                     } else {
                         cwd
                     },
-                    shell,
+                    shell_c.as_ptr(),
                 );
             } else {
                 log_debug(
@@ -529,7 +525,7 @@ pub unsafe fn job_run(
                     } else {
                         cwd
                     },
-                    shell,
+                    shell_c.as_ptr(),
                 );
             }
         }
@@ -548,7 +544,6 @@ pub unsafe fn job_run(
                 crate::runtime::trace::probes::spawn__parent!(|| (crate::runtime::trace::SPAWN_JOB, pid, 0,));
                 sigprocmask(SIG_SETMASK, &raw mut oldset, ptr::null_mut());
                 environ_free(env);
-                free(argv0 as *mut ::core::ffi::c_void);
                 let command = if !cmd.is_null() {
                     CStr::from_ptr(cmd).to_owned()
                 } else {
@@ -716,7 +711,6 @@ pub unsafe fn job_run(
     }
     sigprocmask(SIG_SETMASK, &raw mut oldset, ptr::null_mut());
     environ_free(env);
-    free(argv0 as *mut ::core::ffi::c_void);
     return ptr::null_mut();
 }
 pub struct JobTransfer {
@@ -967,18 +961,20 @@ pub unsafe fn job_write(pointer: *mut job, bytes: &[u8]) -> Result<(), mpsc::err
         .try_send(bytes)
 }
 
-pub unsafe fn job_kill_all(io: &mut IoContext<'_>) {
+pub fn job_kill_all(io: &mut IoContext<'_>) {
     io.jobs
         .closing = true;
     let pointers = io
         .jobs
         .pointers();
     for pointer in pointers {
-        job_free(pointer);
+        // SAFETY: every pointer came from the registry and remains registered
+        // throughout this non-reentrant loop.
+        unsafe { job_free(pointer) };
     }
 }
 
-pub unsafe fn job_still_running(io: &IoContext<'_>) -> i32 {
+pub fn job_still_running(io: &IoContext<'_>) -> i32 {
     for job in &io
         .jobs
         .jobs
@@ -1023,8 +1019,8 @@ pub unsafe fn job_print_summary(io: &IoContext<'_>, mut item: *mut cmdq_item, mu
     }
 }
 
-pub(crate) unsafe fn job_dispatch(driver: &mut crate::app::driver::RoleDriver) {
-    driver.dispatch_job_turn(|io, event| unsafe { dispatch_job_event(io, event) });
+pub(crate) fn job_dispatch(driver: &mut crate::app::driver::RoleDriver) {
+    driver.dispatch_job_turn(dispatch_job_event);
     let pointers = driver
         .io_context()
         .jobs
@@ -1034,7 +1030,7 @@ pub(crate) unsafe fn job_dispatch(driver: &mut crate::app::driver::RoleDriver) {
     }
 }
 
-unsafe fn dispatch_job_event(io: &mut IoContext<'_>, event: JobDriverEvent) {
+fn dispatch_job_event(io: &mut IoContext<'_>, event: JobDriverEvent) {
     let source = match &event {
         JobDriverEvent::Output {
             source,
@@ -1106,15 +1102,18 @@ unsafe fn dispatch_job_event(io: &mut IoContext<'_>, event: JobDriverEvent) {
     }
 }
 
-unsafe fn drive_job(io: &mut IoContext<'_>, pointer: *mut job) {
-    if let Some((sx, sy)) = io
+fn drive_job(io: &mut IoContext<'_>, pointer: *mut job) {
+    let Some(job) = io
         .jobs
         .get_mut(pointer)
-        .and_then(|job| {
-            job.pending_resize
-                .take()
-        })
-    {
+    else {
+        return;
+    };
+    let pending_resize = job
+        .pending_resize
+        .take();
+    let resize_resource = job.resource;
+    if let Some((sx, sy)) = pending_resize {
         let mut ws = winsize {
             ws_row: sy as ::core::ffi::c_ushort,
             ws_col: sx as ::core::ffi::c_ushort,
@@ -1123,14 +1122,13 @@ unsafe fn drive_job(io: &mut IoContext<'_>, pointer: *mut job) {
         };
         if let Ok(fd) = io
             .resources()
-            .descriptor((*pointer).resource)
-            && ioctl(fd.as_raw_fd(), TIOCSWINSZ as ::core::ffi::c_ulong, &raw mut ws) == -1
+            .descriptor(resize_resource)
+            // SAFETY: `fd` remains borrowed from the resource table and `ws`
+            // is a live winsize value for this TIOCSWINSZ call.
+            && unsafe { ioctl(fd.as_raw_fd(), TIOCSWINSZ as ::core::ffi::c_ulong, &raw mut ws) } == -1
         {
-            fatal(
-                b"ioctl failed\0"
-                    .as_ptr()
-                    .cast(),
-            );
+            // SAFETY: the format is a static NUL-terminated string with no conversions.
+            unsafe { fatal(c"ioctl failed".as_ptr()) };
         }
     }
     let (source, resource, release, ready) = {
@@ -1208,7 +1206,7 @@ unsafe fn drive_job(io: &mut IoContext<'_>, pointer: *mut job) {
     }
 }
 
-unsafe fn finalize_job(io: &mut IoContext<'_>, pointer: *mut job) {
+fn finalize_job(io: &mut IoContext<'_>, pointer: *mut job) {
     let Some(mut job) = io
         .jobs
         .remove(pointer)

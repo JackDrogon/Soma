@@ -32,6 +32,7 @@ use crate::terminal::screen_write::{
 };
 use crate::terminal::style::style_apply;
 use crate::terminal::tty_keys::MouseEvent;
+use crate::ui::mode_tree::ModePane;
 use crate::ui::prompt::PromptCallbacks;
 pub use crate::ui::prompt::prompt;
 use crate::ui::prompt::{
@@ -44,7 +45,7 @@ pub use crate::ui::prompt::{
 pub use crate::ui::sort::{sort_criteria, sort_order};
 use crate::ui::sort::{sort_get_sessions, sort_get_winlinks};
 use crate::ui::status::status_message_set;
-use std::{mem, ptr};
+use std::{ffi::CStr, ptr};
 
 use crate::platform::xmalloc::{xasprintf, xcalloc, xreallocarray, xstrdup};
 
@@ -53,7 +54,7 @@ pub use crate::platform::libc_bindings::bitstr_t;
 use crate::platform::libc_bindings::{free, toupper};
 #[derive(Default)]
 pub struct window_switch_modedata {
-    pub wp: *mut window_pane,
+    pub(crate) pane: ModePane,
     pub screen: Screen,
     pub zoomed: i32,
     pub format: *mut ::core::ffi::c_char,
@@ -69,6 +70,19 @@ pub struct window_switch_modedata {
     pub current: u32,
     pub offset: u32,
 }
+
+impl window_switch_modedata {
+    fn pane(&self) -> *mut window_pane {
+        self.pane
+            .resolve()
+    }
+
+    fn set_pane(&mut self, pane: &window_pane) {
+        self.pane
+            .set(pane);
+    }
+}
+
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_switch_itemdata {
@@ -97,31 +111,21 @@ pub const PROMPT_NOFORMAT: i32 = 0x8 as i32;
 pub const PROMPT_ISMODE: i32 = 0x800 as i32;
 pub const PROMPT_EDITARROWS: i32 = 0x1000 as i32;
 pub const FORMAT_NONE: i32 = 0 as i32;
-pub const WINDOW_SWITCH_DEFAULT_COMMAND: [::core::ffi::c_char; 23] =
-    unsafe { mem::transmute::<[u8; 23], [::core::ffi::c_char; 23]>(*b"switch-client -Zt '%%'\0") };
-pub const WINDOW_SWITCH_DEFAULT_FORMAT: [::core::ffi::c_char; 350] = unsafe {
-    mem::transmute::<
-        [u8; 350],
-        [::core::ffi::c_char; 350],
-    >(
-        *b"#{?window_format,#{window_name} #[dim]#{session_name}:#{window_index}#{window_flags}#[default] #[dim]#{pane_current_command}#[default] #[dim]#{?#{!=:#{pane_title},#{host_short}},#{pane_title},}#[default],#{session_name} #[dim]#{session_windows} windows#[default] #{?session_attached,attached,#[dim]detached#[default]} #[dim]#{window_name}#[default]}\0",
-    )
-};
-pub static window_switch_mode: WindowModeDescriptor = WindowModeDescriptor::native(
-    c"switch-mode",
-    Some(unsafe { std::ffi::CStr::from_ptr(WINDOW_SWITCH_DEFAULT_FORMAT.as_ptr()) }),
-    0,
-    window_switch_init,
-);
-unsafe extern "C" fn window_switch_free_item(mut item: *mut window_switch_itemdata) {
+pub const WINDOW_SWITCH_DEFAULT_COMMAND: &CStr = c"switch-client -Zt '%%'";
+pub const WINDOW_SWITCH_DEFAULT_FORMAT: &CStr =
+    c"#{?window_format,#{window_name} #[dim]#{session_name}:#{window_index}#{window_flags}#[default] #[dim]#{pane_current_command}#[default] #[dim]#{?#{!=:#{pane_title},#{host_short}},#{pane_title},}#[default],#{session_name} #[dim]#{session_windows} windows#[default] #{?session_attached,attached,#[dim]detached#[default]} #[dim]#{window_name}#[default]}";
+pub static window_switch_mode: WindowModeDescriptor =
+    WindowModeDescriptor::native(c"switch-mode", Some(WINDOW_SWITCH_DEFAULT_FORMAT), 0, window_switch_init);
+unsafe fn window_switch_free_item(mut item: *mut window_switch_itemdata) {
     free((*item).r#match as *mut ::core::ffi::c_void);
-    free((*item).text as *mut ::core::ffi::c_void);
-    free(item as *mut ::core::ffi::c_void);
+    free(
+        (*item)
+            .text
+            .cast(),
+    );
+    free(item.cast());
 }
-unsafe extern "C" fn window_switch_add_item(
-    mut data: *mut window_switch_modedata,
-) -> *mut window_switch_itemdata {
-    let mut item: *mut window_switch_itemdata = ptr::null_mut();
+unsafe fn window_switch_add_item(mut data: *mut window_switch_modedata) -> *mut window_switch_itemdata {
     (*data).item_list = xreallocarray(
         (*data).item_list as *mut ::core::ffi::c_void,
         (*data).item_size as usize + 1,
@@ -132,18 +136,17 @@ unsafe extern "C" fn window_switch_add_item(
     let c2rust_lvalue_ptr = &raw mut *(*data)
         .item_list
         .offset(c2rust_fresh3 as isize);
-    *c2rust_lvalue_ptr = xcalloc(1 as usize, size_of::<window_switch_itemdata>()) as *mut window_switch_itemdata;
-    item = *c2rust_lvalue_ptr;
-    return item;
+    *c2rust_lvalue_ptr = xcalloc(1, size_of::<window_switch_itemdata>()) as *mut window_switch_itemdata;
+    *c2rust_lvalue_ptr
 }
-unsafe extern "C" fn window_switch_add_session(
+unsafe fn window_switch_add_session(
     mut data: *mut window_switch_modedata,
     session_pointer: *mut session,
     mut order: *mut u32,
 ) {
     let mut item: *mut window_switch_itemdata = ptr::null_mut();
     let mut ft: *mut format_tree = ptr::null_mut();
-    let pane = &*(*data).wp;
+    let pane = &*(*data).pane();
     let session = &*session_pointer;
     ft = format_create(
         pane.model
@@ -167,14 +170,14 @@ unsafe extern "C" fn window_switch_add_session(
     (*item).text = format_expand(ft, (*data).format);
     format_free(ft);
 }
-unsafe extern "C" fn window_switch_add_window(
+unsafe fn window_switch_add_window(
     mut data: *mut window_switch_modedata,
     winlink_pointer: *mut winlink,
     mut order: *mut u32,
 ) {
     let mut item: *mut window_switch_itemdata = ptr::null_mut();
     let mut ft: *mut format_tree = ptr::null_mut();
-    let pane = &*(*data).wp;
+    let pane = &*(*data).pane();
     let winlink = &*winlink_pointer;
     let session_pointer = winlink.session();
     let session = &*session_pointer;
@@ -217,7 +220,7 @@ fn window_switch_compare(
             })
     }
 }
-unsafe extern "C" fn window_switch_build(mut data: *mut window_switch_modedata) {
+unsafe fn window_switch_build(mut data: *mut window_switch_modedata) {
     let mut item: *mut window_switch_itemdata = ptr::null_mut();
     let mut m: *mut *mut window_switch_itemdata = ptr::null_mut();
     let mut f: *const ::core::ffi::c_char = (*data).filter;
@@ -301,36 +304,36 @@ unsafe extern "C" fn window_switch_build(mut data: *mut window_switch_modedata) 
     (*data).matches = m;
     (*data).matches_size = n;
 }
-unsafe extern "C" fn window_switch_visible(mut data: *mut window_switch_modedata) -> u32 {
-    let mode_data = &*data;
-    let screen = &mode_data.screen;
-    let grid = &*screen.grid;
-    let mut sy: u32 = grid.height;
-    if sy <= 1 as u32 {
-        return 0 as u32;
+fn window_switch_visible(data: &window_switch_modedata) -> u32 {
+    let screen = &data.screen;
+    // SAFETY: list operations run only while the mode's screen is initialized.
+    let grid = unsafe { &*screen.grid };
+    let sy = grid.height;
+    if sy <= 1 {
+        return 0;
     }
     sy - 1
 }
-unsafe extern "C" fn window_switch_set_current(mut data: *mut window_switch_modedata, mut current: u32) {
-    let mut visible: u32 = window_switch_visible(data);
-    if (*data).matches_size == 0 as u32 {
-        (*data).current = 0 as u32;
-        (*data).offset = 0 as u32;
+fn window_switch_set_current(data: &mut window_switch_modedata, mut current: u32) {
+    let visible = window_switch_visible(data);
+    if data.matches_size == 0 {
+        data.current = 0;
+        data.offset = 0;
         return;
     }
-    let last = (*data).matches_size - 1;
+    let last = data.matches_size - 1;
     if current > last {
         current = last;
     }
-    (*data).current = current;
-    if (*data).current < (*data).offset {
-        (*data).offset = (*data).current;
-    } else if visible != 0 && (*data).current >= (*data).offset + visible {
-        (*data).offset = (*data).current - visible + 1;
+    data.current = current;
+    if data.current < data.offset {
+        data.offset = data.current;
+    } else if visible != 0 && data.current >= data.offset + visible {
+        data.offset = data.current - visible + 1;
     }
 }
 unsafe fn window_switch_draw_screen(mut wme: *mut window_mode_entry) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let data = window_mode_state::<window_switch_modedata>(wme);
     let mut oo: *mut OptionStore = (*wp).options;
     let mut ctx: ScreenWriter = ScreenWriter::default();
@@ -368,7 +371,7 @@ unsafe fn window_switch_draw_screen(mut wme: *mut window_mode_entry) {
         ptr::null_mut(),
     );
     style_apply(&raw mut sgc, oo, b"mode-style\0".as_ptr() as *const ::core::ffi::c_char, ptr::null_mut());
-    visible = window_switch_visible(data);
+    visible = window_switch_visible(&*data);
     i = 0 as u32;
     while i < visible {
         idx = (*data).offset + i;
@@ -431,7 +434,7 @@ unsafe fn window_switch_init(
     mut fs: *const cmd_find_state,
     mut args: *mut Args,
 ) -> (Box<dyn WindowMode>, *mut Screen) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut state = Box::new(window_switch_modedata::default());
     let data = &raw mut *state;
     (*wme).state = Some(state);
@@ -460,22 +463,22 @@ unsafe fn window_switch_init(
         word_separators: ptr::null(),
         callbacks: None,
     };
-    (*data).wp = wp;
-    if args_has(args, 'w' as u8) != 0 {
+    (*data).set_pane(&*wp);
+    if args_has(args, b'w') != 0 {
         (*data).r#type = window_switch_type::WINDOW_SWITCH_TYPE_WINDOW;
     } else {
         (*data).r#type = window_switch_type::WINDOW_SWITCH_TYPE_SESSION;
     }
     (*data).filter = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-    if args.is_null() || args_has(args, 'F' as u8) == 0 {
+    if args.is_null() || args_has(args, b'F') == 0 {
         (*data).format = xstrdup(WINDOW_SWITCH_DEFAULT_FORMAT.as_ptr());
     } else {
-        (*data).format = xstrdup(args_get(args, 'F' as u8));
+        (*data).format = xstrdup(args_get(args, b'F'));
     }
-    if args.is_null() || args_count(args) == 0 as u32 {
+    if args.is_null() || args_count(args) == 0 {
         (*data).command = xstrdup(WINDOW_SWITCH_DEFAULT_COMMAND.as_ptr());
     } else {
-        (*data).command = xstrdup(args_string(args, 0 as u32));
+        (*data).command = xstrdup(args_string(args, 0));
     }
     let target = &*fs;
     prompt_set_options(&raw mut pd, target.session());
@@ -495,7 +498,7 @@ unsafe fn window_switch_init(
     let base_screen = &pane.base;
     let base_grid = &*base_screen.grid;
     screen_init(s, base_grid.width, base_grid.height, 0 as u32);
-    if args_has(args, 'Z' as u8) == 0 {
+    if args_has(args, b'Z') == 0 {
         (*data).zoomed = -1 as i32;
     } else {
         let window_pointer = pane.window();
@@ -529,7 +532,7 @@ impl WindowMode for window_switch_modedata {
         let data = self as *mut Self;
         screen_resize(&raw mut self.screen, sx, sy, false);
         window_switch_build(data);
-        window_switch_set_current(data, self.current);
+        window_switch_set_current(self, self.current);
         window_switch_draw_screen(wme);
     }
 
@@ -550,7 +553,7 @@ unsafe fn window_switch_free(data: *mut window_switch_modedata, wme: *mut window
     let mut i: u32 = 0;
     if (*data).zoomed == 0 as i32 {
         let entry = &*wme;
-        let pane = &*entry.wp;
+        let pane = &*entry.pane();
         server_unzoom_window(pane.window());
     }
     i = 0 as u32;
@@ -566,14 +569,19 @@ unsafe fn window_switch_free(data: *mut window_switch_modedata, wme: *mut window
     free((*data).matches as *mut ::core::ffi::c_void);
     free((*data).filter as *mut ::core::ffi::c_void);
     prompt_free((*data).prompt);
-    free((*data).format as *mut ::core::ffi::c_void);
-    free((*data).command as *mut ::core::ffi::c_void);
+    free(
+        (*data)
+            .format
+            .cast(),
+    );
+    free(
+        (*data)
+            .command
+            .cast(),
+    );
     screen_free(&raw mut (*data).screen);
 }
-unsafe extern "C" fn window_switch_run_command(
-    mut data: *mut window_switch_modedata,
-    mut c: *mut client,
-) -> i32 {
+unsafe fn window_switch_run_command(mut data: *mut window_switch_modedata, mut c: *mut client) -> i32 {
     let mut item: *mut window_switch_itemdata = ptr::null_mut();
     let mut state_target = cmd_find_state::default();
     let mut s: *mut session = ptr::null_mut();
@@ -667,7 +675,7 @@ unsafe fn window_switch_key(
     mut key: Key,
     mut m: *mut MouseEvent,
 ) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut visible: u32 = 0;
     let mut current: u32 = (*data).current;
     let mut x: u32 = 0;
@@ -675,11 +683,11 @@ unsafe fn window_switch_key(
     let mut size: u32 = (*data).matches_size;
     let mut result: prompt_key_result = prompt_key_result::PROMPT_KEY_NOT_HANDLED;
     let mut redraw: i32 = 0 as i32;
-    let mode_data = &*data;
-    let screen = &mode_data.screen;
-    let grid = &*screen.grid;
-    let screen_width = grid.width;
-    let screen_height = grid.height;
+    let (screen_width, screen_height) = {
+        let screen = &(*data).screen;
+        let grid = &*screen.grid;
+        (grid.width, grid.height)
+    };
     if key.is_mouse() {
         if m.is_null() || cmd_mouse_at(wp, m, &raw mut x, &raw mut y, 0 as i32) != 0 as i32 {
             return;
@@ -705,19 +713,19 @@ unsafe fn window_switch_key(
         match u64::from(key) {
             38654705664 => {
                 if size != 0 as u32 && current != 0 as u32 {
-                    window_switch_set_current(data, current - 1);
+                    window_switch_set_current(&mut *data, current - 1);
                 }
             }
             34359738368 => {
                 if size != 0 && current != size - 1 {
-                    window_switch_set_current(data, current + 1);
+                    window_switch_set_current(&mut *data, current + 1);
                 }
             }
             17179869440 | 47244640512 => {
-                if y >= window_switch_visible(data) || (*data).offset + y >= size {
+                if y >= window_switch_visible(&*data) || (*data).offset + y >= size {
                     return;
                 }
-                window_switch_set_current(data, (*data).offset + y);
+                window_switch_set_current(&mut *data, (*data).offset + y);
                 if key == Key::DOUBLECLICK1_PANE {
                     if window_switch_run_command(data, c) != 0 {
                         window_pane_reset_mode(wp);
@@ -773,39 +781,39 @@ unsafe fn window_switch_key(
             8589934619 => {
                 if size != 0 as u32 {
                     if current == 0 as u32 {
-                        window_switch_set_current(data, size - 1);
+                        window_switch_set_current(&mut *data, size - 1);
                     } else {
-                        window_switch_set_current(data, current - 1);
+                        window_switch_set_current(&mut *data, current - 1);
                     }
                 }
             }
             8589934620 => {
                 if size != 0 as u32 {
                     if current == size - 1 {
-                        window_switch_set_current(data, 0);
+                        window_switch_set_current(&mut *data, 0);
                     } else {
-                        window_switch_set_current(data, current + 1);
+                        window_switch_set_current(&mut *data, current + 1);
                     }
                 }
             }
             8589934617 => {
-                visible = window_switch_visible(data);
+                visible = window_switch_visible(&*data);
                 if current >= visible {
-                    window_switch_set_current(data, current - visible);
+                    window_switch_set_current(&mut *data, current - visible);
                 } else {
-                    window_switch_set_current(data, 0 as u32);
+                    window_switch_set_current(&mut *data, 0);
                 }
             }
             8589934616 => {
-                visible = window_switch_visible(data);
-                window_switch_set_current(data, current + visible);
+                visible = window_switch_visible(&*data);
+                window_switch_set_current(&mut *data, current + visible);
             }
             8589934614 => {
-                window_switch_set_current(data, 0 as u32);
+                window_switch_set_current(&mut *data, 0);
             }
             8589934615 => {
                 if size > 0 as u32 {
-                    window_switch_set_current(data, size - 1);
+                    window_switch_set_current(&mut *data, size - 1);
                 }
             }
             _ => {}

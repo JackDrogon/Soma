@@ -1,8 +1,6 @@
 pub use crate::app::server_client::{client, client_theme};
 
-use crate::config::options::{
-    OptionStore, options_array_first, options_array_get_index, options_array_item_number, options_get,
-};
+use crate::config::options::{OptionStore, options_array_first};
 
 use crate::app::log::LogBytes;
 use crate::platform::compat::strtonum::strtonum_bytes;
@@ -1672,7 +1670,8 @@ impl ColourPalette {
     /// # Safety
     /// `options` points at a live options tree that defines `pane-colours`.
     pub unsafe fn update_from_options(&mut self, options: *mut OptionStore) {
-        let option = options_get(options, c"pane-colours".as_ptr());
+        // SAFETY: the function contract guarantees a live, exclusively accessed option store.
+        let option = (&mut *options).get(b"pane-colours");
         if options_array_first(option).is_null() {
             self.option_entries = None;
             return;
@@ -1681,12 +1680,12 @@ impl ColourPalette {
             .option_entries
             .get_or_insert_with(|| Box::new([None; 256]));
         for (index, entry) in (0..).zip(table.iter_mut()) {
-            let item = options_array_get_index(option, index);
+            let item = (&mut *option).array_item_at(index);
             *entry = if item.is_null() {
                 None
             } else {
                 // The option only accepts parsed colours, so the number decodes.
-                Colour::try_from(options_array_item_number(item) as i32).ok()
+                Colour::try_from((&*item).number() as i32).ok()
             };
         }
     }

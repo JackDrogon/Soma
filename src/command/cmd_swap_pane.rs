@@ -1,7 +1,5 @@
 use crate::app::server_client::server_client_remove_pane;
 use crate::app::server_fn::server_redraw_window;
-use crate::command::arguments::Args;
-use crate::command::arguments::args_has;
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
@@ -45,10 +43,7 @@ pub static cmd_swap_pane_entry: cmd_entry = cmd_entry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_swap_pane_exec,
 };
-unsafe extern "C" fn cmd_swap_pane_next_tiled_pane(
-    w: *mut window,
-    mut wp: *mut window_pane,
-) -> *mut window_pane {
+unsafe fn cmd_swap_pane_next_tiled_pane(w: *mut window, mut wp: *mut window_pane) -> *mut window_pane {
     while !wp.is_null() {
         let pane = &*wp;
         let window = &*pane.window();
@@ -65,10 +60,7 @@ unsafe extern "C" fn cmd_swap_pane_next_tiled_pane(
     }
     return wp;
 }
-unsafe extern "C" fn cmd_swap_pane_prev_tiled_pane(
-    w: *mut window,
-    mut wp: *mut window_pane,
-) -> *mut window_pane {
+unsafe fn cmd_swap_pane_prev_tiled_pane(w: *mut window, mut wp: *mut window_pane) -> *mut window_pane {
     while !wp.is_null() {
         let pane = &*wp;
         let window = &*pane.window();
@@ -90,7 +82,8 @@ unsafe fn cmd_swap_pane_exec(
     item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = cmd_get_args((&raw const *command).cast_mut());
+    // SAFETY: command arguments remain live for the command execution.
+    let arguments = &*cmd_get_args((&raw const *command).cast_mut());
     let source = cmdq_get_source(item);
     let target = cmdq_get_target(item);
     let mut src_w: *mut window = ptr::null_mut();
@@ -128,10 +121,10 @@ unsafe fn cmd_swap_pane_exec(
         cmdq_error_fmt(item, |message| message.bytes(b"pane is modal"));
         return Err(CmdError);
     }
-    if window_push_zoom(dst_w, 0 as i32, args_has(args, 'Z' as u8)) != 0 {
+    if window_push_zoom(dst_w, 0 as i32, i32::from(arguments.flag_count(b'Z') != 0)) != 0 {
         server_redraw_window(dst_w);
     }
-    if args_has(args, 'D' as u8) != 0 {
+    if arguments.flag_count(b'D') != 0 {
         if window_pane_is_floating(dst_wp) != 0 {
             cmdq_error_fmt(item, |message| message.bytes(b"cannot swap down on floating pane"));
             return Err(CmdError);
@@ -143,7 +136,7 @@ unsafe fn cmd_swap_pane_exec(
             src_wp = crate::mux::window::window_pane_first(dst_w);
             src_wp = cmd_swap_pane_next_tiled_pane(dst_w, src_wp);
         }
-    } else if args_has(args, 'U' as u8) != 0 {
+    } else if arguments.flag_count(b'U') != 0 {
         if window_pane_is_floating(dst_wp) != 0 {
             cmdq_error_fmt(item, |message| message.bytes(b"cannot swap up on floating pane"));
             return Err(CmdError);
@@ -156,7 +149,7 @@ unsafe fn cmd_swap_pane_exec(
             src_wp = cmd_swap_pane_prev_tiled_pane(dst_w, src_wp);
         }
     }
-    if src_w != dst_w && window_push_zoom(src_w, 0 as i32, args_has(args, 'Z' as u8)) != 0 {
+    if src_w != dst_w && window_push_zoom(src_w, 0 as i32, i32::from(arguments.flag_count(b'Z') != 0)) != 0 {
         server_redraw_window(src_w);
     }
     if src_wp != dst_wp {
@@ -232,7 +225,7 @@ unsafe fn cmd_swap_pane_exec(
         (*dst_wp).xoff = xoff as i32;
         (*dst_wp).yoff = yoff as i32;
         window_pane_resize(dst_wp, sx, sy);
-        if args_has(args, b'd') == 0 {
+        if arguments.flag_count(b'd') == 0 {
             if src_w != dst_w {
                 window_set_active_pane(src_w, dst_wp, 1 as i32);
                 window_set_active_pane(dst_w, src_wp, 1 as i32);

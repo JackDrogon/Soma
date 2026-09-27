@@ -3,6 +3,8 @@ use std::mem::ManuallyDrop;
 use std::ptr;
 use std::rc::Rc;
 
+use bstr::BStr;
+
 use crate::command::arguments::Args;
 pub use crate::command::arguments::{ArgValue, args_parse};
 pub use crate::command::cmd_find::{FindFlags, TargetKind};
@@ -87,8 +89,7 @@ use crate::command::cmd_swap_window::cmd_swap_window_entry;
 use crate::command::cmd_switch_client::cmd_switch_client_entry;
 use crate::command::cmd_unbind_key::cmd_unbind_key_entry;
 use crate::command::cmd_wait_for::cmd_wait_for_entry;
-use crate::config::options::options_array_item_string;
-use crate::config::options::{options_array_first, options_array_next, options_get_only};
+use crate::config::options::{options_array_first, options_array_next};
 use crate::platform::libc_bindings::free;
 use crate::platform::xmalloc::{xcalloc, xmemdup, xreallocarray, xstrdup};
 
@@ -150,6 +151,22 @@ impl Command {
     #[must_use]
     pub fn entry(&self) -> &'static cmd_entry {
         self.entry
+    }
+
+    /// The file the command was read from, as raw bytes.
+    #[inline]
+    #[must_use]
+    pub(crate) fn file(&self) -> Option<&BStr> {
+        self.file
+            .as_ref()
+            .map(|file| BStr::new(file.to_bytes()))
+    }
+
+    /// The line the command was read from.
+    #[inline]
+    #[must_use]
+    pub(crate) fn line(&self) -> u32 {
+        self.line
     }
 
     /// The file and line the command was read from.
@@ -701,13 +718,14 @@ pub unsafe fn cmd_get_parse_flags(cmd: *mut cmd) -> i32 {
 /// What `command-alias` maps `name` to: the text after `=` of the first
 /// `name=...` item.
 pub unsafe fn cmd_get_alias(name: &[u8]) -> Option<CString> {
-    let aliases = options_get_only(global_options, c"command-alias".as_ptr());
+    let options = &mut *global_options;
+    let aliases = options.get_only(b"command-alias");
     if aliases.is_null() {
         return None;
     }
     let mut item = options_array_first(aliases);
     while !item.is_null() {
-        let text = CStr::from_ptr(options_array_item_string(item)).to_bytes();
+        let text = (&*item).string();
         if let Some(equals) = text
             .iter()
             .position(|&byte| byte == b'=')
@@ -818,7 +836,7 @@ pub unsafe fn cmd_print(cmd: *mut cmd) -> *mut ::core::ffi::c_char {
 // take a handle only borrow it, except `cmd_list_free`.
 
 /// A handle to a new empty list.
-pub unsafe fn cmd_list_new() -> *mut cmd_list {
+pub fn cmd_list_new() -> *mut cmd_list {
     Rc::into_raw(Rc::new(CmdList::new())).cast_mut()
 }
 /// Gives back the count one handle owns, freeing the list with the last one.
@@ -1077,19 +1095,38 @@ mod tests {
     //! Logging writes a timestamped file rather than a return value, so the case
     //! re-runs this binary as a child in a private directory and reads that file.
 
-    use std::ffi::CString;
+    use std::ffi::{CStr, CString};
     use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::process::Command as ProcessCommand;
 
     use crate::app::log::{log_add_level, log_open};
     use crate::platform::compat::vis::strvisx;
     use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
 
-    use super::cmd_log_argv;
+    use bstr::BStr;
+
+    use super::{CMD_TABLE, Command, cmd_log_argv};
+    use crate::command::arguments::Args;
 
     const CHILD_ENV: &str = "SOMA_CMD_LOG_ARGV_CHILD";
     const CHILD_TEST: &str = "command::cmd::tests::capture_child";
     const LOG_PREFIX: &str = "tmux-cmd-log-argv-";
+
+    #[test]
+    fn source_accessors_borrow_empty_non_utf8_and_nul_cut_bytes() {
+        let source = CStr::from_bytes_until_nul(b"file-\xff\0ignored").expect("fixture has a NUL");
+        let command = Command::new(CMD_TABLE[0], Box::new(Args::default()), Some(source.to_owned()), 17, 0);
+        assert_eq!(command.file(), Some(BStr::new(b"file-\xff")));
+        assert_eq!(command.line(), 17);
+
+        let empty = Command::new(CMD_TABLE[0], Box::new(Args::default()), Some(CString::default()), 0, 0);
+        assert_eq!(empty.file(), Some(BStr::new(b"")));
+        assert_eq!(empty.line(), 0);
+
+        let unknown = Command::new(CMD_TABLE[0], Box::new(Args::default()), None, 9, 0);
+        assert_eq!(unknown.file(), None);
+        assert_eq!(unknown.line(), 9);
+    }
 
     #[test]
     fn captured_log_prefix_indices_and_raw_bytes() {
@@ -1187,7 +1224,7 @@ mod tests {
 
     fn run_child(run_root: &Path) -> std::process::Output {
         let executable = std::env::current_exe().expect("missing current unit-test executable");
-        Command::new("/usr/bin/timeout")
+        ProcessCommand::new("/usr/bin/timeout")
             .args(["--signal=TERM", "--kill-after=1s", "5s"])
             .arg(executable)
             .args(["--exact", CHILD_TEST, "--nocapture", "--test-threads=1"])
@@ -1508,6 +1545,11 @@ mod tests {
                 .to_string()
         }
 
+        fn shown(text: &[u8]) -> String {
+            text.escape_ascii()
+                .to_string()
+        }
+
         /// Group numbers in the order they were first seen.
         #[derive(Default)]
         struct Groups(HashMap<u32, usize>);
@@ -1577,19 +1619,21 @@ mod tests {
                 writeln!(out, "  print {flags}: {}", take(cmd_list_print(list, flags))).unwrap();
             }
             for command in commands(list) {
-                let mut file = ptr::null();
-                let mut line = 0;
-                cmd_get_source(command, &raw mut file, &raw mut line);
+                let command_ref = &*command;
+                let file = command_ref
+                    .file()
+                    .map_or_else(|| "(null)".to_owned(), |file| shown(file));
                 writeln!(
                     out,
-                    "  command {} group {} source {}:{line} flags {}: {}",
+                    "  command {} group {} source {}:{} flags {}: {}",
                     borrowed(
                         (*cmd_get_entry(command))
                             .name
                             .as_ptr()
                     ),
                     groups.name(cmd_get_group(command)),
-                    borrowed(file),
+                    file,
+                    command_ref.line(),
                     cmd_get_parse_flags(command),
                     take(cmd_print(command)),
                 )

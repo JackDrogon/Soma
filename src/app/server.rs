@@ -26,8 +26,6 @@ use tokio::sync::watch;
 
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
 
-use crate::config::options::{options_get_number, options_set_number};
-
 use crate::app::driver::{RoleDriver, run_role};
 use crate::app::endpoint::endpoint_dispatch;
 use crate::app::file::file_dispatch;
@@ -90,12 +88,10 @@ pub const CLIENT_SUSPENDED: i32 = 0x40 as i32;
 pub const CLIENT_IDENTIFIED: i32 = 0x40000 as i32;
 pub const CLIENT_DEFAULTSOCKET: i32 = 0x8000000 as i32;
 pub const CLIENT_NOFORK: i32 = 0x40000000 as i32;
-#[unsafe(no_mangle)]
 pub static mut clients: clients = clients {
     tqh_first: ptr::null_mut(),
     tqh_last: ptr::null_mut(),
 };
-#[unsafe(no_mangle)]
 pub static mut server_proc: *mut tmuxproc = ptr::null_mut();
 static mut server_fd: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
 static mut server_client_flags: uint64_t = 0;
@@ -283,7 +279,6 @@ impl ServerListenerState {
         }
     }
 }
-#[unsafe(no_mangle)]
 pub static mut current_time: time_t = 0;
 pub unsafe fn server_set_marked(session: *mut session, winlink: *mut winlink, pane: *mut window_pane) {
     let marked = marked_pane_state();
@@ -316,9 +311,8 @@ pub unsafe fn server_is_marked(session: *mut session, winlink: *mut winlink, pan
 pub unsafe fn server_check_marked() -> i32 {
     cmd_find_valid_state(marked_pane_state())
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_create_socket(
-    mut flags: uint64_t,
+pub unsafe fn server_create_socket(
+    mut flags: u64,
     mut cause: *mut *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
     let mut sa: sockaddr_un = sockaddr_un {
@@ -419,10 +413,9 @@ pub(crate) unsafe fn server_handle_tidy_due(core: crate::app::core::CoreHandle) 
     );
     server_arm_tidy(core);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_start(
+pub unsafe fn server_start(
     mut client: *mut tmuxproc,
-    mut flags: uint64_t,
+    mut flags: u64,
     mut lockfd: ::core::ffi::c_int,
     mut lockfile: *mut ::core::ffi::c_char,
 ) -> ::core::ffi::c_int {
@@ -501,7 +494,8 @@ async unsafe fn server_role_main(fd: i32, flags: u64, lockfd: i32, lockfile: *mu
     let c = if !flags & CLIENT_NOFORK as u64 != 0 {
         server_client_create(fd, &mut driver)
     } else {
-        options_set_number(global_options, b"exit-empty\0".as_ptr() as *const ::core::ffi::c_char, 0 as i64);
+        let options = &mut *global_options;
+        options.set_number(b"exit-empty", 0);
         ptr::null_mut()
     };
     if lockfd >= 0 as i32 {
@@ -624,12 +618,11 @@ unsafe fn server_loop(driver: &mut RoleDriver) -> i32 {
             .io_context()
             .request_core_turn();
     }
-    if options_get_number(global_options, b"exit-empty\0".as_ptr() as *const ::core::ffi::c_char) == 0
-        && server_exit == 0
-    {
+    let options = &mut *global_options;
+    if options.number(b"exit-empty") == 0 && server_exit == 0 {
         return 0 as i32;
     }
-    if options_get_number(global_options, b"exit-unattached\0".as_ptr() as *const ::core::ffi::c_char) == 0 {
+    if options.number(b"exit-unattached") == 0 {
         if sessions_empty() == 0 {
             return 0 as i32;
         }
@@ -697,7 +690,7 @@ unsafe fn server_dispatch_deferred_frees(driver: &mut RoleDriver) {
         }
     });
 }
-unsafe extern "C" fn server_send_exit() {
+unsafe fn server_send_exit() {
     let mut c: *mut client = ptr::null_mut();
     let mut c1: *mut client = ptr::null_mut();
     let mut s: *mut session = ptr::null_mut();
@@ -728,8 +721,7 @@ unsafe extern "C" fn server_send_exit() {
         s = s1;
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_update_socket() {
+pub unsafe fn server_update_socket() {
     let mut s: *mut session = ptr::null_mut();
     static mut last: i32 = -1 as i32;
     let mut n: i32 = 0;
@@ -869,7 +861,7 @@ unsafe fn server_child_exited(mut pid: i32, mut status: i32, io: &mut crate::app
                     .flags
                     .insert(crate::mux::window::PaneFlags::EXITED);
                 window_pane_wait_finish(wp);
-                spawn_editor_finish(wp);
+                spawn_editor_finish(&mut *wp);
                 if window_pane_destroy_ready(wp) != 0 {
                     server_destroy_pane(wp, 1 as i32);
                 }
@@ -960,8 +952,8 @@ pub(crate) unsafe fn server_add_message(build: impl FnOnce(&mut ByteWriter)) {
 /// Numbers only grow along the log, so the first message still covered ends
 /// the sweep.
 unsafe fn server_trim_messages(log: &mut VecDeque<MessageEntry>) {
-    let limit =
-        options_get_number(global_options, b"message-limit\0".as_ptr() as *const ::core::ffi::c_char) as u32;
+    let options = &mut *global_options;
+    let limit = options.number(b"message-limit") as u32;
 
     while let Some(oldest) = log.front() {
         if oldest
@@ -1005,9 +997,7 @@ pub(crate) mod tests {
 
         use crate::app::log::{log_add_level, log_open};
         use crate::app::tmux::global_options;
-        use crate::config::options::{
-            options_create, options_default, options_free, options_search, options_set_number,
-        };
+        use crate::config::options::{options_create, options_default, options_free, options_search};
         use crate::platform::alloc_failure_harness::{
             arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
         };
@@ -1064,7 +1054,10 @@ pub(crate) mod tests {
             }
 
             fn set_limit(&self, limit: i64) {
-                unsafe { options_set_number(global_options, c"message-limit".as_ptr(), limit) };
+                unsafe {
+                    let options = &mut *global_options;
+                    options.set_number(b"message-limit", limit);
+                }
             }
 
             /// The stored messages as the bytes and numbers a reader sees, oldest first.

@@ -6,7 +6,7 @@ pub use crate::app::server_client::client;
 use crate::app::tmux::{get_timer, global_options, global_w_options};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes};
-use crate::platform::libc_bindings::strtonum;
+use crate::platform::compat::strtonum::strtonum_bytes;
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 pub use crate::terminal::screen_write::ScreenWriter;
 use crate::terminal::screen_write::{
@@ -20,23 +20,23 @@ use crate::terminal::tty::tty_window_offset;
 use crate::terminal::tty_acs::tty_acs_get;
 use crate::terminal::tty_keys::MouseEvent;
 use crate::ui::status::status_message_set;
+use bstr::{BStr, BString, ByteSlice};
 use std::ffi::{CStr, CString};
 use std::time::Duration;
-use std::{mem, ptr};
+use std::{mem, ptr, slice};
 use tokio::time::Instant;
 
 use crate::command::arguments::Args;
 pub use crate::command::arguments::args_parse;
-use crate::command::arguments::{args_count, args_has, args_string, args_values};
 use crate::command::cmd::{CmdFlow, CmdResult, cmd_mouse_at, cmd_mouse_pane};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_append, cmdq_get_callback1};
-use crate::config::options::{OptionStore, options_get_number, options_get_string};
+use crate::config::options::OptionStore;
 use crate::format::draw::format_draw;
 pub use crate::format::format_tree;
 use crate::format::{
-    format_add, format_add_cb, format_create_defaults, format_expand, format_free, format_get_pane,
-    format_grid_hyperlink, format_grid_line, format_grid_word, format_single,
+    format_create_defaults, format_free, format_get_pane, format_grid_hyperlink, format_grid_line,
+    format_grid_word, format_single_bytes,
 };
 pub use crate::mux::session::session;
 
@@ -68,8 +68,7 @@ use crate::events::events_fire_pane;
 use crate::platform::xmalloc::{xcalloc, xmalloc, xrealloc, xreallocarray, xstrdup};
 
 use crate::platform::libc_bindings::{
-    free, memcmp, memcpy, memmove, regcomp, regexec, regfree, strcasecmp, strchr, strcmp, strcspn, strlen,
-    tolower,
+    free, memcmp, memcpy, memmove, regcomp, regexec, regfree, strchr, strcmp, strcspn, strlen, tolower,
 };
 pub use crate::platform::libc_bindings::{
     regex_t, regmatch_t, size_t, ssize_t, time_t, u_char, u_int, uint64_t,
@@ -98,7 +97,7 @@ pub struct window_copy_mode_data {
     pub selflag: CopySelectionUnit,
     pub recentre_state: CopyRecentreState,
     pub recentre_line: u32,
-    pub separators: *const ::core::ffi::c_char,
+    pub separators: Option<Box<BString>>,
     pub dx: u32,
     pub dy: u32,
     pub selrx: u32,
@@ -251,8 +250,7 @@ impl window_copy_line_numbers {
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::UCHAR_MAX;
 pub use crate::platform::libc_bindings::{INT_MAX, REG_EXTENDED, REG_ICASE, REG_NOTBOL, UINT_MAX};
-pub const WHITESPACE: [::core::ffi::c_char; 3] =
-    unsafe { mem::transmute::<[u8; 3], [::core::ffi::c_char; 3]>(*b"\t \0") };
+pub const WHITESPACE: &CStr = c"\t ";
 pub const MODEKEY_EMACS: ::core::ffi::c_int = 0 as ::core::ffi::c_int;
 pub const MODEKEY_VI: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const MOUSE_MASK_BUTTONS: ::core::ffi::c_int = 195 as ::core::ffi::c_int;
@@ -280,7 +278,7 @@ pub const WINDOW_COPY_SEARCH_MAX_LINE: ::core::ffi::c_int = 2000 as ::core::ffi:
 pub const WINDOW_COPY_DRAG_REPEAT_TIME: ::core::ffi::c_int = 50000 as ::core::ffi::c_int;
 pub const WINDOW_COPY_REFRESH_INTERVAL: ::core::ffi::c_int = 50000 as ::core::ffi::c_int;
 unsafe fn window_copy_deadline_owner(wme: *mut window_mode_entry) -> (CoreHandle, DeadlineOwner) {
-    let wp = (*wme).wp;
+    let wp = (*wme).pane();
     let core = (*wp)
         .model
         .expect("copy mode pane has no core owner");
@@ -324,7 +322,7 @@ unsafe fn window_copy_arm_deadline(wme: *mut window_mode_entry, kind: DeadlineKi
     }
 }
 unsafe fn window_copy_handle_drag_deadline(mut wme: *mut window_mode_entry) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     if (*wp).current_mode() != wme {
         return;
@@ -422,14 +420,14 @@ unsafe fn window_copy_clone_screen(
     }
     return dst;
 }
-unsafe fn window_copy_sync_snapshot(mut data: *mut window_copy_mode_data, mut src: *mut Grid) {
-    (*data).sync_added = (*src).scroll_added;
-    (*data).sync_collected = (*src).scroll_collected;
-    (*data).sync_generation = (*src).scroll_generation;
+fn window_copy_sync_snapshot(data: &mut window_copy_mode_data, source: &Grid) {
+    data.sync_added = source.scroll_added;
+    data.sync_collected = source.scroll_collected;
+    data.sync_generation = source.scroll_generation;
 }
 unsafe fn window_copy_sync_backing(mut wme: *mut window_mode_entry) -> ::core::ffi::c_int {
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
-    let mut wp: *mut window_pane = (*wme).swp;
+    let mut wp: *mut window_pane = (*wme).source_pane();
     let mut src: *mut Screen = &raw mut (*wp).base;
     let mut dst: *mut Screen = (*data).backing;
     let mut sg: *mut Grid = (*src).grid;
@@ -440,7 +438,7 @@ unsafe fn window_copy_sync_backing(mut wme: *mut window_mode_entry) -> ::core::f
     let added: u32;
     let collected: u32;
     let kept: u32;
-    if (*data).viewmode != 0 || (*wme).swp != (*wme).wp {
+    if (*data).viewmode != 0 || (*wme).source_pane() != (*wme).pane() {
         return 0 as ::core::ffi::c_int;
     }
     if (*sg).width != (*dg).width
@@ -491,7 +489,7 @@ unsafe fn window_copy_sync_backing(mut wme: *mut window_mode_entry) -> ::core::f
     return 1 as ::core::ffi::c_int;
 }
 unsafe fn window_copy_common_init(mut wme: *mut window_mode_entry) -> *mut window_copy_mode_data {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut data: *mut window_copy_mode_data;
     let mut base: *mut Screen = &raw mut (*wp).base;
     let (core, _) = window_copy_deadline_owner(wme);
@@ -536,8 +534,9 @@ unsafe fn window_copy_common_init(mut wme: *mut window_mode_entry) -> *mut windo
     screen_set_default_cursor(&raw mut (*data).screen, global_w_options);
     let pane = &*wp;
     let window = &*pane.window();
-    (*data).modekeys = options_get_number(window.options, b"mode-keys\0".as_ptr() as *const ::core::ffi::c_char)
-        as ::core::ffi::c_int;
+    // SAFETY: the window owns this option store for the duration of initialization.
+    let options = &mut *window.options;
+    (*data).modekeys = options.number(b"mode-keys") as ::core::ffi::c_int;
     (*wme).state = Some(Box::from_raw(data));
     return data;
 }
@@ -547,7 +546,7 @@ unsafe fn window_copy_init(
     _fs: *const cmd_find_state,
     mut args: *mut Args,
 ) -> (Box<dyn WindowMode>, *mut Screen) {
-    let mut wp: *mut window_pane = (*wme).swp;
+    let mut wp: *mut window_pane = (*wme).source_pane();
     let mut data: *mut window_copy_mode_data = ptr::null_mut();
     let mut base: *mut Screen = &raw mut (*wp).base;
     let mut ctx: ScreenWriter = ScreenWriter::default();
@@ -559,9 +558,9 @@ unsafe fn window_copy_init(
         &raw mut (*data).screen,
         &raw mut cx,
         &raw mut cy,
-        ((*wme).swp != (*wme).wp) as ::core::ffi::c_int,
+        ((*wme).source_pane() != (*wme).pane()) as ::core::ffi::c_int,
     );
-    window_copy_sync_snapshot(data, (*base).grid);
+    window_copy_sync_snapshot(&mut *data, &*(*base).grid);
     (*data).cx = cx;
     let backing_history_size = {
         let backing = &*(*data).backing;
@@ -575,8 +574,10 @@ unsafe fn window_copy_init(
         (*data).cy = cy - backing_history_size;
         (*data).oy = 0 as u_int;
     }
-    (*data).scroll_exit = args_has(args, 'e' as u_char);
-    (*data).hide_position = args_has(args, 'H' as u_char);
+    // SAFETY: copy-mode initialization only borrows the immutable argument set for this call.
+    let arguments = &*args;
+    (*data).scroll_exit = arguments.flag_count(b'e') as i32;
+    (*data).hide_position = arguments.flag_count(b'H') as i32;
     if let Some(links) = &(*base).hyperlinks {
         (*data)
             .screen
@@ -631,7 +632,7 @@ unsafe fn window_copy_view_init(
     _fs: *const cmd_find_state,
     _args: *mut Args,
 ) -> (Box<dyn WindowMode>, *mut Screen) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut data: *mut window_copy_mode_data = ptr::null_mut();
     let mut base: *mut Screen = &raw mut (*wp).base;
     let base_screen = &*base;
@@ -810,8 +811,7 @@ pub(crate) unsafe fn window_copy_add(
     window_copy_redraw_lines(wme, old_cy, ((*backing).cursor_y + 1).wrapping_sub(old_cy));
     ctx.finish();
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_copy_scroll(
+pub unsafe fn window_copy_scroll(
     mut wp: *mut window_pane,
     mut sl_mpos: ::core::ffi::c_int,
     mut my: u_int,
@@ -863,7 +863,7 @@ unsafe fn window_copy_scroll1(
     // Dragging the slider below its current position gives a negative signed scroll delta.
     let delta = offset.wrapping_sub(new_offset) as i32;
     let absolute_y = backing_grid.history_size + (*data).cy - (*data).oy;
-    let ox = window_copy_find_length(wme, absolute_y);
+    let ox = window_copy_find_length(backing_grid, absolute_y);
     if (*data).cx != ox {
         (*data).lastcx = (*data).cx;
         (*data).lastsx = ox;
@@ -903,7 +903,7 @@ unsafe fn window_copy_scroll1(
         || (*data).rectflag == 0
     {
         let py = window_copy_visible_row(backing_grid.history_size, (*data).oy, (*data).cy);
-        let px = window_copy_find_length(wme, py);
+        let px = window_copy_find_length(backing_grid, py);
         if (*data).cx >= (*data).lastsx && (*data).cx != px || (*data).cx > px {
             window_copy_cursor_end_of_line(wme);
         }
@@ -929,8 +929,7 @@ unsafe fn window_copy_scroll1(
     window_pane_scrollbar_show(wp, 1 as ::core::ffi::c_int);
     window_copy_redraw_screen(wme);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_copy_pageup(mut wp: *mut window_pane, mut half_page: ::core::ffi::c_int) {
+pub unsafe fn window_copy_pageup(mut wp: *mut window_pane, mut half_page: ::core::ffi::c_int) {
     window_copy_pageup1((*wp).current_mode(), half_page);
 }
 unsafe fn window_copy_pageup1(wme: *mut window_mode_entry, half_page: i32) {
@@ -941,7 +940,7 @@ unsafe fn window_copy_pageup1(wme: *mut window_mode_entry, half_page: i32) {
     let backing_grid = &*backing.grid;
     let screen_height = screen_grid.height;
     let current_row = window_copy_visible_row(backing_grid.history_size, (*data).oy, (*data).cy);
-    let ox = window_copy_find_length(wme, current_row);
+    let ox = window_copy_find_length(backing_grid, current_row);
     if (*data).cx != ox {
         (*data).lastcx = (*data).cx;
         (*data).lastsx = ox;
@@ -971,7 +970,7 @@ unsafe fn window_copy_pageup1(wme: *mut window_mode_entry, half_page: i32) {
         || (*data).rectflag == 0
     {
         let py = backing_grid.history_size + (*data).cy - (*data).oy;
-        let px = window_copy_find_length(wme, py);
+        let px = window_copy_find_length(backing_grid, py);
         if (*data).cx >= (*data).lastsx && (*data).cx != px || (*data).cx > px {
             window_copy_cursor_end_of_line(wme);
         }
@@ -984,11 +983,10 @@ unsafe fn window_copy_pageup1(wme: *mut window_mode_entry, half_page: i32) {
         window_copy_search_marks(wme, ptr::null_mut(), (*data).searchregex, 1 as ::core::ffi::c_int);
     }
     window_copy_update_selection(wme, 1 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
-    window_pane_scrollbar_show((*wme).wp, 1 as ::core::ffi::c_int);
+    window_pane_scrollbar_show((*wme).pane(), 1 as ::core::ffi::c_int);
     window_copy_redraw_screen(wme);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_copy_pagedown(
+pub unsafe fn window_copy_pagedown(
     mut wp: *mut window_pane,
     mut half_page: ::core::ffi::c_int,
     mut scroll_exit: ::core::ffi::c_int,
@@ -1006,7 +1004,7 @@ unsafe fn window_copy_pagedown1(wme: *mut window_mode_entry, half_page: i32, scr
     let backing_grid = &*backing.grid;
     let screen_height = screen_grid.height;
     let current_row = backing_grid.history_size + (*data).cy - (*data).oy;
-    let ox = window_copy_find_length(wme, current_row);
+    let ox = window_copy_find_length(backing_grid, current_row);
     if (*data).cx != ox {
         (*data).lastcx = (*data).cx;
         (*data).lastsx = ox;
@@ -1039,7 +1037,7 @@ unsafe fn window_copy_pagedown1(wme: *mut window_mode_entry, half_page: i32, scr
         || (*data).rectflag == 0
     {
         let py = backing_grid.history_size + (*data).cy - (*data).oy;
-        let px = window_copy_find_length(wme, py);
+        let px = window_copy_find_length(backing_grid, py);
         if (*data).cx >= (*data).lastsx && (*data).cx != px || (*data).cx > px {
             window_copy_cursor_end_of_line(wme);
         }
@@ -1061,7 +1059,7 @@ unsafe fn window_copy_pagedown1(wme: *mut window_mode_entry, half_page: i32, scr
         window_copy_search_marks(wme, ptr::null_mut(), (*data).searchregex, 1 as ::core::ffi::c_int);
     }
     window_copy_update_selection(wme, 1 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
-    window_pane_scrollbar_show((*wme).wp, 1 as ::core::ffi::c_int);
+    window_pane_scrollbar_show((*wme).pane(), 1 as ::core::ffi::c_int);
     window_copy_redraw_screen(wme);
     return 0 as ::core::ffi::c_int;
 }
@@ -1071,10 +1069,10 @@ unsafe fn window_copy_previous_paragraph(mut wme: *mut window_mode_entry) {
     let backing = &*(*data).backing;
     let backing_grid = &*backing.grid;
     oy = backing_grid.history_size + (*data).cy - (*data).oy;
-    while oy > 0 as u_int && window_copy_find_length(wme, oy) == 0 as u_int {
+    while oy > 0 as u_int && window_copy_find_length(backing_grid, oy) == 0 as u_int {
         oy -= 1;
     }
-    while oy > 0 as u_int && window_copy_find_length(wme, oy) > 0 as u_int {
+    while oy > 0 as u_int && window_copy_find_length(backing_grid, oy) > 0 as u_int {
         oy -= 1;
     }
     window_copy_scroll_to(wme, 0 as u_int, oy, 0 as ::core::ffi::c_int);
@@ -1091,13 +1089,13 @@ unsafe fn window_copy_next_paragraph(mut wme: *mut window_mode_entry) {
     let screen_grid = &*screen.grid;
     oy = backing_grid.history_size + (*data).cy - (*data).oy;
     maxy = backing_grid.history_size + screen_grid.height - 1;
-    while oy < maxy && window_copy_find_length(wme, oy) == 0 as u_int {
+    while oy < maxy && window_copy_find_length(backing_grid, oy) == 0 as u_int {
         oy += 1;
     }
-    while oy < maxy && window_copy_find_length(wme, oy) > 0 as u_int {
+    while oy < maxy && window_copy_find_length(backing_grid, oy) > 0 as u_int {
         oy += 1;
     }
-    ox = window_copy_find_length(wme, oy);
+    ox = window_copy_find_length(backing_grid, oy);
     window_copy_scroll_to(wme, ox, oy, 0 as ::core::ffi::c_int);
 }
 /// The word at coordinates the pane's own view names: copy mode reads the
@@ -1180,12 +1178,10 @@ unsafe fn window_copy_formats(mut wme: *mut window_mode_entry, mut ft: *mut form
     let mut t: time_t = 0;
     gl = grid_get_line(backing.grid, hsize - (*data).oy);
     t = grid_line_time(gl);
-    format_add(ft, b"top_line_time\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{}", t as ::core::ffi::c_ulonglong)
-    });
-    format_add(ft, b"scroll_position\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{}", (*data).oy as ::core::ffi::c_int)
-    });
+    // SAFETY: the caller owns the format tree for this synchronous callback.
+    let tree = &mut *ft;
+    tree.add(b"top_line_time", |message| write!(message, "{}", t as ::core::ffi::c_ulonglong));
+    tree.add(b"scroll_position", |message| write!(message, "{}", (*data).oy as ::core::ffi::c_int));
     if window_copy_line_number_is_absolute(wme) != 0 {
         position = hsize - (*data).oy + 1;
         limit = hsize + backing_grid.height;
@@ -1193,93 +1189,53 @@ unsafe fn window_copy_formats(mut wme: *mut window_mode_entry, mut ft: *mut form
         position = (*data).oy;
         limit = hsize;
     }
-    format_add(ft, b"copy_position\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{position}")
-    });
-    format_add(ft, b"copy_position_limit\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{limit}")
-    });
-    format_add(ft, b"copy_line_numbers\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{}", window_copy_line_numbers_active(wme))
-    });
-    format_add(ft, b"refresh_active\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{}", (*data).refresh_active)
-    });
-    format_add(ft, b"rectangle_toggle\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{}", (*data).rectflag)
-    });
-    format_add(ft, b"copy_cursor_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{}", (*data).cx as ::core::ffi::c_int)
-    });
-    format_add(ft, b"copy_cursor_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{}", (*data).cy as ::core::ffi::c_int)
-    });
+    tree.add(b"copy_position", |message| write!(message, "{position}"));
+    tree.add(b"copy_position_limit", |message| write!(message, "{limit}"));
+    tree.add(b"copy_line_numbers", |message| write!(message, "{}", window_copy_line_numbers_active(wme)));
+    tree.add(b"refresh_active", |message| write!(message, "{}", (*data).refresh_active));
+    tree.add(b"rectangle_toggle", |message| write!(message, "{}", (*data).rectflag));
+    tree.add(b"copy_cursor_x", |message| write!(message, "{}", (*data).cx as ::core::ffi::c_int));
+    tree.add(b"copy_cursor_y", |message| write!(message, "{}", (*data).cy as ::core::ffi::c_int));
     if (*data)
         .screen
         .sel
         .is_some()
     {
-        format_add(ft, b"selection_start_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            write!(message, "{}", (*data).selx as ::core::ffi::c_int)
-        });
-        format_add(ft, b"selection_start_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            write!(message, "{}", (*data).sely as ::core::ffi::c_int)
-        });
-        format_add(ft, b"selection_end_x\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            write!(message, "{}", (*data).endselx as ::core::ffi::c_int)
-        });
-        format_add(ft, b"selection_end_y\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            write!(message, "{}", (*data).endsely as ::core::ffi::c_int)
-        });
+        tree.add(b"selection_start_x", |message| write!(message, "{}", (*data).selx as ::core::ffi::c_int));
+        tree.add(b"selection_start_y", |message| write!(message, "{}", (*data).sely as ::core::ffi::c_int));
+        tree.add(b"selection_end_x", |message| write!(message, "{}", (*data).endselx as ::core::ffi::c_int));
+        tree.add(b"selection_end_y", |message| write!(message, "{}", (*data).endsely as ::core::ffi::c_int));
         if (*data)
             .cursordrag
             .0
             != CopyCursorDrag::CURSORDRAG_NONE.0
         {
-            format_add(ft, b"selection_active\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"1")
-            });
+            tree.add(b"selection_active", |message| message.bytes(b"1"));
         } else {
-            format_add(ft, b"selection_active\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"0")
-            });
+            tree.add(b"selection_active", |message| message.bytes(b"0"));
         }
         if (*data).endselx != (*data).selx || (*data).endsely != (*data).sely {
-            format_add(ft, b"selection_present\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"1")
-            });
+            tree.add(b"selection_present", |message| message.bytes(b"1"));
         } else {
-            format_add(ft, b"selection_present\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"0")
-            });
+            tree.add(b"selection_present", |message| message.bytes(b"0"));
         }
     } else {
-        format_add(ft, b"selection_active\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(b"0")
-        });
-        format_add(ft, b"selection_present\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(b"0")
-        });
+        tree.add(b"selection_active", |message| message.bytes(b"0"));
+        tree.add(b"selection_present", |message| message.bytes(b"0"));
     }
     match (*data).selflag {
         CopySelectionUnit::SEL_CHAR => {
-            format_add(ft, b"selection_mode\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"char")
-            });
+            tree.add(b"selection_mode", |message| message.bytes(b"char"));
         }
         CopySelectionUnit::SEL_WORD => {
-            format_add(ft, b"selection_mode\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"word")
-            });
+            tree.add(b"selection_mode", |message| message.bytes(b"word"));
         }
         CopySelectionUnit::SEL_LINE => {
-            format_add(ft, b"selection_mode\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"line")
-            });
+            tree.add(b"selection_mode", |message| message.bytes(b"line"));
         }
         _ => {}
     }
-    format_add(ft, b"search_present\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+    tree.add(b"search_present", |message| {
         write!(
             message,
             "{}",
@@ -1288,21 +1244,15 @@ unsafe fn window_copy_formats(mut wme: *mut window_mode_entry, mut ft: *mut form
                 .is_null() as ::core::ffi::c_int
         )
     });
-    format_add(ft, b"search_timed_out\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{}", (*data).timeout)
-    });
+    tree.add(b"search_timed_out", |message| write!(message, "{}", (*data).timeout));
     if (*data).searchcount != -1 as ::core::ffi::c_int {
-        format_add(ft, b"search_count\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            write!(message, "{}", (*data).searchcount)
-        });
-        format_add(ft, b"search_count_partial\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            write!(message, "{}", (*data).searchmore)
-        });
+        tree.add(b"search_count", |message| write!(message, "{}", (*data).searchcount));
+        tree.add(b"search_count_partial", |message| write!(message, "{}", (*data).searchmore));
     }
-    format_add_cb(ft, c"search_match".as_ptr(), window_copy_search_match_cb);
-    format_add_cb(ft, c"copy_cursor_word".as_ptr(), window_copy_cursor_word_cb);
-    format_add_cb(ft, c"copy_cursor_line".as_ptr(), window_copy_cursor_line_cb);
-    format_add_cb(ft, c"copy_cursor_hyperlink".as_ptr(), window_copy_cursor_hyperlink_cb);
+    tree.add_cb(b"search_match", window_copy_search_match_cb);
+    tree.add_cb(b"copy_cursor_word", window_copy_cursor_word_cb);
+    tree.add_cb(b"copy_cursor_line", window_copy_cursor_line_cb);
+    tree.add_cb(b"copy_cursor_hyperlink", window_copy_cursor_hyperlink_cb);
 }
 unsafe fn window_copy_get_screen(mut wme: *mut window_mode_entry) -> *mut Screen {
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
@@ -1366,12 +1316,13 @@ unsafe fn window_copy_resize(mut wme: *mut window_mode_entry, mut sx: u_int, mut
     window_copy_redraw_screen(wme);
 }
 unsafe fn window_copy_key_table(mut wme: *mut window_mode_entry) -> *const ::core::ffi::c_char {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let pane = &*wp;
     let window = &*pane.window();
-    if options_get_number(window.options, b"mode-keys\0".as_ptr() as *const ::core::ffi::c_char)
-        == MODEKEY_VI as ::core::ffi::c_longlong
-    {
+    // SAFETY: the pane's window keeps its option store alive during this lookup.
+    let options = &mut *window.options;
+    let vi_mode: i64 = MODEKEY_VI.into();
+    if options.number(b"mode-keys") == vi_mode {
         return b"copy-mode-vi\0".as_ptr() as *const ::core::ffi::c_char;
     }
     return b"copy-mode\0".as_ptr() as *const ::core::ffi::c_char;
@@ -1379,33 +1330,37 @@ unsafe fn window_copy_key_table(mut wme: *mut window_mode_entry) -> *const ::cor
 unsafe fn window_copy_expand_search_string(mut cs: *mut window_copy_cmd_state) -> ::core::ffi::c_int {
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
-    let mut ss: *const ::core::ffi::c_char = args_string((*cs).wargs, 0 as u_int);
-    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
-    if ss.is_null() || *ss as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
+    // SAFETY: the parsed arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    let Some(search) = arguments.string(0) else {
+        return 0 as ::core::ffi::c_int;
+    };
+    if search.is_empty() {
         return 0 as ::core::ffi::c_int;
     }
-    if args_has((*cs).args, 'F' as u_char) != 0 {
+    // SAFETY: the original argument set remains owned by the command state during this handler.
+    let original_arguments = &*(*cs).args;
+    if original_arguments.flag_count(b'F') != 0 {
         let entry = &*wme;
-        let pane = &*entry.wp;
-        expanded = format_single(
+        let pane = &*entry.pane();
+        let expanded = format_single_bytes(
             pane.model
                 .expect("copy mode pane has no core owner"),
             ptr::null_mut(),
-            ss,
+            search,
             ptr::null_mut(),
             ptr::null_mut(),
             ptr::null_mut(),
-            entry.wp,
+            entry.pane(),
         );
-        if *expanded as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
-            free(expanded as *mut ::core::ffi::c_void);
+        if expanded.is_empty() {
             return 0 as ::core::ffi::c_int;
         }
         free((*data).searchstr as *mut ::core::ffi::c_void);
-        (*data).searchstr = expanded;
+        (*data).searchstr = xstrdup(build_c_string_or_fatal(|value| value.bytes(&expanded)).as_ptr());
     } else {
         free((*data).searchstr as *mut ::core::ffi::c_void);
-        (*data).searchstr = xstrdup(ss);
+        (*data).searchstr = xstrdup(build_c_string_or_fatal(|value| value.bytes(search)).as_ptr());
     }
     return 1 as ::core::ffi::c_int;
 }
@@ -1475,67 +1430,57 @@ unsafe fn window_copy_cmd_clear_selection(mut cs: *mut window_copy_cmd_state) ->
     window_copy_clear_selection(wme);
     return window_copy_cmd_action::WINDOW_COPY_CMD_REDRAW;
 }
+unsafe fn window_copy_expand_argument(state: *const window_copy_cmd_state, format: &BStr) -> BString {
+    // SAFETY: the command state and its pane remain alive throughout synchronous expansion.
+    let state = &*state;
+    let entry = &*state.wme;
+    let pane = entry.pane();
+    let pane_ref = &*pane;
+    format_single_bytes(
+        pane_ref
+            .model
+            .expect("copy mode pane has no core owner"),
+        ptr::null_mut(),
+        format,
+        state.c,
+        state.s,
+        state.wl,
+        pane,
+    )
+}
 unsafe fn window_copy_do_copy_end_of_line(
     mut cs: *mut window_copy_cmd_state,
     mut pipe: ::core::ffi::c_int,
     mut cancel: ::core::ffi::c_int,
 ) -> window_copy_cmd_action {
     let mut wme: *mut window_mode_entry = (*cs).wme;
-    let mut c: *mut client = (*cs).c;
     let mut s: *mut session = (*cs).s;
-    let mut wl: *mut winlink = (*cs).wl;
-    let mut wp: *mut window_pane = (*wme).wp;
-    let mut count: u_int = args_count((*cs).wargs);
+    // SAFETY: parsed copy-mode arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    let count = arguments.count();
     let mut np: u_int = (*wme).prefix;
     let mut ocx: u_int = 0;
     let mut ocy: u_int = 0;
     let mut ooy: u_int = 0;
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
-    let mut prefix: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut command: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut arg0: *const ::core::ffi::c_char = args_string((*cs).wargs, 0 as u_int);
-    let mut arg1: *const ::core::ffi::c_char = args_string((*cs).wargs, 1 as u_int);
-    let mut set_paste: ::core::ffi::c_int = (args_has((*cs).wargs, 'P' as u_char) == 0) as ::core::ffi::c_int;
-    let mut set_clip: ::core::ffi::c_int = (args_has((*cs).wargs, 'C' as u_char) == 0) as ::core::ffi::c_int;
+    let mut prefix: Option<BString> = None;
+    let mut command: Option<BString> = None;
+    let arg0 = arguments.string(0);
+    let arg1 = arguments.string(1);
+    let set_paste = (arguments.flag_count(b'P') == 0) as i32;
+    let set_clip = (arguments.flag_count(b'C') == 0) as i32;
     if pipe != 0 {
-        if count == 2 as u_int {
-            prefix = format_single(
-                (*wp)
-                    .model
-                    .expect("copy mode pane has no core owner"),
-                ptr::null_mut(),
-                arg1,
-                c,
-                s,
-                wl,
-                wp,
-            );
+        if count == 2 {
+            prefix = Some(window_copy_expand_argument(cs, arg1.expect("two copy arguments include a prefix")));
         }
-        if !s.is_null() && count > 0 as u_int && *arg0 as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-            command = format_single(
-                (*wp)
-                    .model
-                    .expect("copy mode pane has no core owner"),
-                ptr::null_mut(),
-                arg0,
-                c,
-                s,
-                wl,
-                wp,
-            );
+        if !s.is_null() && count > 0 && arg0.is_some_and(|value| !value.is_empty()) {
+            command = Some(window_copy_expand_argument(
+                cs,
+                arg0.expect("positive copy argument count includes a command"),
+            ));
         }
-    } else if count == 1 as u_int {
-        prefix = format_single(
-            (*wp)
-                .model
-                .expect("copy mode pane has no core owner"),
-            ptr::null_mut(),
-            arg0,
-            c,
-            s,
-            wl,
-            wp,
-        );
+    } else if count == 1 {
+        prefix = Some(window_copy_expand_argument(cs, arg0.expect("one copy argument includes a prefix")));
     }
     ocx = (*data).cx;
     ocy = (*data).cy;
@@ -1548,13 +1493,29 @@ unsafe fn window_copy_do_copy_end_of_line(
     window_copy_cursor_end_of_line(wme);
     if !s.is_null() {
         if pipe != 0 {
-            window_copy_copy_pipe(wme, s, prefix, command, set_paste, set_clip);
+            window_copy_copy_pipe(
+                wme,
+                s,
+                prefix
+                    .as_ref()
+                    .map(|value| value.as_bstr()),
+                command
+                    .as_ref()
+                    .map(|value| value.as_bstr()),
+                set_paste,
+                set_clip,
+            );
         } else {
-            window_copy_copy_selection(wme, prefix, set_paste, set_clip);
+            window_copy_copy_selection(
+                wme,
+                prefix
+                    .as_ref()
+                    .map(|value| value.as_bstr()),
+                set_paste,
+                set_clip,
+            );
         }
         if cancel != 0 {
-            free(prefix as *mut ::core::ffi::c_void);
-            free(command as *mut ::core::ffi::c_void);
             return window_copy_cmd_action::WINDOW_COPY_CMD_CANCEL;
         }
     }
@@ -1562,8 +1523,6 @@ unsafe fn window_copy_do_copy_end_of_line(
     (*data).cx = ocx;
     (*data).cy = ocy;
     (*data).oy = ooy;
-    free(prefix as *mut ::core::ffi::c_void);
-    free(command as *mut ::core::ffi::c_void);
     return window_copy_cmd_action::WINDOW_COPY_CMD_REDRAW;
 }
 unsafe fn window_copy_cmd_copy_end_of_line(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
@@ -1588,61 +1547,33 @@ unsafe fn window_copy_do_copy_line(
     mut cancel: ::core::ffi::c_int,
 ) -> window_copy_cmd_action {
     let mut wme: *mut window_mode_entry = (*cs).wme;
-    let mut c: *mut client = (*cs).c;
     let mut s: *mut session = (*cs).s;
-    let mut wl: *mut winlink = (*cs).wl;
-    let mut wp: *mut window_pane = (*wme).wp;
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
-    let mut count: u_int = args_count((*cs).wargs);
+    // SAFETY: parsed copy-mode arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    let count = arguments.count();
     let mut np: u_int = (*wme).prefix;
     let mut ocx: u_int = 0;
     let mut ocy: u_int = 0;
     let mut ooy: u_int = 0;
-    let mut prefix: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut command: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut arg0: *const ::core::ffi::c_char = args_string((*cs).wargs, 0 as u_int);
-    let mut arg1: *const ::core::ffi::c_char = args_string((*cs).wargs, 1 as u_int);
-    let mut set_paste: ::core::ffi::c_int = (args_has((*cs).wargs, 'P' as u_char) == 0) as ::core::ffi::c_int;
-    let mut set_clip: ::core::ffi::c_int = (args_has((*cs).wargs, 'C' as u_char) == 0) as ::core::ffi::c_int;
+    let mut prefix: Option<BString> = None;
+    let mut command: Option<BString> = None;
+    let arg0 = arguments.string(0);
+    let arg1 = arguments.string(1);
+    let set_paste = (arguments.flag_count(b'P') == 0) as i32;
+    let set_clip = (arguments.flag_count(b'C') == 0) as i32;
     if pipe != 0 {
-        if count == 2 as u_int {
-            prefix = format_single(
-                (*wp)
-                    .model
-                    .expect("copy mode pane has no core owner"),
-                ptr::null_mut(),
-                arg1,
-                c,
-                s,
-                wl,
-                wp,
-            );
+        if count == 2 {
+            prefix = Some(window_copy_expand_argument(cs, arg1.expect("two copy arguments include a prefix")));
         }
-        if !s.is_null() && count > 0 as u_int && *arg0 as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-            command = format_single(
-                (*wp)
-                    .model
-                    .expect("copy mode pane has no core owner"),
-                ptr::null_mut(),
-                arg0,
-                c,
-                s,
-                wl,
-                wp,
-            );
+        if !s.is_null() && count > 0 && arg0.is_some_and(|value| !value.is_empty()) {
+            command = Some(window_copy_expand_argument(
+                cs,
+                arg0.expect("positive copy argument count includes a command"),
+            ));
         }
-    } else if count == 1 as u_int {
-        prefix = format_single(
-            (*wp)
-                .model
-                .expect("copy mode pane has no core owner"),
-            ptr::null_mut(),
-            arg0,
-            c,
-            s,
-            wl,
-            wp,
-        );
+    } else if count == 1 {
+        prefix = Some(window_copy_expand_argument(cs, arg0.expect("one copy argument includes a prefix")));
     }
     ocx = (*data).cx;
     ocy = (*data).cy;
@@ -1657,13 +1588,29 @@ unsafe fn window_copy_do_copy_line(
     window_copy_cursor_end_of_line(wme);
     if !s.is_null() {
         if pipe != 0 {
-            window_copy_copy_pipe(wme, s, prefix, command, set_paste, set_clip);
+            window_copy_copy_pipe(
+                wme,
+                s,
+                prefix
+                    .as_ref()
+                    .map(|value| value.as_bstr()),
+                command
+                    .as_ref()
+                    .map(|value| value.as_bstr()),
+                set_paste,
+                set_clip,
+            );
         } else {
-            window_copy_copy_selection(wme, prefix, set_paste, set_clip);
+            window_copy_copy_selection(
+                wme,
+                prefix
+                    .as_ref()
+                    .map(|value| value.as_bstr()),
+                set_paste,
+                set_clip,
+            );
         }
         if cancel != 0 {
-            free(prefix as *mut ::core::ffi::c_void);
-            free(command as *mut ::core::ffi::c_void);
             return window_copy_cmd_action::WINDOW_COPY_CMD_CANCEL;
         }
     }
@@ -1671,8 +1618,6 @@ unsafe fn window_copy_do_copy_line(
     (*data).cx = ocx;
     (*data).cy = ocy;
     (*data).oy = ooy;
-    free(prefix as *mut ::core::ffi::c_void);
-    free(command as *mut ::core::ffi::c_void);
     return window_copy_cmd_action::WINDOW_COPY_CMD_REDRAW;
 }
 unsafe fn window_copy_cmd_copy_line(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
@@ -1691,31 +1636,25 @@ unsafe fn window_copy_cmd_copy_pipe_line_and_cancel(
 }
 unsafe fn window_copy_cmd_copy_selection_no_clear(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
     let mut wme: *mut window_mode_entry = (*cs).wme;
-    let mut c: *mut client = (*cs).c;
     let mut s: *mut session = (*cs).s;
-    let mut wl: *mut winlink = (*cs).wl;
-    let mut wp: *mut window_pane = (*wme).wp;
-    let mut prefix: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut arg0: *const ::core::ffi::c_char = args_string((*cs).wargs, 0 as u_int);
-    let mut set_paste: ::core::ffi::c_int = (args_has((*cs).wargs, 'P' as u_char) == 0) as ::core::ffi::c_int;
-    let mut set_clip: ::core::ffi::c_int = (args_has((*cs).wargs, 'C' as u_char) == 0) as ::core::ffi::c_int;
-    if !arg0.is_null() {
-        prefix = format_single(
-            (*wp)
-                .model
-                .expect("copy mode pane has no core owner"),
-            ptr::null_mut(),
-            arg0,
-            c,
-            s,
-            wl,
-            wp,
-        );
+    // SAFETY: parsed copy-mode arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    let mut prefix: Option<BString> = None;
+    let set_paste = (arguments.flag_count(b'P') == 0) as i32;
+    let set_clip = (arguments.flag_count(b'C') == 0) as i32;
+    if let Some(arg0) = arguments.string(0) {
+        prefix = Some(window_copy_expand_argument(cs, arg0));
     }
     if !s.is_null() {
-        window_copy_copy_selection(wme, prefix, set_paste, set_clip);
+        window_copy_copy_selection(
+            wme,
+            prefix
+                .as_ref()
+                .map(|value| value.as_bstr()),
+            set_paste,
+            set_clip,
+        );
     }
-    free(prefix as *mut ::core::ffi::c_void);
     return window_copy_cmd_action::WINDOW_COPY_CMD_NOTHING;
 }
 unsafe fn window_copy_cmd_copy_selection(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
@@ -1826,10 +1765,12 @@ unsafe fn window_copy_cmd_scroll_middle(mut cs: *mut window_copy_cmd_state) -> w
 }
 unsafe fn window_copy_cmd_scroll_to_mouse(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
     let mut wme: *mut window_mode_entry = (*cs).wme;
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut c: *mut client = (*cs).c;
     let mut m: *mut MouseEvent = (*cs).m;
-    let mut scroll_exit: ::core::ffi::c_int = args_has((*cs).wargs, 'e' as u_char);
+    // SAFETY: parsed copy-mode arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    let scroll_exit = arguments.flag_count(b'e') as i32;
     let mut tty_ox: u_int = 0;
     let mut tty_oy: u_int = 0;
     let mut tty_sx: u_int = 0;
@@ -1861,7 +1802,7 @@ unsafe fn window_copy_cmd_centre_vertical(mut cs: *mut window_copy_cmd_state) ->
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let entry = &*wme;
-    let pane = &*entry.wp;
+    let pane = &*entry.pane();
     window_copy_update_cursor(wme, (*data).cx, pane.sy / 2);
     window_copy_update_selection(wme, 1 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
     return window_copy_cmd_action::WINDOW_COPY_CMD_REDRAW;
@@ -1870,7 +1811,7 @@ unsafe fn window_copy_cmd_centre_horizontal(mut cs: *mut window_copy_cmd_state) 
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let entry = &*wme;
-    let pane = &*entry.wp;
+    let pane = &*entry.pane();
     window_copy_update_cursor(wme, pane.sx / 2, (*data).cy);
     window_copy_update_selection(wme, 1 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
     return window_copy_cmd_action::WINDOW_COPY_CMD_REDRAW;
@@ -1956,7 +1897,7 @@ unsafe fn window_copy_cmd_history_bottom(mut cs: *mut window_copy_cmd_state) -> 
     }
     window_copy_update_selection(wme, 1 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
     if (*data).oy != old_oy {
-        window_pane_scrollbar_show((*wme).wp, 1 as ::core::ffi::c_int);
+        window_pane_scrollbar_show((*wme).pane(), 1 as ::core::ffi::c_int);
     }
     return window_copy_cmd_action::WINDOW_COPY_CMD_REDRAW;
 }
@@ -1988,7 +1929,7 @@ unsafe fn window_copy_cmd_history_top(mut cs: *mut window_copy_cmd_state) -> win
     }
     window_copy_update_selection(wme, 1 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
     if (*data).oy != old_oy {
-        window_pane_scrollbar_show((*wme).wp, 1 as ::core::ffi::c_int);
+        window_pane_scrollbar_show((*wme).pane(), 1 as ::core::ffi::c_int);
     }
     return window_copy_cmd_action::WINDOW_COPY_CMD_REDRAW;
 }
@@ -2093,7 +2034,7 @@ unsafe fn window_copy_cmd_previous_matching_bracket(
     while np != 0 as u_int {
         px = (*data).cx;
         py = window_copy_visible_row(backing_grid.history_size, (*data).oy, (*data).cy);
-        xx = window_copy_find_length(wme, py);
+        xx = window_copy_find_length(backing_grid, py);
         if xx == 0 as u_int {
             break;
         }
@@ -2123,11 +2064,7 @@ unsafe fn window_copy_cmd_previous_matching_bracket(
                     px -= 1;
                     tried = 1 as ::core::ffi::c_char;
                 } else {
-                    window_copy_cursor_previous_word(
-                        wme,
-                        &raw mut close as *mut ::core::ffi::c_char,
-                        1 as ::core::ffi::c_int,
-                    );
+                    window_copy_cursor_previous_word(wme, b"}])".as_bstr(), 1 as ::core::ffi::c_int);
                     break;
                 }
             } else {
@@ -2142,7 +2079,7 @@ unsafe fn window_copy_cmd_previous_matching_bracket(
                         } else {
                             loop {
                                 py -= 1;
-                                xx = window_copy_find_length(wme, py);
+                                xx = window_copy_find_length(backing_grid, py);
                                 if !(xx == 0 as u_int && py > 0 as u_int) {
                                     break;
                                 }
@@ -2220,7 +2157,7 @@ unsafe fn window_copy_cmd_next_matching_bracket(mut cs: *mut window_copy_cmd_sta
     's_264: while np != 0 as u_int {
         px = (*data).cx;
         py = window_copy_visible_row(backing_grid.history_size, (*data).oy, (*data).cy);
-        xx = window_copy_find_length(wme, py);
+        xx = window_copy_find_length(backing_grid, py);
         yy = backing_grid.history_size + backing_grid.height - 1;
         if xx == 0 as u_int {
             break;
@@ -2277,11 +2214,7 @@ unsafe fn window_copy_cmd_next_matching_bracket(mut cs: *mut window_copy_cmd_sta
                         px += 1;
                         tried = 1 as ::core::ffi::c_char;
                     } else {
-                        window_copy_cursor_next_word_end(
-                            wme,
-                            &raw mut open as *mut ::core::ffi::c_char,
-                            0 as ::core::ffi::c_int,
-                        );
+                        window_copy_cursor_next_word_end(wme, b"{[(".as_bstr(), 0 as ::core::ffi::c_int);
                         break;
                     }
                 } else if px > xx {
@@ -2300,7 +2233,7 @@ unsafe fn window_copy_cmd_next_matching_bracket(mut cs: *mut window_copy_cmd_sta
                     }
                     px = 0 as u_int;
                     py += 1;
-                    xx = window_copy_find_length(wme, py);
+                    xx = window_copy_find_length(backing_grid, py);
                 } else {
                     px += 1;
                 }
@@ -2316,7 +2249,7 @@ unsafe fn window_copy_cmd_next_matching_bracket(mut cs: *mut window_copy_cmd_sta
                         } else {
                             px = 0 as u_int;
                             py += 1;
-                            xx = window_copy_find_length(wme, py);
+                            xx = window_copy_find_length(backing_grid, py);
                         }
                     } else {
                         px += 1;
@@ -2371,7 +2304,7 @@ unsafe fn window_copy_cmd_next_space(mut cs: *mut window_copy_cmd_state) -> wind
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut np: u_int = (*wme).prefix;
     while np != 0 as u_int {
-        window_copy_cursor_next_word(wme, b"\0".as_ptr() as *const ::core::ffi::c_char);
+        window_copy_cursor_next_word(wme, b"".as_bstr());
         np -= 1;
     }
     return window_copy_cmd_action::WINDOW_COPY_CMD_MOVE;
@@ -2380,11 +2313,7 @@ unsafe fn window_copy_cmd_next_space_end(mut cs: *mut window_copy_cmd_state) -> 
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut np: u_int = (*wme).prefix;
     while np != 0 as u_int {
-        window_copy_cursor_next_word_end(
-            wme,
-            b"\0".as_ptr() as *const ::core::ffi::c_char,
-            0 as ::core::ffi::c_int,
-        );
+        window_copy_cursor_next_word_end(wme, b"".as_bstr(), 0 as ::core::ffi::c_int);
         np -= 1;
     }
     return window_copy_cmd_action::WINDOW_COPY_CMD_MOVE;
@@ -2392,13 +2321,13 @@ unsafe fn window_copy_cmd_next_space_end(mut cs: *mut window_copy_cmd_state) -> 
 unsafe fn window_copy_cmd_next_word(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut np: u_int = (*wme).prefix;
-    let mut separators: *const ::core::ffi::c_char = ptr::null();
     let command_state = &*cs;
     let session = &*command_state.s;
-    separators =
-        options_get_string(session.options, b"word-separators\0".as_ptr() as *const ::core::ffi::c_char);
+    // SAFETY: the session keeps its option store alive during this command.
+    let options = &mut *session.options;
+    let separators = options.string(b"word-separators");
     while np != 0 as u_int {
-        window_copy_cursor_next_word(wme, separators);
+        window_copy_cursor_next_word(wme, separators.as_bstr());
         np -= 1;
     }
     return window_copy_cmd_action::WINDOW_COPY_CMD_MOVE;
@@ -2406,13 +2335,13 @@ unsafe fn window_copy_cmd_next_word(mut cs: *mut window_copy_cmd_state) -> windo
 unsafe fn window_copy_cmd_next_word_end(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut np: u_int = (*wme).prefix;
-    let mut separators: *const ::core::ffi::c_char = ptr::null();
     let command_state = &*cs;
     let session = &*command_state.s;
-    separators =
-        options_get_string(session.options, b"word-separators\0".as_ptr() as *const ::core::ffi::c_char);
+    // SAFETY: the session keeps its option store alive during this command.
+    let options = &mut *session.options;
+    let separators = options.string(b"word-separators");
     while np != 0 as u_int {
-        window_copy_cursor_next_word_end(wme, separators, 0 as ::core::ffi::c_int);
+        window_copy_cursor_next_word_end(wme, separators.as_bstr(), 0 as ::core::ffi::c_int);
         np -= 1;
     }
     return window_copy_cmd_action::WINDOW_COPY_CMD_MOVE;
@@ -2431,9 +2360,10 @@ unsafe fn window_copy_cmd_selection_mode(mut cs: *mut window_copy_cmd_state) -> 
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let command_state = &*cs;
     let session = &*command_state.s;
-    let mut so: *mut OptionStore = session.options;
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
-    let mut s: *const ::core::ffi::c_char = args_string((*cs).wargs, 0 as u_int);
+    // SAFETY: parsed copy-mode arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    let selection_mode = arguments.string(0);
     let mut sx: u_int = 0;
     let mut sy: u_int = 0;
     let mut ex: u_int = 0;
@@ -2442,18 +2372,20 @@ unsafe fn window_copy_cmd_selection_mode(mut cs: *mut window_copy_cmd_state) -> 
     let mut fy: u_int = 0;
     let mut x: u_int = 0;
     let mut y: u_int = 0;
-    if s.is_null()
-        || strcasecmp(s, b"char\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
-        || strcasecmp(s, b"c\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
+    if selection_mode.is_none()
+        || selection_mode.is_some_and(|value| value.eq_ignore_ascii_case(b"char"))
+        || selection_mode.is_some_and(|value| value.eq_ignore_ascii_case(b"c"))
     {
         (*data).selflag = CopySelectionUnit::SEL_CHAR;
-    } else if strcasecmp(s, b"word\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
-        || strcasecmp(s, b"w\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
+    } else if selection_mode.is_some_and(|value| value.eq_ignore_ascii_case(b"word"))
+        || selection_mode.is_some_and(|value| value.eq_ignore_ascii_case(b"w"))
     {
-        (*data).separators = options_get_string(so, b"word-separators\0".as_ptr() as *const ::core::ffi::c_char);
+        // SAFETY: the session keeps its option store alive while the value is cloned.
+        let options = &mut *session.options;
+        (*data).separators = Some(Box::new(options.string(b"word-separators")));
         (*data).selflag = CopySelectionUnit::SEL_WORD;
-    } else if strcasecmp(s, b"line\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
-        || strcasecmp(s, b"l\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
+    } else if selection_mode.is_some_and(|value| value.eq_ignore_ascii_case(b"line"))
+        || selection_mode.is_some_and(|value| value.eq_ignore_ascii_case(b"l"))
     {
         (*data).selflag = CopySelectionUnit::SEL_LINE;
         if (*data)
@@ -2584,11 +2516,7 @@ unsafe fn window_copy_cmd_previous_space(mut cs: *mut window_copy_cmd_state) -> 
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut np: u_int = (*wme).prefix;
     while np != 0 as u_int {
-        window_copy_cursor_previous_word(
-            wme,
-            b"\0".as_ptr() as *const ::core::ffi::c_char,
-            1 as ::core::ffi::c_int,
-        );
+        window_copy_cursor_previous_word(wme, b"".as_bstr(), 1 as ::core::ffi::c_int);
         np -= 1;
     }
     return window_copy_cmd_action::WINDOW_COPY_CMD_MOVE;
@@ -2596,13 +2524,13 @@ unsafe fn window_copy_cmd_previous_space(mut cs: *mut window_copy_cmd_state) -> 
 unsafe fn window_copy_cmd_previous_word(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut np: u_int = (*wme).prefix;
-    let mut separators: *const ::core::ffi::c_char = ptr::null();
     let command_state = &*cs;
     let session = &*command_state.s;
-    separators =
-        options_get_string(session.options, b"word-separators\0".as_ptr() as *const ::core::ffi::c_char);
+    // SAFETY: the session keeps its option store alive during this command.
+    let options = &mut *session.options;
+    let separators = options.string(b"word-separators");
     while np != 0 as u_int {
-        window_copy_cursor_previous_word(wme, separators, 1 as ::core::ffi::c_int);
+        window_copy_cursor_previous_word(wme, separators.as_bstr(), 1 as ::core::ffi::c_int);
         np -= 1;
     }
     return window_copy_cmd_action::WINDOW_COPY_CMD_MOVE;
@@ -2828,7 +2756,7 @@ unsafe fn window_copy_cmd_select_line(mut cs: *mut window_copy_cmd_state) -> win
     window_copy_start_selection(wme);
     window_copy_cursor_end_of_line(wme);
     (*data).endselry = window_copy_visible_row(backing_grid.history_size, (*data).oy, (*data).cy);
-    (*data).endselrx = window_copy_find_length(wme, (*data).endselry);
+    (*data).endselrx = window_copy_find_length(backing_grid, (*data).endselry);
     while np > 1 as u_int {
         window_copy_cursor_down(wme, 0 as ::core::ffi::c_int);
         window_copy_cursor_end_of_line(wme);
@@ -2840,7 +2768,6 @@ unsafe fn window_copy_cmd_select_word(mut cs: *mut window_copy_cmd_state) -> win
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let command_state = &*cs;
     let session = &*command_state.s;
-    let mut so: *mut OptionStore = session.options;
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let mut px: u_int = 0;
     let mut py: u_int = 0;
@@ -2853,8 +2780,10 @@ unsafe fn window_copy_cmd_select_word(mut cs: *mut window_copy_cmd_state) -> win
     let backing = &*(*data).backing;
     let backing_grid = &*backing.grid;
     (*data).dy = window_copy_visible_row(backing_grid.history_size, (*data).oy, (*data).cy);
-    (*data).separators = options_get_string(so, b"word-separators\0".as_ptr() as *const ::core::ffi::c_char);
-    window_copy_cursor_previous_word(wme, (*data).separators, 0 as ::core::ffi::c_int);
+    // SAFETY: the session keeps its option store alive while the value is cloned.
+    let options = &mut *session.options;
+    let separators = options.string(b"word-separators");
+    window_copy_cursor_previous_word(wme, separators.as_bstr(), 0 as ::core::ffi::c_int);
     px = (*data).cx;
     py = window_copy_visible_row(backing_grid.history_size, (*data).oy, (*data).cy);
     (*data).selrx = px;
@@ -2870,9 +2799,10 @@ unsafe fn window_copy_cmd_select_word(mut cs: *mut window_copy_cmd_state) -> win
         nextx = 0 as u_int;
         nexty += 1;
     }
-    if px >= window_copy_find_length(wme, py) || window_copy_in_set(wme, nextx, nexty, WHITESPACE.as_ptr()) == 0
+    if px >= window_copy_find_length(backing_grid, py)
+        || window_copy_in_set(backing_grid, nextx, nexty, WHITESPACE) == 0
     {
-        window_copy_cursor_next_word_end(wme, (*data).separators, 1 as ::core::ffi::c_int);
+        window_copy_cursor_next_word_end(wme, separators.as_bstr(), 1 as ::core::ffi::c_int);
     } else {
         window_copy_update_cursor(wme, px, (*data).cy);
         if window_copy_update_selection(wme, 1 as ::core::ffi::c_int, 1 as ::core::ffi::c_int) != 0 {
@@ -2887,6 +2817,7 @@ unsafe fn window_copy_cmd_select_word(mut cs: *mut window_copy_cmd_state) -> win
     } else if (*data).dx > (*data).endselrx {
         (*data).dx = (*data).endselrx;
     }
+    (*data).separators = Some(Box::new(separators));
     return window_copy_cmd_action::WINDOW_COPY_CMD_REDRAW;
 }
 unsafe fn window_copy_cmd_set_mark(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
@@ -2913,45 +2844,32 @@ unsafe fn window_copy_cmd_top_line(mut cs: *mut window_copy_cmd_state) -> window
 }
 unsafe fn window_copy_cmd_copy_pipe_no_clear(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
     let mut wme: *mut window_mode_entry = (*cs).wme;
-    let mut c: *mut client = (*cs).c;
     let mut s: *mut session = (*cs).s;
-    let mut wl: *mut winlink = (*cs).wl;
-    let mut wp: *mut window_pane = (*wme).wp;
-    let mut command: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut prefix: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut arg0: *const ::core::ffi::c_char = args_string((*cs).wargs, 0 as u_int);
-    let mut arg1: *const ::core::ffi::c_char = args_string((*cs).wargs, 1 as u_int);
-    let mut set_paste: ::core::ffi::c_int = (args_has((*cs).wargs, 'P' as u_char) == 0) as ::core::ffi::c_int;
-    let mut set_clip: ::core::ffi::c_int = (args_has((*cs).wargs, 'C' as u_char) == 0) as ::core::ffi::c_int;
-    if !arg1.is_null() {
-        prefix = format_single(
-            (*wp)
-                .model
-                .expect("copy mode pane has no core owner"),
-            ptr::null_mut(),
-            arg1,
-            c,
-            s,
-            wl,
-            wp,
-        );
+    // SAFETY: parsed copy-mode arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    let mut command: Option<BString> = None;
+    let mut prefix: Option<BString> = None;
+    let arg0 = arguments.string(0);
+    let set_paste = (arguments.flag_count(b'P') == 0) as i32;
+    let set_clip = (arguments.flag_count(b'C') == 0) as i32;
+    if let Some(arg1) = arguments.string(1) {
+        prefix = Some(window_copy_expand_argument(cs, arg1));
     }
-    if !s.is_null() && !arg0.is_null() && *arg0 as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-        command = format_single(
-            (*wp)
-                .model
-                .expect("copy mode pane has no core owner"),
-            ptr::null_mut(),
-            arg0,
-            c,
-            s,
-            wl,
-            wp,
-        );
+    if !s.is_null() && arg0.is_some_and(|value| !value.is_empty()) {
+        command = Some(window_copy_expand_argument(cs, arg0.expect("present command argument")));
     }
-    window_copy_copy_pipe(wme, s, prefix, command, set_paste, set_clip);
-    free(command as *mut ::core::ffi::c_void);
-    free(prefix as *mut ::core::ffi::c_void);
+    window_copy_copy_pipe(
+        wme,
+        s,
+        prefix
+            .as_ref()
+            .map(|value| value.as_bstr()),
+        command
+            .as_ref()
+            .map(|value| value.as_bstr()),
+        set_paste,
+        set_clip,
+    );
     return window_copy_cmd_action::WINDOW_COPY_CMD_NOTHING;
 }
 unsafe fn window_copy_cmd_copy_pipe(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
@@ -2968,27 +2886,21 @@ unsafe fn window_copy_cmd_copy_pipe_and_cancel(mut cs: *mut window_copy_cmd_stat
 }
 unsafe fn window_copy_cmd_pipe_no_clear(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
     let mut wme: *mut window_mode_entry = (*cs).wme;
-    let mut c: *mut client = (*cs).c;
     let mut s: *mut session = (*cs).s;
-    let mut wl: *mut winlink = (*cs).wl;
-    let mut wp: *mut window_pane = (*wme).wp;
-    let mut command: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut arg0: *const ::core::ffi::c_char = args_string((*cs).wargs, 0 as u_int);
-    if !s.is_null() && !arg0.is_null() && *arg0 as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-        command = format_single(
-            (*wp)
-                .model
-                .expect("copy mode pane has no core owner"),
-            ptr::null_mut(),
-            arg0,
-            c,
-            s,
-            wl,
-            wp,
-        );
+    // SAFETY: parsed copy-mode arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    let arg0 = arguments.string(0);
+    let mut command: Option<BString> = None;
+    if !s.is_null() && arg0.is_some_and(|value| !value.is_empty()) {
+        command = Some(window_copy_expand_argument(cs, arg0.expect("present command argument")));
     }
-    window_copy_pipe(wme, s, command);
-    free(command as *mut ::core::ffi::c_void);
+    window_copy_pipe(
+        wme,
+        s,
+        command
+            .as_ref()
+            .map(|value| value.as_bstr()),
+    );
     return window_copy_cmd_action::WINDOW_COPY_CMD_MOVE;
 }
 unsafe fn window_copy_cmd_pipe(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
@@ -3005,8 +2917,12 @@ unsafe fn window_copy_cmd_pipe_and_cancel(mut cs: *mut window_copy_cmd_state) ->
 }
 unsafe fn window_copy_cmd_goto_line(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
     let mut wme: *mut window_mode_entry = (*cs).wme;
-    let mut arg0: *const ::core::ffi::c_char = args_string((*cs).wargs, 0 as u_int);
-    if *arg0 as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
+    // SAFETY: parsed copy-mode arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    let arg0 = arguments
+        .string(0)
+        .expect("goto-line has one argument");
+    if !arg0.is_empty() {
         window_copy_goto_line(wme, arg0);
     }
     return window_copy_cmd_action::WINDOW_COPY_CMD_MOVE;
@@ -3015,11 +2931,15 @@ unsafe fn window_copy_cmd_jump_backward(mut cs: *mut window_copy_cmd_state) -> w
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let mut np: u_int = (*wme).prefix;
-    let mut arg0: *const ::core::ffi::c_char = args_string((*cs).wargs, 0 as u_int);
-    if *arg0 as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
+    // SAFETY: parsed copy-mode arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    let arg0 = arguments
+        .string(0)
+        .expect("jump-backward has one argument");
+    if !arg0.is_empty() {
         (*data).jumptype = CopySearchOrJump::WINDOW_COPY_JUMPBACKWARD.0 as ::core::ffi::c_int;
         free((*data).jumpchar as *mut ::core::ffi::c_void);
-        (*data).jumpchar = utf8_fromcstr(arg0);
+        (*data).jumpchar = utf8_fromcstr(build_c_string_or_fatal(|value| value.bytes(arg0)).as_ptr());
         while np != 0 as u_int {
             window_copy_cursor_jump_back(wme);
             np -= 1;
@@ -3031,11 +2951,15 @@ unsafe fn window_copy_cmd_jump_forward(mut cs: *mut window_copy_cmd_state) -> wi
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let mut np: u_int = (*wme).prefix;
-    let mut arg0: *const ::core::ffi::c_char = args_string((*cs).wargs, 0 as u_int);
-    if *arg0 as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
+    // SAFETY: parsed copy-mode arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    let arg0 = arguments
+        .string(0)
+        .expect("jump-forward has one argument");
+    if !arg0.is_empty() {
         (*data).jumptype = CopySearchOrJump::WINDOW_COPY_JUMPFORWARD.0 as ::core::ffi::c_int;
         free((*data).jumpchar as *mut ::core::ffi::c_void);
-        (*data).jumpchar = utf8_fromcstr(arg0);
+        (*data).jumpchar = utf8_fromcstr(build_c_string_or_fatal(|value| value.bytes(arg0)).as_ptr());
         while np != 0 as u_int {
             window_copy_cursor_jump(wme);
             np -= 1;
@@ -3047,11 +2971,15 @@ unsafe fn window_copy_cmd_jump_to_backward(mut cs: *mut window_copy_cmd_state) -
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let mut np: u_int = (*wme).prefix;
-    let mut arg0: *const ::core::ffi::c_char = args_string((*cs).wargs, 0 as u_int);
-    if *arg0 as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
+    // SAFETY: parsed copy-mode arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    let arg0 = arguments
+        .string(0)
+        .expect("jump-to-backward has one argument");
+    if !arg0.is_empty() {
         (*data).jumptype = CopySearchOrJump::WINDOW_COPY_JUMPTOBACKWARD.0 as ::core::ffi::c_int;
         free((*data).jumpchar as *mut ::core::ffi::c_void);
-        (*data).jumpchar = utf8_fromcstr(arg0);
+        (*data).jumpchar = utf8_fromcstr(build_c_string_or_fatal(|value| value.bytes(arg0)).as_ptr());
         while np != 0 as u_int {
             window_copy_cursor_jump_to_back(wme);
             np -= 1;
@@ -3063,11 +2991,15 @@ unsafe fn window_copy_cmd_jump_to_forward(mut cs: *mut window_copy_cmd_state) ->
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let mut np: u_int = (*wme).prefix;
-    let mut arg0: *const ::core::ffi::c_char = args_string((*cs).wargs, 0 as u_int);
-    if *arg0 as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
+    // SAFETY: parsed copy-mode arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    let arg0 = arguments
+        .string(0)
+        .expect("jump-to-forward has one argument");
+    if !arg0.is_empty() {
         (*data).jumptype = CopySearchOrJump::WINDOW_COPY_JUMPTOFORWARD.0 as ::core::ffi::c_int;
         free((*data).jumpchar as *mut ::core::ffi::c_void);
-        (*data).jumpchar = utf8_fromcstr(arg0);
+        (*data).jumpchar = utf8_fromcstr(build_c_string_or_fatal(|value| value.bytes(arg0)).as_ptr());
         while np != 0 as u_int {
             window_copy_cursor_jump_to(wme);
             np -= 1;
@@ -3082,12 +3014,16 @@ unsafe fn window_copy_cmd_jump_to_mark(mut cs: *mut window_copy_cmd_state) -> wi
 }
 unsafe fn window_copy_cmd_next_prompt(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
     let mut wme: *mut window_mode_entry = (*cs).wme;
-    window_copy_cursor_prompt(wme, 1 as ::core::ffi::c_int, args_has((*cs).wargs, 'o' as u_char));
+    // SAFETY: parsed copy-mode arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    window_copy_cursor_prompt(wme, 1 as ::core::ffi::c_int, arguments.flag_count(b'o') as i32);
     return window_copy_cmd_action::WINDOW_COPY_CMD_MOVE;
 }
 unsafe fn window_copy_cmd_previous_prompt(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
     let mut wme: *mut window_mode_entry = (*cs).wme;
-    window_copy_cursor_prompt(wme, 0 as ::core::ffi::c_int, args_has((*cs).wargs, 'o' as u_char));
+    // SAFETY: parsed copy-mode arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    window_copy_cursor_prompt(wme, 0 as ::core::ffi::c_int, arguments.flag_count(b'o') as i32);
     return window_copy_cmd_action::WINDOW_COPY_CMD_MOVE;
 }
 unsafe fn window_copy_cmd_search_backward(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
@@ -3179,24 +3115,31 @@ unsafe fn window_copy_cmd_search_backward_incremental(
 ) -> window_copy_cmd_action {
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
-    let mut arg0: *const ::core::ffi::c_char = args_string((*cs).wargs, 0 as u_int);
-    let mut ss: *const ::core::ffi::c_char = (*data).searchstr;
-    let mut prefix: ::core::ffi::c_char = 0;
+    // SAFETY: parsed copy-mode arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    let argument = arguments
+        .string(0)
+        .expect("incremental search has one argument");
+    let (prefix, search) = match argument.split_first() {
+        Some((&prefix, search)) => (prefix, search),
+        None => (0, b"".as_slice()),
+    };
     let mut action: window_copy_cmd_action = window_copy_cmd_action::WINDOW_COPY_CMD_MOVE;
     (*data).timeout = 0 as ::core::ffi::c_int;
     log_debug(
         b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
         b"window_copy_cmd_search_backward_incremental\0".as_ptr() as *const ::core::ffi::c_char,
-        arg0,
+        build_c_string_or_fatal(|value| value.bytes(argument)).as_ptr(),
     );
-    let c2rust_fresh2 = arg0;
-    arg0 = arg0.offset(1);
-    prefix = *c2rust_fresh2;
     if (*data).searchx == -1 as ::core::ffi::c_int || (*data).searchy == -1 as ::core::ffi::c_int {
         (*data).searchx = (*data).cx as ::core::ffi::c_int;
         (*data).searchy = (*data).cy as ::core::ffi::c_int;
         (*data).searcho = (*data).oy as ::core::ffi::c_int;
-    } else if !ss.is_null() && strcmp(arg0, ss) != 0 as ::core::ffi::c_int {
+    } else if !(*data)
+        .searchstr
+        .is_null()
+        && CStr::from_ptr((*data).searchstr).to_bytes() != search
+    {
         (*data).cx = (*data).searchx as u_int;
         (*data).cy = (*data).searchy as u_int;
         (*data).oy = (*data).searcho as u_int;
@@ -3209,16 +3152,16 @@ unsafe fn window_copy_cmd_search_backward_incremental(
         );
         action = window_copy_cmd_action::WINDOW_COPY_CMD_REDRAW;
     }
-    if *arg0 as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
+    if search.is_empty() {
         window_copy_clear_marks(wme);
         return window_copy_cmd_action::WINDOW_COPY_CMD_REDRAW;
     }
-    match prefix as ::core::ffi::c_int {
+    match i32::from(prefix) {
         61 | 45 => {
             (*data).searchtype = CopySearchOrJump::WINDOW_COPY_SEARCHUP.0 as ::core::ffi::c_int;
             (*data).searchregex = 0 as ::core::ffi::c_int;
             free((*data).searchstr as *mut ::core::ffi::c_void);
-            (*data).searchstr = xstrdup(arg0);
+            (*data).searchstr = xstrdup(build_c_string_or_fatal(|value| value.bytes(search)).as_ptr());
             if window_copy_search_up(wme, 0 as ::core::ffi::c_int) == 0 {
                 window_copy_clear_marks(wme);
                 return window_copy_cmd_action::WINDOW_COPY_CMD_REDRAW;
@@ -3228,7 +3171,7 @@ unsafe fn window_copy_cmd_search_backward_incremental(
             (*data).searchtype = CopySearchOrJump::WINDOW_COPY_SEARCHDOWN.0 as ::core::ffi::c_int;
             (*data).searchregex = 0 as ::core::ffi::c_int;
             free((*data).searchstr as *mut ::core::ffi::c_void);
-            (*data).searchstr = xstrdup(arg0);
+            (*data).searchstr = xstrdup(build_c_string_or_fatal(|value| value.bytes(search)).as_ptr());
             if window_copy_search_down(wme, 0 as ::core::ffi::c_int) == 0 {
                 window_copy_clear_marks(wme);
                 return window_copy_cmd_action::WINDOW_COPY_CMD_REDRAW;
@@ -3243,24 +3186,31 @@ unsafe fn window_copy_cmd_search_forward_incremental(
 ) -> window_copy_cmd_action {
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
-    let mut arg0: *const ::core::ffi::c_char = args_string((*cs).wargs, 0 as u_int);
-    let mut ss: *const ::core::ffi::c_char = (*data).searchstr;
-    let mut prefix: ::core::ffi::c_char = 0;
+    // SAFETY: parsed copy-mode arguments remain owned by the command state during this handler.
+    let arguments = &*(*cs).wargs;
+    let argument = arguments
+        .string(0)
+        .expect("incremental search has one argument");
+    let (prefix, search) = match argument.split_first() {
+        Some((&prefix, search)) => (prefix, search),
+        None => (0, b"".as_slice()),
+    };
     let mut action: window_copy_cmd_action = window_copy_cmd_action::WINDOW_COPY_CMD_MOVE;
     (*data).timeout = 0 as ::core::ffi::c_int;
     log_debug(
         b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
         b"window_copy_cmd_search_forward_incremental\0".as_ptr() as *const ::core::ffi::c_char,
-        arg0,
+        build_c_string_or_fatal(|value| value.bytes(argument)).as_ptr(),
     );
-    let c2rust_fresh1 = arg0;
-    arg0 = arg0.offset(1);
-    prefix = *c2rust_fresh1;
     if (*data).searchx == -1 as ::core::ffi::c_int || (*data).searchy == -1 as ::core::ffi::c_int {
         (*data).searchx = (*data).cx as ::core::ffi::c_int;
         (*data).searchy = (*data).cy as ::core::ffi::c_int;
         (*data).searcho = (*data).oy as ::core::ffi::c_int;
-    } else if !ss.is_null() && strcmp(arg0, ss) != 0 as ::core::ffi::c_int {
+    } else if !(*data)
+        .searchstr
+        .is_null()
+        && CStr::from_ptr((*data).searchstr).to_bytes() != search
+    {
         (*data).cx = (*data).searchx as u_int;
         (*data).cy = (*data).searchy as u_int;
         (*data).oy = (*data).searcho as u_int;
@@ -3273,16 +3223,16 @@ unsafe fn window_copy_cmd_search_forward_incremental(
         );
         action = window_copy_cmd_action::WINDOW_COPY_CMD_REDRAW;
     }
-    if *arg0 as ::core::ffi::c_int == '\0' as ::core::ffi::c_int {
+    if search.is_empty() {
         window_copy_clear_marks(wme);
         return window_copy_cmd_action::WINDOW_COPY_CMD_REDRAW;
     }
-    match prefix as ::core::ffi::c_int {
+    match i32::from(prefix) {
         61 | 43 => {
             (*data).searchtype = CopySearchOrJump::WINDOW_COPY_SEARCHDOWN.0 as ::core::ffi::c_int;
             (*data).searchregex = 0 as ::core::ffi::c_int;
             free((*data).searchstr as *mut ::core::ffi::c_void);
-            (*data).searchstr = xstrdup(arg0);
+            (*data).searchstr = xstrdup(build_c_string_or_fatal(|value| value.bytes(search)).as_ptr());
             if window_copy_search_down(wme, 0 as ::core::ffi::c_int) == 0 {
                 window_copy_clear_marks(wme);
                 return window_copy_cmd_action::WINDOW_COPY_CMD_REDRAW;
@@ -3292,7 +3242,7 @@ unsafe fn window_copy_cmd_search_forward_incremental(
             (*data).searchtype = CopySearchOrJump::WINDOW_COPY_SEARCHUP.0 as ::core::ffi::c_int;
             (*data).searchregex = 0 as ::core::ffi::c_int;
             free((*data).searchstr as *mut ::core::ffi::c_void);
-            (*data).searchstr = xstrdup(arg0);
+            (*data).searchstr = xstrdup(build_c_string_or_fatal(|value| value.bytes(search)).as_ptr());
             if window_copy_search_up(wme, 0 as ::core::ffi::c_int) == 0 {
                 window_copy_clear_marks(wme);
                 return window_copy_cmd_action::WINDOW_COPY_CMD_REDRAW;
@@ -3303,7 +3253,7 @@ unsafe fn window_copy_cmd_search_forward_incremental(
     return action;
 }
 unsafe fn window_copy_do_refresh(mut wme: *mut window_mode_entry, mut follow: ::core::ffi::c_int) {
-    let mut wp: *mut window_pane = (*wme).swp;
+    let mut wp: *mut window_pane = (*wme).source_pane();
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let oy_from_top: u32;
     let old_history_size = {
@@ -3323,7 +3273,7 @@ unsafe fn window_copy_do_refresh(mut wme: *mut window_mode_entry, mut follow: ::
             &raw mut (*data).screen,
             ptr::null_mut(),
             ptr::null_mut(),
-            ((*wme).swp != (*wme).wp) as ::core::ffi::c_int,
+            ((*wme).source_pane() != (*wme).pane()) as ::core::ffi::c_int,
         );
     }
     let backing = &*(*data).backing;
@@ -3346,8 +3296,8 @@ unsafe fn window_copy_do_refresh(mut wme: *mut window_mode_entry, mut follow: ::
         (*data).oy = backing_grid.history_size;
     }
     window_copy_sync_snapshot(
-        data,
-        (*wp)
+        &mut *data,
+        &*(*wp)
             .base
             .grid,
     );
@@ -3361,13 +3311,13 @@ unsafe fn window_copy_refresh_arm(mut wme: *mut window_mode_entry) {
 }
 unsafe fn window_copy_refresh_allowed(mut wme: *mut window_mode_entry) -> ::core::ffi::c_int {
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
-    if (*data).viewmode != 0 || (*wme).swp != (*wme).wp {
+    if (*data).viewmode != 0 || (*wme).source_pane() != (*wme).pane() {
         return 0 as ::core::ffi::c_int;
     }
     return 1 as ::core::ffi::c_int;
 }
 unsafe fn window_copy_handle_refresh_deadline(mut wme: *mut window_mode_entry) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let mut follow: ::core::ffi::c_int = 0;
     if (*wp).current_mode() != wme || (*data).refresh_active == 0 {
@@ -3428,7 +3378,7 @@ unsafe fn window_copy_refresh_stop(mut wme: *mut window_mode_entry) {
 unsafe fn window_copy_cmd_refresh_now(mut cs: *mut window_copy_cmd_state) -> window_copy_cmd_action {
     let mut wme: *mut window_mode_entry = (*cs).wme;
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut follow: ::core::ffi::c_int = 0;
     if window_copy_refresh_allowed(wme) == 0 {
         return window_copy_cmd_action::WINDOW_COPY_CMD_NOTHING;
@@ -4961,7 +4911,7 @@ unsafe fn window_copy_command(
     mut m: *mut MouseEvent,
 ) {
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut cs = window_copy_cmd_state {
         wme,
         args,
@@ -4971,10 +4921,14 @@ unsafe fn window_copy_command(
         s,
         wl,
     };
-    if args_count(args) == 0 {
+    // SAFETY: the caller keeps the command arguments alive for the complete dispatch.
+    let arguments = &*args;
+    if arguments.count() == 0 {
         return;
     }
-    let command = CStr::from_ptr(args_string(args, 0));
+    let command = arguments
+        .string(0)
+        .expect("nonempty argument list has a command");
     if !m.is_null()
         && (*m).valid
         && !((*m).button & MOUSE_MASK_BUTTONS as u_int == MOUSE_WHEEL_UP as u_int
@@ -4985,14 +4939,18 @@ unsafe fn window_copy_command(
     let mut action = window_copy_cmd_action::WINDOW_COPY_CMD_MOVE;
     let mut clear = window_copy_cmd_clear::WINDOW_COPY_CMD_CLEAR_NEVER;
     for entry in &window_copy_cmd_table {
-        if entry.name != command {
+        if entry
+            .name
+            .to_bytes()
+            != command
+        {
             continue;
         }
         if !c.is_null() && (*c).flags & CLIENT_READONLY as uint64_t != 0 && !entry.readonly {
             status_message_set(c, -1, 1, 0, 0, |message| message.bytes(b"client is read-only"));
             return;
         }
-        cs.wargs = match args_parse(&entry.args, args_values(args)) {
+        cs.wargs = match args_parse(&entry.args, arguments.values()) {
             Ok(parsed) => Box::into_raw(parsed),
             Err(_) => break,
         };
@@ -5002,16 +4960,16 @@ unsafe fn window_copy_command(
         cs.wargs = ptr::null_mut();
         break;
     }
-    if !command
-        .to_bytes()
-        .starts_with(b"search-")
+    if !command.starts_with(b"search-")
         && !(*data)
             .searchmark
             .is_null()
     {
         let pane = &*wp;
         let window = &*pane.window();
-        let keys = options_get_number(window.options, c"mode-keys".as_ptr()) as i32;
+        // SAFETY: the pane's window keeps its option store alive during dispatch.
+        let options = &mut *window.options;
+        let keys = options.number(b"mode-keys") as i32;
         if clear == window_copy_cmd_clear::WINDOW_COPY_CMD_CLEAR_EMACS_ONLY && keys == MODEKEY_VI {
             clear = window_copy_cmd_clear::WINDOW_COPY_CMD_CLEAR_NEVER;
         }
@@ -5073,182 +5031,160 @@ unsafe fn window_copy_scroll_to(
     }
     window_copy_update_selection(wme, 1 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
     if (*data).oy != old_oy {
-        window_pane_scrollbar_show((*wme).wp, 1 as ::core::ffi::c_int);
+        window_pane_scrollbar_show((*wme).pane(), 1 as ::core::ffi::c_int);
     }
     if no_redraw == 0 {
         window_copy_redraw_screen(wme);
     }
 }
-unsafe fn window_copy_search_compare(
-    mut gd: *mut Grid,
-    mut px: u_int,
-    mut py: u_int,
-    mut sgd: *mut Grid,
-    mut spx: u_int,
-    mut cis: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
-    let mut gc: Cell = Cell::default();
-    let mut sgc: Cell = Cell::default();
-    let mut ud: *const Utf8Char = ptr::null();
-    let mut sud: *const Utf8Char = ptr::null();
-    grid_get_cell(gd, px, py, &raw mut gc);
-    ud = &raw mut gc.character;
-    grid_get_cell(sgd, spx, 0 as u_int, &raw mut sgc);
-    sud = &raw mut sgc.character;
-    if (*sud).first_byte() as ::core::ffi::c_int == '\t' as ::core::ffi::c_int
-        && (*sud).len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int
-        && gc
+fn window_copy_grid_cell(grid: &Grid, x: u32, y: u32) -> Cell {
+    let mut cell = Cell::default();
+    // SAFETY: `grid` and the local output cell remain valid for the call.
+    unsafe { grid_get_cell(ptr::from_ref(grid).cast_mut(), x, y, &raw mut cell) };
+    cell
+}
+
+fn window_copy_lowercase_byte(byte: u8) -> u8 {
+    // SAFETY: every byte value is valid input for C `tolower`.
+    unsafe { tolower(i32::from(byte)) as u8 }
+}
+
+fn window_copy_characters_match(character: &Utf8Char, search: &Utf8Char, case_insensitive: bool) -> bool {
+    if character.len() != search.len() || character.width() != search.width() {
+        return false;
+    }
+    if case_insensitive && character.len() == 1 {
+        return window_copy_lowercase_byte(character.first_byte()) == search.first_byte();
+    }
+    character.as_bytes() == search.as_bytes()
+}
+
+fn window_copy_search_compare(grid: &Grid, x: u32, y: u32, search_grid: &Grid, search_x: u32, cis: i32) -> i32 {
+    let cell = window_copy_grid_cell(grid, x, y);
+    let search_cell = window_copy_grid_cell(search_grid, search_x, 0);
+    let character = &cell.character;
+    let search_character = &search_cell.character;
+    if search_character.first_byte() as i32 == '\t' as i32
+        && search_character.len() == 1
+        && cell
             .flags
             .contains(CellFlags::TAB)
     {
-        return 1 as ::core::ffi::c_int;
+        return 1;
     }
-    if (*ud).len() as ::core::ffi::c_int != (*sud).len() as ::core::ffi::c_int
-        || (*ud).width() as ::core::ffi::c_int != (*sud).width() as ::core::ffi::c_int
-    {
-        return 0 as ::core::ffi::c_int;
-    }
-    if cis != 0 && (*ud).len() as ::core::ffi::c_int == 1 as ::core::ffi::c_int {
-        return (tolower((*ud).first_byte() as ::core::ffi::c_int) == (*sud).first_byte() as ::core::ffi::c_int)
-            as ::core::ffi::c_int;
-    }
-    return (memcmp(
-        (*ud).as_ptr() as *const ::core::ffi::c_void,
-        (*sud).as_ptr() as *const ::core::ffi::c_void,
-        (*ud).len() as size_t,
-    ) == 0 as ::core::ffi::c_int) as ::core::ffi::c_int;
+    window_copy_characters_match(character, search_character, cis != 0) as i32
 }
-unsafe fn window_copy_search_lr(
-    mut gd: *mut Grid,
-    mut sgd: *mut Grid,
-    mut ppx: *mut u_int,
-    mut py: u_int,
-    mut first: u_int,
-    mut last: u_int,
-    mut cis: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
-    let mut ax: u_int = 0;
-    let mut bx: u_int = 0;
-    let mut px: u_int = 0;
-    let mut pywrap: u_int = 0;
-    let mut endline: u_int = 0;
-    let mut padding: u_int = 0;
-    let mut matched: ::core::ffi::c_int = 0;
-    let mut gl: *mut Line = ptr::null_mut();
-    let mut gc: Cell = Cell::default();
+fn window_copy_search_lr(
+    grid: &Grid,
+    search_grid: &Grid,
+    match_x: &mut u32,
+    y: u32,
+    first: u32,
+    last: u32,
+    cis: i32,
+) -> i32 {
     // Copy-mode -s can trim every visible blank line, leaving no final row.
-    endline = ((*gd).history_size + (*gd).height).wrapping_sub(1);
-    ax = first;
+    let endline = (grid.history_size + grid.height).wrapping_sub(1);
+    let mut ax = first;
     while ax < last {
-        padding = 0 as u_int;
-        bx = 0 as u_int;
-        while bx < (*sgd).width {
-            px = ax + bx + padding;
-            pywrap = py;
-            while px >= (*gd).width && pywrap < endline {
-                gl = grid_get_line(gd, pywrap);
-                if !(*gl)
+        let mut padding = 0;
+        let mut bx = 0;
+        while bx < search_grid.width {
+            let mut px = ax + bx + padding;
+            let mut pywrap = y;
+            while px >= grid.width && pywrap < endline {
+                if !grid
+                    .line(pywrap)
                     .flags
                     .contains(LineFlags::WRAPPED)
                 {
                     break;
                 }
-                px -= (*gd).width;
+                px -= grid.width;
                 pywrap += 1;
             }
-            if px < padding || px - padding >= (*gd).width {
+            if px < padding || px - padding >= grid.width {
                 break;
             }
-            grid_get_cell(gd, px, pywrap, &raw mut gc);
-            if gc
+            let cell = window_copy_grid_cell(grid, px, pywrap);
+            if cell
                 .flags
                 .contains(CellFlags::TAB)
             {
                 padding += u32::from(
-                    gc.character
+                    cell.character
                         .width()
                         - 1,
                 );
             }
-            matched = window_copy_search_compare(gd, px, pywrap, sgd, bx, cis);
-            if matched == 0 {
+            if window_copy_search_compare(grid, px, pywrap, search_grid, bx, cis) == 0 {
                 break;
             }
             bx += 1;
         }
-        if bx == (*sgd).width {
-            *ppx = ax;
-            return 1 as ::core::ffi::c_int;
+        if bx == search_grid.width {
+            *match_x = ax;
+            return 1;
         }
         ax += 1;
     }
-    return 0 as ::core::ffi::c_int;
+    0
 }
-unsafe fn window_copy_search_rl(
-    mut gd: *mut Grid,
-    mut sgd: *mut Grid,
-    mut ppx: *mut u_int,
-    mut py: u_int,
-    mut first: u_int,
-    mut last: u_int,
-    mut cis: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
-    let mut ax: u_int = 0;
-    let mut bx: u_int = 0;
-    let mut px: u_int = 0;
-    let mut pywrap: u_int = 0;
-    let mut endline: u_int = 0;
-    let mut padding: u_int = 0;
-    let mut matched: ::core::ffi::c_int = 0;
-    let mut gl: *mut Line = ptr::null_mut();
-    let mut gc: Cell = Cell::default();
+fn window_copy_search_rl(
+    grid: &Grid,
+    search_grid: &Grid,
+    match_x: &mut u32,
+    y: u32,
+    first: u32,
+    last: u32,
+    cis: i32,
+) -> i32 {
     // Copy-mode -s can trim every visible blank line, leaving no final row.
-    endline = ((*gd).history_size + (*gd).height).wrapping_sub(1);
-    ax = last;
+    let endline = (grid.history_size + grid.height).wrapping_sub(1);
+    let mut ax = last;
     while ax > first {
-        padding = 0 as u_int;
-        bx = 0 as u_int;
-        while bx < (*sgd).width {
-            px = ax - 1 + bx + padding;
-            pywrap = py;
-            while px >= (*gd).width && pywrap < endline {
-                gl = grid_get_line(gd, pywrap);
-                if !(*gl)
+        let mut padding = 0;
+        let mut bx = 0;
+        while bx < search_grid.width {
+            let mut px = ax - 1 + bx + padding;
+            let mut pywrap = y;
+            while px >= grid.width && pywrap < endline {
+                if !grid
+                    .line(pywrap)
                     .flags
                     .contains(LineFlags::WRAPPED)
                 {
                     break;
                 }
-                px -= (*gd).width;
+                px -= grid.width;
                 pywrap += 1;
             }
-            if px < padding || px - padding >= (*gd).width {
+            if px < padding || px - padding >= grid.width {
                 break;
             }
-            grid_get_cell(gd, px, pywrap, &raw mut gc);
-            if gc
+            let cell = window_copy_grid_cell(grid, px, pywrap);
+            if cell
                 .flags
                 .contains(CellFlags::TAB)
             {
                 padding += u32::from(
-                    gc.character
+                    cell.character
                         .width()
                         - 1,
                 );
             }
-            matched = window_copy_search_compare(gd, px, pywrap, sgd, bx, cis);
-            if matched == 0 {
+            if window_copy_search_compare(grid, px, pywrap, search_grid, bx, cis) == 0 {
                 break;
             }
             bx += 1;
         }
-        if bx == (*sgd).width {
-            *ppx = ax - 1;
-            return 1 as ::core::ffi::c_int;
+        if bx == search_grid.width {
+            *match_x = ax - 1;
+            return 1;
         }
         ax -= 1;
     }
-    return 0 as ::core::ffi::c_int;
+    0
 }
 unsafe fn window_copy_search_lr_regex(
     mut gd: *mut Grid,
@@ -5706,14 +5642,13 @@ fn window_copy_move_right(grid: &Grid, fx: &mut u_int, fy: &mut u_int, mut wrapf
         *fx += 1;
     };
 }
-unsafe fn window_copy_is_lowercase(mut ptr: *const ::core::ffi::c_char) -> ::core::ffi::c_int {
-    while *ptr as ::core::ffi::c_int != '\0' as ::core::ffi::c_int {
-        if *ptr as ::core::ffi::c_int != tolower(*ptr as u_char as ::core::ffi::c_int) {
+fn window_copy_is_lowercase(text: &CStr) -> i32 {
+    for &byte in text.to_bytes() {
+        if byte != window_copy_lowercase_byte(byte) {
             return 0 as ::core::ffi::c_int;
         }
-        ptr = ptr.offset(1);
     }
-    return 1 as ::core::ffi::c_int;
+    1
 }
 unsafe fn window_copy_search_back_overlap(
     mut gd: *mut Grid,
@@ -5780,6 +5715,8 @@ unsafe fn window_copy_search_jump(
     mut direction: ::core::ffi::c_int,
     mut regex: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
+    let grid = &*gd;
+    let search_grid = &*sgd;
     let mut i: u_int = 0;
     let mut px: u_int = 0;
     let mut sx: u_int = 0;
@@ -5818,7 +5755,7 @@ unsafe fn window_copy_search_jump(
                 found =
                     window_copy_search_lr_regex(gd, &raw mut px, &raw mut sx, i, fx, (*gd).width, &raw mut reg);
             } else {
-                found = window_copy_search_lr(gd, sgd, &raw mut px, i, fx, (*gd).width, cis);
+                found = window_copy_search_lr(grid, search_grid, &mut px, i, fx, grid.width, cis);
             }
             if found != 0 {
                 break;
@@ -5850,7 +5787,7 @@ unsafe fn window_copy_search_jump(
                     );
                 }
             } else {
-                found = window_copy_search_rl(gd, sgd, &raw mut px, i - 1, 0 as u_int, fx + 1, cis);
+                found = window_copy_search_rl(grid, search_grid, &mut px, i - 1, 0, fx + 1, cis);
             }
             if found != 0 {
                 i -= 1;
@@ -5889,40 +5826,26 @@ unsafe fn window_copy_search_jump(
     }
     return 0 as ::core::ffi::c_int;
 }
-unsafe fn window_copy_move_after_search_mark(
-    mut data: *mut window_copy_mode_data,
-    mut fx: *mut u_int,
-    mut fy: *mut u_int,
-    mut wrapflag: ::core::ffi::c_int,
+fn window_copy_move_after_search_mark(
+    data: &window_copy_mode_data,
+    grid: &Grid,
+    x: &mut u32,
+    y: &mut u32,
+    wrapflag: i32,
 ) {
-    let mut s: *mut Screen = (*data).backing;
-    let backing = &*s;
-    let backing_grid = &*backing.grid;
     let mut at: u_int = 0;
     let mut start: u_int = 0;
-    if window_copy_search_mark_at(data, *fx, *fy, &raw mut start) == 0 as ::core::ffi::c_int
-        && *(*data)
-            .searchmark
-            .offset(start as isize) as ::core::ffi::c_int
-            != 0 as ::core::ffi::c_int
-    {
-        while window_copy_search_mark_at(data, *fx, *fy, &raw mut at) == 0 as ::core::ffi::c_int {
-            if *(*data)
-                .searchmark
-                .offset(at as isize) as ::core::ffi::c_int
-                != *(*data)
-                    .searchmark
-                    .offset(start as isize) as ::core::ffi::c_int
-            {
+    // SAFETY: search marks are allocated as exactly one byte per visible grid cell.
+    let marks = unsafe { slice::from_raw_parts(data.searchmark, (grid.width * grid.height) as usize) };
+    if window_copy_search_mark_at(data, grid, *x, *y, &mut start) == 0 && marks[start as usize] != 0 {
+        while window_copy_search_mark_at(data, grid, *x, *y, &mut at) == 0 {
+            if marks[at as usize] != marks[start as usize] {
                 break;
             }
-            if wrapflag == 0
-                && *fx == backing_grid.width - 1
-                && *fy == backing_grid.history_size + backing_grid.height - 1
-            {
+            if wrapflag == 0 && *x == grid.width - 1 && *y == grid.history_size + grid.height - 1 {
                 break;
             }
-            window_copy_move_right(backing_grid, &mut *fx, &mut *fy, wrapflag);
+            window_copy_move_right(grid, x, y, wrapflag);
         }
     }
 }
@@ -5931,7 +5854,7 @@ unsafe fn window_copy_search(
     mut direction: ::core::ffi::c_int,
     mut regex: ::core::ffi::c_int,
 ) -> ::core::ffi::c_int {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let mut s: *mut Screen = (*data).backing;
     let backing = &*s;
@@ -6001,18 +5924,18 @@ unsafe fn window_copy_search(
     ctx.finish();
     let pane = &*wp;
     let window = &*pane.window();
-    wrapflag = options_get_number(window.options, b"wrap-search\0".as_ptr() as *const ::core::ffi::c_char)
-        as ::core::ffi::c_int;
-    cis = window_copy_is_lowercase(str);
-    keys = options_get_number(window.options, b"mode-keys\0".as_ptr() as *const ::core::ffi::c_char)
-        as ::core::ffi::c_int;
+    // SAFETY: the pane's window keeps its option store alive during the search.
+    let options = &mut *window.options;
+    wrapflag = options.number(b"wrap-search") as ::core::ffi::c_int;
+    cis = window_copy_is_lowercase(CStr::from_ptr(str));
+    keys = options.number(b"mode-keys") as ::core::ffi::c_int;
     if direction != 0 {
         if keys == MODEKEY_VI {
             if !(*data)
                 .searchmark
                 .is_null()
             {
-                window_copy_move_after_search_mark(data, &raw mut fx, &raw mut fy, wrapflag);
+                window_copy_move_after_search_mark(&*data, backing_grid, &mut fx, &mut fy, wrapflag);
             } else {
                 window_copy_move_right(backing_grid, &mut fx, &mut fy, wrapflag);
             }
@@ -6029,7 +5952,7 @@ unsafe fn window_copy_search(
         fx = (*data).cx;
         fy = backing_grid.history_size - (*data).oy + (*data).cy;
         if direction != 0
-            && window_copy_search_mark_at(data, fx, fy, &raw mut at) == 0 as ::core::ffi::c_int
+            && window_copy_search_mark_at(&*data, backing_grid, fx, fy, &mut at) == 0
             && at > 0 as u_int
             && !(*data)
                 .searchmark
@@ -6041,21 +5964,21 @@ unsafe fn window_copy_search(
                     .searchmark
                     .offset((at - 1) as isize) as ::core::ffi::c_int
         {
-            window_copy_move_after_search_mark(data, &raw mut fx, &raw mut fy, wrapflag);
+            window_copy_move_after_search_mark(&*data, backing_grid, &mut fx, &mut fy, wrapflag);
             window_copy_search_jump(wme, gd, ss.grid, fx, fy, endline, cis, wrapflag, direction, regex);
             fx = (*data).cx;
             fy = backing_grid.history_size - (*data).oy + (*data).cy;
         }
         if direction != 0 {
             if keys == MODEKEY_EMACS {
-                window_copy_move_after_search_mark(data, &raw mut fx, &raw mut fy, wrapflag);
+                window_copy_move_after_search_mark(&*data, backing_grid, &mut fx, &mut fy, wrapflag);
                 (*data).cx = fx;
                 // An overlapping mark can move fy above the scrolled view.
                 let view_top = backing_grid.history_size - (*data).oy;
                 (*data).cy = fy.wrapping_sub(view_top);
             }
-        } else if window_copy_search_mark_at(data, fx, fy, &raw mut start) == 0 as ::core::ffi::c_int {
-            while window_copy_search_mark_at(data, fx, fy, &raw mut at) == 0 as ::core::ffi::c_int
+        } else if window_copy_search_mark_at(&*data, backing_grid, fx, fy, &mut start) == 0 {
+            while window_copy_search_mark_at(&*data, backing_grid, fx, fy, &mut at) == 0
                 && !(*data)
                     .searchmark
                     .is_null()
@@ -6081,99 +6004,84 @@ unsafe fn window_copy_search(
     screen_free(&raw mut ss);
     return found;
 }
-unsafe fn window_copy_visible_lines(
-    mut data: *mut window_copy_mode_data,
-    mut start: *mut u_int,
-    mut end: *mut u_int,
-) {
-    let backing = &*(*data).backing;
-    let mut gd: *mut Grid = backing.grid;
-    let mut gl: *const Line = ptr::null();
-    *start = (*gd).history_size - (*data).oy;
+fn window_copy_visible_lines(data: &window_copy_mode_data, grid: &Grid, start: &mut u32, end: &mut u32) {
+    *start = grid.history_size - data.oy;
     while *start > 0 as u_int {
-        gl = grid_peek_line(gd, *start - 1);
-        if gl.is_null()
-            || !(*gl)
-                .flags
-                .contains(LineFlags::WRAPPED)
+        if !grid
+            .line(*start - 1)
+            .flags
+            .contains(LineFlags::WRAPPED)
         {
             break;
         }
         *start -= 1;
     }
-    *end = (*gd).history_size - (*data).oy + (*gd).height;
+    *end = grid.history_size - data.oy + grid.height;
 }
-unsafe fn window_copy_search_mark_at(
-    mut data: *mut window_copy_mode_data,
-    mut px: u_int,
-    mut py: u_int,
-    mut at: *mut u_int,
-) -> ::core::ffi::c_int {
-    let mut s: *mut Screen = (*data).backing;
-    let mut gd: *mut Grid = (*s).grid;
-    let first_row = (*gd).history_size - (*data).oy;
-    if py < first_row {
-        return -1 as ::core::ffi::c_int;
+fn window_copy_search_mark_at(
+    data: &window_copy_mode_data,
+    grid: &Grid,
+    x: u32,
+    y: u32,
+    index: &mut u32,
+) -> i32 {
+    let first_row = grid.history_size - data.oy;
+    if y < first_row {
+        return -1;
     }
     // The C upper-bound expression wraps for a zero-height view; its index is never valid.
-    if (*gd).height == 0 || py - first_row >= (*gd).height {
-        return -1 as ::core::ffi::c_int;
+    if grid.height == 0 || y - first_row >= grid.height {
+        return -1;
     }
-    *at = (py - first_row) * (*gd).width + px;
-    return 0 as ::core::ffi::c_int;
+    *index = (y - first_row) * grid.width + x;
+    0
 }
 fn window_copy_clip_width(mut width: u_int, mut b: u_int, mut sx: u_int, mut sy: u_int) -> u_int {
     let cells = sx * sy;
     width.min(cells - b)
 }
-unsafe fn window_copy_search_mark_match(
-    mut data: *mut window_copy_mode_data,
-    mut px: u_int,
-    mut py: u_int,
-    mut width: u_int,
-    mut regex: ::core::ffi::c_int,
-) -> u_int {
-    let backing = &*(*data).backing;
-    let mut gd: *mut Grid = backing.grid;
-    let mut gc: Cell = Cell::default();
+fn window_copy_search_mark_match(
+    data: &mut window_copy_mode_data,
+    grid: &Grid,
+    x: u32,
+    y: u32,
+    mut width: u32,
+    regex: i32,
+) -> u32 {
     let mut i: u_int = 0;
     let mut b: u_int = 0;
     let mut w: u_int = width;
-    let mut sx: u_int = (*gd).width;
-    let mut sy: u_int = (*gd).height;
-    if window_copy_search_mark_at(data, px, py, &raw mut b) == 0 as ::core::ffi::c_int {
+    let sx = grid.width;
+    let sy = grid.height;
+    if window_copy_search_mark_at(data, grid, x, y, &mut b) == 0 {
         width = window_copy_clip_width(width, b, sx, sy);
         w = width;
         i = b;
+        // SAFETY: search marks are allocated as exactly one byte per visible grid cell.
+        let marks = unsafe { slice::from_raw_parts_mut(data.searchmark, (sx * sy) as usize) };
         while i < b + w {
             if regex == 0 {
-                grid_get_cell(gd, px + (i - b), py, &raw mut gc);
-                if gc
+                let cell = window_copy_grid_cell(grid, x + (i - b), y);
+                if cell
                     .flags
                     .contains(CellFlags::TAB)
                 {
-                    w += (gc
+                    w += (cell
                         .character
                         .width() as ::core::ffi::c_int
                         - 1 as ::core::ffi::c_int) as u_int;
                 }
                 w = window_copy_clip_width(w, b, sx, sy);
             }
-            if *(*data)
-                .searchmark
-                .offset(i as isize) as ::core::ffi::c_int
-                == 0 as ::core::ffi::c_int
-            {
-                *(*data)
-                    .searchmark
-                    .offset(i as isize) = (*data).searchgen;
+            if marks[i as usize] == 0 {
+                marks[i as usize] = data.searchgen;
             }
             i += 1;
         }
-        if (*data).searchgen as ::core::ffi::c_int == UCHAR_MAX {
-            (*data).searchgen = 1 as u_char;
+        if data.searchgen as ::core::ffi::c_int == UCHAR_MAX {
+            data.searchgen = 1 as u_char;
         } else {
-            (*data).searchgen += 1;
+            data.searchgen += 1;
         }
     }
     return w;
@@ -6232,7 +6140,10 @@ unsafe fn window_copy_search_marks(
         let search_grid = &*search_screen.grid;
         width = search_grid.width;
     }
-    cis = window_copy_is_lowercase((*data).searchstr);
+    let grid = &*gd;
+    let search_screen = &*ssp;
+    let search_grid = &*search_screen.grid;
+    cis = window_copy_is_lowercase(CStr::from_ptr((*data).searchstr));
     if regex != 0 {
         sbuf = xmalloc(ssize as size_t) as *mut ::core::ffi::c_char;
         *sbuf.offset(0isize) = '\0' as ::core::ffi::c_char;
@@ -6259,7 +6170,7 @@ unsafe fn window_copy_search_marks(
     }
     tstart = get_timer();
     if visible_only != 0 {
-        window_copy_visible_lines(data, &raw mut start, &raw mut end);
+        window_copy_visible_lines(&*data, grid, &mut start, &mut end);
     } else {
         start = 0 as u_int;
         end = (*gd).history_size + sy;
@@ -6295,13 +6206,14 @@ unsafe fn window_copy_search_marks(
                             - 1 as ::core::ffi::c_int) as u_int;
                     }
                 } else {
-                    found = window_copy_search_lr(gd, (*ssp).grid, &raw mut px, py, px, sx, cis);
+                    let first = px;
+                    found = window_copy_search_lr(grid, search_grid, &mut px, py, first, sx, cis);
                     if found == 0 {
                         break;
                     }
                 }
                 nfound += 1;
-                px += window_copy_search_mark_match(data, px, py, width, regex);
+                px += window_copy_search_mark_match(&mut *data, grid, px, py, width, regex);
             }
             t = get_timer();
             // Wraps like C: a backwards realtime fallback jump expires the search deadline.
@@ -6319,7 +6231,7 @@ unsafe fn window_copy_search_marks(
             window_copy_clear_marks(wme);
             break;
         } else if stopped != 0 && stop != 0 as uint64_t {
-            window_copy_visible_lines(data, &raw mut start, &raw mut end);
+            window_copy_visible_lines(&*data, grid, &mut start, &mut end);
             stop = 0 as uint64_t;
         } else {
             if visible_only == 0 {
@@ -6369,20 +6281,16 @@ unsafe fn window_copy_search_down(
 ) -> ::core::ffi::c_int {
     return window_copy_search(wme, 1 as ::core::ffi::c_int, regex);
 }
-unsafe fn window_copy_goto_line(mut wme: *mut window_mode_entry, mut linestr: *const ::core::ffi::c_char) {
+unsafe fn window_copy_goto_line(mut wme: *mut window_mode_entry, line_text: &BStr) {
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
-    let mut errstr: *const ::core::ffi::c_char = ptr::null();
     let backing = &*(*data).backing;
     let backing_grid = &*backing.grid;
     let mut hsize: u_int = backing_grid.history_size;
     let mut line: u_int = 0;
-    let mut lineno: ::core::ffi::c_int = 0;
-    lineno =
-        strtonum(linestr, -1 as ::core::ffi::c_longlong, INT_MAX as ::core::ffi::c_longlong, &raw mut errstr)
-            as ::core::ffi::c_int;
-    if !errstr.is_null() {
+    let Ok(lineno) = strtonum_bytes(line_text, -1, INT_MAX.into()) else {
         return;
-    }
+    };
+    let mut lineno = lineno as i32;
     if window_copy_line_number_is_absolute(wme) != 0 {
         if lineno <= 0 as ::core::ffi::c_int {
             line = 1 as u_int;
@@ -6401,62 +6309,42 @@ unsafe fn window_copy_goto_line(mut wme: *mut window_mode_entry, mut linestr: *c
     window_copy_update_selection(wme, 1 as ::core::ffi::c_int, 0 as ::core::ffi::c_int);
     window_copy_redraw_screen(wme);
 }
-unsafe fn window_copy_match_start_end(
-    mut data: *mut window_copy_mode_data,
-    mut at: u_int,
-    mut start: *mut u_int,
-    mut end: *mut u_int,
+fn window_copy_match_start_end(
+    data: &window_copy_mode_data,
+    grid: &Grid,
+    at: u32,
+    start: &mut u32,
+    end: &mut u32,
 ) {
-    let backing = &*(*data).backing;
-    let mut gd: *mut Grid = backing.grid;
-    let last = (*gd).height * (*gd).width - 1;
-    let mark: u8 = *(*data)
-        .searchmark
-        .offset(at as isize);
+    let last = grid.height * grid.width - 1;
+    // SAFETY: search marks are allocated as exactly one byte per visible grid cell.
+    let marks = unsafe { slice::from_raw_parts(data.searchmark, (grid.width * grid.height) as usize) };
+    let mark = marks[at as usize];
     *end = at;
     *start = *end;
-    while *start != 0 as u_int
-        && *(*data)
-            .searchmark
-            .offset(*start as isize) as ::core::ffi::c_int
-            == mark as ::core::ffi::c_int
-    {
+    while *start != 0 && marks[*start as usize] == mark {
         *start -= 1;
     }
-    if *(*data)
-        .searchmark
-        .offset(*start as isize) as ::core::ffi::c_int
-        != mark as ::core::ffi::c_int
-    {
+    if marks[*start as usize] != mark {
         *start += 1;
     }
-    while *end != last
-        && *(*data)
-            .searchmark
-            .offset(*end as isize) as ::core::ffi::c_int
-            == mark as ::core::ffi::c_int
-    {
+    while *end != last && marks[*end as usize] == mark {
         *end += 1;
     }
-    if *(*data)
-        .searchmark
-        .offset(*end as isize) as ::core::ffi::c_int
-        != mark as ::core::ffi::c_int
-    {
+    if marks[*end as usize] != mark {
         *end -= 1;
     }
 }
 unsafe fn window_copy_match_at_cursor(mut data: *mut window_copy_mode_data) -> *mut ::core::ffi::c_char {
     let backing = &*(*data).backing;
-    let mut gd: *mut Grid = backing.grid;
-    let mut gc: Cell = Cell::default();
+    let grid = &*backing.grid;
     let mut at: u_int = 0;
     let mut start: u_int = 0;
     let mut end: u_int = 0;
     let mut cy: u_int = 0;
     let mut px: u_int = 0;
     let mut py: u_int = 0;
-    let sx: u32 = (*gd).width;
+    let sx = grid.width;
     let mut buf: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut len: usize = 0;
     if (*data)
@@ -6465,8 +6353,8 @@ unsafe fn window_copy_match_at_cursor(mut data: *mut window_copy_mode_data) -> *
     {
         return ptr::null_mut();
     }
-    cy = (*gd).history_size - (*data).oy + (*data).cy;
-    if window_copy_search_mark_at(data, (*data).cx, cy, &raw mut at) != 0 as ::core::ffi::c_int {
+    cy = grid.history_size - (*data).oy + (*data).cy;
+    if window_copy_search_mark_at(&*data, grid, (*data).cx, cy, &mut at) != 0 {
         return ptr::null_mut();
     }
     if *(*data)
@@ -6484,11 +6372,11 @@ unsafe fn window_copy_match_at_cursor(mut data: *mut window_copy_mode_data) -> *
             return ptr::null_mut();
         }
     }
-    window_copy_match_start_end(data, at, &raw mut start, &raw mut end);
+    window_copy_match_start_end(&*data, grid, at, &mut start, &mut end);
     for index in start..=end {
         py = index / sx;
         px = index % sx;
-        grid_get_cell(gd, px, (*gd).history_size - (*data).oy + py, &raw mut gc);
+        let gc = window_copy_grid_cell(grid, px, grid.history_size - (*data).oy + py);
         if gc
             .flags
             .contains(CellFlags::TAB)
@@ -6534,7 +6422,7 @@ unsafe fn window_copy_update_style(
     mut mkgc: *const Cell,
     mut clgc: *const Cell,
 ) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let mut mark: u32 = 0;
     let mut start: u32 = 0;
@@ -6576,7 +6464,7 @@ unsafe fn window_copy_update_style(
     {
         return;
     }
-    if window_copy_search_mark_at(data, fx, fy, &raw mut current) != 0 {
+    if window_copy_search_mark_at(&*data, backing_grid, fx, fy, &mut current) != 0 {
         return;
     }
     mark = *(*data)
@@ -6585,10 +6473,12 @@ unsafe fn window_copy_update_style(
     if mark == 0 {
         return;
     }
-    if window_copy_search_mark_at(data, (*data).cx, cy, &raw mut cursor) == 0 {
+    if window_copy_search_mark_at(&*data, backing_grid, (*data).cx, cy, &mut cursor) == 0 {
         let pane = &*wp;
         let window = &*pane.window();
-        let keys = options_get_number(window.options, c"mode-keys".as_ptr());
+        // SAFETY: the pane's window keeps its option store alive during drawing.
+        let options = &mut *window.options;
+        let keys = options.number(b"mode-keys");
         if cursor != 0 && keys == i64::from(MODEKEY_EMACS) && (*data).searchdirection != 0 {
             if *(*data)
                 .searchmark
@@ -6606,7 +6496,7 @@ unsafe fn window_copy_update_style(
             found = true;
         }
         if found {
-            window_copy_match_start_end(data, cursor, &raw mut start, &raw mut end);
+            window_copy_match_start_end(&*data, backing_grid, cursor, &mut start, &mut end);
             if current >= start && current <= end {
                 (*gc).attributes = (*cgc).attributes;
                 if inv {
@@ -6687,16 +6577,17 @@ unsafe fn window_copy_write_one(
     }
 }
 unsafe fn window_copy_line_number_mode(mut wme: *mut window_mode_entry) -> i32 {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let pane = &*wp;
     let window = &*pane.window();
-    let mut oo: *mut OptionStore = window.options;
+    // SAFETY: the pane's window keeps its option store alive during this lookup.
+    let options = &mut *window.options;
     if (*data).line_numbers == 0 {
         return window_copy_line_numbers::WINDOW_COPY_LINE_NUMBERS_OFF.0 as i32;
     }
     // C narrows the option to int before dispatching the mode.
-    let mode = options_get_number(oo, c"copy-mode-line-numbers".as_ptr()) as i32;
+    let mode = options.number(b"copy-mode-line-numbers") as i32;
     if (*data).line_numbers == 2 && mode == window_copy_line_numbers::WINDOW_COPY_LINE_NUMBERS_OFF.0 as i32 {
         return window_copy_line_numbers::WINDOW_COPY_LINE_NUMBERS_DEFAULT.0 as i32;
     }
@@ -6714,14 +6605,9 @@ unsafe fn window_copy_line_numbers_active(mut wme: *mut window_mode_entry) -> i3
     return (window_copy_line_number_mode(wme) != window_copy_line_numbers::WINDOW_COPY_LINE_NUMBERS_OFF.0 as i32)
         as i32;
 }
-unsafe fn window_copy_cursor_line_active(mut wme: *mut window_mode_entry) -> i32 {
-    let entry = &*wme;
-    let pane = &*entry.wp;
-    let window = &*pane.window();
-    let mut oo: *mut OptionStore = window.options;
-    let mut s: *const ::core::ffi::c_char = ptr::null();
-    s = options_get_string(oo, b"copy-mode-current-line-style\0".as_ptr() as *const ::core::ffi::c_char);
-    return (strcmp(s, c"default".as_ptr()) != 0) as i32;
+fn window_copy_cursor_line_active(options: &mut OptionStore) -> i32 {
+    let style = options.string(b"copy-mode-current-line-style");
+    return (style.as_slice() != b"default") as i32;
 }
 unsafe fn window_copy_line_number_width(mut wme: *mut window_mode_entry) -> u32 {
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
@@ -6767,8 +6653,7 @@ unsafe fn window_copy_cursor_unoffset(mut wme: *mut window_mode_entry, mut vx: u
     }
     return vx;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_copy_set_line_numbers(mut wp: *mut window_pane, enabled: i32) {
+pub unsafe fn window_copy_set_line_numbers(mut wp: *mut window_pane, enabled: i32) {
     let mut wme: *mut window_mode_entry = (*wp).current_mode();
     if wme.is_null() || !ptr::eq((*wme).mode, &window_copy_mode) {
         return;
@@ -6778,9 +6663,10 @@ pub unsafe extern "C" fn window_copy_set_line_numbers(mut wp: *mut window_pane, 
 unsafe fn window_copy_set_line_numbers1(mut wme: *mut window_mode_entry, enabled: i32, force: i32) {
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let entry = &*wme;
-    let pane = &*entry.wp;
+    let pane = &*entry.pane();
     let window = &*pane.window();
-    let mut oo: *mut OptionStore = window.options;
+    // SAFETY: the pane's window keeps its option store alive during this lookup.
+    let options = &mut *window.options;
     if data.is_null() {
         return;
     }
@@ -6788,7 +6674,7 @@ unsafe fn window_copy_set_line_numbers1(mut wme: *mut window_mode_entry, enabled
     let line_numbers = if enabled == 0 {
         0
     } else if force != 0
-        && options_get_number(oo, c"copy-mode-line-numbers".as_ptr())
+        && options.number(b"copy-mode-line-numbers")
             == i64::from(window_copy_line_numbers::WINDOW_COPY_LINE_NUMBERS_OFF.0)
     {
         2
@@ -6801,12 +6687,7 @@ unsafe fn window_copy_set_line_numbers1(mut wme: *mut window_mode_entry, enabled
     (*data).line_numbers = line_numbers;
     window_copy_redraw_screen(wme);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_copy_get_current_offset(
-    mut wp: *mut window_pane,
-    offset: *mut u32,
-    size: *mut u32,
-) -> i32 {
+pub unsafe fn window_copy_get_current_offset(mut wp: *mut window_pane, offset: *mut u32, size: *mut u32) -> i32 {
     let mut wme: *mut window_mode_entry = (*wp).current_mode();
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     if data.is_null() {
@@ -6820,7 +6701,7 @@ pub unsafe extern "C" fn window_copy_get_current_offset(
     1
 }
 unsafe fn window_copy_write_line(mut wme: *mut window_mode_entry, mut ctx: *mut ScreenWriter, py: u32) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let mut s: *mut Screen = &raw mut (*data).screen;
     let pane = &*wp;
@@ -6841,8 +6722,6 @@ unsafe fn window_copy_write_line(mut wme: *mut window_mode_entry, mut ctx: *mut 
     let hsize = backing_grid.history_size;
     let width = window_copy_line_number_width(wme);
     let mut line_number = 0;
-    let mut value: *const ::core::ffi::c_char = ptr::null();
-    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut ft: *mut format_tree = ptr::null_mut();
     let content_sx = if width >= sx {
         1
@@ -6937,14 +6816,24 @@ unsafe fn window_copy_write_line(mut wme: *mut window_mode_entry, mut ctx: *mut 
         &raw mut clgc,
     );
     if py == 0 && (*s).scroll_upper < (*s).scroll_lower && (*data).hide_position == 0 {
-        value = options_get_string(oo, b"copy-mode-position-format\0".as_ptr() as *const ::core::ffi::c_char);
-        if *value != 0 {
-            expanded = format_expand(ft, value);
-            if *expanded != 0 {
+        // SAFETY: the pane's window keeps its option store alive while the value is cloned.
+        let options = &mut *oo;
+        let value = options.string(b"copy-mode-position-format");
+        if !value.is_empty() {
+            // SAFETY: this format tree remains valid until `format_free` below.
+            let tree = &mut *ft;
+            let expanded = tree.expand(&value);
+            if !expanded.is_empty() {
                 screen_write_cursormove(ctx, Some(width), Some(0), false);
-                format_draw(ctx, &raw mut gc, content_sx, expanded, ptr::null_mut(), 0);
+                format_draw(
+                    ctx,
+                    &raw mut gc,
+                    content_sx,
+                    build_c_string_or_fatal(|output| output.bytes(&expanded)).as_ptr(),
+                    ptr::null_mut(),
+                    0,
+                );
             }
-            free(expanded as *mut ::core::ffi::c_void);
         }
     }
     if py == (*data).cy && (*data).cx >= content_sx {
@@ -6984,7 +6873,7 @@ unsafe fn window_copy_redraw_selection(mut wme: *mut window_mode_entry, old_y: u
     window_copy_redraw_lines(wme, start, count);
 }
 unsafe fn window_copy_redraw_lines(mut wme: *mut window_mode_entry, py: u32, ny: u32) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let mut s: *mut Screen = &raw mut (*data).screen;
     let mut ctx: ScreenWriter = ScreenWriter::default();
@@ -7054,18 +6943,24 @@ unsafe fn window_copy_synchronize_cursor_end(mut wme: *mut window_mode_entry, mu
     let mut yy = backing_grid.history_size - (*data).oy + (*data).cy;
     match (*data).selflag {
         CopySelectionUnit::SEL_WORD => {
+            let separators = (*data)
+                .separators
+                .as_ref()
+                .expect("word selection has separators")
+                .as_ref()
+                .clone();
             if no_reset == 0 {
                 begin = 0;
                 if (*data).dy > yy || (*data).dy == yy && (*data).dx > xx {
-                    (xx, yy) = window_copy_cursor_previous_word_pos(wme, (*data).separators);
+                    (xx, yy) = window_copy_cursor_previous_word_pos(wme, separators.as_bstr());
                     begin = 1;
                     (*data).endselx = (*data).endselrx;
                     (*data).endsely = (*data).endselry;
                 } else {
-                    if xx >= window_copy_find_length(wme, yy)
-                        || window_copy_in_set(wme, xx + 1, yy, WHITESPACE.as_ptr()) == 0
+                    if xx >= window_copy_find_length(backing_grid, yy)
+                        || window_copy_in_set(backing_grid, xx + 1, yy, WHITESPACE) == 0
                     {
-                        (xx, yy) = window_copy_cursor_next_word_end_pos(wme, (*data).separators);
+                        (xx, yy) = window_copy_cursor_next_word_end_pos(wme, separators.as_bstr());
                     }
                     (*data).selx = (*data).selrx;
                     (*data).sely = (*data).selry;
@@ -7084,7 +6979,7 @@ unsafe fn window_copy_synchronize_cursor_end(mut wme: *mut window_mode_entry, mu
                     if yy < (*data).endselry {
                         yy = (*data).endselry;
                     }
-                    xx = window_copy_find_length(wme, yy);
+                    xx = window_copy_find_length(backing_grid, yy);
                     (*data).selx = (*data).selrx;
                     (*data).sely = (*data).selry;
                 }
@@ -7113,7 +7008,7 @@ unsafe fn window_copy_synchronize_cursor(mut wme: *mut window_mode_entry, no_res
     };
 }
 unsafe fn window_copy_update_cursor(mut wme: *mut window_mode_entry, mut cx: u32, cy: u32) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let mut s: *mut Screen = &raw mut (*data).screen;
     let mut ctx: ScreenWriter = ScreenWriter::default();
@@ -7169,7 +7064,11 @@ unsafe fn window_copy_update_cursor(mut wme: *mut window_mode_entry, mut cx: u32
         ctx.finish();
         return;
     }
-    if old_cy != (*data).cy && window_copy_cursor_line_active(wme) != 0 {
+    let pane = &*wp;
+    let window = &*pane.window();
+    // SAFETY: the pane's window keeps its option store alive during this lookup.
+    let options = &mut *window.options;
+    if old_cy != (*data).cy && window_copy_cursor_line_active(options) != 0 {
         window_copy_redraw_lines(wme, old_cy, 1);
         window_copy_redraw_lines(wme, (*data).cy, 1);
         return;
@@ -7348,7 +7247,7 @@ unsafe fn window_copy_update_selection_view(
     return changed;
 }
 unsafe fn window_copy_set_selection(wme: *mut window_mode_entry, may_redraw: i32, no_reset: i32) -> i32 {
-    let pane = (*wme).wp;
+    let pane = (*wme).pane();
     let data = window_mode_state::<window_copy_mode_data>(wme);
     let screen = &raw mut (*data).screen;
     let pane_ref = &*pane;
@@ -7431,10 +7330,11 @@ unsafe fn window_copy_get_selection(
     mut wme: *mut window_mode_entry,
     mut len: *mut usize,
 ) -> *mut ::core::ffi::c_void {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let mut s: *mut Screen = &raw mut (*data).screen;
     let backing = &*(*data).backing;
+    let backing_grid = &*backing.grid;
     let mut buf: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut off: usize = 0;
     let mut xx: u32 = 0;
@@ -7483,7 +7383,7 @@ unsafe fn window_copy_get_selection(
         ex = xx;
         ey = yy;
     }
-    ey_last = window_copy_find_length(wme, ey);
+    ey_last = window_copy_find_length(backing_grid, ey);
     if ex > ey_last {
         ex = ey_last;
     }
@@ -7493,7 +7393,9 @@ unsafe fn window_copy_get_selection(
     // C narrows this option to int before comparing the key mode.
     let pane = &*wp;
     let window = &*pane.window();
-    keys = options_get_number(window.options, c"mode-keys".as_ptr()) as i32;
+    // SAFETY: the pane's window keeps its option store alive during selection extraction.
+    let options = &mut *window.options;
+    keys = options.number(b"mode-keys") as i32;
     if (*data).rectflag != 0 {
         if (*data)
             .cursordrag
@@ -7559,18 +7461,18 @@ unsafe fn window_copy_get_selection(
 }
 unsafe fn window_copy_copy_buffer(
     mut wme: *mut window_mode_entry,
-    mut prefix: *const ::core::ffi::c_char,
+    prefix: Option<&BStr>,
     mut buf: *mut ::core::ffi::c_void,
     mut len: usize,
     set_paste: i32,
     set_clip: i32,
 ) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut ctx: ScreenWriter = ScreenWriter::default();
     let mut redraw = crate::mux::window::PaneFlags::empty();
-    if set_clip != 0
-        && options_get_number(global_options, b"set-clipboard\0".as_ptr() as *const ::core::ffi::c_char) != 0
-    {
+    // SAFETY: global options live for the server lifetime.
+    let options = &mut *global_options;
+    if set_clip != 0 && options.number(b"set-clipboard") != 0 {
         if window_copy_line_numbers_active(wme) != 0
             && (*wp)
                 .flags
@@ -7596,7 +7498,15 @@ unsafe fn window_copy_copy_buffer(
         events_fire_pane(b"pane-set-clipboard\0".as_ptr() as *const ::core::ffi::c_char, wp);
     }
     if set_paste != 0 {
-        paste_add(prefix, buf as *mut ::core::ffi::c_char, len);
+        if let Some(prefix) = prefix {
+            paste_add(
+                build_c_string_or_fatal(|value| value.bytes(prefix)).as_ptr(),
+                buf as *mut ::core::ffi::c_char,
+                len,
+            );
+        } else {
+            paste_add(ptr::null(), buf as *mut ::core::ffi::c_char, len);
+        }
     } else {
         free(buf);
     };
@@ -7604,15 +7514,20 @@ unsafe fn window_copy_copy_buffer(
 unsafe fn window_copy_pipe_run(
     mut wme: *mut window_mode_entry,
     mut s: *mut session,
-    mut cmd: *const ::core::ffi::c_char,
+    command: Option<&BStr>,
     mut len: *mut usize,
 ) -> *mut ::core::ffi::c_void {
     let mut buf: *mut ::core::ffi::c_void = ptr::null_mut();
     buf = window_copy_get_selection(wme, len);
-    if cmd.is_null() || *cmd == 0 {
-        cmd = options_get_string(global_options, b"copy-command\0".as_ptr() as *const ::core::ffi::c_char);
-    }
-    if !cmd.is_null() && *cmd != 0 {
+    let command = match command {
+        Some(command) if !command.is_empty() => BString::from(command),
+        _ => {
+            // SAFETY: global options live for the server lifetime and this borrow ends after the clone.
+            let options = &mut *global_options;
+            options.string(b"copy-command")
+        }
+    };
+    if !command.is_empty() {
         // window_copy_get_selection returns NULL with *len == 0 when nothing is
         // selected; upstream still starts the job and writes nothing to it.
         let bytes = if buf.is_null() {
@@ -7621,7 +7536,7 @@ unsafe fn window_copy_pipe_run(
             ::core::slice::from_raw_parts(buf.cast::<u8>(), *len).to_vec()
         };
         let start = CopyJobStart {
-            command: CStr::from_ptr(cmd).to_owned(),
+            command,
             bytes,
             session: s,
         };
@@ -7637,7 +7552,7 @@ unsafe fn window_copy_pipe_run(
 }
 
 struct CopyJobStart {
-    command: CString,
+    command: BString,
     bytes: Vec<u8>,
     session: *mut session,
 }
@@ -7649,9 +7564,7 @@ unsafe fn window_copy_job_start(
 ) -> CmdResult {
     let job = job_run(
         io,
-        start
-            .command
-            .as_ptr(),
+        build_c_string_or_fatal(|value| value.bytes(&start.command)).as_ptr(),
         0,
         ptr::null_mut(),
         ptr::null_mut(),
@@ -7667,34 +7580,30 @@ unsafe fn window_copy_job_start(
     }
     Ok(CmdFlow::Normal)
 }
-unsafe fn window_copy_pipe(
-    mut wme: *mut window_mode_entry,
-    mut s: *mut session,
-    mut cmd: *const ::core::ffi::c_char,
-) {
+unsafe fn window_copy_pipe(mut wme: *mut window_mode_entry, mut s: *mut session, command: Option<&BStr>) {
     let mut buf: *mut ::core::ffi::c_void = ptr::null_mut();
     let mut len: usize = 0;
-    buf = window_copy_pipe_run(wme, s, cmd, &raw mut len);
+    buf = window_copy_pipe_run(wme, s, command, &raw mut len);
     free(buf);
 }
 unsafe fn window_copy_copy_pipe(
     mut wme: *mut window_mode_entry,
     mut s: *mut session,
-    mut prefix: *const ::core::ffi::c_char,
-    mut cmd: *const ::core::ffi::c_char,
+    prefix: Option<&BStr>,
+    command: Option<&BStr>,
     set_paste: i32,
     set_clip: i32,
 ) {
     let mut buf: *mut ::core::ffi::c_void = ptr::null_mut();
     let mut len: usize = 0;
-    buf = window_copy_pipe_run(wme, s, cmd, &raw mut len);
+    buf = window_copy_pipe_run(wme, s, command, &raw mut len);
     if !buf.is_null() {
         window_copy_copy_buffer(wme, prefix, buf, len, set_paste, set_clip);
     }
 }
 unsafe fn window_copy_copy_selection(
     mut wme: *mut window_mode_entry,
-    mut prefix: *const ::core::ffi::c_char,
+    prefix: Option<&BStr>,
     set_paste: i32,
     set_clip: i32,
 ) {
@@ -7706,7 +7615,7 @@ unsafe fn window_copy_copy_selection(
     }
 }
 unsafe fn window_copy_append_selection(mut wme: *mut window_mode_entry) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut buf: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut bufname: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut pb: *mut paste_buffer = ptr::null_mut();
@@ -7718,7 +7627,9 @@ unsafe fn window_copy_append_selection(mut wme: *mut window_mode_entry) {
     if buf.is_null() {
         return;
     }
-    if options_get_number(global_options, b"set-clipboard\0".as_ptr() as *const ::core::ffi::c_char) != 0 {
+    // SAFETY: global options live for the server lifetime.
+    let options = &mut *global_options;
+    if options.number(b"set-clipboard") != 0 {
         ctx = ScreenWriter::start_pane(wp, ptr::null_mut());
         screen_write_setselection(
             &raw mut ctx,
@@ -7758,6 +7669,7 @@ unsafe fn window_copy_copy_line(
 ) {
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let backing = &*(*data).backing;
+    let backing_grid = &*backing.grid;
     let mut gd: *mut Grid = backing.grid;
     let mut gc: Cell = Cell::default();
     let mut gl: *mut Line = ptr::null_mut();
@@ -7778,7 +7690,7 @@ unsafe fn window_copy_copy_line(
     if wrapped {
         xx = (*gl).stored_cell_count();
     } else {
-        xx = window_copy_find_length(wme, sy);
+        xx = window_copy_find_length(backing_grid, sy);
     }
     if ex > xx {
         ex = xx;
@@ -7846,31 +7758,26 @@ unsafe fn window_copy_clear_selection(wme: *mut window_mode_entry) {
         window_copy_update_cursor(wme, cursor_limit, (*data).cy);
     }
 }
-unsafe fn window_copy_in_set(
-    mut wme: *mut window_mode_entry,
-    px: u32,
-    py: u32,
-    mut set: *const ::core::ffi::c_char,
-) -> i32 {
-    let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
-    let backing = &*(*data).backing;
-    return grid_in_set(backing.grid, px, py, set);
+fn window_copy_in_set(grid: &Grid, x: u32, y: u32, set: &CStr) -> i32 {
+    // SAFETY: both references remain valid for the duration of the read-only lookup.
+    unsafe { grid_in_set(ptr::from_ref(grid).cast_mut(), x, y, set.as_ptr()) }
 }
-unsafe fn window_copy_find_length(mut wme: *mut window_mode_entry, py: u32) -> u32 {
-    let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
-    let backing = &*(*data).backing;
-    return grid_line_length(backing.grid, py);
+fn window_copy_find_length(grid: &Grid, y: u32) -> u32 {
+    // SAFETY: `grid` remains valid for the duration of the read-only lookup.
+    unsafe { grid_line_length(ptr::from_ref(grid).cast_mut(), y) }
 }
 unsafe fn window_copy_cursor_limit(mut wme: *mut window_mode_entry, py: u32, allow_onemore: i32) -> u32 {
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let entry = &*wme;
-    let pane = &*entry.wp;
+    let pane = &*entry.pane();
     let window = &*pane.window();
-    let mut oo: *mut OptionStore = window.options;
-    if allow_onemore != 0 || options_get_number(oo, c"mode-keys".as_ptr()) != i64::from(MODEKEY_VI) {
-        return window_copy_find_length(wme, py);
-    }
+    // SAFETY: the pane's window keeps its option store alive during this lookup.
+    let options = &mut *window.options;
     let backing = &*(*data).backing;
+    let backing_grid = &*backing.grid;
+    if allow_onemore != 0 || options.number(b"mode-keys") != i64::from(MODEKEY_VI) {
+        return window_copy_find_length(backing_grid, py);
+    }
     return grid_line_limit(backing.grid, py);
 }
 unsafe fn window_copy_cursor_start_of_line(mut wme: *mut window_mode_entry) {
@@ -8000,17 +7907,18 @@ unsafe fn window_copy_cursor_left(mut wme: *mut window_mode_entry) {
     window_copy_acquire_cursor_up(wme, history_size, (*data).oy, old_y, x, y);
 }
 unsafe fn window_copy_cursor_right(mut wme: *mut window_mode_entry, all: i32) {
-    let pane = (*wme).wp;
+    let pane = (*wme).pane();
     let data = window_mode_state::<window_copy_mode_data>(wme);
     let pane_ref = &*pane;
     let window = &*pane_ref.window();
-    let options = window.options;
+    // SAFETY: the pane's window keeps its option store alive during this cursor move.
+    let options = &mut *window.options;
     let backing = &*(*data).backing;
     let backing_grid = &*backing.grid;
     let history_size = backing_grid.history_size;
     let old_y = (*data).cy;
     let absolute_y = history_size - (*data).oy + old_y;
-    let one_more = options_get_number(options, c"mode-keys".as_ptr()) != i64::from(MODEKEY_VI);
+    let one_more = options.number(b"mode-keys") != i64::from(MODEKEY_VI);
     let mut reader = GridReader::new(backing_grid, (*data).cx, absolute_y);
     reader.cursor_right(true, all != 0, one_more);
     let (x, y) = reader.cursor();
@@ -8019,9 +7927,10 @@ unsafe fn window_copy_cursor_right(mut wme: *mut window_mode_entry, all: i32) {
 unsafe fn window_copy_cursor_up(mut wme: *mut window_mode_entry, scroll_only: i32) {
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let entry = &*wme;
-    let pane = &*entry.wp;
+    let pane = &*entry.pane();
     let window = &*pane.window();
-    let mut oo: *mut OptionStore = window.options;
+    // SAFETY: the pane's window keeps its option store alive during this cursor move.
+    let options = &mut *window.options;
     let mut s: *mut Screen = &raw mut (*data).screen;
     let no_rectangle_selection = (*data)
         .screen
@@ -8035,7 +7944,7 @@ unsafe fn window_copy_cursor_up(mut wme: *mut window_mode_entry, scroll_only: i3
     let screen_grid = &*screen.grid;
     let screen_height = screen_grid.height;
     let absolute_y = history_size - (*data).oy + (*data).cy;
-    let line_length = window_copy_find_length(wme, absolute_y);
+    let line_length = window_copy_find_length(backing_grid, absolute_y);
     let mut x: u32;
     let mut y: u32;
     if no_rectangle_selection && (*data).cx != line_length {
@@ -8050,7 +7959,7 @@ unsafe fn window_copy_cursor_up(mut wme: *mut window_mode_entry, scroll_only: i3
     {
         window_copy_other_end(wme);
     }
-    if scroll_only != 0 && options_get_number(oo, c"mode-keys".as_ptr()) == i64::from(MODEKEY_VI) {
+    if scroll_only != 0 && options.number(b"mode-keys") == i64::from(MODEKEY_VI) {
         if (*data).cy < screen_height - 1 {
             window_copy_update_cursor(wme, (*data).cx, (*data).cy + 1);
         }
@@ -8083,7 +7992,7 @@ unsafe fn window_copy_cursor_up(mut wme: *mut window_mode_entry, scroll_only: i3
     }
     if no_rectangle_selection {
         y = history_size - (*data).oy + (*data).cy;
-        x = window_copy_find_length(wme, y);
+        x = window_copy_find_length(backing_grid, y);
         if (*data).cx >= (*data).lastsx && (*data).cx != x || (*data).cx > x {
             window_copy_update_cursor(wme, x, (*data).cy);
             if window_copy_update_selection(wme, 1, 0) != 0 {
@@ -8100,7 +8009,7 @@ unsafe fn window_copy_cursor_up(mut wme: *mut window_mode_entry, scroll_only: i3
         if (*data).rectflag != 0 {
             x = backing_grid.width;
         } else {
-            x = window_copy_find_length(wme, y);
+            x = window_copy_find_length(backing_grid, y);
         }
         window_copy_update_cursor(wme, x, (*data).cy);
         if window_copy_update_selection(wme, 1, 0) != 0 {
@@ -8120,9 +8029,10 @@ unsafe fn window_copy_cursor_up(mut wme: *mut window_mode_entry, scroll_only: i3
 unsafe fn window_copy_cursor_down(mut wme: *mut window_mode_entry, scroll_only: i32) {
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let entry = &*wme;
-    let pane = &*entry.wp;
+    let pane = &*entry.pane();
     let window = &*pane.window();
-    let mut oo: *mut OptionStore = window.options;
+    // SAFETY: the pane's window keeps its option store alive during this cursor move.
+    let options = &mut *window.options;
     let mut s: *mut Screen = &raw mut (*data).screen;
     let no_rectangle_selection = (*data)
         .screen
@@ -8136,7 +8046,7 @@ unsafe fn window_copy_cursor_down(mut wme: *mut window_mode_entry, scroll_only: 
     let screen_grid = &*screen.grid;
     let screen_height = screen_grid.height;
     let absolute_y = history_size - (*data).oy + (*data).cy;
-    let line_length = window_copy_find_length(wme, absolute_y);
+    let line_length = window_copy_find_length(backing_grid, absolute_y);
     let mut x: u32;
     let mut y: u32;
     if no_rectangle_selection && (*data).cx != line_length {
@@ -8151,7 +8061,7 @@ unsafe fn window_copy_cursor_down(mut wme: *mut window_mode_entry, scroll_only: 
     {
         window_copy_other_end(wme);
     }
-    if scroll_only != 0 && options_get_number(oo, c"mode-keys".as_ptr()) == i64::from(MODEKEY_VI) {
+    if scroll_only != 0 && options.number(b"mode-keys") == i64::from(MODEKEY_VI) {
         if (*data).cy > 0 {
             window_copy_update_cursor(wme, (*data).cx, (*data).cy - 1);
         }
@@ -8176,7 +8086,7 @@ unsafe fn window_copy_cursor_down(mut wme: *mut window_mode_entry, scroll_only: 
     }
     if no_rectangle_selection {
         y = history_size - (*data).oy + (*data).cy;
-        x = window_copy_find_length(wme, y);
+        x = window_copy_find_length(backing_grid, y);
         if (*data).cx >= (*data).lastsx && (*data).cx != x || (*data).cx > x {
             window_copy_update_cursor(wme, x, (*data).cy);
             if window_copy_update_selection(wme, 1, 0) != 0 {
@@ -8193,7 +8103,7 @@ unsafe fn window_copy_cursor_down(mut wme: *mut window_mode_entry, scroll_only: 
         if (*data).rectflag != 0 {
             x = backing_grid.width;
         } else {
-            x = window_copy_find_length(wme, y);
+            x = window_copy_find_length(backing_grid, y);
         }
         window_copy_update_cursor(wme, x, (*data).cy);
         if window_copy_update_selection(wme, 1, 0) != 0 {
@@ -8260,9 +8170,10 @@ unsafe fn window_copy_cursor_jump_to(mut wme: *mut window_mode_entry) {
 unsafe fn window_copy_cursor_jump_to_back(mut wme: *mut window_mode_entry) {
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let entry = &*wme;
-    let pane = &*entry.wp;
+    let pane = &*entry.pane();
     let window = &*pane.window();
-    let mut oo: *mut OptionStore = window.options;
+    // SAFETY: the pane's window keeps its option store alive during this cursor move.
+    let options = &mut *window.options;
     let mut back_s: *mut Screen = (*data).backing;
     let backing = &*back_s;
     let backing_grid = &*backing.grid;
@@ -8270,7 +8181,7 @@ unsafe fn window_copy_cursor_jump_to_back(mut wme: *mut window_mode_entry) {
     let hsize = backing_grid.history_size;
     let mut py = hsize - (*data).oy + (*data).cy;
     let oldy = (*data).cy;
-    let onemore = options_get_number(oo, c"mode-keys".as_ptr()) != i64::from(MODEKEY_VI);
+    let onemore = options.number(b"mode-keys") != i64::from(MODEKEY_VI);
     let mut reader = GridReader::new(backing_grid, px, py);
     reader.cursor_left(false);
     reader.cursor_left(false);
@@ -8280,64 +8191,59 @@ unsafe fn window_copy_cursor_jump_to_back(mut wme: *mut window_mode_entry) {
         window_copy_acquire_cursor_up(wme, hsize, (*data).oy, oldy, px, py);
     }
 }
-unsafe fn window_copy_cursor_next_word(wme: *mut window_mode_entry, separators: *const ::core::ffi::c_char) {
+unsafe fn window_copy_cursor_next_word(wme: *mut window_mode_entry, separators: &BStr) {
     let data = window_mode_state::<window_copy_mode_data>(wme);
     let backing = &*(*data).backing;
     let backing_grid = &*backing.grid;
     let history_size = backing_grid.history_size;
     let absolute_y = history_size - (*data).oy + (*data).cy;
     let mut reader = GridReader::new(backing_grid, (*data).cx, absolute_y);
-    reader.cursor_next_word(CStr::from_ptr(separators));
+    reader.cursor_next_word(&build_c_string_or_fatal(|value| value.bytes(separators)));
     let (x, y) = reader.cursor();
     window_copy_acquire_cursor_down(wme, history_size, backing_grid.height, (*data).oy, (*data).cy, x, y, 0);
 }
-unsafe fn window_copy_cursor_next_word_end_pos(
-    wme: *mut window_mode_entry,
-    separators: *const ::core::ffi::c_char,
-) -> (u32, u32) {
+unsafe fn window_copy_cursor_next_word_end_pos(wme: *mut window_mode_entry, separators: &BStr) -> (u32, u32) {
     let data = window_mode_state::<window_copy_mode_data>(wme);
     let backing = &*(*data).backing;
     let backing_grid = &*backing.grid;
     let absolute_y = backing_grid.history_size - (*data).oy + (*data).cy;
     let entry = &*wme;
-    let pane = &*entry.wp;
+    let pane = &*entry.pane();
     let window = &*pane.window();
-    let options = window.options;
+    // SAFETY: the pane's window keeps its option store alive during this cursor move.
+    let options = &mut *window.options;
     let mut reader = GridReader::new(backing_grid, (*data).cx, absolute_y);
-    if options_get_number(options, c"mode-keys".as_ptr()) == i64::from(MODEKEY_VI) {
+    if options.number(b"mode-keys") == i64::from(MODEKEY_VI) {
         if reader.in_set(GridReader::WHITESPACE) == 0 {
             reader.cursor_right(false, false, false);
         }
-        reader.cursor_next_word_end(CStr::from_ptr(separators));
+        reader.cursor_next_word_end(&build_c_string_or_fatal(|value| value.bytes(separators)));
         reader.cursor_left(true);
     } else {
-        reader.cursor_next_word_end(CStr::from_ptr(separators));
+        reader.cursor_next_word_end(&build_c_string_or_fatal(|value| value.bytes(separators)));
     }
     reader.cursor()
 }
-unsafe fn window_copy_cursor_next_word_end(
-    wme: *mut window_mode_entry,
-    separators: *const ::core::ffi::c_char,
-    no_reset: i32,
-) {
+unsafe fn window_copy_cursor_next_word_end(wme: *mut window_mode_entry, separators: &BStr, no_reset: i32) {
     let data = window_mode_state::<window_copy_mode_data>(wme);
     let backing = &*(*data).backing;
     let backing_grid = &*backing.grid;
     let history_size = backing_grid.history_size;
     let absolute_y = history_size - (*data).oy + (*data).cy;
     let entry = &*wme;
-    let pane = &*entry.wp;
+    let pane = &*entry.pane();
     let window = &*pane.window();
-    let options = window.options;
+    // SAFETY: the pane's window keeps its option store alive during this cursor move.
+    let options = &mut *window.options;
     let mut reader = GridReader::new(backing_grid, (*data).cx, absolute_y);
-    if options_get_number(options, c"mode-keys".as_ptr()) == i64::from(MODEKEY_VI) {
+    if options.number(b"mode-keys") == i64::from(MODEKEY_VI) {
         if reader.in_set(GridReader::WHITESPACE) == 0 {
             reader.cursor_right(false, false, false);
         }
-        reader.cursor_next_word_end(CStr::from_ptr(separators));
+        reader.cursor_next_word_end(&build_c_string_or_fatal(|value| value.bytes(separators)));
         reader.cursor_left(true);
     } else {
-        reader.cursor_next_word_end(CStr::from_ptr(separators));
+        reader.cursor_next_word_end(&build_c_string_or_fatal(|value| value.bytes(separators)));
     }
     let (x, y) = reader.cursor();
     window_copy_acquire_cursor_down(
@@ -8351,35 +8257,33 @@ unsafe fn window_copy_cursor_next_word_end(
         no_reset,
     );
 }
-unsafe fn window_copy_cursor_previous_word_pos(
-    wme: *mut window_mode_entry,
-    separators: *const ::core::ffi::c_char,
-) -> (u32, u32) {
+unsafe fn window_copy_cursor_previous_word_pos(wme: *mut window_mode_entry, separators: &BStr) -> (u32, u32) {
     let data = window_mode_state::<window_copy_mode_data>(wme);
     let backing = &*(*data).backing;
     let backing_grid = &*backing.grid;
     let absolute_y = backing_grid.history_size - (*data).oy + (*data).cy;
     let mut reader = GridReader::new(backing_grid, (*data).cx, absolute_y);
-    reader.cursor_previous_word(CStr::from_ptr(separators), false, true);
+    reader.cursor_previous_word(&build_c_string_or_fatal(|value| value.bytes(separators)), false, true);
     reader.cursor()
 }
-unsafe fn window_copy_cursor_previous_word(
-    wme: *mut window_mode_entry,
-    separators: *const ::core::ffi::c_char,
-    already: i32,
-) {
+unsafe fn window_copy_cursor_previous_word(wme: *mut window_mode_entry, separators: &BStr, already: i32) {
     let data = window_mode_state::<window_copy_mode_data>(wme);
     let backing = &*(*data).backing;
     let backing_grid = &*backing.grid;
     let history_size = backing_grid.history_size;
     let absolute_y = history_size - (*data).oy + (*data).cy;
     let entry = &*wme;
-    let pane = &*entry.wp;
+    let pane = &*entry.pane();
     let window = &*pane.window();
-    let options = window.options;
-    let stop_at_end_of_line = options_get_number(options, c"mode-keys".as_ptr()) == i64::from(MODEKEY_EMACS);
+    // SAFETY: the pane's window keeps its option store alive during this cursor move.
+    let options = &mut *window.options;
+    let stop_at_end_of_line = options.number(b"mode-keys") == i64::from(MODEKEY_EMACS);
     let mut reader = GridReader::new(backing_grid, (*data).cx, absolute_y);
-    reader.cursor_previous_word(CStr::from_ptr(separators), already != 0, stop_at_end_of_line);
+    reader.cursor_previous_word(
+        &build_c_string_or_fatal(|value| value.bytes(separators)),
+        already != 0,
+        stop_at_end_of_line,
+    );
     let (x, y) = reader.cursor();
     window_copy_acquire_cursor_up(wme, history_size, (*data).oy, (*data).cy, x, y);
 }
@@ -8428,7 +8332,7 @@ unsafe fn window_copy_cursor_prompt(mut wme: *mut window_mode_entry, direction: 
     window_copy_redraw_screen(wme);
 }
 unsafe fn window_copy_scroll_up(mut wme: *mut window_mode_entry, mut ny: u32) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let mut s: *mut Screen = &raw mut (*data).screen;
     let mut ctx: ScreenWriter = ScreenWriter::default();
@@ -8451,7 +8355,11 @@ unsafe fn window_copy_scroll_up(mut wme: *mut window_mode_entry, mut ny: u32) {
         window_copy_search_marks(wme, ptr::null_mut(), (*data).searchregex, 1);
     }
     window_copy_update_selection_view(wme, 0, 0);
-    if window_copy_cursor_line_active(wme) != 0 {
+    let pane = &*wp;
+    let window = &*pane.window();
+    // SAFETY: the pane's window keeps its option store alive during this lookup.
+    let options = &mut *window.options;
+    if window_copy_cursor_line_active(options) != 0 {
         window_copy_redraw_screen(wme);
         return;
     }
@@ -8529,7 +8437,7 @@ unsafe fn window_copy_scroll_up(mut wme: *mut window_mode_entry, mut ny: u32) {
     window_pane_scrollbar_redraw(wp);
 }
 unsafe fn window_copy_scroll_down(mut wme: *mut window_mode_entry, mut ny: u32) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut data: *mut window_copy_mode_data = window_mode_state::<window_copy_mode_data>(wme);
     let mut s: *mut Screen = &raw mut (*data).screen;
     let mut ctx: ScreenWriter = ScreenWriter::default();
@@ -8561,7 +8469,11 @@ unsafe fn window_copy_scroll_down(mut wme: *mut window_mode_entry, mut ny: u32) 
         window_copy_search_marks(wme, ptr::null_mut(), (*data).searchregex, 1);
     }
     window_copy_update_selection_view(wme, 0, 0);
-    if window_copy_cursor_line_active(wme) != 0 {
+    let pane = &*wp;
+    let window = &*pane.window();
+    // SAFETY: the pane's window keeps its option store alive during this lookup.
+    let options = &mut *window.options;
+    if window_copy_cursor_line_active(options) != 0 {
         window_copy_redraw_screen(wme);
         return;
     }
@@ -8663,8 +8575,7 @@ unsafe fn window_copy_move_mouse(mut m: *mut MouseEvent) {
     x = window_copy_cursor_unoffset(wme, x, screen_grid.width);
     window_copy_update_cursor(wme, x, y);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_copy_start_drag(mut c: *mut client, mut m: *mut MouseEvent) {
+pub unsafe fn window_copy_start_drag(mut c: *mut client, mut m: *mut MouseEvent) {
     let mut wp: *mut window_pane = ptr::null_mut();
     let mut wme: *mut window_mode_entry = ptr::null_mut();
     let mut data: *mut window_copy_mode_data = ptr::null_mut();
@@ -8720,12 +8631,17 @@ pub unsafe extern "C" fn window_copy_start_drag(mut c: *mut client, mut m: *mut 
     }
     match (*data).selflag {
         CopySelectionUnit::SEL_WORD => {
-            if !(*data)
+            if let Some(separators) = (*data)
                 .separators
-                .is_null()
+                .as_ref()
+                .map(|value| {
+                    value
+                        .as_ref()
+                        .clone()
+                })
             {
                 window_copy_update_cursor(wme, x, y);
-                (x, y) = window_copy_cursor_previous_word_pos(wme, (*data).separators);
+                (x, y) = window_copy_cursor_previous_word_pos(wme, separators.as_bstr());
                 let view_top = history_size - (*data).oy;
                 // Selecting a word that begins on a prior wrapped line returns a row above the view.
                 y = y.wrapping_sub(view_top);
@@ -8913,11 +8829,29 @@ unsafe fn window_copy_acquire_cursor_down(
 
 #[cfg(test)]
 mod tests {
-    use super::window_copy_clip_width;
+    use super::{Utf8Char, window_copy_characters_match, window_copy_clip_width};
 
     #[test]
     fn search_mark_width_stops_at_view_boundary() {
         assert_eq!(window_copy_clip_width(4, 6, 4, 2), 2);
         assert_eq!(window_copy_clip_width(2, 4, 4, 2), 2);
+    }
+
+    #[test]
+    fn search_character_comparison_preserves_raw_bytes() {
+        let maximum = [0x80; Utf8Char::CAPACITY];
+        for character in [
+            Utf8Char::EMPTY,
+            Utf8Char::from_byte(0),
+            Utf8Char::from_parts(&[0xff], 1),
+            Utf8Char::from_parts(&maximum, 1),
+        ] {
+            assert!(window_copy_characters_match(&character, &character, false));
+        }
+        assert!(!window_copy_characters_match(
+            &Utf8Char::from_parts(&[0xff], 1),
+            &Utf8Char::from_parts(&[0xfe], 1),
+            false,
+        ));
     }
 }

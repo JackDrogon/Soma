@@ -27,14 +27,15 @@ use std::{mem, ptr};
 use crate::app::log::{fatal, fatalx, log_debug};
 use crate::app::server::server_start;
 use crate::app::tmux::{
-    find_cwd, find_home, global_environ, global_options, global_s_options, global_w_options, ptm_fd,
-    setblocking, shell_argv0, shell_command, socket_path,
+    c_bytes, find_cwd_bytes, find_home_bytes, global_environ, global_options, global_s_options,
+    global_w_options, ptm_fd, setblocking, shell_argv0_bytes, shell_command, socket_path,
 };
 use crate::control::control_wait_exit;
+use crate::platform::bytes::build_c_string_or_fatal;
 pub use crate::platform::libc_bindings::{
     __CONST_SOCKADDR_ARG, __sighandler_t, __sigset_t, __socket_type, cc_t, sa_family_t, sigaction,
     sigaction_handler as C2Rust_Unnamed_10, sockaddr, sockaddr_un, socklen_t, tcflag_t, termios,
-    termios_input_speed as C2Rust_Unnamed_12, termios_output_speed as C2Rust_Unnamed_11, uint64_t,
+    termios_input_speed as C2Rust_Unnamed_12, termios_output_speed as C2Rust_Unnamed_11,
 };
 use crate::platform::xmalloc::{xasprintf, xmalloc, xsnprintf, xstrdup};
 use crate::terminal::tty_term::{tty_term_free_list, tty_term_read_list};
@@ -85,7 +86,7 @@ enum ClientRoleExit {
     Finished(i32),
     Exec(termios),
 }
-unsafe extern "C" fn client_get_lock(mut lockfile: *mut ::core::ffi::c_char) -> i32 {
+unsafe fn client_get_lock(mut lockfile: *mut ::core::ffi::c_char) -> i32 {
     let mut lockfd: i32 = 0;
     log_debug(b"lock file is %s\0".as_ptr() as *const ::core::ffi::c_char, lockfile);
     lockfd = open(lockfile, O_WRONLY | O_CREAT, 0o600 as i32);
@@ -105,7 +106,7 @@ unsafe extern "C" fn client_get_lock(mut lockfile: *mut ::core::ffi::c_char) -> 
     log_debug(b"flock succeeded\0".as_ptr() as *const ::core::ffi::c_char);
     return lockfd;
 }
-unsafe extern "C" fn client_connect(mut path: *const ::core::ffi::c_char, mut flags: u64) -> i32 {
+unsafe fn client_connect(mut path: *const ::core::ffi::c_char, mut flags: u64) -> i32 {
     let mut sa: sockaddr_un = sockaddr_un {
         sun_family: 0,
         sun_path: [0; 108],
@@ -192,7 +193,7 @@ unsafe extern "C" fn client_connect(mut path: *const ::core::ffi::c_char, mut fl
     close(fd);
     return -1 as i32;
 }
-unsafe extern "C" fn client_exit_message() -> *const ::core::ffi::c_char {
+unsafe fn client_exit_message() -> *const ::core::ffi::c_char {
     static mut msg: [::core::ffi::c_char; 256] = [0; 256];
     match client_exitreason {
         C2Rust_Unnamed_50::CLIENT_EXIT_DETACHED => {
@@ -244,13 +245,12 @@ unsafe fn client_exit(core: crate::app::core::CoreHandle) {
         proc_exit(client_proc);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn client_main(
-    mut argc: ::core::ffi::c_int,
+pub unsafe fn client_main(
+    mut argc: i32,
     mut argv: *mut *mut ::core::ffi::c_char,
-    mut flags: uint64_t,
-    mut feat: ::core::ffi::c_int,
-) -> ::core::ffi::c_int {
+    mut flags: u64,
+    mut feat: i32,
+) -> i32 {
     let mut fd: i32 = 0;
     let mut msg: msgtype = msgtype(0);
     if !shell_command.is_null() {
@@ -388,13 +388,14 @@ async unsafe fn client_role_main(
 
     client_peer = proc_add_peer(client_proc, fd, Some(client_dispatch), NULL, &mut driver);
     let role_result: Result<termios, i32> = async {
-        let mut cwd = find_cwd();
-        if cwd.is_null() && {
-            cwd = find_home();
-            cwd.is_null()
-        } {
-            cwd = b"/\0".as_ptr() as *const ::core::ffi::c_char;
-        }
+        let cwd = if let Some(cwd) = find_cwd_bytes() {
+            cwd
+        } else if let Some(home) = find_home_bytes() {
+            home
+        } else {
+            b"/".as_slice()
+                .into()
+        };
         let mut ttynam: *const ::core::ffi::c_char = ttyname(STDIN_FILENO);
         if ttynam.is_null() {
             ttynam = b"\0".as_ptr() as *const ::core::ffi::c_char;
@@ -462,7 +463,7 @@ async unsafe fn client_role_main(
             tcsetattr(STDIN_FILENO, TCSANOW, &raw mut tio as *const termios);
         }
 
-        client_send_identify(ttynam, termname, caps, ncaps, cwd, feat);
+        client_send_identify(ttynam, termname, caps, ncaps, &cwd, feat);
         tty_term_free_list(caps, ncaps);
         if let Err(error) = proc_flush_peer(client_peer, &mut driver).await {
             if error.kind() == std::io::ErrorKind::BrokenPipe
@@ -576,12 +577,12 @@ async unsafe fn client_role_main(
     }
 }
 
-unsafe extern "C" fn client_send_identify(
+unsafe fn client_send_identify(
     mut ttynam: *const ::core::ffi::c_char,
     mut termname: *const ::core::ffi::c_char,
     mut caps: *mut *mut ::core::ffi::c_char,
     mut ncaps: u32,
-    mut cwd: *const ::core::ffi::c_char,
+    cwd: &[u8],
     mut feat: i32,
 ) {
     let mut ss: *mut *mut ::core::ffi::c_char = ptr::null_mut();
@@ -629,8 +630,10 @@ unsafe extern "C" fn client_send_identify(
         client_peer,
         msgtype::MSG_IDENTIFY_CWD,
         -1 as i32,
-        cwd as *const ::core::ffi::c_void,
-        strlen(cwd) + 1,
+        build_c_string_or_fatal(|writer| writer.bytes(cwd))
+            .as_ptr()
+            .cast(),
+        cwd.len() + 1,
     );
     i = 0 as u32;
     while i < ncaps {
@@ -677,13 +680,9 @@ unsafe extern "C" fn client_send_identify(
     }
     proc_send(client_peer, msgtype::MSG_IDENTIFY_DONE, -1 as i32, ptr::null(), 0 as usize);
 }
-unsafe extern "C" fn client_exec(
-    mut shell: *const ::core::ffi::c_char,
-    mut shellcmd: *const ::core::ffi::c_char,
-) -> ! {
-    let mut argv0: *mut ::core::ffi::c_char = ptr::null_mut();
+unsafe fn client_exec(mut shell: *const ::core::ffi::c_char, mut shellcmd: *const ::core::ffi::c_char) -> ! {
     log_debug(b"shell %s, command %s\0".as_ptr() as *const ::core::ffi::c_char, shell, shellcmd);
-    argv0 = shell_argv0(shell, (client_flags & CLIENT_LOGIN as u64 != 0) as i32);
+    let argv0 = shell_argv0_bytes(c_bytes!(shell), client_flags & CLIENT_LOGIN as u64 != 0);
     setenv(b"SHELL\0".as_ptr() as *const ::core::ffi::c_char, shell, 1 as i32);
     proc_clear_signals(client_proc, 1 as i32);
     proc_restore_signal_mask(client_proc as *mut crate::process::proc::tmuxproc);
@@ -693,7 +692,7 @@ unsafe extern "C" fn client_exec(
     closefrom(STDERR_FILENO + 1 as i32);
     execl(
         shell,
-        argv0,
+        build_c_string_or_fatal(|writer| writer.bytes(&argv0)).as_ptr(),
         b"-c\0".as_ptr() as *const ::core::ffi::c_char,
         shellcmd,
         NULL as *mut ::core::ffi::c_char,
@@ -805,7 +804,7 @@ unsafe fn client_dispatch(
         client_dispatch_wait(message, _driver);
     };
 }
-unsafe extern "C" fn client_dispatch_exit_message(mut data: *mut ::core::ffi::c_char, mut datalen: usize) {
+unsafe fn client_dispatch_exit_message(mut data: *mut ::core::ffi::c_char, mut datalen: usize) {
     let mut retval: i32 = 0;
     if datalen < size_of::<i32>() && datalen != 0 as usize {
         fatalx(b"bad MSG_EXIT size\0".as_ptr() as *const ::core::ffi::c_char);

@@ -14,7 +14,6 @@ use std::ptr;
 use crate::app::log::fatalx;
 use crate::command::arguments::Args;
 pub use crate::command::cmd_queue::cmdq_item;
-use crate::config::options::options_get_number;
 pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free};
 pub use crate::mux::session::session;
@@ -89,7 +88,7 @@ unsafe fn window_clock_start_timer(data: *mut ClockMode) {
         });
 }
 unsafe fn window_clock_deadline_owner(wme: *mut window_mode_entry) -> (CoreHandle, DeadlineOwner) {
-    let wp = (*wme).wp;
+    let wp = (*wme).pane();
     let core = (*wp)
         .model
         .expect("clock mode pane has no core owner");
@@ -112,7 +111,7 @@ pub(crate) unsafe fn window_clock_handle_deadline(mut wme: *mut window_mode_entr
     if due.owner != owner || due.kind != DeadlineKind::WindowClock {
         return;
     }
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let data = window_mode_state::<ClockMode>(wme);
     let mut now: tm = tm {
         tm_sec: 0,
@@ -159,7 +158,7 @@ unsafe fn window_clock_init(
     _fs: *const cmd_find_state,
     _args: *mut Args,
 ) -> (Box<dyn WindowMode>, *mut Screen) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let (core, owner) = window_clock_deadline_owner(wme);
     let deadline_order = core
         .allocate_deadline_order()
@@ -222,12 +221,12 @@ impl WindowMode for ClockMode {
         _key: Key,
         _mouse: *mut MouseEvent,
     ) {
-        window_pane_reset_mode((*entry).wp);
+        window_pane_reset_mode((*entry).pane());
     }
 }
 
 unsafe fn window_clock_draw_screen(mut wme: *mut window_mode_entry, data: *mut ClockMode) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let pane = &*wp;
     let window_pointer = pane.window();
     let window = &*window_pointer;
@@ -265,12 +264,9 @@ unsafe fn window_clock_draw_screen(mut wme: *mut window_mode_entry, data: *mut C
     );
     format_free(ft);
     colour = gc.foreground;
-    style = options_get_number(
-        window.options,
-        b"clock-mode-style\0"
-            .as_ptr()
-            .cast(),
-    ) as i32;
+    // SAFETY: the window owns its option store for the duration of this draw.
+    let options = &mut *window.options;
+    style = options.number(b"clock-mode-style") as i32;
     ctx = ScreenWriter::start(s);
     t = time(ptr::null_mut());
     tm = localtime(&raw mut t) as *mut tm;

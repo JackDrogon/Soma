@@ -8,7 +8,7 @@ use crate::command::cmd_queue::{
     QueueStateFlags, cmdq_append, cmdq_free_state, cmdq_get_error, cmdq_get_event, cmdq_new_state,
 };
 pub use crate::command::cmd_queue::{cmdq_item, cmdq_state};
-use crate::config::options::{OptionStore, options_get_number};
+use crate::config::options::OptionStore;
 use crate::format::draw::{format_trim_right, format_width};
 pub use crate::format::format_tree;
 use crate::format::{format_create_from_state, format_free, format_single, format_single_from_state};
@@ -27,14 +27,13 @@ use core::ffi::CStr;
 use std::ptr;
 
 pub use crate::config::key_string::Key;
-use crate::config::key_string::key_to_cstring;
-use crate::platform::libc_bindings::{free, memcpy, strlen};
+use crate::platform::bytes::build_c_string_or_fatal;
+use crate::platform::libc_bindings::free;
 use crate::platform::xmalloc::{xasprintf, xstrdup};
 use std::ffi::CString;
 
 pub struct menu_data {
     pub(crate) core: CoreHandle,
-    pub w: *mut window,
     pub flags: i32,
     pub style: *mut ::core::ffi::c_char,
     pub border_style: *mut ::core::ffi::c_char,
@@ -52,6 +51,13 @@ pub struct menu_data {
     pub menu: *mut menu,
     pub choice: i32,
     pub cb: Option<Box<dyn FnOnce(*mut menu, u32, Key)>>,
+}
+
+impl menu_data {
+    fn window(&self) -> *mut window {
+        self.fs
+            .window()
+    }
 }
 pub struct menu {
     pub title: *const ::core::ffi::c_char,
@@ -112,8 +118,7 @@ fn menu_clip_position(position: u32, size: u32, container: u32) -> u32 {
     position.min(container - size)
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn menu_add_items(
+pub unsafe fn menu_add_items(
     menu: *mut menu,
     items: *const menu_item,
     qitem: *mut cmdq_item,
@@ -129,17 +134,14 @@ pub unsafe extern "C" fn menu_add_items(
         current = current.add(1);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn menu_add_item(
+pub unsafe fn menu_add_item(
     mut menu: *mut menu,
     mut item: *const menu_item,
     mut qitem: *mut cmdq_item,
     mut c: *mut client,
     mut fs: *const cmd_find_state,
 ) {
-    // Owns the key name `key` points into until the item name is built.
-    let key_name: CString;
-    let mut key: *const ::core::ffi::c_char = ptr::null();
+    let mut key_name = None;
     let mut suffix: *const ::core::ffi::c_char = b"\0".as_ptr() as *const ::core::ffi::c_char;
     let mut name: *mut ::core::ffi::c_char = ptr::null_mut();
     let line = if item.is_null() {
@@ -186,7 +188,7 @@ pub unsafe extern "C" fn menu_add_item(
             None => format_single(core, qitem, text, c, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()),
         };
         let owned = CStr::from_ptr(expanded).to_owned();
-        free(expanded as *mut ::core::ffi::c_void);
+        free(expanded.cast());
         owned
     };
     let expanded_name = expand((*item).name);
@@ -209,13 +211,17 @@ pub unsafe extern "C" fn menu_add_item(
         && (*item).key != Key::UNKNOWN
         && (*item).key != Key::NONE
     {
-        key_name = key_to_cstring((*item).key, false);
-        key = key_name.as_ptr();
-        let keylen = strlen(key) + 3;
+        let name = (*item)
+            .key
+            .name(false);
+        let keylen = name.len() + 3;
         if keylen <= (max_width / 4) as usize {
             max_width -= keylen as u32;
+            key_name = Some(name);
         } else if keylen >= max_width as usize || slen >= max_width as usize - keylen {
-            key = ptr::null();
+            key_name = None;
+        } else {
+            key_name = Some(name);
         }
     }
     if slen > max_width as usize {
@@ -225,13 +231,13 @@ pub unsafe extern "C" fn menu_add_item(
         suffix = b">\0".as_ptr() as *const ::core::ffi::c_char;
     }
     let trimmed = format_trim_right(expanded_name.as_ptr(), max_width);
-    if !key.is_null() {
+    if let Some(key_name) = key_name {
         xasprintf(
             &raw mut name,
             b"%s%s#[default] #[align=right](%s)\0".as_ptr() as *const ::core::ffi::c_char,
             trimmed,
             suffix,
-            key,
+            build_c_string_or_fatal(|value| value.bytes(&key_name)).as_ptr(),
         );
     } else {
         xasprintf(&raw mut name, b"%s%s\0".as_ptr() as *const ::core::ffi::c_char, trimmed, suffix);
@@ -258,10 +264,10 @@ pub unsafe extern "C" fn menu_add_item(
     if width > (*menu).width {
         (*menu).width = width;
     }
+    let name_ptr = owned_name.as_ptr();
     let command_ptr = owned_command
         .as_ref()
         .map_or(ptr::null(), |command| command.as_ptr());
-    let name_ptr = owned_name.as_ptr();
     (*menu)
         .strings
         .push(owned_name);
@@ -276,8 +282,7 @@ pub unsafe extern "C" fn menu_add_item(
         command: command_ptr,
     });
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn menu_create(mut title: *const ::core::ffi::c_char) -> *mut menu {
+pub unsafe fn menu_create(mut title: *const ::core::ffi::c_char) -> *mut menu {
     let title_owner = CStr::from_ptr(title).to_owned();
     Box::into_raw(Box::new(menu {
         title: title_owner.as_ptr(),
@@ -289,23 +294,18 @@ pub unsafe extern "C" fn menu_create(mut title: *const ::core::ffi::c_char) -> *
         strings: Vec::new(),
     }))
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn menu_free(mut menu: *mut menu) {
+pub unsafe fn menu_free(mut menu: *mut menu) {
     if !menu.is_null() {
         drop(Box::from_raw(menu));
     }
 }
 unsafe fn menu_reapply_styles(data: &mut menu_data) {
-    let window = &*data.w;
+    let window = &*data.window();
     let mut o: *mut OptionStore = window.options;
     let mut ft: *mut format_tree = ptr::null_mut();
     let mut sytmp: Style = Style::default();
     ft = format_create_from_state(data.core, ptr::null_mut(), ptr::null_mut(), &data.fs);
-    memcpy(
-        &raw mut data.style_gc as *mut ::core::ffi::c_void,
-        &raw const grid_default_cell as *const ::core::ffi::c_void,
-        size_of::<Cell>(),
-    );
+    data.style_gc = grid_default_cell;
     style_apply(&raw mut data.style_gc, o, b"menu-style\0".as_ptr() as *const ::core::ffi::c_char, ft);
     if !data
         .style
@@ -323,11 +323,7 @@ unsafe fn menu_reapply_styles(data: &mut menu_data) {
                 .background;
         }
     }
-    memcpy(
-        &raw mut data.selected_style_gc as *mut ::core::ffi::c_void,
-        &raw const grid_default_cell as *const ::core::ffi::c_void,
-        size_of::<Cell>(),
-    );
+    data.selected_style_gc = grid_default_cell;
     style_apply(
         &raw mut data.selected_style_gc,
         o,
@@ -352,11 +348,7 @@ unsafe fn menu_reapply_styles(data: &mut menu_data) {
                 .background;
         }
     }
-    memcpy(
-        &raw mut data.border_style_gc as *mut ::core::ffi::c_void,
-        &raw const grid_default_cell as *const ::core::ffi::c_void,
-        size_of::<Cell>(),
-    );
+    data.border_style_gc = grid_default_cell;
     style_apply(
         &raw mut data.border_style_gc,
         o,
@@ -381,8 +373,7 @@ unsafe fn menu_reapply_styles(data: &mut menu_data) {
     }
     format_free(ft);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn menu_update(mut md: *mut menu_data) {
+pub unsafe fn menu_update(mut md: *mut menu_data) {
     let mut s: *mut Screen = &raw mut (*md).s;
     let mut menu: *mut menu = (*md).menu;
     let mut ctx = ScreenWriter::default();
@@ -431,8 +422,7 @@ unsafe fn menu_free_data(md: *mut menu_data) {
     free((*md).border_style as *mut ::core::ffi::c_void);
     drop(Box::from_raw(md));
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn menu_close(mut w: *mut window) {
+pub unsafe fn menu_close(mut w: *mut window) {
     if (*w)
         .menu
         .is_null()
@@ -445,13 +435,11 @@ pub unsafe extern "C" fn menu_close(mut w: *mut window) {
     window_update_focus(w);
     server_redraw_window(w);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn menu_destroy(mut w: *mut window) {
+pub unsafe fn menu_destroy(mut w: *mut window) {
     menu_free_data((*w).menu);
     (*w).menu = ptr::null_mut();
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn menu_get_cursor(mut md: *mut menu_data, mut cx: *mut u32, mut cy: *mut u32) {
+pub unsafe fn menu_get_cursor(mut md: *mut menu_data, mut cx: *mut u32, mut cy: *mut u32) {
     *cx = (*md).px + 2;
     if (*md).choice == -1 {
         *cy = (*md).py;
@@ -459,32 +447,26 @@ pub unsafe extern "C" fn menu_get_cursor(mut md: *mut menu_data, mut cx: *mut u3
         *cy = (*md).py + 1 + (*md).choice as u32;
     };
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn menu_screen(mut md: *mut menu_data) -> *mut Screen {
+pub unsafe fn menu_screen(mut md: *mut menu_data) -> *mut Screen {
     return &raw mut (*md).s;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn menu_width(mut md: *mut menu_data) -> u32 {
+pub unsafe fn menu_width(mut md: *mut menu_data) -> u32 {
     let data = &*md;
     let menu = &*data.menu;
     return menu.width + 4;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn menu_height(mut md: *mut menu_data) -> u32 {
+pub unsafe fn menu_height(mut md: *mut menu_data) -> u32 {
     let data = &*md;
     let menu = &*data.menu;
     return menu.count + 2;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn menu_x(mut md: *mut menu_data) -> u32 {
+pub unsafe fn menu_x(mut md: *mut menu_data) -> u32 {
     return (*md).px;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn menu_y(mut md: *mut menu_data) -> u32 {
+pub unsafe fn menu_y(mut md: *mut menu_data) -> u32 {
     return (*md).py;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn menu_key(mut c: *mut client, mut md: *mut menu_data, mut event: *mut key_event) -> i32 {
+pub unsafe fn menu_key(mut c: *mut client, mut md: *mut menu_data, mut event: *mut key_event) -> i32 {
     let mut menu: *mut menu = (*md).menu;
     let menu_state = &*menu;
     let mut m: *mut MouseEvent = &raw mut (*event).m;
@@ -534,7 +516,7 @@ pub unsafe extern "C" fn menu_key(mut c: *mut client, mut md: *mut menu_data, mu
                 }
                 if (*md).choice != -1 {
                     (*md).choice = -1;
-                    server_redraw_window_menu((*md).w);
+                    server_redraw_window_menu((*md).window());
                 }
                 return 0;
             }
@@ -550,7 +532,7 @@ pub unsafe extern "C" fn menu_key(mut c: *mut client, mut md: *mut menu_data, mu
             }
             (*md).choice = ((*m).y - (*md).py - 1) as i32;
             if (*md).choice != old {
-                server_redraw_window_menu((*md).w);
+                server_redraw_window_menu((*md).window());
             }
             return 0;
         } else {
@@ -599,7 +581,7 @@ pub unsafe extern "C" fn menu_key(mut c: *mut client, mut md: *mut menu_data, mu
                                 break;
                             }
                         }
-                        server_redraw_window_menu((*md).w);
+                        server_redraw_window_menu((*md).window());
                         return 0;
                     }
                     8589934599 => {
@@ -635,7 +617,7 @@ pub unsafe extern "C" fn menu_key(mut c: *mut client, mut md: *mut menu_data, mu
                                 }
                             }
                         }
-                        server_redraw_window_menu((*md).w);
+                        server_redraw_window_menu((*md).window());
                         break 's_491;
                     }
                     8589934616 => {
@@ -667,7 +649,7 @@ pub unsafe extern "C" fn menu_key(mut c: *mut client, mut md: *mut menu_data, mu
                                 .offset((*md).choice as isize);
                             name = item.name;
                         }
-                        server_redraw_window_menu((*md).w);
+                        server_redraw_window_menu((*md).window());
                         break 's_491;
                     }
                     103 | 8589934614 => {
@@ -683,7 +665,7 @@ pub unsafe extern "C" fn menu_key(mut c: *mut client, mut md: *mut menu_data, mu
                                 .offset((*md).choice as isize);
                             name = item.name;
                         }
-                        server_redraw_window_menu((*md).w);
+                        server_redraw_window_menu((*md).window());
                         break 's_491;
                     }
                     71 | 8589934615 => {
@@ -699,7 +681,7 @@ pub unsafe extern "C" fn menu_key(mut c: *mut client, mut md: *mut menu_data, mu
                                 .offset((*md).choice as isize);
                             name = item.name;
                         }
-                        server_redraw_window_menu((*md).w);
+                        server_redraw_window_menu((*md).window());
                         break 's_491;
                     }
                     13 => {
@@ -729,7 +711,7 @@ pub unsafe extern "C" fn menu_key(mut c: *mut client, mut md: *mut menu_data, mu
                         break;
                     }
                 }
-                server_redraw_window_menu((*md).w);
+                server_redraw_window_menu((*md).window());
                 return 0;
             }
             return 0;
@@ -780,8 +762,7 @@ pub unsafe extern "C" fn menu_key(mut c: *mut client, mut md: *mut menu_data, mu
     cmdq_free_state(state);
     return 1;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn menu_resize(mut md: *mut menu_data, mut w: *mut window) {
+pub unsafe fn menu_resize(mut md: *mut menu_data, mut w: *mut window) {
     if md.is_null() {
         return;
     }
@@ -833,15 +814,14 @@ pub unsafe fn menu_display(
     (*w).menu_last_px = px;
     (*w).menu_last_py = py;
     if lines.0 == box_lines::BOX_LINES_DEFAULT.0 {
-        lines = box_lines(
-            options_get_number(o, b"menu-border-lines\0".as_ptr() as *const ::core::ffi::c_char) as i32
-        );
+        // SAFETY: `o` is the selected live window option store.
+        let options = &mut *o;
+        lines = box_lines(options.number(b"menu-border-lines") as i32);
     }
     md = Box::into_raw(Box::new(menu_data {
         core: (*c)
             .core_handle
             .expect("client missing core handle"),
-        w,
         flags,
         style: ptr::null_mut(),
         border_style: ptr::null_mut(),
@@ -933,7 +913,7 @@ pub unsafe fn menu_display(
             }
         }
     }
-    let window_pointer = (*md).w;
+    let window_pointer = (*md).window();
     menu_close(window_pointer);
     let window = &mut *window_pointer;
     window.menu = md as *mut menu_data;

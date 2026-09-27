@@ -785,15 +785,45 @@ T1–T5 已改代码的 unsafe 与命名回收（用户要求一边重构一边�
 
 文件切片：
 
-- [ ] **B9.F1** `mux/window.rs`（5.8k 行，按“window / pane / 模式栈接线 / palette 与样式缓存”拆段）。
-- [ ] **B9.F2** `mux/session.rs`、`mux/model.rs`、`mux/mod.rs` 及测试。
-- [ ] **B9.F3** `mux/layout.rs`、`layout_custom.rs`、`layout_set.rs`、`resize.rs` 及测试。
-- [ ] **B9.F4** `mux/names.rs`、`alerts.rs`、`window_visible.rs`、`spawn.rs`。
+- [x] **B9.F1** `mux/window.rs`（5.8k 行，按“window / pane / 模式栈接线 / palette 与样式缓存”拆段）。（五段并行，no_mangle 清零）
+- [x] **B9.F2** `mux/session.rs`、`mux/model.rs`、`mux/mod.rs` 及测试。
+- [x] **B9.F3** `mux/layout.rs`、`layout_custom.rs`、`layout_set.rs`、`resize.rs` 及测试。
+- [x] **B9.F4** `mux/names.rs`、`alerts.rs`、`window_visible.rs`、`spawn.rs`。
 
 出口：mux 域无裸指针字段、无引用计数整数、无 `*_free`；B9.P1 测试全部通过；链接 window 的生命周期正确。
 验证：V0–V3；上游 `session-ops window-ops pane-ops session-group-resize layout-custom layout-set layout-nesting-limit
 floating-pane-geometry lifecycle-deferred kill-session-process-exit`；多 client 与 linked-window 真实 PTY 操作；
 resource probe；热路径 A/B；批次出口 V5。
+
+### BS 字节串收口（D2 落地）
+
+- 目标：按 D2 统一字节串表示。拥有型 `BString`（纯缓冲 `Vec<u8>`），借用 `&BStr`/`&[u8]`，操作用 `bstr` 的
+  `ByteSlice`/`ByteVec`；`CString`/`CStr` 只在 OS 调用或尚未转换的 `*const c_char` 调用处当场构造，不作字段存储；
+  `String`/`&str` 只用于构造即 UTF-8 的数据，有损转换只用于日志。
+- 背景：B8.T2、B9.T5 为配合仍接收 `*const c_char` 的消费方把值存为 `CString`，D2 一直没有专门批次落地。
+  2026-09-27 统计：`CString` 685 处（结构体字段 52 个）、`CStr::from_ptr` 316、`.to_bytes()` 423、C 字符串函数
+  调用 829、`bstr` 7 处。用户决定（2026-09-27）：B9 的 unsafe 清理轮完成后执行。
+- 依赖：B9 unsafe 清理轮。
+
+类型切片（按枢纽 API 而不是按文件推进，每片同时改接口与全部调用方）：
+
+- [x] **BS.T1 统计**：`c-trace-census.sh` 增加 C 字符串函数、`CStr::from_ptr`、`CString` 字段、有损转换四列并纳入 RATCHET。
+  （生产代码起点：`c_str_fns` 642、`cstr_from_ptr` 286、`cstring_fields` 43、`lossy` 3）
+
+执行方式：旧接口借出指向内部存储的 `*const c_char`，存储必须等借用消失后才能换成 `BString`。因此每个枢纽分三阶段：
+A 在枢纽文件内新增方法式字节接口（旧自由函数保留，全树可编译，文件互不相交可并发）并写接口契约
+`_ref/tmp/bs-api/<hub>.md`；B 按目录把调用方切到新方法；C 删除旧函数、存储换 `BString`。
+- [ ] **BS.T2 format**：条目 key/value、添加与展开的输入输出、modifier 参数改 `BString`/`&BStr`。
+- [ ] **BS.T3 options 与 environ**：字符串值读写、选项名、环境变量。
+- [ ] **BS.T4 命令参数与输出**：args 取值、cmdq error/print、目标串、key 名与 key bindings。
+- [ ] **BS.T5 其余字段**：session name/cwd、pane argv/shell/cwd/tty/searchstr、hyperlinks、tty_term name、job 与
+  pipe 命令、menu/status 等剩余 `CString` 字段；exec argv/envp 保持 `Vec<CString>`（exec 边界）。
+
+各片同步把触及的 str* 调用改为 `ByteSlice`，删除对应的 `CStr::from_ptr(..).to_bytes()` 与 `.as_ptr()` 往返。
+
+出口：除 exec/OS 边界外无 `CString` 字段；新增四列只降不升；终端与用户字节无有损转换（日志除外）。
+验证：来自 IPC、参数、配置的字节串在转换点保留 C 在首个 NUL 处截断的语义，并有单元测试；V0–V3、format-diff、
+terminal-diff、排序对照；批次出口 V5。
 
 ### B10 app 根与全局状态
 

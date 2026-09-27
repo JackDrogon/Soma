@@ -1,35 +1,33 @@
 pub use crate::app::server_client::client;
-use crate::platform::cstr_key::CStrKey;
 use crate::platform::libc_bindings::free;
 use std::collections::BTreeMap;
 use std::ffi::CStr;
+use std::mem;
 use std::ptr;
 
+use bstr::BString;
+
 use crate::command::arguments::Args;
-use crate::command::arguments::{args_get, args_has, args_string};
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_get_args};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{
     cmdq_continue, cmdq_error_fmt, cmdq_get_client, cmdq_print_c_str, cmdq_print_fmt,
 };
-pub use crate::format::format_tree;
-use crate::format::{format_create_no_jobs, format_expand, format_free, format_true};
+use crate::format::{format_create_no_jobs, format_free, format_true_bytes};
 
 pub use crate::events::events_sink;
 use crate::events::hooks::hooks_valid_event_name;
 pub use crate::events::payload::event_payload;
-use crate::events::payload::{event_payload_add_formats, event_payload_visit_public};
 use crate::events::{events_add_sink, events_remove_sink};
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::cmd_entry_flag;
 
-use crate::platform::xmalloc::{xcalloc, xmalloc, xstrdup};
-#[derive(Copy, Clone)]
-#[repr(C)]
+use crate::platform::bytes::build_c_string_or_fatal;
+use crate::platform::xmalloc::{xcalloc, xmemdup};
 pub struct wait_channel {
-    pub name: *const ::core::ffi::c_char,
+    pub name: BString,
     pub locked: i32,
     pub woken: i32,
     pub waiters: C2Rust_Unnamed_38,
@@ -104,13 +102,17 @@ static mut wait_event_items: C2Rust_Unnamed_40 = C2Rust_Unnamed_40 {
     tqh_last: ptr::null_mut(),
 };
 
-static mut WAIT_CHANNELS: BTreeMap<CStrKey, *mut wait_channel> = BTreeMap::new();
-unsafe extern "C" fn cmd_wait_for_add(mut name: *const ::core::ffi::c_char) -> *mut wait_channel {
-    let mut wc: *mut wait_channel = ptr::null_mut();
-    wc = xmalloc(size_of::<wait_channel>()) as *mut wait_channel;
-    (*wc).name = xstrdup(name);
-    (*wc).locked = 0 as i32;
-    (*wc).woken = 0 as i32;
+static mut WAIT_CHANNELS: BTreeMap<BString, *mut wait_channel> = BTreeMap::new();
+
+unsafe fn cmd_wait_for_add(name: &[u8]) -> *mut wait_channel {
+    let channel = Box::new(wait_channel {
+        name: BString::from(name),
+        locked: 0,
+        woken: 0,
+        waiters: mem::zeroed(),
+        lockers: mem::zeroed(),
+    });
+    let wc = Box::into_raw(channel);
     (*wc)
         .waiters
         .tqh_first = ptr::null_mut();
@@ -127,11 +129,16 @@ unsafe extern "C" fn cmd_wait_for_add(mut name: *const ::core::ffi::c_char) -> *
         .tqh_last = &raw mut (*wc)
         .lockers
         .tqh_first;
-    let _ = (*(&raw mut WAIT_CHANNELS)).insert(CStrKey((*wc).name), wc);
-    crate::log_debug!("add wait channel {}", crate::app::log::LogBytes::c_str((*wc).name));
+    let _ = (*(&raw mut WAIT_CHANNELS)).insert(
+        (*wc)
+            .name
+            .clone(),
+        wc,
+    );
+    crate::log_debug!("add wait channel {}", crate::app::log::LogBytes::new(name));
     return wc;
 }
-unsafe extern "C" fn cmd_wait_for_remove(mut wc: *mut wait_channel) {
+unsafe fn cmd_wait_for_remove(mut wc: *mut wait_channel) {
     if (*wc).locked != 0 {
         return;
     }
@@ -143,12 +150,11 @@ unsafe extern "C" fn cmd_wait_for_remove(mut wc: *mut wait_channel) {
     {
         return;
     }
-    crate::log_debug!("remove wait channel {}", crate::app::log::LogBytes::c_str((*wc).name));
-    let _ = (*(&raw mut WAIT_CHANNELS)).remove(&CStrKey((*wc).name));
-    free((*wc).name as *mut ::core::ffi::c_void);
-    free(wc as *mut ::core::ffi::c_void);
+    crate::log_debug!("remove wait channel {}", crate::app::log::LogBytes::new(&(*wc).name));
+    let _ = (*(&raw mut WAIT_CHANNELS)).remove(&(*wc).name);
+    drop(Box::from_raw(wc));
 }
-unsafe extern "C" fn cmd_wait_for_remove_empty(mut wc: *mut wait_channel) {
+unsafe fn cmd_wait_for_remove_empty(mut wc: *mut wait_channel) {
     if (*wc).locked != 0 || (*wc).woken != 0 {
         return;
     }
@@ -163,12 +169,11 @@ unsafe extern "C" fn cmd_wait_for_remove_empty(mut wc: *mut wait_channel) {
     {
         return;
     }
-    crate::log_debug!("remove empty wait channel {}", crate::app::log::LogBytes::c_str((*wc).name));
-    let _ = (*(&raw mut WAIT_CHANNELS)).remove(&CStrKey((*wc).name));
-    free((*wc).name as *mut ::core::ffi::c_void);
-    free(wc as *mut ::core::ffi::c_void);
+    crate::log_debug!("remove empty wait channel {}", crate::app::log::LogBytes::new(&(*wc).name));
+    let _ = (*(&raw mut WAIT_CHANNELS)).remove(&(*wc).name);
+    drop(Box::from_raw(wc));
 }
-unsafe extern "C" fn cmd_wait_for_item_client_name(mut item: *mut cmdq_item) -> *const ::core::ffi::c_char {
+unsafe fn cmd_wait_for_item_client_name(mut item: *mut cmdq_item) -> *const ::core::ffi::c_char {
     let mut c: *mut client = cmdq_get_client(item);
     if c.is_null()
         || (*c)
@@ -179,7 +184,7 @@ unsafe extern "C" fn cmd_wait_for_item_client_name(mut item: *mut cmdq_item) -> 
     }
     return (*c).name;
 }
-unsafe extern "C" fn cmd_wait_for_client_name(mut wei: *mut wait_event_item) -> *const ::core::ffi::c_char {
+unsafe fn cmd_wait_for_client_name(mut wei: *mut wait_event_item) -> *const ::core::ffi::c_char {
     return cmd_wait_for_item_client_name((*wei).item);
 }
 unsafe fn cmd_wait_for_exec(
@@ -188,36 +193,39 @@ unsafe fn cmd_wait_for_exec(
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
     let args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
-    let mut name: *const ::core::ffi::c_char = args_string(args, 0 as u32);
+    let arguments = &*args;
+    let name = arguments
+        .string(0)
+        .expect("wait-for requires one name");
     let mut wc: *mut wait_channel = ptr::null_mut();
-    if args_has(args, 'E' as u8) != 0 {
-        return cmd_wait_for_event(item, name, args, io);
+    if arguments.flag_count(b'E') != 0 {
+        return cmd_wait_for_event(item, name, arguments, io);
     }
-    wc = match (*(&raw mut WAIT_CHANNELS)).get(&CStrKey(name)) {
+    wc = match (*(&raw mut WAIT_CHANNELS)).get::<[u8]>(name) {
         Some(&channel) => channel,
         None => ptr::null_mut(),
     };
-    if args_has(args, 'l' as u8) != 0 {
+    if arguments.flag_count(b'l') != 0 {
         return cmd_wait_for_list(item, wc, io);
     }
-    if args_has(args, 'w' as u8) != 0 {
-        return cmd_wait_for_wake(item, name, args, wc);
+    if arguments.flag_count(b'w') != 0 {
+        return cmd_wait_for_wake(item, arguments, wc);
     }
-    if args_has(args, 'S' as u8) != 0 {
+    if arguments.flag_count(b'S') != 0 {
         return cmd_wait_for_signal(item, name, wc);
     }
-    if args_has(args, 'L' as u8) != 0 {
+    if arguments.flag_count(b'L') != 0 {
         return cmd_wait_for_lock(item, name, wc);
     }
-    if args_has(args, 'U' as u8) != 0 {
+    if arguments.flag_count(b'U') != 0 {
         return cmd_wait_for_unlock(item, name, wc);
     }
     return cmd_wait_for_wait(item, name, wc);
 }
-unsafe extern "C" fn cmd_wait_for_event_print(mut wei: *mut wait_event_item, mut ep: *mut event_payload) {
-    event_payload_visit_public(ep, |key, value| {
+unsafe fn cmd_wait_for_event_print(mut wei: *mut wait_event_item, mut ep: *mut event_payload) {
+    (&*ep).visit_public(|key, value| {
         cmdq_print_fmt((*wei).item, |message| {
-            message.bytes(key.to_bytes());
+            message.bytes(key);
             message.bytes(b"=");
             message.bytes(value);
         });
@@ -228,9 +236,6 @@ unsafe fn cmd_wait_for_event_cb(
     mut ep: *mut event_payload,
     wei: *mut wait_event_item,
 ) {
-    let mut ft: *mut format_tree = ptr::null_mut();
-    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut flag: i32 = 0;
     if (*wei).verbose != 0 {
         cmd_wait_for_event_print(wei, ep);
     }
@@ -238,13 +243,13 @@ unsafe fn cmd_wait_for_event_cb(
         .filter
         .is_null()
     {
-        ft = format_create_no_jobs(cmdq_get_client((*wei).item), (*wei).item, FORMAT_NONE, 0);
-        event_payload_add_formats(ep, ft, ptr::null());
-        expanded = format_expand(ft, (*wei).filter);
-        flag = format_true(expanded);
-        free(expanded as *mut ::core::ffi::c_void);
+        let ft = format_create_no_jobs(cmdq_get_client((*wei).item), (*wei).item, FORMAT_NONE, 0);
+        (&*ep).add_formats(ft, b"");
+        let filter = CStr::from_ptr((*wei).filter).to_bytes();
+        let expanded = (&mut *ft).expand(filter);
+        let flag = format_true_bytes(&expanded);
         format_free(ft);
-        if flag == 0 {
+        if !flag {
             return;
         }
     }
@@ -271,7 +276,7 @@ unsafe fn cmd_wait_for_event_cb(
     cmdq_continue((*wei).item);
     cmd_wait_for_event_free(wei);
 }
-unsafe extern "C" fn cmd_wait_for_event_free(mut wei: *mut wait_event_item) {
+unsafe fn cmd_wait_for_event_free(mut wei: *mut wait_event_item) {
     events_remove_sink((*wei).sink);
     free((*wei).name as *mut ::core::ffi::c_void);
     free((*wei).filter as *mut ::core::ffi::c_void);
@@ -279,24 +284,24 @@ unsafe extern "C" fn cmd_wait_for_event_free(mut wei: *mut wait_event_item) {
 }
 unsafe fn cmd_wait_for_event(
     mut item: *mut cmdq_item,
-    mut name: *const ::core::ffi::c_char,
-    mut args: *mut Args,
+    name: &[u8],
+    arguments: &Args,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
     let mut wei: *mut wait_event_item = ptr::null_mut();
-    let mut filter: *const ::core::ffi::c_char = args_get(args, b'F');
-    if hooks_valid_event_name(name) == 0 {
+    let filter = arguments.get(b'F');
+    if hooks_valid_event_name(build_c_string_or_fatal(|output| output.bytes(name)).as_ptr()) == 0 {
         cmdq_error_fmt(item, |message| {
             message.bytes(b"invalid event: ");
-            message.c_str(name);
+            message.bytes(name);
         });
         return Err(CmdError);
     }
-    if args_has(args, 'l' as u8) != 0 {
+    if arguments.flag_count(b'l') != 0 {
         return cmd_wait_for_event_list(item, name, io);
     }
-    if args_has(args, 'w' as u8) != 0 {
-        return cmd_wait_for_event_wake(item, name, args);
+    if arguments.flag_count(b'w') != 0 {
+        return cmd_wait_for_event_wake(item, name, arguments);
     }
     if cmdq_get_client(item).is_null() {
         cmdq_error_fmt(item, |message| message.bytes(b"not able to wait"));
@@ -304,14 +309,25 @@ unsafe fn cmd_wait_for_event(
     }
     wei = xcalloc(1 as usize, size_of::<wait_event_item>()) as *mut wait_event_item;
     (*wei).item = item;
-    (*wei).name = xstrdup(name);
-    (*wei).filter = if !filter.is_null() {
-        xstrdup(filter)
-    } else {
-        ptr::null_mut()
+    (*wei).name = xmemdup(
+        name.as_ptr()
+            .cast(),
+        name.len(),
+    );
+    (*wei).filter = match filter {
+        Some(filter) => xmemdup(
+            filter
+                .as_ptr()
+                .cast(),
+            filter.len(),
+        ),
+        None => ptr::null_mut(),
     };
-    (*wei).verbose = args_has(args, 'v' as u8);
-    (*wei).sink = events_add_sink(name, move |name, ep| cmd_wait_for_event_cb(name, ep, wei));
+    (*wei).verbose = arguments.flag_count(b'v') as i32;
+    (*wei).sink =
+        events_add_sink(build_c_string_or_fatal(|output| output.bytes(name)).as_ptr(), move |name, ep| {
+            cmd_wait_for_event_cb(name, ep, wei)
+        });
     (*wei)
         .entry
         .tqe_next = ptr::null_mut();
@@ -326,13 +342,13 @@ unsafe fn cmd_wait_for_event(
 }
 unsafe fn cmd_wait_for_event_list(
     mut item: *mut cmdq_item,
-    mut name: *const ::core::ffi::c_char,
+    name: &[u8],
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
     let mut wei: *mut wait_event_item = ptr::null_mut();
     wei = wait_event_items.tqh_first;
     while !wei.is_null() {
-        if CStr::from_ptr((*wei).name) == CStr::from_ptr(name) {
+        if CStr::from_ptr((*wei).name).to_bytes() == name {
             cmdq_print_c_str(item, cmd_wait_for_client_name(wei));
         }
         wei = (*wei)
@@ -341,21 +357,19 @@ unsafe fn cmd_wait_for_event_list(
     }
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_wait_for_event_wake(
-    mut item: *mut cmdq_item,
-    mut name: *const ::core::ffi::c_char,
-    mut args: *mut Args,
-) -> CmdResult {
+unsafe fn cmd_wait_for_event_wake(mut item: *mut cmdq_item, name: &[u8], arguments: &Args) -> CmdResult {
     let mut wei: *mut wait_event_item = ptr::null_mut();
     let mut wei1: *mut wait_event_item = ptr::null_mut();
-    let mut client_name: *const ::core::ffi::c_char = args_get(args, 'w' as u8);
+    let client_name = arguments
+        .get(b'w')
+        .expect("-w has a value");
     wei = wait_event_items.tqh_first;
     while !wei.is_null() {
         wei1 = (*wei)
             .entry
             .tqe_next;
-        if CStr::from_ptr((*wei).name) == CStr::from_ptr(name)
-            && CStr::from_ptr(cmd_wait_for_client_name(wei)) == CStr::from_ptr(client_name)
+        if CStr::from_ptr((*wei).name).to_bytes() == name
+            && CStr::from_ptr(cmd_wait_for_client_name(wei)).to_bytes() == client_name
         {
             let next_event_pointer = (*wei)
                 .entry
@@ -385,7 +399,7 @@ unsafe fn cmd_wait_for_event_wake(
     }
     cmdq_error_fmt(item, |message| {
         message.bytes(b"waiter ");
-        message.c_str(client_name);
+        message.bytes(client_name);
         message.bytes(b" not found");
     });
     Err(CmdError)
@@ -419,15 +433,12 @@ unsafe fn cmd_wait_for_list(
     }
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_wait_for_wake(
-    _item: *mut cmdq_item,
-    mut name: *const ::core::ffi::c_char,
-    mut args: *mut Args,
-    mut wc: *mut wait_channel,
-) -> CmdResult {
+unsafe fn cmd_wait_for_wake(_item: *mut cmdq_item, arguments: &Args, mut wc: *mut wait_channel) -> CmdResult {
     let mut wi: *mut wait_item = ptr::null_mut();
     let mut wi1: *mut wait_item = ptr::null_mut();
-    let mut client_name: *const ::core::ffi::c_char = args_get(args, 'w' as u8);
+    let client_name = arguments
+        .get(b'w')
+        .expect("-w has a value");
     if !wc.is_null() {
         wi = (*wc)
             .waiters
@@ -436,8 +447,8 @@ unsafe fn cmd_wait_for_wake(
             wi1 = (*wi)
                 .entry
                 .tqe_next;
-            name = cmd_wait_for_item_client_name((*wi).item);
-            if CStr::from_ptr(name) != CStr::from_ptr(client_name) {
+            let name = CStr::from_ptr(cmd_wait_for_item_client_name((*wi).item)).to_bytes();
+            if name != client_name {
                 wi = wi1;
             } else {
                 cmdq_continue((*wi).item);
@@ -475,8 +486,8 @@ unsafe fn cmd_wait_for_wake(
             wi1 = (*wi)
                 .entry
                 .tqe_next;
-            name = cmd_wait_for_item_client_name((*wi).item);
-            if CStr::from_ptr(name) != CStr::from_ptr(client_name) {
+            let name = CStr::from_ptr(cmd_wait_for_item_client_name((*wi).item)).to_bytes();
+            if name != client_name {
                 wi = wi1;
             } else {
                 cmdq_continue((*wi).item);
@@ -510,11 +521,7 @@ unsafe fn cmd_wait_for_wake(
     }
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_wait_for_signal(
-    _item: *mut cmdq_item,
-    mut name: *const ::core::ffi::c_char,
-    mut wc: *mut wait_channel,
-) -> CmdResult {
+unsafe fn cmd_wait_for_signal(_item: *mut cmdq_item, name: &[u8], mut wc: *mut wait_channel) -> CmdResult {
     let mut wi: *mut wait_item = ptr::null_mut();
     let mut wi1: *mut wait_item = ptr::null_mut();
     if wc.is_null() {
@@ -526,11 +533,11 @@ unsafe fn cmd_wait_for_signal(
         .is_null()
         && (*wc).woken == 0
     {
-        crate::log_debug!("signal wait channel {}, no waiters", crate::app::log::LogBytes::c_str((*wc).name));
+        crate::log_debug!("signal wait channel {}, no waiters", crate::app::log::LogBytes::new(&(*wc).name));
         (*wc).woken = 1 as i32;
         return Ok(CmdFlow::Normal);
     }
-    crate::log_debug!("signal wait channel {}, with waiters", crate::app::log::LogBytes::c_str((*wc).name));
+    crate::log_debug!("signal wait channel {}, with waiters", crate::app::log::LogBytes::new(&(*wc).name));
     wi = (*wc)
         .waiters
         .tqh_first;
@@ -567,11 +574,7 @@ unsafe fn cmd_wait_for_signal(
     cmd_wait_for_remove(wc);
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_wait_for_wait(
-    mut item: *mut cmdq_item,
-    mut name: *const ::core::ffi::c_char,
-    mut wc: *mut wait_channel,
-) -> CmdResult {
+unsafe fn cmd_wait_for_wait(mut item: *mut cmdq_item, name: &[u8], mut wc: *mut wait_channel) -> CmdResult {
     let mut c: *mut client = cmdq_get_client(item);
     let mut wi: *mut wait_item = ptr::null_mut();
     if c.is_null() {
@@ -582,11 +585,11 @@ unsafe fn cmd_wait_for_wait(
         wc = cmd_wait_for_add(name);
     }
     if (*wc).woken != 0 {
-        crate::log_debug!("wait channel {} already woken ({c:p})", crate::app::log::LogBytes::c_str((*wc).name));
+        crate::log_debug!("wait channel {} already woken ({c:p})", crate::app::log::LogBytes::new(&(*wc).name));
         cmd_wait_for_remove(wc);
         return Ok(CmdFlow::Normal);
     }
-    crate::log_debug!("wait channel {} not woken ({c:p})", crate::app::log::LogBytes::c_str((*wc).name));
+    crate::log_debug!("wait channel {} not woken ({c:p})", crate::app::log::LogBytes::new(&(*wc).name));
     wi = xcalloc(1 as usize, size_of::<wait_item>()) as *mut wait_item;
     (*wi).item = item;
     (*wi)
@@ -607,11 +610,7 @@ unsafe fn cmd_wait_for_wait(
         .tqe_next;
     Ok(CmdFlow::Wait)
 }
-unsafe fn cmd_wait_for_lock(
-    mut item: *mut cmdq_item,
-    mut name: *const ::core::ffi::c_char,
-    mut wc: *mut wait_channel,
-) -> CmdResult {
+unsafe fn cmd_wait_for_lock(mut item: *mut cmdq_item, name: &[u8], mut wc: *mut wait_channel) -> CmdResult {
     let mut wi: *mut wait_item = ptr::null_mut();
     if cmdq_get_client(item).is_null() {
         cmdq_error_fmt(item, |message| message.bytes(b"not able to lock"));
@@ -644,16 +643,12 @@ unsafe fn cmd_wait_for_lock(
     (*wc).locked = 1 as i32;
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_wait_for_unlock(
-    mut item: *mut cmdq_item,
-    mut name: *const ::core::ffi::c_char,
-    mut wc: *mut wait_channel,
-) -> CmdResult {
+unsafe fn cmd_wait_for_unlock(mut item: *mut cmdq_item, name: &[u8], mut wc: *mut wait_channel) -> CmdResult {
     let mut wi: *mut wait_item = ptr::null_mut();
     if wc.is_null() || (*wc).locked == 0 {
         cmdq_error_fmt(item, |message| {
             message.bytes(b"channel ");
-            message.c_str(name);
+            message.bytes(name);
             message.bytes(b" not locked");
         });
         return Err(CmdError);
@@ -692,8 +687,7 @@ unsafe fn cmd_wait_for_unlock(
     }
     Ok(CmdFlow::Normal)
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmd_wait_for_flush() {
+pub unsafe fn cmd_wait_for_flush() {
     let mut wi: *mut wait_item = ptr::null_mut();
     let mut wi1: *mut wait_item = ptr::null_mut();
     let mut wei: *mut wait_event_item = ptr::null_mut();

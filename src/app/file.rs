@@ -18,7 +18,7 @@ use crate::app::file_driver::{
 };
 use crate::app::log::{fatal, fatalx, log_debug};
 use crate::mux::model::{ClientFileKey, FileScope};
-use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
+use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes};
 use crate::runtime::buffer::Buffer;
 use crate::runtime::fd::{FdClass, classify};
 use crate::runtime::flow::{ResourceEpoch, ResourceFlowProducer};
@@ -29,8 +29,8 @@ use crate::ipc::owned::PeerMessage;
 use crate::process::proc::proc_send;
 pub use crate::process::proc::{msgtype, tmuxpeer};
 
-use crate::app::tmux::find_home;
-pub use crate::platform::libc_bindings::{FILE, size_t};
+use crate::app::tmux::find_home_bytes;
+pub use crate::platform::libc_bindings::FILE;
 use crate::platform::xmalloc::{xasprintf, xmalloc, xrealloc, xstrdup};
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -293,20 +293,21 @@ unsafe fn file_scope(c: *mut client) -> FileScope {
     }
 }
 unsafe fn file_get_path(mut c: *mut client, mut file: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
-    let mut home: *const ::core::ffi::c_char = ptr::null();
     let mut path: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut full_path: *mut ::core::ffi::c_char = ptr::null_mut();
     if strncmp(file, b"~/\0".as_ptr() as *const ::core::ffi::c_char, 2 as usize) != 0 as i32 {
         path = xstrdup(file);
     } else {
-        home = find_home();
-        if home.is_null() {
-            home = b"\0".as_ptr() as *const ::core::ffi::c_char;
-        }
+        let home = match find_home_bytes() {
+            Some(home) => home,
+            None => b""
+                .as_slice()
+                .into(),
+        };
         xasprintf(
             &raw mut path,
             b"%s%s\0".as_ptr() as *const ::core::ffi::c_char,
-            home,
+            build_c_string_or_fatal(|writer| writer.bytes(&home)).as_ptr(),
             file.offset(1 as i32 as isize),
         );
     }
@@ -542,16 +543,20 @@ pub(crate) unsafe fn file_pending_bytes(core: CoreHandle, key: ClientFileKey) ->
             })
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn file_can_print(mut c: *mut client) -> ::core::ffi::c_int {
-    if c.is_null()
-        || (*c).flags & CLIENT_ATTACHED as u64 != 0
-        || (*c).flags & CLIENT_DEAD as u64 != 0
-        || (*c).flags & CLIENT_CONTROL as u64 != 0
+/// Reports whether a client can accept ordinary printed output.
+///
+/// # Safety
+///
+/// `client_pointer` must be null or point to a live client.
+pub unsafe fn file_can_print(client_pointer: *mut client) -> i32 {
+    if client_pointer.is_null()
+        || (*client_pointer).flags & CLIENT_ATTACHED as u64 != 0
+        || (*client_pointer).flags & CLIENT_DEAD as u64 != 0
+        || (*client_pointer).flags & CLIENT_CONTROL as u64 != 0
     {
-        return 0 as i32;
+        return 0;
     }
-    return 1 as i32;
+    1
 }
 
 /// Builds one message and writes it to the client's stdout file (stream 1).
@@ -615,21 +620,21 @@ unsafe fn file_print_bytes(c: *mut client, stream: i32, fd: i32, bytes: &[u8]) {
     };
     proc_send((*c).peer, msgtype::MSG_WRITE_OPEN, -1, (&raw mut msg).cast(), size_of::<msg_write_open>());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn file_print_buffer(
-    mut c: *mut client,
-    mut data: *mut ::core::ffi::c_void,
-    mut size: size_t,
-) {
-    if file_can_print(c) == 0 {
+/// Writes raw bytes to stream 1 when the client can accept printed output.
+///
+/// # Safety
+///
+/// `client_pointer` must be null or live, and `data` must cover `size` readable bytes.
+pub unsafe fn file_print_buffer(client_pointer: *mut client, data: *const u8, size: usize) {
+    if file_can_print(client_pointer) == 0 {
         return;
     }
     let bytes = if size == 0 {
         &[]
     } else {
-        ::core::slice::from_raw_parts(data.cast::<u8>(), size)
+        ::core::slice::from_raw_parts(data, size)
     };
-    file_print_bytes(c, 1, STDOUT_FILENO, bytes);
+    file_print_bytes(client_pointer, 1, STDOUT_FILENO, bytes);
 }
 pub unsafe fn file_write(
     core: CoreHandle,
@@ -2524,17 +2529,11 @@ mod tests {
 
             unsafe {
                 file_print_fmt(c, |message| {
-                    message.c_str(
-                        text.as_ptr()
-                            .cast(),
-                    );
+                    message.bytes(c_string_bytes(text));
                     message.bytes(b"\n");
                 });
                 file_error_fmt(c, |message| {
-                    message.c_str(
-                        text.as_ptr()
-                            .cast(),
-                    );
+                    message.bytes(c_string_bytes(text));
                     message.bytes(b"\n");
                 });
             }
@@ -2569,13 +2568,7 @@ mod tests {
                 file_state_mut(file_pointer(core, formatted).unwrap())
                     .buffer
                     .drain(4);
-                file_print_buffer(
-                    c,
-                    raw.as_ptr()
-                        .cast::<core::ffi::c_void>()
-                        .cast_mut(),
-                    raw.len(),
-                );
+                file_print_buffer(c, raw.as_ptr(), raw.len());
             }
             assert_eq!(unsafe { queued_bytes(core, formatted) }, raw);
         }

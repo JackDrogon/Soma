@@ -8,24 +8,22 @@ use crate::app::server_client::{
 pub use crate::command::cmd_find::cmd_find_state;
 use std::ptr;
 
-use crate::command::arguments::Args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::cmdq_get_client;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::events::events_fire_client;
-use crate::format::format_single;
+use crate::format::format_single_bytes;
 pub use crate::mux::session::session;
 
 pub use crate::mux::window::{window_pane, winlink};
 pub use crate::process::proc::msgtype;
 use crate::process::proc::proc_send;
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
-use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::CmdEntryFlags;
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd_find::{cmd_find_from_winlink, cmd_find_from_winlink_pane, cmd_find_target};
@@ -34,6 +32,7 @@ use crate::config::cfg::{cfg_finished, cfg_show_causes};
 use crate::environment::environ_update;
 use crate::mux::session::{session_set_current, sessions_empty};
 use crate::mux::window::window_set_active_pane;
+use crate::platform::bytes::build_c_string_or_fatal;
 use crate::platform::libc_bindings::{free, getuid, strcspn};
 
 use crate::process::proc::proc_get_peer_uid;
@@ -77,7 +76,6 @@ pub(crate) unsafe fn cmd_attach_session(
     let mut s: *mut session = ptr::null_mut();
     let mut wl: *mut winlink = ptr::null_mut();
     let mut wp: *mut window_pane = ptr::null_mut();
-    let mut cwd: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut msgtype_0: msgtype = msgtype(0);
     let mut uid: u32 = 0;
@@ -123,13 +121,8 @@ pub(crate) unsafe fn cmd_attach_session(
         }
     }
     if !cflag.is_null() {
-        cwd = format_single(core, item, cflag, c, s, wl, wp);
-        (*s).cwd = if cwd.is_null() {
-            None
-        } else {
-            Some(CStr::from_ptr(cwd).to_owned())
-        };
-        free(cwd.cast());
+        let cwd = format_single_bytes(core, item, CStr::from_ptr(cflag).to_bytes(), c, s, wl, wp);
+        (*s).cwd = Some(build_c_string_or_fatal(|value| value.bytes(&cwd)));
     }
     if !fflag.is_null() {
         server_client_set_flags(c, fflag);
@@ -228,16 +221,29 @@ unsafe fn cmd_attach_session_exec(
     item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
-    return cmd_attach_session(
+    // SAFETY: command arguments remain alive and immutable for this synchronous call.
+    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
+    let c_argument = |flag| {
+        arguments
+            .get(flag)
+            .map(|value| build_c_string_or_fatal(|output| output.bytes(value)))
+    };
+    let c_pointer = |value: &Option<CString>| match value {
+        Some(value) => value.as_ptr(),
+        None => ptr::null(),
+    };
+    let target = c_argument(b't');
+    let cwd = c_argument(b'c');
+    let flags = c_argument(b'f');
+    cmd_attach_session(
         io.core_handle(),
         item,
-        args_get(args, b't'),
-        args_has(args, b'd'),
-        args_has(args, 'x' as u8),
-        args_has(args, 'r' as u8),
-        args_get(args, 'c' as u8),
-        args_has(args, 'E' as u8),
-        args_get(args, 'f' as u8),
-    );
+        c_pointer(&target),
+        arguments.flag_count(b'd') as i32,
+        arguments.flag_count(b'x') as i32,
+        arguments.flag_count(b'r') as i32,
+        c_pointer(&cwd),
+        arguments.flag_count(b'E') as i32,
+        c_pointer(&flags),
+    )
 }

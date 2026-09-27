@@ -2,17 +2,16 @@ use crate::app::core::CoreHandle;
 use crate::app::file::file_write;
 use crate::app::paste::{paste_buffer, paste_buffer_data, paste_get_name, paste_get_top};
 pub use crate::app::server_client::client;
-use crate::platform::libc_bindings::{free, strerror};
+use crate::platform::bytes::build_c_string_or_fatal;
+use crate::platform::libc_bindings::strerror;
+use bstr::BString;
 use std::ptr;
 
-use crate::command::arguments::Args;
-use crate::command::arguments::{args_get, args_has, args_string};
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_continue, cmdq_error_fmt, cmdq_get_client, cmdq_print_data};
-use crate::format::format_single_from_target;
-use crate::platform::xmalloc::xstrdup;
+use crate::format::format_single_from_target_bytes;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
@@ -78,32 +77,33 @@ unsafe fn cmd_save_buffer_exec(
     item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
+    // SAFETY: command arguments remain live for the command execution.
+    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
     let mut c: *mut client = cmdq_get_client(item);
     let mut pb: *mut paste_buffer = ptr::null_mut();
     let mut flags: i32 = 0;
-    let mut bufname: *const ::core::ffi::c_char = args_get(args, 'b' as u8);
+    let buffer_name = arguments.get(b'b');
     let mut bufdata: *const ::core::ffi::c_char = ptr::null();
     let mut bufsize: usize = 0;
-    let mut path: *mut ::core::ffi::c_char = ptr::null_mut();
-    if bufname.is_null() {
+    if buffer_name.is_none() {
         pb = paste_get_top(ptr::null_mut());
         if pb.is_null() {
             cmdq_error_fmt(item, |message| message.bytes(b"no buffers"));
             return Err(CmdError);
         }
     } else {
-        pb = paste_get_name(bufname);
+        let buffer_name = buffer_name.expect("present buffer flag must have a value");
+        pb = paste_get_name(build_c_string_or_fatal(|output| output.bytes(buffer_name)).as_ptr());
         if pb.is_null() {
             cmdq_error_fmt(item, |message| {
                 message.bytes(b"no buffer ");
-                message.c_str(bufname);
+                message.bytes(buffer_name);
             });
             return Err(CmdError);
         }
     }
     bufdata = paste_buffer_data(pb, &raw mut bufsize);
-    if ptr::eq(command.entry(), &cmd_show_buffer_entry) {
+    let path = if ptr::eq(command.entry(), &cmd_show_buffer_entry) {
         if !(*c)
             .session
             .is_null()
@@ -117,11 +117,17 @@ unsafe fn cmd_save_buffer_exec(
             cmdq_print_data(item, bytes);
             return Ok(CmdFlow::Normal);
         }
-        path = xstrdup(b"-\0".as_ptr() as *const ::core::ffi::c_char);
+        BString::from("-")
     } else {
-        path = format_single_from_target(io.core_handle(), item, args_string(args, 0 as u32));
-    }
-    if args_has(args, b'a') != 0 {
+        format_single_from_target_bytes(
+            io.core_handle(),
+            item,
+            arguments
+                .string(0)
+                .expect("save-buffer requires a path"),
+        )
+    };
+    if arguments.flag_count(b'a') != 0 {
         flags = O_APPEND;
     } else {
         flags = O_TRUNC;
@@ -129,7 +135,7 @@ unsafe fn cmd_save_buffer_exec(
     file_write(
         io.core_handle(),
         cmdq_get_client(item),
-        path,
+        build_c_string_or_fatal(|output| output.bytes(&path)).as_ptr(),
         flags,
         bufdata as *const ::core::ffi::c_void,
         bufsize,
@@ -137,6 +143,5 @@ unsafe fn cmd_save_buffer_exec(
             cmd_save_buffer_done(core, c, path, error, closed, buffer, item)
         })),
     );
-    free(path as *mut ::core::ffi::c_void);
     Ok(CmdFlow::Wait)
 }

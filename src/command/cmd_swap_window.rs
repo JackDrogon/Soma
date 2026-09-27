@@ -1,7 +1,5 @@
 use crate::app::server::marked_pane_state;
 use crate::app::server_fn::server_redraw_session_group;
-use crate::command::arguments::Args;
-use crate::command::arguments::args_has;
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
@@ -48,7 +46,8 @@ unsafe fn cmd_swap_window_exec(
     item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = cmd_get_args((&raw const *command).cast_mut());
+    // SAFETY: command arguments remain live for the command execution.
+    let arguments = &*cmd_get_args((&raw const *command).cast_mut());
     let source = cmdq_get_source(item);
     let target = cmdq_get_target(item);
     let mut src: *mut session = source.session();
@@ -73,7 +72,7 @@ unsafe fn cmd_swap_window_exec(
     if marked.winlink() == wl_src {
         marked.set_winlink(wl_dst.as_ref());
     }
-    if args_has(args, b'd') != 0 {
+    if arguments.flag_count(b'd') != 0 {
         session_select(dst, (*wl_dst).idx);
         if src != dst {
             session_select(src, (*wl_src).idx);

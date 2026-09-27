@@ -515,7 +515,9 @@ mod tests {
             let mut previous = sigset_t {
                 __val: [0; 16],
             };
+            // SAFETY: `all` is a writable sigset output.
             assert_eq!(unsafe { sigfillset(&raw mut all) }, 0, "sigfillset failed");
+            // SAFETY: both sigsets are live for this process-mask update.
             assert_eq!(unsafe { sigprocmask(SIG_BLOCK, &all, &raw mut previous) }, 0, "failed to block signals");
             Self {
                 previous,
@@ -528,6 +530,7 @@ mod tests {
                 return;
             }
             assert_eq!(
+                // SAFETY: `previous` was initialized by the successful block call.
                 unsafe { sigprocmask(SIG_SETMASK, &self.previous, ptr::null_mut()) },
                 0,
                 "failed to restore signal mask"
@@ -539,6 +542,7 @@ mod tests {
     impl Drop for SignalMaskGuard {
         fn drop(&mut self) {
             if self.active {
+                // SAFETY: `previous` was initialized by the successful block call.
                 let _result = unsafe { sigprocmask(SIG_SETMASK, &self.previous, ptr::null_mut()) };
             }
         }
@@ -670,6 +674,7 @@ mod tests {
     }
 
     fn raise_self(signum: i32) {
+        // SAFETY: the private test child sends a valid signal to its own live pid.
         assert_eq!(unsafe { kill(getpid(), signum) }, 0, "failed to deliver signal {signum} to private child");
     }
 
@@ -735,8 +740,10 @@ mod tests {
             let mut empty = sigset_t {
                 __val: [0; 16],
             };
+            // SAFETY: `empty` is a writable sigset output.
             assert_eq!(unsafe { sigemptyset(&raw mut empty) }, 0, "sigemptyset failed");
             assert_eq!(
+                // SAFETY: `empty` was initialized by the successful call above.
                 unsafe { sigprocmask(SIG_SETMASK, &empty, ptr::null_mut()) },
                 0,
                 "failed to release the inherited blocked signal"
@@ -890,8 +897,10 @@ mod tests {
             let mut empty = sigset_t {
                 __val: [0; 16],
             };
+            // SAFETY: `empty` is a writable sigset output.
             assert_eq!(unsafe { sigemptyset(&raw mut empty) }, 0, "sigemptyset failed");
             assert_eq!(
+                // SAFETY: `empty` was initialized by the successful call above.
                 unsafe { sigprocmask(SIG_SETMASK, &empty, ptr::null_mut()) },
                 0,
                 "sender failed to unblock signals"

@@ -90,19 +90,19 @@ impl DrawSegment {
     pub const AFTER: Self = Self(7);
     pub const TOTAL: Self = Self(8);
 }
-unsafe fn format_is_type(mut fr: *mut format_range, mut sy: *mut Style) -> i32 {
-    if (*fr).r#type != (*sy).range_type {
-        return 0;
+fn format_is_type(range: &format_range, style: &Style) -> bool {
+    if range.r#type != style.range_type {
+        return false;
     }
-    match (*fr).r#type {
+    match range.r#type {
         RangeType::None | RangeType::Left | RangeType::Right | RangeType::Control => {
-            return 1;
+            return true;
         }
         RangeType::Pane | RangeType::Window | RangeType::Session => {
-            return i32::from((*fr).argument == (*sy).range_argument);
+            return range.argument == style.range_argument;
         }
         RangeType::User => {
-            return i32::from((*fr).string == (*sy).range_string);
+            return range.string == style.range_string;
         }
     }
 }
@@ -1034,7 +1034,7 @@ pub unsafe fn format_draw(
                             last = current;
                         }
                         if !srs.is_null() {
-                            if !fr.is_null() && format_is_type(fr, &raw mut sy) == 0 {
+                            if !fr.is_null() && !format_is_type(&*fr, &sy) {
                                 if s[current.0 as usize].cursor_x != (*fr).start {
                                     (*fr).end = s[current.0 as usize].cursor_x;
                                     (*fr)

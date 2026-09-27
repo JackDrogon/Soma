@@ -1,12 +1,11 @@
 use crate::app::tmux::global_environ;
-use crate::command::arguments::{Args, args_count, args_get, args_has, args_string};
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target};
-use crate::environment::{self as environment, Environment};
-use crate::format::format_single_from_target;
-use crate::platform::libc_bindings::{free, strchr};
+use crate::environment::Environment;
+use crate::format::format_single_from_target_bytes;
+use bstr::ByteSlice;
 use std::ptr;
 
 pub use crate::command::arguments::args_parse;
@@ -38,42 +37,44 @@ unsafe fn cmd_set_environment_exec(
     item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
+    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
     let target = cmdq_get_target(item);
     let mut env: *mut Environment = ptr::null_mut();
-    let mut name: *const ::core::ffi::c_char = args_string(args, 0 as u32);
-    let mut value: *const ::core::ffi::c_char = ptr::null();
-    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
+    let name = arguments
+        .string(0)
+        .expect("set-environment requires a variable name");
     let mut retval: CmdResult = Ok(CmdFlow::Normal);
-    if *name as i32 == '\0' as i32 {
+    if name.is_empty() {
         cmdq_error_fmt(item, |message| message.bytes(b"empty variable name"));
         return Err(CmdError);
     }
-    if !(strchr(name, '=' as i32) as *const ::core::ffi::c_char).is_null() {
+    if name.contains(&b'=') {
         cmdq_error_fmt(item, |message| message.bytes(b"variable name contains ="));
         return Err(CmdError);
     }
-    if args_count(args) < 2 as u32 {
-        value = ptr::null();
+    let mut value = arguments.string(1);
+    let expanded = if arguments.flag_count(b'F') != 0 {
+        match value {
+            Some(value) => Some(format_single_from_target_bytes(io.core_handle(), item, value)),
+            None => None,
+        }
     } else {
-        value = args_string(args, 1 as u32);
-    }
-    if !value.is_null() && args_has(args, b'F') != 0 {
-        expanded = format_single_from_target(io.core_handle(), item, value);
-        value = expanded;
+        None
+    };
+    if let Some(expanded) = expanded.as_ref() {
+        value = Some(expanded.as_bstr());
     }
     '_out: {
-        if args_has(args, 'g' as u8) != 0 {
+        if arguments.flag_count(b'g') != 0 {
             env = global_environ;
         } else if target
             .session()
             .is_null()
         {
-            let tflag = args_get(args, b't');
-            if !tflag.is_null() {
+            if let Some(target_name) = arguments.get(b't') {
                 cmdq_error_fmt(item, |message| {
                     message.bytes(b"no such session: ");
-                    message.c_str(tflag);
+                    message.bytes(target_name);
                 });
             } else {
                 cmdq_error_fmt(item, |message| message.bytes(b"no current session"));
@@ -85,29 +86,27 @@ unsafe fn cmd_set_environment_exec(
                 .environ
                 .as_mut();
         }
-        if args_has(args, 'u' as u8) != 0 {
-            if !value.is_null() {
+        let environment = &mut *env;
+        if arguments.flag_count(b'u') != 0 {
+            if value.is_some() {
                 cmdq_error_fmt(item, |message| message.bytes(b"can't specify a value with -u"));
                 retval = Err(CmdError);
             } else {
-                environment::remove(env, name);
+                environment.unset_bytes(name);
             }
-        } else if args_has(args, 'r' as u8) != 0 {
-            if !value.is_null() {
+        } else if arguments.flag_count(b'r') != 0 {
+            if value.is_some() {
                 cmdq_error_fmt(item, |message| message.bytes(b"can't specify a value with -r"));
                 retval = Err(CmdError);
             } else {
-                environment::clear_value(env, name);
+                environment.clear_bytes(name);
             }
-        } else if value.is_null() {
+        } else if value.is_none() {
             cmdq_error_fmt(item, |message| message.bytes(b"no value specified"));
             retval = Err(CmdError);
-        } else if args_has(args, 'h' as u8) != 0 {
-            environment::set_value(env, name, value, true);
         } else {
-            environment::set_value(env, name, value, false);
+            environment.set_bytes(name, value.expect("the value was checked"), arguments.flag_count(b'h') != 0);
         }
     }
-    free(expanded as *mut ::core::ffi::c_void);
     return retval;
 }

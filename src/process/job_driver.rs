@@ -15,14 +15,12 @@
  ****************************************************************************/
 
 use std::io;
-use std::os::fd::AsRawFd;
 
 use nix::errno::Errno;
 use nix::unistd::{read, write};
 use tokio::io::Interest;
 use tokio::sync::{mpsc, watch};
 
-use crate::platform::libc_bindings::{SocketShutdown, shutdown};
 use crate::runtime::channel::{self, Queued};
 use crate::runtime::flow::{
     IoFailure, IoTaskExit, PendingWrite, ResourceEpoch, ResourceFlowProducer, TaskResiduals, TerminalCause,
@@ -602,19 +600,18 @@ impl JobTransport {
     }
 
     fn shutdown_write(&self) -> io::Result<()> {
-        let fd = match &self.endpoint {
-            JobEndpoint::Stream(resource) => resource
-                .stream()
-                .expect("job stream task lost stream")
-                .as_raw_fd(),
-            JobEndpoint::Pollable(resource) => resource
-                .as_fd()
-                .as_raw_fd(),
-        };
-        if unsafe { shutdown(fd, SocketShutdown::SHUT_WR.0 as core::ffi::c_int) } == -1 {
-            return Err(io::Error::last_os_error());
+        match &self.endpoint {
+            JobEndpoint::Stream(resource) => rustix::net::shutdown(
+                resource
+                    .stream()
+                    .expect("job stream task lost stream"),
+                rustix::net::Shutdown::Write,
+            ),
+            JobEndpoint::Pollable(resource) => {
+                rustix::net::shutdown(resource.as_fd(), rustix::net::Shutdown::Write)
+            }
         }
-        Ok(())
+        .map_err(io::Error::from)
     }
 }
 

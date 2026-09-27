@@ -1,4 +1,3 @@
-use crate::environment::{self as environment, EnvironmentValue};
 use crate::platform::compat::strtonum::strtonum_bytes;
 use crate::platform::compat::unvis::strunvis_bytes;
 use crate::platform::compat::vis::strnvis_bytes;
@@ -9,9 +8,7 @@ use crate::terminal::tty_features::{tty_apply_features, tty_parse_features};
 use std::ffi::{CStr, CString};
 use std::ptr;
 
-use crate::config::options::{
-    options_array_first, options_array_item_string, options_array_next, options_get_only,
-};
+use crate::config::options::{options_array_first, options_array_next};
 
 use crate::app::log::LogBytes;
 use crate::app::tmux::global_options;
@@ -150,12 +147,16 @@ impl Drop for TermCaps {
 static mut TERMS: Vec<*mut TermCaps> = Vec::new();
 
 /// The live terminal descriptions, newest first as `show-messages -T` lists them.
-pub(crate) unsafe fn terms_newest_first() -> Vec<*mut TermCaps> {
-    (*(&raw const TERMS))
-        .iter()
-        .rev()
-        .copied()
-        .collect()
+pub(crate) fn terms_newest_first() -> Vec<*mut TermCaps> {
+    // SAFETY: the registry is only touched on the server thread, and the
+    // returned pointers remain owned by their live ttys.
+    unsafe {
+        (*(&raw const TERMS))
+            .iter()
+            .rev()
+            .copied()
+            .collect()
+    }
 }
 
 /// The kind of value a capability code holds.
@@ -547,11 +548,12 @@ impl Iterator for OverrideFields<'_> {
 
 /// Whether the first field of `entry` is a pattern matching terminal `name`;
 /// if so, the rest of the entry.
-unsafe fn entry_for_terminal<'a>(entry: &'a [u8], name: &CStr) -> Option<&'a [u8]> {
+fn entry_for_terminal<'a>(entry: &'a [u8], name: &CStr) -> Option<&'a [u8]> {
     let mut fields = OverrideFields::new(entry);
     // The entry is option text, a C string, so the pattern holds no NUL.
     let pattern = CString::new(fields.next()?).ok()?;
-    (fnmatch(pattern.as_ptr(), name.as_ptr(), 0) == 0).then(|| fields.remainder())
+    // SAFETY: both arguments are live NUL-terminated strings for the call.
+    unsafe { (fnmatch(pattern.as_ptr(), name.as_ptr(), 0) == 0).then(|| fields.remainder()) }
 }
 
 /// What one override field does to a capability.
@@ -637,17 +639,21 @@ pub fn tty_term_apply(term: &mut TermCaps, capabilities: &[u8], quiet: bool) {
 }
 /// The rest of every entry of array option `name` whose first field matches
 /// terminal `term_name`, in option order.
-unsafe fn entries_for_terminal(name: &CStr, term_name: &CStr) -> Vec<Vec<u8>> {
-    let mut matching = Vec::new();
-    let mut item = options_array_first(options_get_only(global_options, name.as_ptr()));
-    while !item.is_null() {
-        let entry = CStr::from_ptr(options_array_item_string(item)).to_bytes();
-        if let Some(rest) = entry_for_terminal(entry, term_name) {
-            matching.push(rest.to_vec());
+fn entries_for_terminal(name: &[u8], term_name: &CStr) -> Vec<Vec<u8>> {
+    // SAFETY: the server options and their array entries stay live while this
+    // server-thread snapshot is copied into owned byte vectors.
+    unsafe {
+        let mut matching = Vec::new();
+        let mut item = options_array_first((&mut *global_options).get_only(name));
+        while !item.is_null() {
+            let entry = (&*item).string();
+            if let Some(rest) = entry_for_terminal(&entry, term_name) {
+                matching.push(rest.to_vec());
+            }
+            item = options_array_next(item);
         }
-        item = options_array_next(item);
+        matching
     }
-    matching
 }
 
 /// VT100 line drawing, used when the terminal has no `acsc`.
@@ -655,11 +661,8 @@ const DEFAULT_ACSC: &[u8] = b"a#j+k+l+m+n+o-p-q-r-s-t+u+v+w+x|y<z>~.";
 
 /// Applies the matching `terminal-overrides` entries, then recomputes what
 /// depends on the capabilities: the flags, the ACS table and `Ms`.
-///
-/// # Safety
-/// The server's global options must be live.
-pub unsafe fn tty_term_apply_overrides(term: &mut TermCaps) {
-    for rest in entries_for_terminal(c"terminal-overrides", &term.name) {
+pub fn tty_term_apply_overrides(term: &mut TermCaps) {
+    for rest in entries_for_terminal(b"terminal-overrides", &term.name) {
         tty_term_apply(term, &rest, false);
     }
 
@@ -732,11 +735,7 @@ fn capability_value(definition: &TermCapDefinition, value: &[u8]) -> TermCapValu
                             .name
                             .to_bytes()
                     ),
-                    LogBytes(
-                        error
-                            .as_cstr()
-                            .to_bytes()
-                    )
+                    LogBytes(error.as_bytes())
                 );
                 TermCapValue::Missing
             }
@@ -798,15 +797,14 @@ pub unsafe fn tty_term_create(
             Some(&mut (*client).term_nofeatures),
         );
     };
-    for rest in entries_for_terminal(c"terminal-features", name) {
+    for rest in entries_for_terminal(b"terminal-features", name) {
         add_features(&rest, b":");
     }
     // A cleared COLORTERM names no colours; C would have passed NULL on.
-    if let Some(entry) = environment::find_entry((*client).environ, c"COLORTERM".as_ptr())
-        && let EnvironmentValue::Value(colorterm) = entry.value()
+    if let Some(entry) = (&*(*client).environ).find_bytes(b"COLORTERM")
+        && let Some(colorterm) = entry.value_bytes()
     {
-        let colorterm = colorterm.to_bytes();
-        crate::log_debug!("{} COLORTERM={}", LogBytes::c_str((*client).name), LogBytes(colorterm));
+        crate::log_debug!("{} COLORTERM={}", LogBytes::c_str((*client).name), LogBytes(&colorterm));
         if colorterm.eq_ignore_ascii_case(b"truecolor") || colorterm.eq_ignore_ascii_case(b"24bit") {
             add_features(b"RGB", b",");
         } else if colorterm
@@ -1051,7 +1049,7 @@ mod tests {
         use crate::config::options::{
             options_array_set, options_create, options_default, options_free, options_search,
         };
-        use crate::environment::{environ_create, environ_free, set_value};
+        use crate::environment::{environ_create, environ_free};
         use crate::terminal::tty::{tty, tty_code_code};
         use crate::terminal::tty_features::{
             tty_apply_features, tty_default_features, tty_feature_present, tty_get_features,
@@ -1338,22 +1336,16 @@ mod tests {
                 .collect()
         }
 
-        unsafe fn term_name(term: *mut TermCaps) -> String {
-            unsafe {
-                escaped(
-                    (*term)
-                        .name
-                        .to_bytes(),
-                )
-            }
+        fn term_name(term: &TermCaps) -> String {
+            escaped(
+                term.name
+                    .to_bytes(),
+            )
         }
 
-        unsafe fn term_flags(term: *mut TermCaps) -> u32 {
-            unsafe {
-                (*term)
-                    .flags
-                    .bits()
-            }
+        fn term_flags(term: &TermCaps) -> u32 {
+            term.flags
+                .bits()
         }
 
         /// Registered terminal names, in the order `show-messages -T` lists them.
@@ -1361,7 +1353,7 @@ mod tests {
             unsafe {
                 terms_newest_first()
                     .into_iter()
-                    .map(|term| term_name(term))
+                    .map(|term| term_name(&*term))
                     .collect()
             }
         }
@@ -1380,7 +1372,7 @@ mod tests {
                     (*client).name = c"snapshot".as_ptr();
                     (*client).environ = environ_create();
                     if let Some(value) = colorterm {
-                        set_value((*client).environ, c"COLORTERM".as_ptr(), value.as_ptr(), false);
+                        (&mut *(*client).environ).set_bytes(b"COLORTERM", value.to_bytes(), false);
                     }
                     tty.client = client;
                 }
@@ -1408,8 +1400,8 @@ mod tests {
                 let _ = writeln!(
                     out,
                     "term {} flags=0x{:x} applied=0x{:x} features=0x{:x} nofeatures=0x{:x} client_flags=0x{:x}",
-                    term_name(term),
-                    term_flags(term),
+                    term_name(&*term),
+                    term_flags(&*term),
                     (*term).applied_features,
                     (*client).term_features,
                     (*client).term_nofeatures,
@@ -1549,7 +1541,7 @@ mod tests {
             }
         }
 
-        unsafe fn render_parse_features(out: &mut String) {
+        fn render_parse_features(out: &mut String) {
             let inputs: [(&CStr, &CStr, i32, Option<i32>); 8] = [
                 (c"RGB,256", c",", 0, None),
                 (c"rgb,SYNC", c",", 0, Some(0)),

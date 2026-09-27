@@ -10,13 +10,10 @@ use crate::command::cmd_queue::cmdq_append;
 use crate::command::cmd_queue::cmdq_get_callback1;
 use crate::config::options::options_string_to_style;
 use crate::format::draw::format_draw;
-use crate::format::{
-    format_add, format_create, format_create_defaults, format_defaults, format_expand_time, format_free,
-};
+use crate::format::{format_create, format_create_defaults, format_defaults, format_expand_time, format_free};
 pub use crate::mux::session::session;
-use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
+use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, try_build_bytes};
 use crate::platform::opaque::OpaqueCString;
-use crate::platform::xmalloc::xmalloc;
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::terminal::colour::{AnsiColour, Colour};
 pub use crate::terminal::grid::Cell;
@@ -46,14 +43,9 @@ use tokio::time::Instant;
 use crate::command::cmd::{CmdFlow, CmdResult};
 pub use crate::command::cmd_queue::cmdq_item;
 
-use crate::config::options::OptionEntry;
-
-use crate::config::options::{
-    options_array_get_index, options_array_item_string, options_get, options_get_number, options_get_string,
-};
-
 pub use crate::config::key_string::Key;
-use crate::platform::libc_bindings::{free, memcpy, strcmp, strlen};
+use crate::config::options::OptionEntry;
+use crate::platform::libc_bindings::{free, strcmp};
 #[repr(C)]
 pub struct status_line {
     pub screen: Screen,
@@ -92,32 +84,29 @@ pub const CLIENT_ALLREDRAWFLAGS: i32 = CLIENT_REDRAWWINDOW
 pub const FORMAT_STATUS: i32 = 1;
 pub const FORMAT_FORCE: i32 = 2;
 pub const FORMAT_NONE: i32 = 0;
-unsafe fn status_client_deadline(c: *mut client) -> (CoreHandle, DeadlineOwner) {
-    let core = (*c)
+fn status_client_deadline(client: &client) -> (CoreHandle, DeadlineOwner) {
+    let core = client
         .core_handle
         .expect("client missing core handle");
-    let key = (*c)
+    let key = client
         .model_key
         .expect("client missing model key");
     (core, DeadlineOwner::Client(key))
 }
 
-unsafe fn status_arm_deadline(c: *mut client, kind: DeadlineKind, after: Duration) {
-    let (core, owner) = status_client_deadline(c);
+fn status_arm_deadline(client: &client, kind: DeadlineKind, after: Duration) {
+    let (core, owner) = status_client_deadline(client);
     let order = match kind {
-        DeadlineKind::ClientStatus => (*c).status_deadline_order,
-        DeadlineKind::ClientMessage => (*c).message_deadline_order,
+        DeadlineKind::ClientStatus => client.status_deadline_order,
+        DeadlineKind::ClientMessage => client.message_deadline_order,
         _ => panic!("unexpected status deadline kind: {:?}", kind),
     }
     .expect("client missing status deadline order");
-    core.try_arm(owner, kind, order, Instant::now() + after)
-        .unwrap_or_else(|_| {
-            fatalx(
-                b"status deadline registration failed\0"
-                    .as_ptr()
-                    .cast(),
-            )
-        });
+    // SAFETY: the client owns a live core registration while its deadline orders exist.
+    unsafe {
+        core.try_arm(owner, kind, order, Instant::now() + after)
+            .unwrap_or_else(|_| fatalx(c"status deadline registration failed".as_ptr()));
+    }
 }
 
 unsafe fn status_timer_due(c: *mut client) {
@@ -134,25 +123,29 @@ unsafe fn status_timer_due(c: *mut client) {
     {
         (*c).flags |= CLIENT_REDRAWSTATUS as u64;
     }
-    let interval = options_get_number((*s).options, b"status-interval\0".as_ptr() as *const ::core::ffi::c_char);
+    // SAFETY: the session owns its option store for this synchronous lookup.
+    let options = &mut *(*s).options;
+    let interval = options.number(b"status-interval");
     if interval != 0 {
-        status_arm_deadline(c, DeadlineKind::ClientStatus, Duration::from_secs(interval as u64));
+        status_arm_deadline(&*c, DeadlineKind::ClientStatus, Duration::from_secs(interval as u64));
     }
     log_debug(b"client %p, status interval %d\0".as_ptr() as *const ::core::ffi::c_char, c, interval as i32);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_timer_start(mut c: *mut client) {
+pub unsafe fn status_timer_start(mut c: *mut client) {
     let mut s: *mut session = (*c).session;
-    let (core, owner) = status_client_deadline(c);
+    let (core, owner) = status_client_deadline(&*c);
     core.disarm(owner, DeadlineKind::ClientStatus);
-    if !s.is_null() && options_get_number((*s).options, b"status\0".as_ptr() as *const ::core::ffi::c_char) != 0
-    {
-        status_timer_due(c);
+    if !s.is_null() {
+        // SAFETY: the session owns its option store for this synchronous lookup.
+        let options = &mut *(*s).options;
+        if options.number(b"status") != 0 {
+            status_timer_due(c);
+        }
     }
 }
 
 pub(crate) unsafe fn status_handle_deadline(c: *mut client, due: DueDeadline) {
-    let (_, owner) = status_client_deadline(c);
+    let (_, owner) = status_client_deadline(&*c);
     assert_eq!(due.owner, owner, "status deadline owner changed");
     match due.kind {
         DeadlineKind::ClientStatus => status_timer_due(c),
@@ -160,8 +153,7 @@ pub(crate) unsafe fn status_handle_deadline(c: *mut client, due: DueDeadline) {
         _ => panic!("unexpected status deadline kind: {:?}", due.kind),
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_timer_start_all() {
+pub unsafe fn status_timer_start_all() {
     let mut c: *mut client = ptr::null_mut();
     c = server_clients.tqh_first;
     while !c.is_null() {
@@ -171,13 +163,13 @@ pub unsafe extern "C" fn status_timer_start_all() {
             .tqe_next;
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_update_cache(mut s: *mut session) {
-    (*s).statuslines = options_get_number((*s).options, c"status".as_ptr()) as u32;
+pub unsafe fn status_update_cache(mut s: *mut session) {
+    // SAFETY: the session owns its option store for these synchronous lookups.
+    let options = &mut *(*s).options;
+    (*s).statuslines = options.number(b"status") as u32;
     if (*s).statuslines == 0 {
         (*s).statusat = -1;
-    } else if options_get_number((*s).options, b"status-position\0".as_ptr() as *const ::core::ffi::c_char) == 0
-    {
+    } else if options.number(b"status-position") == 0 {
         (*s).statusat = 0;
     } else {
         (*s).statusat = 1;
@@ -188,8 +180,7 @@ fn status_bottom_line(height: u32, lines: u32) -> i32 {
     height.wrapping_sub(lines) as i32
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_at_line(mut c: *mut client) -> i32 {
+pub unsafe fn status_at_line(mut c: *mut client) -> i32 {
     let mut s: *mut session = (*c).session;
     if (*c).flags & (CLIENT_STATUSOFF | CLIENT_CONTROL) as u64 != 0 {
         return -1;
@@ -203,19 +194,19 @@ pub unsafe extern "C" fn status_at_line(mut c: *mut client) -> i32 {
         status_line_size(c),
     );
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_line_size(mut c: *mut client) -> u32 {
+pub unsafe fn status_line_size(mut c: *mut client) -> u32 {
     let mut s: *mut session = (*c).session;
     if (*c).flags & (CLIENT_STATUSOFF | CLIENT_CONTROL) as u64 != 0 {
         return 0;
     }
     if s.is_null() {
-        return options_get_number(global_s_options, b"status\0".as_ptr() as *const ::core::ffi::c_char) as u32;
+        // SAFETY: the global session option store lives for the server role.
+        let options = &mut *global_s_options;
+        return options.number(b"status") as u32;
     }
     return (*s).statuslines;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_prompt_line_at(mut c: *mut client) -> u32 {
+pub unsafe fn status_prompt_line_at(mut c: *mut client) -> u32 {
     let mut s: *mut session = (*c).session;
     let mut line: u32 = 0;
     let mut lines: u32 = 0;
@@ -223,14 +214,15 @@ pub unsafe extern "C" fn status_prompt_line_at(mut c: *mut client) -> u32 {
     if lines == 0 {
         return 0;
     }
-    line = options_get_number((*s).options, c"message-line".as_ptr()) as u32;
+    // SAFETY: the session owns its option store for this synchronous lookup.
+    let options = &mut *(*s).options;
+    line = options.number(b"message-line") as u32;
     if line >= lines {
         return lines - 1;
     }
     return line;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_get_range(mut c: *mut client, mut x: u32, mut y: u32) -> *mut style_range {
+pub unsafe fn status_get_range(mut c: *mut client, mut x: u32, mut y: u32) -> *mut style_range {
     let mut sl: *mut status_line = &raw mut (*c).status;
     if y as usize
         >= (*sl)
@@ -267,8 +259,7 @@ unsafe fn status_pop_screen(mut c: *mut client) {
         (*sl).active = &raw mut (*sl).screen;
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_init(mut c: *mut client) {
+pub unsafe fn status_init(mut c: *mut client) {
     let mut sl: *mut status_line = &raw mut (*c).status;
     for entry in &mut (*sl).entries {
         style_ranges_init(&raw mut entry.ranges);
@@ -282,8 +273,7 @@ pub unsafe extern "C" fn status_init(mut c: *mut client) {
     );
     (*sl).active = &raw mut (*sl).screen;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_free(mut c: *mut client) {
+pub unsafe fn status_free(mut c: *mut client) {
     let mut sl: *mut status_line = &raw mut (*c).status;
     for entry in &mut (*sl).entries {
         style_ranges_free(&raw mut entry.ranges);
@@ -295,8 +285,7 @@ pub unsafe extern "C" fn status_free(mut c: *mut client) {
     }
     screen_free(&raw mut (*sl).screen);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> i32 {
+pub unsafe fn status_redraw(mut c: *mut client) -> i32 {
     let mut sl: *mut status_line = &raw mut (*c).status;
     let mut sle: *mut style_line_entry = ptr::null_mut();
     let mut s: *mut session = (*c).session;
@@ -345,29 +334,19 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> i32 {
     format_defaults(ft, c, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
     style_apply(&raw mut gc, (*s).options, b"status-style\0".as_ptr() as *const ::core::ffi::c_char, ft);
     // Colour options still hold the C encoding.
-    let fg = Colour::try_from(options_get_number(
-        (*s).options,
-        b"status-fg\0".as_ptr() as *const ::core::ffi::c_char,
-    ) as i32)
-    .expect("colour options hold encoded colours");
+    // SAFETY: the session owns its option store for the redraw.
+    let options = &mut *(*s).options;
+    let fg = Colour::try_from(options.number(b"status-fg") as i32).expect("colour options hold encoded colours");
     if !fg.is_default_or_terminal() {
         gc.foreground = fg;
     }
-    let bg = Colour::try_from(options_get_number(
-        (*s).options,
-        b"status-bg\0".as_ptr() as *const ::core::ffi::c_char,
-    ) as i32)
-    .expect("colour options hold encoded colours");
+    let bg = Colour::try_from(options.number(b"status-bg") as i32).expect("colour options hold encoded colours");
     if !bg.is_default_or_terminal() {
         gc.background = bg;
     }
     if grid_cells_equal(&raw mut gc, &raw mut (*sl).style) == 0 {
         force = 1;
-        memcpy(
-            &raw mut (*sl).style as *mut ::core::ffi::c_void,
-            &raw mut gc as *const ::core::ffi::c_void,
-            size_of::<Cell>(),
-        );
+        (*sl).style = gc;
     }
     let status_line = &*sl;
     let status_screen = &status_line.screen;
@@ -378,7 +357,7 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> i32 {
         changed = force;
     }
     ctx = ScreenWriter::start(&raw mut (*sl).screen);
-    o = options_get((*s).options, b"status-format\0".as_ptr() as *const ::core::ffi::c_char);
+    o = options.get(b"status-format");
     if o.is_null() {
         let cells = width as usize * lines as usize;
         for _ in 0..cells {
@@ -388,7 +367,8 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> i32 {
         i = 0;
         while i < lines {
             screen_write_cursormove(&raw mut ctx, Some(0), Some(i), false);
-            let item = options_array_get_index(o, i);
+            // SAFETY: `o` is a stable entry in the live session option store.
+            let item = (&mut *o).array_item_at(i);
             if item.is_null() {
                 n = 0;
                 while n < width {
@@ -397,7 +377,9 @@ pub unsafe extern "C" fn status_redraw(mut c: *mut client) -> i32 {
                 }
             } else {
                 sle = (&raw mut (*sl).entries as *mut style_line_entry).offset(i as isize);
-                expanded = format_expand_time(ft, options_array_item_string(item));
+                // The expanded value remains in `style_line_entry` until the next redraw.
+                let value = (&*item).string();
+                expanded = format_expand_time(ft, build_c_string_or_fatal(|text| text.bytes(&value)).as_ptr());
                 if force == 0
                     && !(*sle)
                         .expanded
@@ -894,34 +876,17 @@ mod tests {
     }
 }
 
-unsafe fn status_message_escape(mut s: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
-    let mut cp: *const ::core::ffi::c_char = ptr::null();
-    let mut out: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut p: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut n: usize = 0;
-    cp = s;
-    while *cp != 0 {
-        if *cp == b'#' as i8 {
-            n += 1;
+fn status_message_escape(message: &[u8]) -> bstr::BString {
+    let escaped = try_build_bytes(|escaped| {
+        for &byte in message {
+            if byte == b'#' {
+                escaped.bytes(b"#");
+            }
+            escaped.bytes(&[byte]);
         }
-        cp = cp.offset(1);
-    }
-    out = xmalloc(strlen(s) + n + 1) as *mut ::core::ffi::c_char;
-    p = out;
-    cp = s;
-    while *cp != 0 {
-        if *cp == b'#' as i8 {
-            let c2rust_fresh0 = p;
-            p = p.offset(1);
-            *c2rust_fresh0 = '#' as ::core::ffi::c_char;
-        }
-        let c2rust_fresh1 = p;
-        p = p.offset(1);
-        *c2rust_fresh1 = *cp;
-        cp = cp.offset(1);
-    }
-    *p = '\0' as ::core::ffi::c_char;
-    return out;
+    })
+    .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"));
+    bstr::BString::new(escaped)
 }
 /// Shows one message on a client's status line, replacing whatever it was
 /// showing.
@@ -966,15 +931,12 @@ pub(crate) unsafe fn status_message_set(
     if delay == -1 {
         let client = &*c;
         let session = &*client.session;
-        delay = options_get_number(
-            session.options,
-            b"display-time\0"
-                .as_ptr()
-                .cast(),
-        ) as i32;
+        // SAFETY: the session owns its option store for this synchronous lookup.
+        let options = &mut *session.options;
+        delay = options.number(b"display-time") as i32;
     }
     if delay > 0 {
-        status_arm_deadline(c, DeadlineKind::ClientMessage, Duration::from_millis(delay as u64));
+        status_arm_deadline(&*c, DeadlineKind::ClientMessage, Duration::from_millis(delay as u64));
     }
     if delay != 0 {
         (*c).message_ignore_keys = ignore_keys;
@@ -1071,8 +1033,7 @@ unsafe fn status_message_area(mut c: *mut client, mut area_x: *mut u32, mut area
     }
     *area_w = w;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_message_redraw(mut c: *mut client) -> i32 {
+pub unsafe fn status_message_redraw(mut c: *mut client) -> i32 {
     let mut sl: *mut status_line = &raw mut (*c).status;
     let mut ctx: ScreenWriter = ScreenWriter::default();
     let mut s: *mut session = (*c).session;
@@ -1083,9 +1044,6 @@ pub unsafe extern "C" fn status_message_redraw(mut c: *mut client) -> i32 {
     let mut aw: u32 = 0;
     let mut gc: Cell = Cell::default();
     let mut ft: *mut format_tree = ptr::null_mut();
-    let mut msgfmt: *const ::core::ffi::c_char = ptr::null();
-    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut msg: *mut ::core::ffi::c_char = ptr::null_mut();
     if (*c)
         .tty
         .width
@@ -1132,19 +1090,17 @@ pub unsafe extern "C" fn status_message_redraw(mut c: *mut client) -> i32 {
         .as_ref()
         .expect("status message redraw without a message");
     if (*c).message_ignore_styles != 0 {
-        msg = status_message_escape(message.as_ptr());
-        format_add(ft, b"message\0".as_ptr() as *const ::core::ffi::c_char, |formatted| formatted.c_str(msg));
-        free(msg as *mut ::core::ffi::c_void);
+        let escaped = status_message_escape(message.as_bytes());
+        (&mut *ft).add(b"message", |formatted| formatted.bytes(&escaped));
     } else {
-        format_add(ft, b"message\0".as_ptr() as *const ::core::ffi::c_char, |formatted| {
-            formatted.c_str(message.as_ptr())
-        });
+        // SAFETY: the format tree is exclusively used by this redraw.
+        (&mut *ft).add(b"message", |formatted| formatted.bytes(message.as_bytes()));
     }
-    format_add(ft, b"command_prompt\0".as_ptr() as *const ::core::ffi::c_char, |formatted| {
-        write!(formatted, "{}", 0)
-    });
-    msgfmt = options_get_string((*s).options, b"message-format\0".as_ptr() as *const ::core::ffi::c_char);
-    expanded = format_expand_time(ft, msgfmt);
+    (&mut *ft).add(b"command_prompt", |formatted| write!(formatted, "{}", 0));
+    // SAFETY: the session owns its option store for this synchronous lookup.
+    let options = &mut *(*s).options;
+    let message_format = options.string(b"message-format");
+    let expanded = (&mut *ft).expand_time(&message_format);
     format_free(ft);
     ctx = ScreenWriter::start((*sl).active);
     screen_write_fast_copy(
@@ -1157,9 +1113,15 @@ pub unsafe extern "C" fn status_message_redraw(mut c: *mut client) -> i32 {
         lines,
     );
     screen_write_cursormove(&raw mut ctx, Some(ax), Some(messageline), false);
-    format_draw(&raw mut ctx, &raw mut gc, aw, expanded, ptr::null_mut(), 0);
+    format_draw(
+        &raw mut ctx,
+        &raw mut gc,
+        aw,
+        build_c_string_or_fatal(|text| text.bytes(&expanded)).as_ptr(),
+        ptr::null_mut(),
+        0,
+    );
     ctx.finish();
-    free(expanded as *mut ::core::ffi::c_void);
     let active_screen = &*(*sl).active;
     if grid_compare(active_screen.grid, old_screen.grid) == 0 {
         screen_free(&raw mut old_screen);
@@ -1247,8 +1209,7 @@ pub unsafe fn status_prompt_set(
         );
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_prompt_clear(mut c: *mut client) {
+pub unsafe fn status_prompt_clear(mut c: *mut client) {
     if (*c)
         .prompt
         .is_null()
@@ -1262,8 +1223,7 @@ pub unsafe extern "C" fn status_prompt_clear(mut c: *mut client) {
     (*c).flags |= CLIENT_ALLREDRAWFLAGS as u64;
     status_pop_screen(c);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_prompt_update(
+pub unsafe fn status_prompt_update(
     mut c: *mut client,
     mut msg: *const ::core::ffi::c_char,
     mut input: *const ::core::ffi::c_char,
@@ -1282,13 +1242,9 @@ unsafe fn status_prompt_screen_line(mut c: *mut client) -> u32 {
     let mut n: u32 = 0;
     let client = &*c;
     let session = &*client.session;
-    if options_get_number(
-        session.options,
-        b"status-position\0"
-            .as_ptr()
-            .cast(),
-    ) == 0
-    {
+    // SAFETY: the session owns its option store for this synchronous lookup.
+    let options = &mut *session.options;
+    if options.number(b"status-position") == 0 {
         return status_prompt_line_at(c);
     }
     n = status_line_size(c) - status_prompt_line_at(c);
@@ -1300,8 +1256,7 @@ unsafe fn status_prompt_screen_line(mut c: *mut client) -> u32 {
         .height
         .wrapping_sub(1);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_prompt_redraw(mut c: *mut client) -> i32 {
+pub unsafe fn status_prompt_redraw(mut c: *mut client) -> i32 {
     let mut sl: *mut status_line = &raw mut (*c).status;
     let mut ctx: ScreenWriter = ScreenWriter::default();
     let mut old_screen: Screen = Screen::default();
@@ -1370,19 +1325,13 @@ pub unsafe extern "C" fn status_prompt_redraw(mut c: *mut client) -> i32 {
     screen_free(&raw mut old_screen);
     return 1;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_prompt_cursor(mut c: *mut client, mut cx: *mut u32, mut cy: *mut u32) {
+pub unsafe fn status_prompt_cursor(mut c: *mut client, mut cx: *mut u32, mut cy: *mut u32) {
     *cy = status_prompt_screen_line(c);
     *cx = (*c)
         .status
         .prompt_cx;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_prompt_key(
-    mut c: *mut client,
-    mut key: Key,
-    mut m: *mut MouseEvent,
-) -> prompt_key_result {
+pub unsafe fn status_prompt_key(mut c: *mut client, mut key: Key, mut m: *mut MouseEvent) -> prompt_key_result {
     let mut result: prompt_key_result = prompt_key_result::PROMPT_KEY_NOT_HANDLED;
     let mut ax: u32 = 0;
     let mut aw: u32 = 0;

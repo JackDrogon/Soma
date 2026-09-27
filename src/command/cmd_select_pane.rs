@@ -5,18 +5,15 @@ use crate::app::server_fn::{
 };
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{cmd_find_from_pane, cmd_find_from_winlink, cmd_find_from_winlink_pane};
-use crate::platform::libc_bindings::free;
-use std::ffi::CStr;
+use crate::platform::bytes::build_c_string_or_fatal;
 use std::ptr;
 
-use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_get_args};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{
-    cmdq_error_fmt, cmdq_get_current, cmdq_get_target, cmdq_insert_hook, cmdq_print_c_str,
+    cmdq_error_fmt, cmdq_get_current, cmdq_get_target, cmdq_insert_hook, cmdq_print_data,
 };
-use crate::config::options::{options_get_string, options_set_string_value};
-use crate::format::format_single_from_target;
+use crate::format::format_single_from_target_bytes;
 use crate::mux::session::session_has;
 
 use crate::mux::window::{window, window_pane};
@@ -29,10 +26,7 @@ use crate::mux::window::{
 use crate::terminal::screen::screen_set_title;
 
 use crate::events::events_fire;
-use crate::events::payload::{
-    event_payload_create, event_payload_set_int, event_payload_set_pane, event_payload_set_string,
-    event_payload_set_target, event_payload_set_window,
-};
+use crate::events::payload::{event_payload_create, event_payload_set_target};
 use crate::terminal::tty::tty_window_bigger;
 
 pub use crate::command::arguments::args_parse;
@@ -111,13 +105,13 @@ unsafe fn cmd_select_pane_redraw(window: &window) {
 }
 
 unsafe fn cmd_select_pane_marked_pane(command: &Command, item: *mut cmdq_item) -> CmdResult {
-    let args = cmd_get_args((&raw const *command).cast_mut());
+    let arguments = &*cmd_get_args((&raw const *command).cast_mut());
     let target = cmdq_get_target(item);
     let mut event_target = cmd_find_state::default();
     let winlink_pointer = target.winlink();
     let pane_pointer = target.pane();
     let session_pointer = target.session();
-    if args_has(args, b'm') != 0 && window_pane_is_visible(pane_pointer) == 0 {
+    if arguments.flag_count(b'm') != 0 && window_pane_is_visible(pane_pointer) == 0 {
         return Ok(CmdFlow::Normal);
     }
     let last_pane_pointer = if server_check_marked() != 0 {
@@ -125,7 +119,7 @@ unsafe fn cmd_select_pane_marked_pane(command: &Command, item: *mut cmdq_item) -
     } else {
         ptr::null_mut()
     };
-    if args_has(args, b'M') != 0 || server_is_marked(session_pointer, winlink_pointer, pane_pointer) != 0 {
+    if arguments.flag_count(b'M') != 0 || server_is_marked(session_pointer, winlink_pointer, pane_pointer) != 0 {
         server_clear_marked();
     } else {
         server_set_marked(session_pointer, winlink_pointer, pane_pointer);
@@ -141,16 +135,17 @@ unsafe fn cmd_select_pane_marked_pane(command: &Command, item: *mut cmdq_item) -
     };
     cmd_find_from_pane(&mut event_target, changed_pane_pointer, FindFlags::empty());
     event_payload_set_target(payload, &event_target);
-    event_payload_set_pane(payload, c"pane".as_ptr(), changed_pane_pointer);
+    let event = &mut *payload;
+    event.set_pane(b"pane", &mut *changed_pane_pointer);
     if !marked_pane_pointer.is_null() {
-        event_payload_set_pane(payload, c"new_pane".as_ptr(), marked_pane_pointer);
+        event.set_pane(b"new_pane", &mut *marked_pane_pointer);
     }
     let changed_pane = &*changed_pane_pointer;
-    event_payload_set_window(payload, c"window".as_ptr(), changed_pane.window());
+    event.set_window(b"window", &*changed_pane.window());
     if !last_pane_pointer.is_null() {
-        event_payload_set_pane(payload, c"old_pane".as_ptr(), last_pane_pointer);
+        event.set_pane(b"old_pane", &mut *last_pane_pointer);
     }
-    event_payload_set_int(payload, c"marked".as_ptr(), !marked_pane_pointer.is_null() as i32);
+    event.set_int(b"marked", !marked_pane_pointer.is_null() as i32);
     events_fire(c"marked-pane-changed".as_ptr(), payload);
 
     for changed_pane_pointer in [last_pane_pointer, marked_pane_pointer] {
@@ -182,7 +177,7 @@ unsafe fn cmd_select_pane_exec(
     item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args = cmd_get_args((&raw const *command).cast_mut());
+    let arguments = &*cmd_get_args((&raw const *command).cast_mut());
     let entry = command.entry();
     let current = &mut *cmdq_get_current(item);
     let target = cmdq_get_target(item);
@@ -194,7 +189,7 @@ unsafe fn cmd_select_pane_exec(
     let mut pane_pointer = target.pane();
     let pane = &*pane_pointer;
     let options = pane.options;
-    let zoom_flag = args_has(args, b'Z');
+    let zoom_flag = i32::from(arguments.flag_count(b'Z') != 0);
     let set_pane_input = |pane: &mut window_pane, enabled: bool| {
         if enabled {
             pane.flags
@@ -207,7 +202,7 @@ unsafe fn cmd_select_pane_exec(
         server_redraw_window_borders(window_pointer);
         server_status_window(window_pointer);
     };
-    if ptr::eq(entry, &cmd_last_pane_entry) || args_has(args, b'l') != 0 {
+    if ptr::eq(entry, &cmd_last_pane_entry) || arguments.flag_count(b'l') != 0 {
         let mut last_pane_pointer = window_pane_last_first(window_pointer);
         if last_pane_pointer.is_null() && window_count_panes(window_pointer, 1) == 2 {
             let window = &*window_pointer;
@@ -220,9 +215,9 @@ unsafe fn cmd_select_pane_exec(
             cmdq_error_fmt(item, |message| message.bytes(b"no last pane"));
             return Err(CmdError);
         }
-        if args_has(args, b'e') != 0 {
+        if arguments.flag_count(b'e') != 0 {
             set_pane_input(&mut *last_pane_pointer, true);
-        } else if args_has(args, b'd') != 0 {
+        } else if arguments.flag_count(b'd') != 0 {
             set_pane_input(&mut *last_pane_pointer, false);
         } else {
             let window = &*window_pointer;
@@ -247,20 +242,20 @@ unsafe fn cmd_select_pane_exec(
         }
         return Ok(CmdFlow::Normal);
     }
-    if args_has(args, b'm') != 0 || args_has(args, b'M') != 0 {
+    if arguments.flag_count(b'm') != 0 || arguments.flag_count(b'M') != 0 {
         return cmd_select_pane_marked_pane(command, item);
     }
-    let style = args_get(args, b'P');
-    if !style.is_null() {
-        let option = options_set_string_value(options, c"window-style", false, CStr::from_ptr(style).to_bytes());
+    if let Some(style) = arguments.get(b'P') {
+        let options = &mut *options;
+        let option = options.set_string(b"window-style", style, false);
         if option.is_null() {
             cmdq_error_fmt(item, |message| {
                 message.bytes(b"bad style: ");
-                message.c_str(style);
+                message.bytes(style);
             });
             return Err(CmdError);
         }
-        options_set_string_value(options, c"window-active-style", false, CStr::from_ptr(style).to_bytes());
+        options.set_string(b"window-active-style", style, false);
         let pane = &mut *pane_pointer;
         pane.flags
             .insert(
@@ -269,23 +264,24 @@ unsafe fn cmd_select_pane_exec(
                     | crate::mux::window::PaneFlags::THEMECHANGED,
             );
     }
-    if args_has(args, b'g') != 0 {
-        cmdq_print_c_str(item, options_get_string(options, c"window-style".as_ptr()));
+    if arguments.flag_count(b'g') != 0 {
+        let options = &mut *options;
+        cmdq_print_data(item, &options.string(b"window-style"));
         return Ok(CmdFlow::Normal);
     }
-    if args_has(args, b'L') != 0 {
+    if arguments.flag_count(b'L') != 0 {
         window_push_zoom(window_pointer, 0, 1);
         pane_pointer = window_pane_find_left(pane_pointer);
         window_pop_zoom(window_pointer);
-    } else if args_has(args, b'R') != 0 {
+    } else if arguments.flag_count(b'R') != 0 {
         window_push_zoom(window_pointer, 0, 1);
         pane_pointer = window_pane_find_right(pane_pointer);
         window_pop_zoom(window_pointer);
-    } else if args_has(args, b'U') != 0 {
+    } else if arguments.flag_count(b'U') != 0 {
         window_push_zoom(window_pointer, 0, 1);
         pane_pointer = window_pane_find_up(pane_pointer);
         window_pop_zoom(window_pointer);
-    } else if args_has(args, b'D') != 0 {
+    } else if arguments.flag_count(b'D') != 0 {
         window_push_zoom(window_pointer, 0, 1);
         pane_pointer = window_pane_find_down(pane_pointer);
         window_pop_zoom(window_pointer);
@@ -293,30 +289,34 @@ unsafe fn cmd_select_pane_exec(
     if pane_pointer.is_null() {
         return Ok(CmdFlow::Normal);
     }
-    if args_has(args, b'e') != 0 {
+    if arguments.flag_count(b'e') != 0 {
         set_pane_input(&mut *pane_pointer, true);
         return Ok(CmdFlow::Normal);
     }
-    if args_has(args, b'd') != 0 {
+    if arguments.flag_count(b'd') != 0 {
         set_pane_input(&mut *pane_pointer, false);
         return Ok(CmdFlow::Normal);
     }
-    if args_has(args, b'T') != 0 {
-        let title = format_single_from_target(io.core_handle(), item, args_get(args, b'T'));
-        if screen_set_title(&raw mut (*pane_pointer).base, title, false) {
+    if let Some(title_format) = arguments.get(b'T') {
+        let title = format_single_from_target_bytes(io.core_handle(), item, title_format);
+        if screen_set_title(
+            &raw mut (*pane_pointer).base,
+            build_c_string_or_fatal(|value| value.bytes(&title)).as_ptr(),
+            false,
+        ) {
             let payload = event_payload_create();
             cmd_find_from_pane(&mut event_target, pane_pointer, FindFlags::empty());
             event_payload_set_target(payload, &event_target);
-            event_payload_set_pane(payload, c"pane".as_ptr(), pane_pointer);
+            let event = &mut *payload;
+            event.set_pane(b"pane", &mut *pane_pointer);
             let pane = &*pane_pointer;
             let pane_window_pointer = pane.window();
-            event_payload_set_window(payload, c"window".as_ptr(), pane_window_pointer);
-            event_payload_set_string(payload, c"new_title".as_ptr(), |value| value.c_str(title));
+            event.set_window(b"window", &*pane_window_pointer);
+            event.set(b"new_title", &title);
             events_fire(c"pane-title-changed".as_ptr(), payload);
             server_redraw_window_borders(pane_window_pointer);
             server_status_window(pane_window_pointer);
         }
-        free(title.cast());
         return Ok(CmdFlow::Normal);
     }
     let window = &*window_pointer;

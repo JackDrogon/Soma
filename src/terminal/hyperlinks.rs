@@ -6,13 +6,12 @@
 //! sends to the outer terminal instead. Anonymous links (no internal ID) are
 //! never shared, even for the same URI: terminals should not tie them together.
 
-use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_OCTAL, free};
-use crate::terminal::utf8::utf8_stravis;
+use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_OCTAL};
+use crate::terminal::utf8::strvis_bytes;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char};
 use std::marker::PhantomData;
 use std::num::{NonZeroU32, TryFromIntError};
-use std::ptr;
 
 /// Adding the link that brings the total, across every registry, to this many
 /// evicts the oldest one.
@@ -279,15 +278,7 @@ impl HyperlinkStore {
 
 /// `text` escaped (`VIS_OCTAL | VIS_CSTYLE`) as tmux stores link strings.
 fn escaped(text: &CStr) -> CString {
-    let mut visible: *mut c_char = ptr::null_mut();
-    // SAFETY: `text` is NUL-terminated; utf8_stravis always sets `visible` to a
-    // fresh malloc'd NUL-terminated string, which is freed once copied.
-    unsafe {
-        utf8_stravis(&mut visible, text.as_ptr(), VIS_OCTAL | VIS_CSTYLE);
-        let owned = CStr::from_ptr(visible).to_owned();
-        free(visible.cast());
-        owned
-    }
+    CString::new(strvis_bytes(text.to_bytes(), VIS_OCTAL | VIS_CSTYLE)).expect("vis output has no NUL")
 }
 
 /// The one store, as tmux's globals were. Mutable process-global state, so it

@@ -20,6 +20,15 @@ pub(crate) enum StrtonumError {
 }
 
 impl StrtonumError {
+    /// The exact bytes tmux prints for this error.
+    pub(crate) const fn as_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Invalid => b"invalid",
+            Self::TooSmall => b"too small",
+            Self::TooLarge => b"too large",
+        }
+    }
+
     /// The message tmux prints after the offending value.
     #[inline]
     pub(crate) const fn as_cstr(self) -> &'static CStr {
@@ -137,7 +146,7 @@ mod tests {
 
     #[test]
     fn rejects_empty_trailing_and_non_c_space() {
-        for src in [&b""[..], b"-", b" ", b"12x", b"1 ", b"\xa012", b"0x1"] {
+        for src in [&b""[..], b"-", b" ", b"12x", b"1 ", b"\xa012", b"0x1", b"12\0ignored"] {
             assert_eq!(strtonum_bytes(src, i64::MIN, i64::MAX), Err(Invalid), "{src:?}");
         }
         assert_eq!(strtonum_bytes(b"1", 5, 1), Err(Invalid));
@@ -164,5 +173,12 @@ mod tests {
 
         let value = unsafe { strtonum(c"x".as_ptr(), 0, 100, ptr::null_mut()) };
         assert_eq!(value, 0);
+    }
+
+    #[test]
+    fn errors_expose_the_exact_printed_bytes() {
+        assert_eq!(Invalid.as_bytes(), b"invalid");
+        assert_eq!(TooSmall.as_bytes(), b"too small");
+        assert_eq!(TooLarge.as_bytes(), b"too large");
     }
 }

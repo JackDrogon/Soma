@@ -1,9 +1,11 @@
 use crate::mux::model::LayoutNodeKey;
-use crate::platform::libc_bindings::{free, strcmp, strlen, strncmp};
-use std::ptr;
+use std::{
+    ffi::{CStr, c_char},
+    ptr,
+};
 
 use crate::app::server_fn::server_redraw_window;
-use crate::config::options::{OptionStore, options_get_number, options_get_string};
+use crate::config::options::OptionStore;
 use crate::mux::layout::{
     layout_fix_offsets, layout_fix_panes, layout_free, layout_print_tree, layout_resize_adjust,
     layout_resize_window_to_root, layout_spread_cell,
@@ -14,15 +16,18 @@ pub use crate::mux::window::{window, window_pane};
 
 use crate::events::events_fire_window;
 
-use crate::command::arguments::args_string_percentage;
+use crate::command::arguments::parse_percentage;
 #[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_35 {
-    pub name: *const ::core::ffi::c_char,
-    pub arrange: Option<unsafe extern "C" fn(*mut window) -> ()>,
+struct LayoutSet {
+    name: &'static CStr,
+    arrange: unsafe fn(*mut window),
 }
 pub const PANE_MINIMUM: i32 = 1;
-
+fn layout_set_print_tree(window: &window, header: *const c_char) {
+    if let Some(root) = window.layout_root() {
+        layout_print_tree(&window.layout, root, header, 1);
+    }
+}
 // More tiled panes than window columns can make the border count exceed the width.
 fn tiled_cell_size(window: u32, count: u32) -> u32 {
     let borders = count - 1;
@@ -36,122 +41,106 @@ fn cells_span(size: u32, count: u32) -> u32 {
         .wrapping_mul(count)
         .wrapping_sub(1)
 }
-static mut layout_sets: [C2Rust_Unnamed_35; 7] = [
-    C2Rust_Unnamed_35 {
-        name: b"even-horizontal\0".as_ptr() as *const ::core::ffi::c_char,
-        arrange: Some(layout_set_even_h as unsafe extern "C" fn(*mut window) -> ()),
+
+fn layout_option_percentage(options: &mut OptionStore, name: &[u8], maximum: u32, fallback: u32) -> u32 {
+    let value = options.string(name);
+    match parse_percentage(&value, 0, maximum as i64, maximum as i64) {
+        Ok(value) => value as u32,
+        Err(_) => fallback,
+    }
+}
+static LAYOUT_SETS: [LayoutSet; 7] = [
+    LayoutSet {
+        name: c"even-horizontal",
+        arrange: layout_set_even_h,
     },
-    C2Rust_Unnamed_35 {
-        name: b"even-vertical\0".as_ptr() as *const ::core::ffi::c_char,
-        arrange: Some(layout_set_even_v as unsafe extern "C" fn(*mut window) -> ()),
+    LayoutSet {
+        name: c"even-vertical",
+        arrange: layout_set_even_v,
     },
-    C2Rust_Unnamed_35 {
-        name: b"main-horizontal\0".as_ptr() as *const ::core::ffi::c_char,
-        arrange: Some(layout_set_main_h as unsafe extern "C" fn(*mut window) -> ()),
+    LayoutSet {
+        name: c"main-horizontal",
+        arrange: layout_set_main_h,
     },
-    C2Rust_Unnamed_35 {
-        name: b"main-horizontal-mirrored\0".as_ptr() as *const ::core::ffi::c_char,
-        arrange: Some(layout_set_main_h_mirrored as unsafe extern "C" fn(*mut window) -> ()),
+    LayoutSet {
+        name: c"main-horizontal-mirrored",
+        arrange: layout_set_main_h_mirrored,
     },
-    C2Rust_Unnamed_35 {
-        name: b"main-vertical\0".as_ptr() as *const ::core::ffi::c_char,
-        arrange: Some(layout_set_main_v as unsafe extern "C" fn(*mut window) -> ()),
+    LayoutSet {
+        name: c"main-vertical",
+        arrange: layout_set_main_v,
     },
-    C2Rust_Unnamed_35 {
-        name: b"main-vertical-mirrored\0".as_ptr() as *const ::core::ffi::c_char,
-        arrange: Some(layout_set_main_v_mirrored as unsafe extern "C" fn(*mut window) -> ()),
+    LayoutSet {
+        name: c"main-vertical-mirrored",
+        arrange: layout_set_main_v_mirrored,
     },
-    C2Rust_Unnamed_35 {
-        name: b"tiled\0".as_ptr() as *const ::core::ffi::c_char,
-        arrange: Some(layout_set_tiled as unsafe extern "C" fn(*mut window) -> ()),
+    LayoutSet {
+        name: c"tiled",
+        arrange: layout_set_tiled,
     },
 ];
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_set_lookup(mut name: *const ::core::ffi::c_char) -> i32 {
-    let mut i: u32 = 0;
-    let mut matched: i32 = -1 as i32;
-    i = 0 as u32;
-    while (i as usize) < size_of::<[C2Rust_Unnamed_35; 7]>() / size_of::<C2Rust_Unnamed_35>() {
-        if strcmp(layout_sets[i as usize].name, name) == 0 as i32 {
-            return i as i32;
+pub fn layout_set_lookup(name: &CStr) -> i32 {
+    let mut matched = -1;
+    for (index, layout_set) in LAYOUT_SETS
+        .iter()
+        .enumerate()
+    {
+        if layout_set.name == name {
+            return index as i32;
         }
-        i += 1;
     }
-    i = 0 as u32;
-    while (i as usize) < size_of::<[C2Rust_Unnamed_35; 7]>() / size_of::<C2Rust_Unnamed_35>() {
-        if strncmp(layout_sets[i as usize].name, name, strlen(name)) == 0 as i32 {
-            if matched != -1 as i32 {
-                return -1 as i32;
+    for (index, layout_set) in LAYOUT_SETS
+        .iter()
+        .enumerate()
+    {
+        if layout_set
+            .name
+            .to_bytes()
+            .starts_with(name.to_bytes())
+        {
+            if matched != -1 {
+                return -1;
             }
-            matched = i as i32;
-        }
-        i += 1;
-    }
-    return matched;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_set_select(mut w: *mut window, mut layout: u32) -> u32 {
-    if layout as usize > size_of::<[C2Rust_Unnamed_35; 7]>() / size_of::<C2Rust_Unnamed_35>() - 1 {
-        layout = (size_of::<[C2Rust_Unnamed_35; 7]>() / size_of::<C2Rust_Unnamed_35>() - 1) as u32;
-    }
-    if layout_sets[layout as usize]
-        .arrange
-        .is_some()
-    {
-        layout_sets[layout as usize]
-            .arrange
-            .expect("non-null function pointer")(w);
-    }
-    (*w).lastlayout = layout as i32;
-    return layout;
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_set_next(mut w: *mut window) -> u32 {
-    let mut layout: u32 = 0;
-    if (*w).lastlayout == -1 as i32 {
-        layout = 0 as u32;
-    } else {
-        layout = ((*w).lastlayout + 1 as i32) as u32;
-        if layout as usize > size_of::<[C2Rust_Unnamed_35; 7]>() / size_of::<C2Rust_Unnamed_35>() - 1 {
-            layout = 0 as u32;
+            matched = index as i32;
         }
     }
-    if layout_sets[layout as usize]
-        .arrange
-        .is_some()
-    {
-        layout_sets[layout as usize]
-            .arrange
-            .expect("non-null function pointer")(w);
-    }
-    (*w).lastlayout = layout as i32;
-    return layout;
+    matched
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_set_previous(mut w: *mut window) -> u32 {
-    let mut layout: u32 = 0;
-    if (*w).lastlayout == -1 as i32 {
-        layout = (size_of::<[C2Rust_Unnamed_35; 7]>() / size_of::<C2Rust_Unnamed_35>() - 1) as u32;
+pub unsafe fn layout_set_select(window_pointer: *mut window, mut layout: u32) -> u32 {
+    if layout as usize >= LAYOUT_SETS.len() {
+        layout = (LAYOUT_SETS.len() - 1) as u32;
+    }
+    (LAYOUT_SETS[layout as usize].arrange)(window_pointer);
+    (*window_pointer).lastlayout = layout as i32;
+    layout
+}
+pub unsafe fn layout_set_next(window_pointer: *mut window) -> u32 {
+    let layout = if (*window_pointer).lastlayout == -1 {
+        0
     } else {
-        layout = (*w).lastlayout as u32;
-        if layout == 0 as u32 {
-            layout = (size_of::<[C2Rust_Unnamed_35; 7]>() / size_of::<C2Rust_Unnamed_35>() - 1) as u32;
+        let next = ((*window_pointer).lastlayout + 1) as u32;
+        if next as usize >= LAYOUT_SETS.len() { 0 } else { next }
+    };
+    (LAYOUT_SETS[layout as usize].arrange)(window_pointer);
+    (*window_pointer).lastlayout = layout as i32;
+    layout
+}
+pub unsafe fn layout_set_previous(window_pointer: *mut window) -> u32 {
+    let layout = if (*window_pointer).lastlayout == -1 {
+        (LAYOUT_SETS.len() - 1) as u32
+    } else {
+        let previous = (*window_pointer).lastlayout as u32;
+        if previous == 0 {
+            (LAYOUT_SETS.len() - 1) as u32
         } else {
-            layout -= 1;
+            previous - 1
         }
-    }
-    if layout_sets[layout as usize]
-        .arrange
-        .is_some()
-    {
-        layout_sets[layout as usize]
-            .arrange
-            .expect("non-null function pointer")(w);
-    }
-    (*w).lastlayout = layout as i32;
-    return layout;
+    };
+    (LAYOUT_SETS[layout as usize].arrange)(window_pointer);
+    (*window_pointer).lastlayout = layout as i32;
+    layout
 }
-unsafe extern "C" fn layout_set_first_tiled(window_pointer: *mut window) -> *mut window_pane {
+unsafe fn layout_set_first_tiled(window_pointer: *mut window) -> *mut window_pane {
     let mut pane_pointer = crate::mux::window::window_pane_first(window_pointer);
     while !pane_pointer.is_null() {
         let pane = &*pane_pointer;
@@ -185,12 +174,9 @@ unsafe fn layout_set_link_floating(window_pointer: *mut window, root: LayoutNode
         pane_pointer = crate::mux::window::window_pane_next(window_pointer, pane_pointer);
     }
 }
-unsafe extern "C" fn layout_set_even(window_pointer: *mut window, kind: layout_type) {
+unsafe fn layout_set_even(window_pointer: *mut window, kind: layout_type) {
     let window = &mut *window_pointer;
-    let old_root = window
-        .layout_root()
-        .expect("layout window must have a root");
-    layout_print_tree(&window.layout, old_root, c"layout_set_even".as_ptr(), 1);
+    layout_set_print_tree(window, c"layout_set_even".as_ptr());
     let pane_count = window_count_panes(window_pointer, 0);
     if pane_count <= 1 {
         return;
@@ -248,13 +234,13 @@ unsafe extern "C" fn layout_set_even(window_pointer: *mut window, kind: layout_t
     events_fire_window(c"window-layout-changed".as_ptr(), window_pointer);
     server_redraw_window(window_pointer);
 }
-unsafe extern "C" fn layout_set_even_h(mut w: *mut window) {
-    layout_set_even(w, layout_type::LAYOUT_LEFTRIGHT);
+unsafe fn layout_set_even_h(window_pointer: *mut window) {
+    layout_set_even(window_pointer, layout_type::LAYOUT_LEFTRIGHT);
 }
-unsafe extern "C" fn layout_set_even_v(mut w: *mut window) {
-    layout_set_even(w, layout_type::LAYOUT_TOPBOTTOM);
+unsafe fn layout_set_even_v(window_pointer: *mut window) {
+    layout_set_even(window_pointer, layout_type::LAYOUT_TOPBOTTOM);
 }
-unsafe extern "C" fn layout_set_main_h(mut w: *mut window) {
+unsafe fn layout_set_main_h(w: *mut window) {
     let mut wp: *mut window_pane = ptr::null_mut();
     let mut wpmain: *mut window_pane = ptr::null_mut();
     let mut n: u32 = 0;
@@ -262,25 +248,17 @@ unsafe extern "C" fn layout_set_main_h(mut w: *mut window) {
     let mut otherh: u32 = 0;
     let mut sx: u32 = 0;
     let mut sy: u32 = 0;
-    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut s: *const ::core::ffi::c_char = ptr::null();
     let window = &mut *w;
-    let old_root = window
-        .layout_root()
-        .expect("layout window must have a root");
-    layout_print_tree(&window.layout, old_root, c"layout_set_main_h".as_ptr(), 1);
+    layout_set_print_tree(window, c"layout_set_main_h".as_ptr());
     n = window_count_panes(w, 0 as i32);
     if n <= 1 as u32 {
         return;
     }
     n -= 1;
     sy = (*w).sy - 1;
-    s = options_get_string((*w).options, b"main-pane-height\0".as_ptr() as *const ::core::ffi::c_char);
-    mainh = args_string_percentage(s, 0 as i64, sy as i64, sy as i64, &raw mut cause) as u32;
-    if !cause.is_null() {
-        mainh = 24 as u32;
-        free(cause as *mut ::core::ffi::c_void);
-    }
+    // SAFETY: the registered window owns its option store while the layout is arranged.
+    let options = &mut *window.options;
+    mainh = layout_option_percentage(options, b"main-pane-height", sy, 24);
     if mainh + PANE_MINIMUM as u32 >= sy {
         if sy <= (PANE_MINIMUM + PANE_MINIMUM) as u32 {
             mainh = PANE_MINIMUM as u32;
@@ -289,12 +267,10 @@ unsafe extern "C" fn layout_set_main_h(mut w: *mut window) {
         }
         otherh = PANE_MINIMUM as u32;
     } else {
-        s = options_get_string((*w).options, b"other-pane-height\0".as_ptr() as *const ::core::ffi::c_char);
-        otherh = args_string_percentage(s, 0 as i64, sy as i64, sy as i64, &raw mut cause) as u32;
-        if !cause.is_null() || otherh == 0 as u32 {
+        otherh = layout_option_percentage(options, b"other-pane-height", sy, 0);
+        if otherh == 0 as u32 {
             // `mainh + PANE_MINIMUM < sy`, so `mainh < sy`.
             otherh = sy - mainh;
-            free(cause as *mut ::core::ffi::c_void);
         } else if otherh > sy || sy - otherh < mainh {
             otherh = sy - mainh;
         } else {
@@ -392,7 +368,7 @@ unsafe extern "C" fn layout_set_main_h(mut w: *mut window) {
     events_fire_window(b"window-layout-changed\0".as_ptr() as *const ::core::ffi::c_char, w);
     server_redraw_window(w);
 }
-unsafe extern "C" fn layout_set_main_h_mirrored(mut w: *mut window) {
+unsafe fn layout_set_main_h_mirrored(w: *mut window) {
     let mut wp: *mut window_pane = ptr::null_mut();
     let mut wpmain: *mut window_pane = ptr::null_mut();
     let mut n: u32 = 0;
@@ -400,25 +376,17 @@ unsafe extern "C" fn layout_set_main_h_mirrored(mut w: *mut window) {
     let mut otherh: u32 = 0;
     let mut sx: u32 = 0;
     let mut sy: u32 = 0;
-    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut s: *const ::core::ffi::c_char = ptr::null();
     let window = &mut *w;
-    let old_root = window
-        .layout_root()
-        .expect("layout window must have a root");
-    layout_print_tree(&window.layout, old_root, c"layout_set_main_h_mirrored".as_ptr(), 1);
+    layout_set_print_tree(window, c"layout_set_main_h_mirrored".as_ptr());
     n = window_count_panes(w, 0 as i32);
     if n <= 1 as u32 {
         return;
     }
     n -= 1;
     sy = (*w).sy - 1;
-    s = options_get_string((*w).options, b"main-pane-height\0".as_ptr() as *const ::core::ffi::c_char);
-    mainh = args_string_percentage(s, 0 as i64, sy as i64, sy as i64, &raw mut cause) as u32;
-    if !cause.is_null() {
-        mainh = 24 as u32;
-        free(cause as *mut ::core::ffi::c_void);
-    }
+    // SAFETY: the registered window owns its option store while the layout is arranged.
+    let options = &mut *window.options;
+    mainh = layout_option_percentage(options, b"main-pane-height", sy, 24);
     if mainh + PANE_MINIMUM as u32 >= sy {
         if sy <= (PANE_MINIMUM + PANE_MINIMUM) as u32 {
             mainh = PANE_MINIMUM as u32;
@@ -427,12 +395,10 @@ unsafe extern "C" fn layout_set_main_h_mirrored(mut w: *mut window) {
         }
         otherh = PANE_MINIMUM as u32;
     } else {
-        s = options_get_string((*w).options, b"other-pane-height\0".as_ptr() as *const ::core::ffi::c_char);
-        otherh = args_string_percentage(s, 0 as i64, sy as i64, sy as i64, &raw mut cause) as u32;
-        if !cause.is_null() || otherh == 0 as u32 {
+        otherh = layout_option_percentage(options, b"other-pane-height", sy, 0);
+        if otherh == 0 as u32 {
             // `mainh + PANE_MINIMUM < sy`, so `mainh < sy`.
             otherh = sy - mainh;
-            free(cause as *mut ::core::ffi::c_void);
         } else if otherh > sy || sy - otherh < mainh {
             otherh = sy - mainh;
         } else {
@@ -530,7 +496,7 @@ unsafe extern "C" fn layout_set_main_h_mirrored(mut w: *mut window) {
     events_fire_window(b"window-layout-changed\0".as_ptr() as *const ::core::ffi::c_char, w);
     server_redraw_window(w);
 }
-unsafe extern "C" fn layout_set_main_v(mut w: *mut window) {
+unsafe fn layout_set_main_v(w: *mut window) {
     let mut wp: *mut window_pane = ptr::null_mut();
     let mut wpmain: *mut window_pane = ptr::null_mut();
     let mut n: u32 = 0;
@@ -538,25 +504,17 @@ unsafe extern "C" fn layout_set_main_v(mut w: *mut window) {
     let mut otherw: u32 = 0;
     let mut sx: u32 = 0;
     let mut sy: u32 = 0;
-    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut s: *const ::core::ffi::c_char = ptr::null();
     let window = &mut *w;
-    let old_root = window
-        .layout_root()
-        .expect("layout window must have a root");
-    layout_print_tree(&window.layout, old_root, c"layout_set_main_v".as_ptr(), 1);
+    layout_set_print_tree(window, c"layout_set_main_v".as_ptr());
     n = window_count_panes(w, 0 as i32);
     if n <= 1 as u32 {
         return;
     }
     n -= 1;
     sx = (*w).sx - 1;
-    s = options_get_string((*w).options, b"main-pane-width\0".as_ptr() as *const ::core::ffi::c_char);
-    mainw = args_string_percentage(s, 0 as i64, sx as i64, sx as i64, &raw mut cause) as u32;
-    if !cause.is_null() {
-        mainw = 80 as u32;
-        free(cause as *mut ::core::ffi::c_void);
-    }
+    // SAFETY: the registered window owns its option store while the layout is arranged.
+    let options = &mut *window.options;
+    mainw = layout_option_percentage(options, b"main-pane-width", sx, 80);
     if mainw + PANE_MINIMUM as u32 >= sx {
         if sx <= (PANE_MINIMUM + PANE_MINIMUM) as u32 {
             mainw = PANE_MINIMUM as u32;
@@ -565,12 +523,10 @@ unsafe extern "C" fn layout_set_main_v(mut w: *mut window) {
         }
         otherw = PANE_MINIMUM as u32;
     } else {
-        s = options_get_string((*w).options, b"other-pane-width\0".as_ptr() as *const ::core::ffi::c_char);
-        otherw = args_string_percentage(s, 0 as i64, sx as i64, sx as i64, &raw mut cause) as u32;
-        if !cause.is_null() || otherw == 0 as u32 {
+        otherw = layout_option_percentage(options, b"other-pane-width", sx, 0);
+        if otherw == 0 as u32 {
             // `mainw + PANE_MINIMUM < sx`, so `mainw < sx`.
             otherw = sx - mainw;
-            free(cause as *mut ::core::ffi::c_void);
         } else if otherw > sx || sx - otherw < mainw {
             otherw = sx - mainw;
         } else {
@@ -668,7 +624,7 @@ unsafe extern "C" fn layout_set_main_v(mut w: *mut window) {
     events_fire_window(b"window-layout-changed\0".as_ptr() as *const ::core::ffi::c_char, w);
     server_redraw_window(w);
 }
-unsafe extern "C" fn layout_set_main_v_mirrored(mut w: *mut window) {
+unsafe fn layout_set_main_v_mirrored(w: *mut window) {
     let mut wp: *mut window_pane = ptr::null_mut();
     let mut wpmain: *mut window_pane = ptr::null_mut();
     let mut n: u32 = 0;
@@ -676,25 +632,17 @@ unsafe extern "C" fn layout_set_main_v_mirrored(mut w: *mut window) {
     let mut otherw: u32 = 0;
     let mut sx: u32 = 0;
     let mut sy: u32 = 0;
-    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut s: *const ::core::ffi::c_char = ptr::null();
     let window = &mut *w;
-    let old_root = window
-        .layout_root()
-        .expect("layout window must have a root");
-    layout_print_tree(&window.layout, old_root, c"layout_set_main_v_mirrored".as_ptr(), 1);
+    layout_set_print_tree(window, c"layout_set_main_v_mirrored".as_ptr());
     n = window_count_panes(w, 0 as i32);
     if n <= 1 as u32 {
         return;
     }
     n -= 1;
     sx = (*w).sx - 1;
-    s = options_get_string((*w).options, b"main-pane-width\0".as_ptr() as *const ::core::ffi::c_char);
-    mainw = args_string_percentage(s, 0 as i64, sx as i64, sx as i64, &raw mut cause) as u32;
-    if !cause.is_null() {
-        mainw = 80 as u32;
-        free(cause as *mut ::core::ffi::c_void);
-    }
+    // SAFETY: the registered window owns its option store while the layout is arranged.
+    let options = &mut *window.options;
+    mainw = layout_option_percentage(options, b"main-pane-width", sx, 80);
     if mainw + PANE_MINIMUM as u32 >= sx {
         if sx <= (PANE_MINIMUM + PANE_MINIMUM) as u32 {
             mainw = PANE_MINIMUM as u32;
@@ -703,12 +651,10 @@ unsafe extern "C" fn layout_set_main_v_mirrored(mut w: *mut window) {
         }
         otherw = PANE_MINIMUM as u32;
     } else {
-        s = options_get_string((*w).options, b"other-pane-width\0".as_ptr() as *const ::core::ffi::c_char);
-        otherw = args_string_percentage(s, 0 as i64, sx as i64, sx as i64, &raw mut cause) as u32;
-        if !cause.is_null() || otherw == 0 as u32 {
+        otherw = layout_option_percentage(options, b"other-pane-width", sx, 0);
+        if otherw == 0 as u32 {
             // `mainw + PANE_MINIMUM < sx`, so `mainw < sx`.
             otherw = sx - mainw;
-            free(cause as *mut ::core::ffi::c_void);
         } else if otherw > sx || sx - otherw < mainw {
             otherw = sx - mainw;
         } else {
@@ -806,49 +752,30 @@ unsafe extern "C" fn layout_set_main_v_mirrored(mut w: *mut window) {
     events_fire_window(b"window-layout-changed\0".as_ptr() as *const ::core::ffi::c_char, w);
     server_redraw_window(w);
 }
-unsafe extern "C" fn layout_set_tiled(mut w: *mut window) {
-    let mut oo: *mut OptionStore = (*w).options;
-    let mut wp: *mut window_pane = ptr::null_mut();
-    let mut n: u32 = 0;
-    let mut width: u32 = 0;
-    let mut height: u32 = 0;
-    let mut used: u32 = 0;
-    let mut sx: u32 = 0;
-    let mut sy: u32 = 0;
-    let mut i: u32 = 0;
-    let mut j: u32 = 0;
-    let mut columns: u32 = 0;
-    let mut rows: u32 = 0;
-    let mut max_columns: u32 = 0;
-    let window = &mut *w;
-    let old_root = window
-        .layout_root()
-        .expect("layout window must have a root");
-    layout_print_tree(&window.layout, old_root, c"layout_set_tiled".as_ptr(), 1);
-    n = window_count_panes(w, 0 as i32);
-    if n <= 1 as u32 {
+unsafe fn layout_set_tiled(window_pointer: *mut window) {
+    let window = &mut *window_pointer;
+    layout_set_print_tree(window, c"layout_set_tiled".as_ptr());
+    let pane_count = window_count_panes(window_pointer, 0);
+    if pane_count <= 1 {
         return;
     }
-    max_columns =
-        options_get_number(oo, b"tiled-layout-max-columns\0".as_ptr() as *const ::core::ffi::c_char) as u32;
-    columns = 1 as u32;
-    rows = columns;
-    while rows * columns < n {
+
+    // SAFETY: the registered window owns its option store while the layout is arranged.
+    let options = &mut *window.options;
+    let max_columns = options.number(b"tiled-layout-max-columns") as u32;
+    let mut columns = 1;
+    let mut rows = 1;
+    while rows * columns < pane_count {
         rows += 1;
-        if rows * columns < n && (max_columns == 0 as u32 || columns < max_columns) {
+        if rows * columns < pane_count && (max_columns == 0 || columns < max_columns) {
             columns += 1;
         }
     }
-    width = tiled_cell_size((*w).sx, columns);
-    height = tiled_cell_size((*w).sy, rows);
-    sx = cells_span(width, columns);
-    if sx < (*w).sx {
-        sx = (*w).sx;
-    }
-    sy = cells_span(height, rows);
-    if sy < (*w).sy {
-        sy = (*w).sy;
-    }
+
+    let cell_width = tiled_cell_size(window.sx, columns);
+    let cell_height = tiled_cell_size(window.sy, rows);
+    let layout_width = cells_span(cell_width, columns).max(window.sx);
+    let layout_height = cells_span(cell_height, rows).max(window.sy);
     layout_free(window, true);
     let root = window
         .layout
@@ -856,15 +783,16 @@ unsafe extern "C" fn layout_set_tiled(mut w: *mut window) {
     window.set_layout_root(Some(root));
     window
         .layout
-        .set_size(root, sx, sy, 0, 0);
+        .set_size(root, layout_width, layout_height, 0, 0);
     window
         .layout
         .make_node(root, layout_type::LAYOUT_TOPBOTTOM);
-    wp = crate::mux::window::window_pane_first(w);
-    j = 0 as u32;
-    while j < rows {
-        while !wp.is_null() {
-            let cell = (*wp)
+
+    let mut pane_pointer = crate::mux::window::window_pane_first(window_pointer);
+    let mut row_index = 0;
+    while row_index < rows {
+        while !pane_pointer.is_null() {
+            let cell = (*pane_pointer)
                 .layout_cell()
                 .expect("pane must have a layout cell");
             if window
@@ -873,22 +801,22 @@ unsafe extern "C" fn layout_set_tiled(mut w: *mut window) {
             {
                 break;
             }
-            wp = crate::mux::window::window_pane_next(w, wp);
+            pane_pointer = crate::mux::window::window_pane_next(window_pointer, pane_pointer);
         }
-        if wp.is_null() {
+        if pane_pointer.is_null() {
             break;
         }
-        let mut child = (*wp)
+        let mut child = (*pane_pointer)
             .layout_cell()
             .expect("pane must have a layout cell");
-        if j * columns == n - 1 || columns == 1 as u32 {
+        if row_index * columns == pane_count - 1 || columns == 1 {
             window
                 .layout
                 .append(root, child);
             window
                 .layout
-                .set_size(child, window.sx, height, 0, 0);
-            wp = crate::mux::window::window_pane_next(w, wp);
+                .set_size(child, window.sx, cell_height, 0, 0);
+            pane_pointer = crate::mux::window::window_pane_next(window_pointer, pane_pointer);
         } else {
             let row = window
                 .layout
@@ -898,21 +826,22 @@ unsafe extern "C" fn layout_set_tiled(mut w: *mut window) {
                 .make_node(row, layout_type::LAYOUT_LEFTRIGHT);
             window
                 .layout
-                .set_size(row, window.sx, height, 0, 0);
+                .set_size(row, window.sx, cell_height, 0, 0);
             window
                 .layout
                 .append(root, row);
-            i = 0 as u32;
-            while i < columns {
+
+            let mut column_index = 0;
+            while column_index < columns {
                 window
                     .layout
                     .append(row, child);
                 window
                     .layout
-                    .set_size(child, width, height, 0, 0);
-                wp = crate::mux::window::window_pane_next(w, wp);
-                while !wp.is_null() {
-                    let cell = (*wp)
+                    .set_size(child, cell_width, cell_height, 0, 0);
+                pane_pointer = crate::mux::window::window_pane_next(window_pointer, pane_pointer);
+                while !pane_pointer.is_null() {
+                    let cell = (*pane_pointer)
                         .layout_cell()
                         .expect("pane must have a layout cell");
                     if window
@@ -921,21 +850,21 @@ unsafe extern "C" fn layout_set_tiled(mut w: *mut window) {
                     {
                         break;
                     }
-                    wp = crate::mux::window::window_pane_next(w, wp);
+                    pane_pointer = crate::mux::window::window_pane_next(window_pointer, pane_pointer);
                 }
-                if wp.is_null() {
+                if pane_pointer.is_null() {
                     break;
                 }
-                child = (*wp)
+                child = (*pane_pointer)
                     .layout_cell()
                     .expect("pane must have a layout cell");
-                i += 1;
+                column_index += 1;
             }
-            if i == columns {
-                i -= 1;
+            if column_index == columns {
+                column_index -= 1;
             }
-            used = cells_span(width, i + 1);
-            if window.sx > used {
+            let used_width = cells_span(cell_width, column_index + 1);
+            if window.sx > used_width {
                 let last_child = window
                     .layout
                     .last_child(row)
@@ -944,25 +873,39 @@ unsafe extern "C" fn layout_set_tiled(mut w: *mut window) {
                     window,
                     last_child,
                     layout_type::LAYOUT_LEFTRIGHT,
-                    (window.sx - used) as i32,
+                    (window.sx - used_width) as i32,
                 );
             }
         }
-        j += 1;
+        row_index += 1;
     }
-    used = cells_span(height, rows);
-    if window.sy > used {
+    let used_height = cells_span(cell_height, rows);
+    if window.sy > used_height {
         let last_row = window
             .layout
             .last_child(root)
             .expect("layout root must have a row");
-        layout_resize_adjust(window, last_row, layout_type::LAYOUT_TOPBOTTOM, (window.sy - used) as i32);
+        layout_resize_adjust(window, last_row, layout_type::LAYOUT_TOPBOTTOM, (window.sy - used_height) as i32);
     }
-    layout_set_link_floating(w, root);
+    layout_set_link_floating(window_pointer, root);
     layout_fix_offsets(window);
     layout_fix_panes(window, None);
     layout_print_tree(&window.layout, root, c"layout_set_tiled".as_ptr(), 1);
     layout_resize_window_to_root(window, root);
-    events_fire_window(b"window-layout-changed\0".as_ptr() as *const ::core::ffi::c_char, w);
-    server_redraw_window(w);
+    events_fire_window(c"window-layout-changed".as_ptr(), window_pointer);
+    server_redraw_window(window_pointer);
+}
+#[cfg(test)]
+mod tests {
+    use {super::*, crate::mux::window::window_empty};
+
+    #[test]
+    fn predefined_layouts_ignore_a_rootless_empty_window() {
+        let mut window = window_empty();
+        for layout in 0..7 {
+            // SAFETY: the stack-owned window remains live for the call and has no panes to traverse.
+            unsafe { layout_set_select(&raw mut window, layout) };
+            assert_eq!(window.layout_root(), None);
+        }
+    }
 }

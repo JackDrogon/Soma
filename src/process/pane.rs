@@ -168,7 +168,7 @@ mod tests {
         ChildEnvp::from_raw_for_test(crate::platform::libc_bindings::environ)
     }
 
-    unsafe fn base_spawn(exec: ChildExec) -> PaneSpawnData {
+    fn base_spawn(exec: ChildExec) -> PaneSpawnData {
         PaneSpawnData {
             exec,
             session_cc: None,

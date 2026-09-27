@@ -14,7 +14,7 @@ use nix::errno::Errno;
 
 use crate::app::log::LogBytes;
 use crate::app::tmux::global_options;
-use crate::config::options::{options_array_first, options_array_item_string, options_array_next, options_get};
+use crate::config::options::{options_array_first, options_array_next};
 use crate::platform::compat::strtonum::strtonum_bytes;
 use crate::platform::compat::vis::vis_into;
 use crate::platform::libc_bindings::{
@@ -315,11 +315,11 @@ pub unsafe fn utf8_update_width_cache() {
     overrides.clear();
     overrides.extend(DEFAULT_WIDTH_OVERRIDES);
 
-    let option = options_get(global_options, c"codepoint-widths".as_ptr());
+    let option = (&mut *global_options).get(b"codepoint-widths");
     let mut item = options_array_first(option);
     while !item.is_null() {
-        let entry = CStr::from_ptr(options_array_item_string(item)).to_bytes();
-        if let Some((codepoints, width)) = parse_width_override(entry) {
+        let entry = (&*item).string();
+        if let Some((codepoints, width)) = parse_width_override(&entry) {
             for codepoint in codepoints {
                 crate::log_debug!("Unicode width cache: {:08X}={}", codepoint as u32, width);
                 overrides.insert(codepoint, width);
@@ -446,7 +446,7 @@ const fn blank_packed(width: u8) -> utf8_char {
 }
 
 /// The packed form of `character`, or `None` when the registry has no index left for it.
-fn pack_character(character: &Utf8Char) -> Option<utf8_char> {
+pub(crate) fn pack_character(character: &Utf8Char) -> Option<utf8_char> {
     if character.width > 2 {
         crate::fatalx!("invalid UTF-8 width: {}", character.width);
     }
@@ -477,7 +477,7 @@ fn pack_character(character: &Utf8Char) -> Option<utf8_char> {
 
 /// The character `packed` stands for. An index the registry does not know comes back as
 /// spaces of the packed length.
-fn unpack_character(packed: utf8_char) -> Utf8Char {
+pub(crate) fn unpack_character(packed: utf8_char) -> Utf8Char {
     let len = ((packed >> 24) & 0x1f) as u8;
     let mut character = Utf8Char {
         bytes: [0; Utf8Char::CAPACITY],

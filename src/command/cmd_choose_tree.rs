@@ -10,6 +10,7 @@ pub use crate::command::arguments::{args_parse, args_parse_type};
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 pub use crate::mux::window::WindowModeDescriptor;
+use crate::platform::bytes::build_c_string_or_fatal;
 use crate::ui::window_buffer::window_buffer_mode;
 use crate::ui::window_client::window_client_mode;
 use crate::ui::window_customize::window_customize_mode;
@@ -27,7 +28,6 @@ const _: [*const WindowModeDescriptor; 6] = [
 ];
 
 use crate::app::paste::paste_is_empty;
-use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::CmdEntryFlags;
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target};
@@ -150,7 +150,7 @@ pub static cmd_display_panes_entry: cmd_entry = cmd_entry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_choose_tree_exec,
 };
-unsafe fn cmd_choose_tree_args_parse(
+fn cmd_choose_tree_args_parse(
     _args: *mut Args,
     _idx: u32,
     _cause: *mut *mut ::core::ffi::c_char,
@@ -162,13 +162,18 @@ unsafe fn cmd_choose_tree_exec(
     item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let mut args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
+    let args = cmd_get_args((command as *const Command).cast_mut());
+    // SAFETY: command arguments remain alive for this synchronous handler.
+    let arguments = &*args;
     let target = cmdq_get_target(item);
     let mut wp: *mut window_pane = target.pane();
     let mut mode: *const WindowModeDescriptor = ptr::null();
     let mut order: sort_order = sort_order::SORT_ACTIVITY;
-    order = sort_order_from_string(args_get(args, 'O' as u8));
-    if order.0 == sort_order::SORT_END.0 && args_has(args, 'O' as u8) != 0 {
+    order = match arguments.get(b'O') {
+        Some(value) => sort_order_from_string(build_c_string_or_fatal(|output| output.bytes(value)).as_ptr()),
+        None => sort_order_from_string(ptr::null()),
+    };
+    if order.0 == sort_order::SORT_END.0 && arguments.flag_count(b'O') != 0 {
         cmdq_error_fmt(item, |message| message.bytes(b"invalid sort order"));
         return Err(CmdError);
     }

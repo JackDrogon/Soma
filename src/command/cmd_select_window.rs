@@ -1,7 +1,5 @@
 pub use crate::app::server_client::client;
 use crate::app::server_fn::server_redraw_session;
-use crate::command::arguments::Args;
-use crate::command::arguments::args_has;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_get_args};
 use crate::command::cmd_find::cmd_find_from_session;
 pub use crate::command::cmd_find::cmd_find_state;
@@ -102,7 +100,8 @@ unsafe fn cmd_select_window_exec(
     item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = cmd_get_args((&raw const *command).cast_mut());
+    // SAFETY: command arguments remain live for the command execution.
+    let arguments = &*cmd_get_args((&raw const *command).cast_mut());
     let mut c: *mut client = cmdq_get_client(item);
     let mut current: *mut cmd_find_state = cmdq_get_current(item);
     let target = cmdq_get_target(item);
@@ -113,19 +112,19 @@ unsafe fn cmd_select_window_exec(
     let mut last: i32 = 0;
     let mut activity: i32 = 0;
     next = ptr::eq(command.entry(), &cmd_next_window_entry) as i32;
-    if args_has(args, 'n' as u8) != 0 {
+    if arguments.flag_count(b'n') != 0 {
         next = 1 as i32;
     }
     previous = ptr::eq(command.entry(), &cmd_previous_window_entry) as i32;
-    if args_has(args, 'p' as u8) != 0 {
+    if arguments.flag_count(b'p') != 0 {
         previous = 1 as i32;
     }
     last = ptr::eq(command.entry(), &cmd_last_window_entry) as i32;
-    if args_has(args, 'l' as u8) != 0 {
+    if arguments.flag_count(b'l') != 0 {
         last = 1 as i32;
     }
     if next != 0 || previous != 0 || last != 0 {
-        activity = args_has(args, b'a');
+        activity = i32::from(arguments.flag_count(b'a') != 0);
         if next != 0 {
             if session_next(s, activity) != 0 as i32 {
                 cmdq_error_fmt(item, |message| message.bytes(b"no next window"));
@@ -145,7 +144,7 @@ unsafe fn cmd_select_window_exec(
         cmdq_insert_hook(s, item, current.as_ref(), |name| name.bytes(b"after-select-window"));
     } else {
         let session = &*s;
-        if args_has(args, 'T' as u8) != 0 && wl == session.current() {
+        if arguments.flag_count(b'T') != 0 && wl == session.current() {
             if session_last(s) != 0 as i32 {
                 cmdq_error_fmt(item, |message| message.bytes(b"no last window"));
                 return Err(CmdError);

@@ -1,6 +1,4 @@
 use crate::app::server_fn::server_redraw_window;
-use crate::command::arguments::Args;
-use crate::command::arguments::args_has;
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_find::cmd_find_from_winlink_pane;
 pub use crate::command::cmd_find::cmd_find_state;
@@ -43,7 +41,8 @@ unsafe fn cmd_rotate_window_exec(
     item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
+    // SAFETY: command arguments remain live for the command execution.
+    let arguments = &*crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
     let mut current: *mut cmd_find_state = cmdq_get_current(item);
     let target = cmdq_get_target(item);
     let mut wl: *mut winlink = target.winlink();
@@ -56,8 +55,8 @@ unsafe fn cmd_rotate_window_exec(
     let mut sy: u32 = 0;
     let mut xoff: u32 = 0;
     let mut yoff: u32 = 0;
-    window_push_zoom(w, 0 as i32, args_has(args, 'Z' as u8));
-    if args_has(args, 'D' as u8) != 0 {
+    window_push_zoom(w, 0 as i32, i32::from(arguments.flag_count(b'Z') != 0));
+    if arguments.flag_count(b'D') != 0 {
         (*w).panes
             .rotate_right(1);
         wp = window_pane_first(w);

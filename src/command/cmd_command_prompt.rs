@@ -17,15 +17,15 @@ pub use crate::command::arguments::{args_parse, args_parse_type};
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::cmd_entry_flag;
 
-use crate::command::arguments::{args_count, args_get, args_has};
 use crate::command::arguments::{args_make_commands, args_make_commands_free, args_make_commands_get_command};
 use crate::command::cmd::{cmd_append_argv, cmd_copy_argv, cmd_free_argv, cmd_get_args};
 use crate::command::cmd_queue::{
     cmdq_continue, cmdq_error_fmt, cmdq_get_error, cmdq_get_target, cmdq_insert_after,
 };
 use crate::mux::window::{window_pane_has_prompt, window_pane_update_prompt};
+use crate::platform::bytes::build_c_string_or_fatal;
 use crate::platform::libc_bindings::{free, strsep};
-use crate::platform::xmalloc::{xasprintf, xcalloc, xreallocarray, xstrdup};
+use crate::platform::xmalloc::{xasprintf, xcalloc, xmemdup, xreallocarray, xstrdup};
 use crate::ui::prompt::prompt_type_0;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -34,12 +34,24 @@ pub struct cmd_command_prompt_cdata {
     pub state: *mut args_command_state,
     pub flags: i32,
     pub prompt_type: prompt_type,
-    pub wp: *mut window_pane,
+    target: crate::command::cmd_find::cmd_find_state,
     pub prompts: *mut cmd_command_prompt_prompt,
     pub count: u32,
     pub current: u32,
     pub argc: i32,
     pub argv: *mut *mut ::core::ffi::c_char,
+}
+
+impl cmd_command_prompt_cdata {
+    fn pane(&self) -> *mut window_pane {
+        self.target
+            .pane()
+    }
+
+    fn set_pane(&mut self, pane: Option<&window_pane>) {
+        self.target
+            .set_pane(pane);
+    }
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -70,7 +82,8 @@ pub static cmd_command_prompt_entry: cmd_entry = cmd_entry {
     flags: CmdEntryFlags::CLIENT_T_FLAG,
     exec: cmd_command_prompt_exec,
 };
-unsafe fn cmd_command_prompt_args_parse(
+
+fn cmd_command_prompt_args_parse(
     _args: *mut Args,
     _idx: u32,
     _cause: *mut *mut ::core::ffi::c_char,
@@ -83,11 +96,10 @@ unsafe fn cmd_command_prompt_exec(
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
     let command_ptr = (command as *const Command).cast_mut();
-    let mut args: *mut Args = cmd_get_args(command_ptr);
+    let args: *mut Args = cmd_get_args(command_ptr);
+    let arguments = &*args;
     let mut tc: *mut client = cmdq_get_target_client(item);
     let target = cmdq_get_target(item);
-    let mut r#type: *const ::core::ffi::c_char = ptr::null();
-    let mut s: *const ::core::ffi::c_char = ptr::null();
     let mut input: *const ::core::ffi::c_char = ptr::null();
     let mut cdata: *mut cmd_command_prompt_cdata = ptr::null_mut();
     let mut tmp: *mut ::core::ffi::c_char = ptr::null_mut();
@@ -97,9 +109,9 @@ unsafe fn cmd_command_prompt_exec(
     let mut inputs: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut next_input: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut wp: *mut window_pane = target.pane();
-    let mut wait: i32 = (args_has(args, 'b' as u8) == 0) as i32;
+    let mut wait: i32 = (arguments.flag_count(b'b') == 0) as i32;
     let mut space: i32 = 1 as i32;
-    let mut pane: i32 = args_has(args, 'P' as u8);
+    let pane = arguments.flag_count(b'P') as i32;
     if pane != 0 {
         if wp.is_null() || window_pane_has_prompt(wp) != 0 {
             return Ok(CmdFlow::Normal);
@@ -110,7 +122,7 @@ unsafe fn cmd_command_prompt_exec(
     {
         return Ok(CmdFlow::Normal);
     }
-    if args_has(args, 'i' as u8) != 0 {
+    if arguments.flag_count(b'i') != 0 {
         wait = 0 as i32;
     }
     cdata = xcalloc(1 as usize, size_of::<cmd_command_prompt_cdata>()) as *mut cmd_command_prompt_cdata;
@@ -118,7 +130,7 @@ unsafe fn cmd_command_prompt_exec(
         (*cdata).item = item;
     }
     if pane != 0 {
-        (*cdata).wp = wp;
+        (*cdata).set_pane(wp.as_ref());
     }
     (*cdata).state = args_make_commands_prepare(
         io.core_handle(),
@@ -127,31 +139,36 @@ unsafe fn cmd_command_prompt_exec(
         0 as u32,
         b"%1\0".as_ptr() as *const ::core::ffi::c_char,
         wait,
-        args_has(args, b'F'),
+        arguments.flag_count(b'F') as i32,
     );
-    s = args_get(args, 'p' as u8);
-    if s.is_null() {
-        if args_count(args) != 0 as u32 {
-            tmp = args_make_commands_get_command((*cdata).state);
-            xasprintf(&raw mut prompts, b"(%s)\0".as_ptr() as *const ::core::ffi::c_char, tmp);
-            free(tmp as *mut ::core::ffi::c_void);
-        } else {
-            prompts = xstrdup(b":\0".as_ptr() as *const ::core::ffi::c_char);
-            space = 0 as i32;
-        }
-        next_prompt = prompts;
+    if let Some(prompt_argument) = arguments.get(b'p') {
+        prompts = xmemdup(
+            prompt_argument
+                .as_ptr()
+                .cast(),
+            prompt_argument.len(),
+        );
+    } else if arguments.count() != 0 {
+        tmp = args_make_commands_get_command((*cdata).state);
+        xasprintf(&raw mut prompts, b"(%s)\0".as_ptr() as *const ::core::ffi::c_char, tmp);
+        free(tmp as *mut ::core::ffi::c_void);
     } else {
-        prompts = xstrdup(s);
-        next_prompt = prompts;
+        prompts = xstrdup(b":\0".as_ptr() as *const ::core::ffi::c_char);
+        space = 0 as i32;
     }
-    s = args_get(args, 'I' as u8);
-    if !s.is_null() {
-        inputs = xstrdup(s);
+    next_prompt = prompts;
+    if let Some(input_argument) = arguments.get(b'I') {
+        inputs = xmemdup(
+            input_argument
+                .as_ptr()
+                .cast(),
+            input_argument.len(),
+        );
         next_input = inputs;
     } else {
         next_input = ptr::null_mut();
     }
-    if args_has(args, 'l' as u8) != 0 {
+    if arguments.flag_count(b'l') != 0 {
         (*cdata).prompts =
             xcalloc(1 as usize, size_of::<cmd_command_prompt_prompt>()) as *mut cmd_command_prompt_prompt;
         let prompt = &mut *(*cdata).prompts;
@@ -192,9 +209,9 @@ unsafe fn cmd_command_prompt_exec(
         free(inputs as *mut ::core::ffi::c_void);
         free(prompts as *mut ::core::ffi::c_void);
     }
-    r#type = args_get(args, 'T' as u8);
-    if !r#type.is_null() {
-        (*cdata).prompt_type = prompt_type_0(r#type);
+    if let Some(prompt_type_name) = arguments.get(b'T') {
+        (*cdata).prompt_type =
+            prompt_type_0(build_c_string_or_fatal(|output| output.bytes(prompt_type_name)).as_ptr());
         if (*cdata)
             .prompt_type
             .0
@@ -202,7 +219,7 @@ unsafe fn cmd_command_prompt_exec(
         {
             cmdq_error_fmt(item, |message| {
                 message.bytes(b"unknown type: ");
-                message.c_str(r#type);
+                message.bytes(prompt_type_name);
             });
             cmd_command_prompt_free(cdata);
             return Err(CmdError);
@@ -210,18 +227,18 @@ unsafe fn cmd_command_prompt_exec(
     } else {
         (*cdata).prompt_type = prompt_type::PROMPT_TYPE_COMMAND;
     }
-    if args_has(args, '1' as u8) != 0 {
+    if arguments.flag_count(b'1') != 0 {
         (*cdata).flags |= PROMPT_SINGLE;
-    } else if args_has(args, 'N' as u8) != 0 {
+    } else if arguments.flag_count(b'N') != 0 {
         (*cdata).flags |= PROMPT_NUMERIC;
-    } else if args_has(args, 'i' as u8) != 0 {
+    } else if arguments.flag_count(b'i') != 0 {
         (*cdata).flags |= PROMPT_INCREMENTAL;
-    } else if args_has(args, 'k' as u8) != 0 {
+    } else if arguments.flag_count(b'k') != 0 {
         (*cdata).flags |= PROMPT_KEY;
-    } else if args_has(args, 'e' as u8) != 0 {
+    } else if arguments.flag_count(b'e') != 0 {
         (*cdata).flags |= PROMPT_BSPACE_EXIT;
     }
-    if args_has(args, 'C' as u8) != 0 {
+    if arguments.flag_count(b'C') != 0 {
         (*cdata).flags |= PROMPT_NOFREEZE;
     }
     if pane != 0 {
@@ -281,11 +298,9 @@ unsafe fn cmd_command_prompt_callback(
                         prompt = (*cdata)
                             .prompts
                             .offset((*cdata).current as isize);
-                        if !(*cdata)
-                            .wp
-                            .is_null()
-                        {
-                            window_pane_update_prompt((*cdata).wp, (*prompt).prompt, (*prompt).input);
+                        let pane = (*cdata).pane();
+                        if !pane.is_null() {
+                            window_pane_update_prompt(pane, (*prompt).prompt, (*prompt).input);
                         } else {
                             status_prompt_update(c, (*prompt).prompt, (*prompt).input);
                         }

@@ -4,7 +4,7 @@ use crate::platform::xmalloc::xmemdup;
 use std::ffi::CStr;
 use std::ptr;
 
-unsafe fn regsub_expand(output: &mut Vec<u8>, replacement: &[u8], text: &[u8], matches: &[regmatch_t; 10]) {
+fn regsub_expand(output: &mut Vec<u8>, replacement: &[u8], text: &[u8], matches: &[regmatch_t; 10]) {
     let mut index = 0;
     while index < replacement.len() {
         if replacement[index] == b'\\' && index + 1 < replacement.len() {

@@ -1,13 +1,11 @@
 use crate::app::core::CoreHandle;
 use crate::app::server_fn::{server_destroy_session, server_redraw_session};
-use crate::command::arguments::Args;
-use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_get_target};
 pub use crate::format::format_tree;
-use crate::format::{format_create, format_defaults, format_expand, format_free, format_true};
+use crate::format::{format_create, format_defaults, format_free, format_true_bytes};
 pub use crate::mux::session::session;
 use crate::mux::session::{
     session_destroy, session_group, session_group_contains, sessions_first, sessions_next,
@@ -20,7 +18,7 @@ pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
-use crate::platform::libc_bindings::free;
+use bstr::BStr;
 pub const WINDOW_BELL: i32 = 0x1 as i32;
 pub const WINDOW_ACTIVITY: i32 = 0x2 as i32;
 pub const WINDOW_SILENCE: i32 = 0x4 as i32;
@@ -55,19 +53,20 @@ unsafe fn cmd_kill_session_exec(
     item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
+    // SAFETY: command arguments remain alive and immutable for this synchronous handler.
+    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
     let target = cmdq_get_target(item);
     let mut s: *mut session = target.session();
     let mut sloop: *mut session = ptr::null_mut();
     let mut stmp: *mut session = ptr::null_mut();
     let mut sg: *mut session_group = ptr::null_mut();
     let mut wl: *mut winlink = ptr::null_mut();
-    let mut filter: *const ::core::ffi::c_char = args_get(args, 'f' as u8);
-    if !filter.is_null() && (args_has(args, b'a') == 0 || args_has(args, 'C' as u8) != 0) {
+    let filter = arguments.get(b'f');
+    if filter.is_some() && (arguments.flag_count(b'a') == 0 || arguments.flag_count(b'C') != 0) {
         cmdq_error_fmt(item, |message| message.bytes(b"-f only valid with -a"));
         return Err(CmdError);
     }
-    if args_has(args, 'C' as u8) != 0 {
+    if arguments.flag_count(b'C') != 0 {
         wl = winlinks_first(&raw mut (*s).windows);
         while !wl.is_null() {
             let winlink = &*wl;
@@ -77,9 +76,9 @@ unsafe fn cmd_kill_session_exec(
             wl = winlinks_next(wl);
         }
         server_redraw_session(s);
-    } else if args_has(args, b'a') != 0 {
+    } else if arguments.flag_count(b'a') != 0 {
         return cmd_kill_session_all(item, filter, io);
-    } else if args_has(args, 'g' as u8) != 0 && {
+    } else if arguments.flag_count(b'g') != 0 && {
         sg = session_group_contains(s);
         !sg.is_null()
     } {
@@ -100,7 +99,7 @@ unsafe fn cmd_kill_session_exec(
 }
 unsafe fn cmd_kill_session_all(
     mut item: *mut cmdq_item,
-    mut filter: *const ::core::ffi::c_char,
+    filter: Option<&BStr>,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
     let mut s: *mut session = cmdq_get_target(item).session();
@@ -125,23 +124,22 @@ unsafe fn cmd_kill_session_all(
     }
     Ok(CmdFlow::Normal)
 }
-unsafe extern "C" fn cmd_kill_session_filter(
+unsafe fn cmd_kill_session_filter(
     core: CoreHandle,
     mut item: *mut cmdq_item,
     mut s: *mut session,
-    mut filter: *const ::core::ffi::c_char,
+    filter: Option<&BStr>,
 ) -> i32 {
     let mut ft: *mut format_tree = ptr::null_mut();
-    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut flag: i32 = 0;
-    if filter.is_null() {
+    let Some(filter) = filter else {
         return 1 as i32;
-    }
+    };
     ft = format_create(core, cmdq_get_client(item), item, FORMAT_NONE, 0 as i32);
     format_defaults(ft, ptr::null_mut(), s, ptr::null_mut(), ptr::null_mut());
-    expanded = format_expand(ft, filter);
-    flag = format_true(expanded);
-    free(expanded as *mut ::core::ffi::c_void);
+    // SAFETY: format_create returned an exclusively owned tree, freed below after this borrow ends.
+    let tree = &mut *ft;
+    let expanded = tree.expand(filter);
+    let flag = format_true_bytes(&expanded) as i32;
     format_free(ft);
-    return flag;
+    flag
 }

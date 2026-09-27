@@ -1,29 +1,27 @@
 use crate::format::format_skip;
 pub use crate::platform::libc_bindings::bitstr_t;
-use crate::platform::libc_bindings::{calloc, free, memcmp, memcpy, memset, strlen, tolower};
-pub use crate::platform::libc_bindings::{size_t, u_int};
-use crate::platform::xmalloc::xreallocarray;
+pub use crate::platform::libc_bindings::u_int;
+use crate::platform::libc_bindings::{calloc, tolower};
 use crate::terminal::grid::grid_default_cell;
 use crate::terminal::style::{Align, Style, style_parse};
-use crate::terminal::utf8::{Utf8Char, utf8_append, utf8_open, utf8_set, utf8_state};
+use crate::terminal::utf8::{Utf8Char, utf8_append, utf8_open, utf8_state};
+use std::ffi::CStr;
 use std::ptr;
+
 #[derive(Copy, Clone)]
-#[repr(C)]
-pub struct fuzzy_char {
-    pub align: Align,
-    pub ud: Utf8Char,
-    pub width: u_int,
-    pub offset: u_int,
+struct FuzzyCharacter {
+    align: Align,
+    character: Utf8Char,
+    width: u32,
+    offset: u32,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct fuzzy_term {
-    pub inverse: ::core::ffi::c_int,
-    pub exact: ::core::ffi::c_int,
-    pub prefix: ::core::ffi::c_int,
-    pub suffix: ::core::ffi::c_int,
-    pub text: *const ::core::ffi::c_char,
-    pub len: size_t,
+
+struct FuzzyTerm<'a> {
+    inverse: bool,
+    exact: bool,
+    prefix: bool,
+    suffix: bool,
+    text: &'a [u8],
 }
 pub const FUZZY_BONUS_EXACT: i32 = 1000 as i32;
 pub const FUZZY_BONUS_PREFIX: i32 = 200 as i32;
@@ -34,672 +32,548 @@ pub const FUZZY_BONUS_CONSECUTIVE: i32 = 6 as i32;
 pub const FUZZY_PENALTY_LEADING: i32 = 1 as i32;
 pub const FUZZY_PENALTY_LEADING_MAX: i32 = 10 as i32;
 pub const FUZZY_PENALTY_GAP: i32 = 1 as i32;
-unsafe fn fuzzy_is_boundary(mut ud: *const Utf8Char) -> i32 {
+fn fuzzy_is_boundary(character: &Utf8Char) -> bool {
     const BOUNDARY: &[u8] = b" -_/.:";
-    if (*ud).len() as i32 != 1 as i32 {
-        return 0 as i32;
+    if character.len() != 1 {
+        return false;
     }
-    i32::from(BOUNDARY.contains(&(*ud).first_byte()))
+    BOUNDARY.contains(&character.first_byte())
 }
-unsafe fn fuzzy_char_equal(mut a: *const Utf8Char, mut b: *const Utf8Char, mut fold: i32) -> i32 {
-    if fold != 0
-        && (*a).len() as i32 == 1 as i32
-        && (*b).len() as i32 == 1 as i32
-        && ((*a).first_byte() as i32) < 0x80 as i32
-        && ((*b).first_byte() as i32) < 0x80 as i32
+fn fuzzy_char_equal(first: &Utf8Char, second: &Utf8Char, fold: bool) -> bool {
+    if fold
+        && first.len() == 1
+        && second.len() == 1
+        && first
+            .first_byte()
+            .is_ascii()
+        && second
+            .first_byte()
+            .is_ascii()
     {
-        return (tolower((*a).first_byte() as i32) == tolower((*b).first_byte() as i32)) as i32;
+        // SAFETY: `tolower` accepts every value representable as `u8`.
+        let (first, second) =
+            unsafe { (tolower(i32::from(first.first_byte())), tolower(i32::from(second.first_byte()))) };
+        return first == second;
     }
-    return ((*a).len() as i32 == (*b).len() as i32
-        && memcmp(
-            (*a).as_ptr() as *const ::core::ffi::c_void,
-            (*b).as_ptr() as *const ::core::ffi::c_void,
-            (*a).len() as usize,
-        ) == 0 as i32) as i32;
+    first.as_bytes() == second.as_bytes()
 }
-fn fuzzy_align(mut align: Align) -> Align {
+fn fuzzy_align(align: Align) -> Align {
     if align == Align::Default {
         return Align::Left;
     }
     return align;
 }
-unsafe fn fuzzy_add(
-    mut cs: *mut *mut fuzzy_char,
-    mut ncs: *mut u32,
-    mut alloc: *mut u32,
-    mut a: Align,
-    mut ud: *const Utf8Char,
-    mut widths: *mut u32,
-) {
-    let mut fc: *mut fuzzy_char = ptr::null_mut();
-    if *ncs == *alloc {
-        *alloc = if *alloc == 0 as u32 { 64 as u32 } else { *alloc * 2 };
-        *cs = xreallocarray(*cs as *mut ::core::ffi::c_void, *alloc as usize, size_of::<fuzzy_char>())
-            as *mut fuzzy_char;
-    }
-    let c2rust_fresh2 = *ncs;
-    *ncs = *ncs + 1;
-    fc = (*cs).offset(c2rust_fresh2 as isize);
-    (*fc).align = a;
-    memcpy(
-        &raw mut (*fc).ud as *mut ::core::ffi::c_void,
-        ud as *const ::core::ffi::c_void,
-        size_of::<Utf8Char>(),
-    );
-    (*fc).width = (*ud).width() as u32;
-    (*fc).offset = *widths.offset(a as isize);
-    *widths.offset(a as isize) = *widths.offset(a as isize) + (*ud).width() as u32;
+fn fuzzy_add(characters: &mut Vec<FuzzyCharacter>, align: Align, character: Utf8Char, widths: &mut [u32; 5]) {
+    let align_index = align as usize;
+    characters.push(FuzzyCharacter {
+        align,
+        character,
+        width: u32::from(character.width()),
+        offset: widths[align_index],
+    });
+    widths[align_index] += u32::from(character.width());
 }
-unsafe fn fuzzy_decode_one(
-    mut cp: *const ::core::ffi::c_char,
-    mut end: *const ::core::ffi::c_char,
-    mut ud: *mut Utf8Char,
-) -> *const ::core::ffi::c_char {
-    let mut more: utf8_state = utf8_state::UTF8_MORE;
-    let mut start: *const ::core::ffi::c_char = cp;
-    more = utf8_open(ud, *cp as u8);
+fn fuzzy_decode_one(bytes: &[u8], start: usize, end: usize, character: &mut Utf8Char) -> usize {
+    let mut index = start;
+    // SAFETY: `character` is a live mutable reference.
+    let mut more = unsafe { utf8_open(character, bytes[index]) };
     if more.0 == utf8_state::UTF8_MORE.0 {
         loop {
-            cp = cp.offset(1);
-            if !(cp != end && more.0 == utf8_state::UTF8_MORE.0) {
+            index += 1;
+            if index == end || more.0 != utf8_state::UTF8_MORE.0 {
                 break;
             }
-            more = utf8_append(ud, *cp as u8);
+            // SAFETY: `character` holds the sequence started above.
+            more = unsafe { utf8_append(character, bytes[index]) };
         }
         if more.0 == utf8_state::UTF8_DONE.0 {
-            return cp;
+            return index;
         }
-        cp = start;
+        index = start;
     }
-    utf8_set(ud, *cp as u8);
-    return cp.offset(1 as i32 as isize);
+    *character = Utf8Char::from_byte(bytes[index]);
+    index + 1
 }
-unsafe fn fuzzy_scan(
-    mut text: *const ::core::ffi::c_char,
-    mut ncs: *mut u32,
-    mut widths: *mut u32,
-) -> *mut fuzzy_char {
-    let mut cs: *mut fuzzy_char = ptr::null_mut();
-    let mut alloc: u32 = 0 as u32;
-    let mut n: u32 = 0;
-    let mut leading: u32 = 0;
-    let mut i: u32 = 0;
-    let mut current: Align = Align::Left;
-    let mut sy: Style = Style::default();
-    let mut cp: *const ::core::ffi::c_char = text;
-    let mut textend: *const ::core::ffi::c_char = text.offset(strlen(text) as isize);
-    let mut end: *const ::core::ffi::c_char = ptr::null();
-    let mut ud: Utf8Char = Utf8Char::EMPTY;
-    let mut hash: Utf8Char = Utf8Char::EMPTY;
-    let mut bracket: Utf8Char = Utf8Char::EMPTY;
-    *ncs = 0 as u32;
-    memset(
-        widths as *mut ::core::ffi::c_void,
-        0 as i32,
-        size_of::<u32>() * (Align::AbsoluteCentre as i32 + 1 as i32) as usize,
-    );
-    sy = Style::from(grid_default_cell);
-    utf8_set(&raw mut hash, '#' as u8);
-    utf8_set(&raw mut bracket, '[' as u8);
-    while *cp as i32 != '\0' as i32 {
-        if *cp as i32 == '#' as i32 {
-            n = 0 as u32;
-            while *cp.offset(n as isize) as i32 == '#' as i32 {
-                n = n + 1;
+fn fuzzy_scan(text: &CStr) -> (Vec<FuzzyCharacter>, [u32; 5]) {
+    let bytes = text.to_bytes();
+    let mut characters = Vec::new();
+    let mut widths = [0; 5];
+    let mut current = Align::Left;
+    let default_cell = grid_default_cell;
+    let mut style = Style::from(default_cell);
+    let hash = Utf8Char::from_byte(b'#');
+    let bracket = Utf8Char::from_byte(b'[');
+    let mut index = 0;
+
+    while index < bytes.len() {
+        if bytes[index] == b'#' {
+            let mut count = 0;
+            while bytes.get(index + count) == Some(&b'#') {
+                count += 1;
             }
-            if *cp.offset(n as isize) as i32 != '[' as i32 {
-                leading = if n % 2 as u32 == 0 as u32 { n / 2 } else { n / 2 + 1 };
-                i = 0 as u32;
-                while i < leading {
-                    fuzzy_add(&raw mut cs, ncs, &raw mut alloc, current, &raw mut hash, widths);
-                    i = i + 1;
+            if bytes.get(index + count) != Some(&b'[') {
+                for _ in 0..count.div_ceil(2) {
+                    fuzzy_add(&mut characters, current, hash, &mut widths);
                 }
-                cp = cp.offset(n as isize);
+                index += count;
             } else {
-                i = 0 as u32;
-                while i < n / 2 {
-                    fuzzy_add(&raw mut cs, ncs, &raw mut alloc, current, &raw mut hash, widths);
-                    i = i + 1;
+                for _ in 0..count / 2 {
+                    fuzzy_add(&mut characters, current, hash, &mut widths);
                 }
-                if n % 2 as u32 == 0 as u32 {
-                    fuzzy_add(&raw mut cs, ncs, &raw mut alloc, current, &raw mut bracket, widths);
-                    cp = cp.offset((n + 1) as isize);
+                if count % 2 == 0 {
+                    fuzzy_add(&mut characters, current, bracket, &mut widths);
+                    index += count + 1;
                 } else {
-                    end = format_skip(
-                        cp.offset(n as isize)
-                            .offset(1 as i32 as isize),
-                        b"]\0".as_ptr() as *const ::core::ffi::c_char,
-                    );
-                    if end.is_null() {
+                    let style_start = index + count + 1;
+                    // SAFETY: both pointers refer to NUL-terminated strings, and `style_start` is within `text`.
+                    let style_end = unsafe {
+                        format_skip(
+                            text.as_ptr()
+                                .add(style_start),
+                            c"]".as_ptr(),
+                        )
+                    };
+                    if style_end.is_null() {
                         break;
                     }
-                    let style_start = cp.add(n as usize + 1);
-                    let style_bytes =
-                        std::slice::from_raw_parts(style_start.cast(), end.offset_from(style_start) as usize);
-                    if style_parse(&mut sy, grid_default_cell, style_bytes).is_ok() {
-                        current = fuzzy_align(sy.align);
+                    // SAFETY: `format_skip` returns a pointer into the same `text` string.
+                    let style_end = unsafe { style_end.offset_from(text.as_ptr()) as usize };
+                    // SAFETY: the style bytes are a bounded slice from the live input string.
+                    if unsafe { style_parse(&mut style, default_cell, &bytes[style_start..style_end]) }.is_ok() {
+                        current = fuzzy_align(style.align);
                     }
-                    cp = end.offset(1 as i32 as isize);
+                    index = style_end + 1;
                 }
             }
         } else {
-            cp = fuzzy_decode_one(cp, textend, &raw mut ud);
-            if ud.len() as i32 == 1 as i32
-                && (ud.first_byte() as i32 <= 0x1f as i32 || ud.first_byte() as i32 >= 0x7f as i32)
-            {
+            let mut character = Utf8Char::EMPTY;
+            index = fuzzy_decode_one(bytes, index, bytes.len(), &mut character);
+            if character.len() == 1 && (character.first_byte() <= 0x1f || character.first_byte() >= 0x7f) {
                 continue;
             }
-            fuzzy_add(&raw mut cs, ncs, &raw mut alloc, current, &raw mut ud, widths);
+            fuzzy_add(&mut characters, current, character, &mut widths);
         }
     }
-    return cs;
+    (characters, widths)
 }
-unsafe fn fuzzy_column(
-    mut fc: *const fuzzy_char,
-    mut start: *const u32,
-    mut src: *const u32,
-    mut vis: *const u32,
-    mut column: *mut u32,
-) -> i32 {
-    let mut a: Align = (*fc).align;
-    if (*fc).offset < *src.offset(a as isize)
-        || (*fc).offset >= *src.offset(a as isize) + *vis.offset(a as isize)
-    {
-        return -1 as i32;
+fn fuzzy_column(
+    character: &FuzzyCharacter,
+    start: &[u32; 5],
+    source: &[u32; 5],
+    visible: &[u32; 5],
+) -> Option<u32> {
+    let align = character.align as usize;
+    if character.offset < source[align] || character.offset >= source[align] + visible[align] {
+        return None;
     }
-    *column = *start.offset(a as isize) + ((*fc).offset - *src.offset(a as isize));
-    return 0 as i32;
+    Some(start[align] + character.offset - source[align])
 }
-unsafe fn fuzzy_decode(mut tok: *const ::core::ffi::c_char, mut len: usize, mut out: *mut Utf8Char) -> u32 {
-    let mut cp: *const ::core::ffi::c_char = tok;
-    let mut end: *const ::core::ffi::c_char = tok.offset(len as isize);
-    let mut n: u32 = 0 as u32;
-    while cp != end {
-        let c2rust_fresh1 = n;
-        n = n + 1;
-        cp = fuzzy_decode_one(cp, end, out.offset(c2rust_fresh1 as isize));
+fn fuzzy_decode(token: &[u8]) -> Vec<Utf8Char> {
+    let mut characters = Vec::new();
+    let mut index = 0;
+    while index != token.len() {
+        let mut character = Utf8Char::EMPTY;
+        index = fuzzy_decode_one(token, index, token.len(), &mut character);
+        characters.push(character);
     }
-    return n;
+    characters
 }
-unsafe fn fuzzy_score_positions(mut pos: *const u32, mut npos: u32, mut cs: *const fuzzy_char) -> i32 {
-    let mut i: u32 = 0;
-    let mut gap: u32 = 0;
-    let mut span: u32 = 0;
+fn fuzzy_score_positions(positions: &[usize], characters: &[FuzzyCharacter]) -> i32 {
     let mut score: i32 = 0 as i32;
-    if npos == 0 as u32 {
+    if positions.is_empty() {
         return 0 as i32;
     }
-    if *pos.offset(0isize) == 0 as u32 {
+    if positions[0] == 0 {
         score += FUZZY_BONUS_START;
     } else {
-        if fuzzy_is_boundary(&raw const (*cs.offset((*pos.offset(0isize) - 1) as isize)).ud) != 0 {
+        if fuzzy_is_boundary(&characters[positions[0] - 1].character) {
             score += FUZZY_BONUS_BOUNDARY;
         }
-        if *pos.offset(0isize) < FUZZY_PENALTY_LEADING_MAX as u32 {
-            score -= *pos.offset(0isize) as i32 * FUZZY_PENALTY_LEADING;
+        if positions[0] < FUZZY_PENALTY_LEADING_MAX as usize {
+            score -= positions[0] as i32 * FUZZY_PENALTY_LEADING;
         } else {
             score -= FUZZY_PENALTY_LEADING_MAX * FUZZY_PENALTY_LEADING;
         }
     }
-    i = 1 as u32;
-    while i < npos {
-        if *pos.offset(i as isize) == *pos.offset((i - 1) as isize) + 1 {
+    for index in 1..positions.len() {
+        if positions[index] == positions[index - 1] + 1 {
             score += FUZZY_BONUS_CONSECUTIVE;
-        } else if fuzzy_is_boundary(&raw const (*cs.offset((*pos.offset(i as isize) - 1) as isize)).ud) != 0 {
+        } else if fuzzy_is_boundary(&characters[positions[index] - 1].character) {
             score += FUZZY_BONUS_BOUNDARY;
         }
-        i = i + 1;
     }
-    span = *pos.offset((npos - 1) as isize) - *pos.offset(0isize) + 1;
-    gap = span - npos;
+    let span = positions[positions.len() - 1] - positions[0] + 1;
+    let gap = span - positions.len();
     score -= gap as i32 * FUZZY_PENALTY_GAP;
     return score;
 }
-unsafe fn fuzzy_match_fuzzy(
-    mut tok: *const Utf8Char,
-    mut toklen: u32,
-    mut cs: *mut fuzzy_char,
-    mut ncs: u32,
-    mut fold: i32,
-    mut score: *mut i32,
-    mut matched: *mut ::core::ffi::c_char,
-) -> i32 {
-    let mut pi: u32 = 0;
-    let mut ci: u32 = 0;
-    let mut pos = vec![0u32; toklen as usize];
-    let mut found: i32 = 0;
-    let mut value: i32 = 0;
-    if toklen == 0 as u32 || ncs == 0 as u32 {
-        return 0 as i32;
+fn fuzzy_match_fuzzy(
+    token: &[Utf8Char],
+    characters: &[FuzzyCharacter],
+    fold: bool,
+    score: &mut i32,
+    matched: &mut [::core::ffi::c_char],
+) -> bool {
+    if token.is_empty() || characters.is_empty() {
+        return false;
     }
-    ci = 0 as u32;
-    pi = 0 as u32;
-    while pi < toklen {
-        while ci != ncs
-            && fuzzy_char_equal(tok.offset(pi as isize), &raw mut (*cs.offset(ci as isize)).ud, fold) == 0
+
+    let mut positions = vec![0usize; token.len()];
+    let mut character_index = 0;
+    for (token_index, token_character) in token
+        .iter()
+        .enumerate()
+    {
+        while character_index != characters.len()
+            && !fuzzy_char_equal(token_character, &characters[character_index].character, fold)
         {
-            ci = ci + 1;
+            character_index += 1;
         }
-        if ci == ncs {
-            return 0 as i32;
+        if character_index == characters.len() {
+            return false;
         }
-        let c2rust_fresh0 = ci;
-        ci = ci + 1;
-        pos[pi as usize] = c2rust_fresh0;
-        pi = pi + 1;
+        positions[token_index] = character_index;
+        character_index += 1;
     }
-    ci = pos[(toklen - 1) as usize];
-    pi = toklen;
-    while pi > 0 as u32 {
-        found = 0 as i32;
+
+    character_index = positions[token.len() - 1];
+    let mut token_index = token.len();
+    while token_index > 0 {
+        let mut found = false;
         loop {
-            if fuzzy_char_equal(tok.offset((pi - 1) as isize), &raw mut (*cs.offset(ci as isize)).ud, fold) != 0
-            {
-                pos[(pi - 1) as usize] = ci;
-                found = 1 as i32;
+            if fuzzy_char_equal(&token[token_index - 1], &characters[character_index].character, fold) {
+                positions[token_index - 1] = character_index;
+                found = true;
                 break;
-            } else {
-                if ci == 0 as u32 {
-                    break;
-                }
-                ci = ci - 1;
             }
+            if character_index == 0 {
+                break;
+            }
+            character_index -= 1;
         }
-        if found == 0 {
-            return 0 as i32;
+        if !found {
+            return false;
         }
-        if pi != 1 as u32 {
-            ci = ci - 1;
+        if token_index != 1 {
+            character_index -= 1;
         }
-        pi = pi - 1;
+        token_index -= 1;
     }
-    value = fuzzy_score_positions(pos.as_ptr(), toklen, cs);
-    *score += value;
-    pi = 0 as u32;
-    while pi < toklen {
-        *matched.offset(pos[pi as usize] as isize) = 1 as ::core::ffi::c_char;
-        pi = pi + 1;
+
+    *score += fuzzy_score_positions(&positions, characters);
+    for position in positions {
+        matched[position] = 1;
     }
-    return 1 as i32;
+    true
 }
-unsafe fn fuzzy_score_exact(
-    mut start: u32,
-    mut toklen: u32,
-    mut ncs: u32,
-    mut cs: *const fuzzy_char,
-    mut prefix: i32,
-    mut suffix: i32,
+fn fuzzy_score_exact(
+    start: usize,
+    token_len: usize,
+    character_count: usize,
+    characters: &[FuzzyCharacter],
+    prefix: bool,
+    suffix: bool,
 ) -> i32 {
-    let mut score: i32 = 0;
-    score = FUZZY_BONUS_EXACT + toklen as i32 * FUZZY_BONUS_CONSECUTIVE;
-    if prefix != 0 {
+    let mut score = FUZZY_BONUS_EXACT + token_len as i32 * FUZZY_BONUS_CONSECUTIVE;
+    if prefix {
         score += FUZZY_BONUS_PREFIX;
     }
-    if suffix != 0 {
+    if suffix {
         score += FUZZY_BONUS_SUFFIX;
     }
-    if start == 0 as u32 {
+    if start == 0 {
         score += FUZZY_BONUS_START;
-    } else if fuzzy_is_boundary(&raw const (*cs.offset((start - 1) as isize)).ud) != 0 {
+    } else if fuzzy_is_boundary(&characters[start - 1].character) {
         score += FUZZY_BONUS_BOUNDARY;
     }
-    if start < FUZZY_PENALTY_LEADING_MAX as u32 {
+    if start < FUZZY_PENALTY_LEADING_MAX as usize {
         score -= start as i32 * FUZZY_PENALTY_LEADING;
     } else {
         score -= FUZZY_PENALTY_LEADING_MAX * FUZZY_PENALTY_LEADING;
     }
-    if prefix == 0 && suffix == 0 {
-        score -= (ncs - (start + toklen)) as i32;
+    if !prefix && !suffix {
+        score -= (character_count - (start + token_len)) as i32;
     }
-    return score;
+    score
 }
-unsafe fn fuzzy_match_exact(
-    mut tok: *const Utf8Char,
-    mut toklen: u32,
-    mut cs: *mut fuzzy_char,
-    mut ncs: u32,
-    mut fold: i32,
-    mut prefix: i32,
-    mut suffix: i32,
-    mut score: *mut i32,
-    mut matched: *mut ::core::ffi::c_char,
-) -> i32 {
-    let mut start: u32 = 0;
-    let mut end: u32 = 0;
-    let mut i: u32 = 0;
-    let mut j: u32 = 0;
-    let mut best: u32 = 0 as u32;
-    let mut ok: i32 = 0;
-    let mut found: i32 = 0 as i32;
-    let mut value: i32 = 0;
-    let mut bestscore: i32 = 0 as i32;
-    if toklen == 0 as u32 || toklen > ncs {
-        return 0 as i32;
+fn fuzzy_match_exact(
+    token: &[Utf8Char],
+    characters: &[FuzzyCharacter],
+    fold: bool,
+    prefix: bool,
+    suffix: bool,
+    score: &mut i32,
+    matched: Option<&mut [::core::ffi::c_char]>,
+) -> bool {
+    if token.is_empty() || token.len() > characters.len() {
+        return false;
     }
-    if prefix != 0 && suffix != 0 {
-        if toklen != ncs {
-            return 0 as i32;
+
+    let (start, end) = if prefix && suffix {
+        if token.len() != characters.len() {
+            return false;
         }
-        start = 0 as u32;
-        end = 1 as u32;
-    } else if prefix != 0 {
-        start = 0 as u32;
-        end = 1 as u32;
-    } else if suffix != 0 {
-        start = ncs - toklen;
-        end = start + 1;
+        (0, 1)
+    } else if prefix {
+        (0, 1)
+    } else if suffix {
+        let start = characters.len() - token.len();
+        (start, start + 1)
     } else {
-        start = 0 as u32;
-        end = ncs - toklen + 1;
-    }
-    i = start;
-    while i < end {
-        ok = 1 as i32;
-        j = 0 as u32;
-        while j < toklen {
-            if fuzzy_char_equal(tok.offset(j as isize), &raw mut (*cs.offset((i + j) as isize)).ud, fold) == 0 {
-                ok = 0 as i32;
-                break;
-            } else {
-                j = j + 1;
-            }
+        (0, characters.len() - token.len() + 1)
+    };
+
+    let mut best = 0;
+    let mut best_score = None;
+    for candidate in start..end {
+        let candidate_characters = &characters[candidate..candidate + token.len()];
+        if !token
+            .iter()
+            .zip(candidate_characters)
+            .all(|(token_character, character)| fuzzy_char_equal(token_character, &character.character, fold))
+        {
+            continue;
         }
-        if ok != 0 {
-            value = fuzzy_score_exact(i, toklen, ncs, cs, prefix, suffix);
-            if found == 0 || value > bestscore {
-                found = 1 as i32;
-                best = i;
-                bestscore = value;
-            }
-        }
-        i = i + 1;
-    }
-    if found == 0 {
-        return 0 as i32;
-    }
-    *score += bestscore;
-    if !matched.is_null() {
-        i = 0 as u32;
-        while i < toklen {
-            *matched.offset((best + i) as isize) = 1 as ::core::ffi::c_char;
-            i = i + 1;
+        let value = fuzzy_score_exact(candidate, token.len(), characters.len(), characters, prefix, suffix);
+        if best_score.is_none_or(|current| value > current) {
+            best = candidate;
+            best_score = Some(value);
         }
     }
-    return 1 as i32;
+    let Some(best_score) = best_score else {
+        return false;
+    };
+    *score += best_score;
+    if let Some(matched) = matched {
+        matched[best..best + token.len()].fill(1);
+    }
+    true
 }
-unsafe fn fuzzy_parse_term(
-    mut start: *const ::core::ffi::c_char,
-    mut end: *const ::core::ffi::c_char,
-    mut term: *mut fuzzy_term,
-) -> i32 {
-    ptr::write_bytes(term, 0, 1);
-    if start == end {
-        return 0 as i32;
+fn fuzzy_parse_term(mut text: &[u8]) -> Option<FuzzyTerm<'_>> {
+    let inverse = text.first() == Some(&b'!');
+    if inverse {
+        text = &text[1..];
     }
-    if *start as i32 == '!' as i32 {
-        (*term).inverse = 1 as i32;
-        start = start.offset(1);
+    if text.is_empty() {
+        return None;
     }
-    if start == end {
-        return 0 as i32;
+
+    let mut exact = inverse;
+    let mut prefix = false;
+    if text[0] == b'\'' {
+        exact = true;
+        text = &text[1..];
+    } else if text[0] == b'^' {
+        exact = true;
+        prefix = true;
+        text = &text[1..];
     }
-    if *start as i32 == '\'' as i32 {
-        (*term).exact = 1 as i32;
-        start = start.offset(1);
-    } else if *start as i32 == '^' as i32 {
-        (*term).exact = 1 as i32;
-        (*term).prefix = 1 as i32;
-        start = start.offset(1);
+    if text.is_empty() {
+        return None;
     }
-    if start == end {
-        return 0 as i32;
+
+    let suffix = text.last() == Some(&b'$');
+    if suffix {
+        exact = true;
+        text = &text[..text.len() - 1];
     }
-    if *end.offset(-1isize) as i32 == '$' as i32 {
-        (*term).exact = 1 as i32;
-        (*term).suffix = 1 as i32;
-        end = end.offset(-1);
+    if text.is_empty() {
+        return None;
     }
-    if start == end {
-        return 0 as i32;
-    }
-    if (*term).inverse != 0 {
-        (*term).exact = 1 as i32;
-    }
-    (*term).text = start;
-    (*term).len = end.offset_from(start) as usize;
-    return 1 as i32;
+    Some(FuzzyTerm {
+        inverse,
+        exact,
+        prefix,
+        suffix,
+        text,
+    })
 }
-unsafe fn fuzzy_match_term(
-    mut term: *const fuzzy_term,
-    mut tok: *mut Utf8Char,
-    mut cs: *mut fuzzy_char,
-    mut ncs: u32,
-    mut fold: i32,
-    mut score: *mut i32,
-    mut matched: *mut ::core::ffi::c_char,
-) -> i32 {
-    let mut toklen: u32 = 0;
-    let mut value: i32 = 0 as i32;
-    let mut matched_term: i32 = 0;
-    toklen = fuzzy_decode((*term).text, (*term).len, tok);
-    if (*term).exact != 0 {
-        matched_term = fuzzy_match_exact(
-            tok,
-            toklen,
-            cs,
-            ncs,
-            fold,
-            (*term).prefix,
-            (*term).suffix,
-            &raw mut value,
-            if (*term).inverse != 0 { ptr::null_mut() } else { matched },
-        );
+
+fn fuzzy_match_term(
+    term: &FuzzyTerm<'_>,
+    characters: &[FuzzyCharacter],
+    fold: bool,
+    score: &mut i32,
+    matched: &mut [::core::ffi::c_char],
+) -> bool {
+    let token = fuzzy_decode(term.text);
+    let mut value = 0;
+    let matched_term = if term.exact {
+        let highlights = if term.inverse { None } else { Some(&mut *matched) };
+        fuzzy_match_exact(&token, characters, fold, term.prefix, term.suffix, &mut value, highlights)
     } else {
-        matched_term = fuzzy_match_fuzzy(
-            tok,
-            toklen,
-            cs,
-            ncs,
-            fold,
-            &raw mut value,
-            if (*term).inverse != 0 { ptr::null_mut() } else { matched },
-        );
+        fuzzy_match_fuzzy(&token, characters, fold, &mut value, matched)
+    };
+    if term.inverse {
+        return !matched_term;
     }
-    if (*term).inverse != 0 {
-        return (matched_term == 0) as i32;
-    }
-    if matched_term == 0 {
-        return 0 as i32;
+    if !matched_term {
+        return false;
     }
     *score += value;
-    return 1 as i32;
+    true
 }
-unsafe fn fuzzy_match_group(
-    mut start: *const ::core::ffi::c_char,
-    mut end: *const ::core::ffi::c_char,
-    mut tok: *mut Utf8Char,
-    mut cs: *mut fuzzy_char,
-    mut ncs: u32,
-    mut fold: i32,
-    mut score: *mut i32,
-    mut matched: *mut ::core::ffi::c_char,
-) -> i32 {
-    let mut cp: *const ::core::ffi::c_char = start;
-    let mut sp: *const ::core::ffi::c_char = ptr::null();
-    let mut term: fuzzy_term = fuzzy_term {
-        inverse: 0,
-        exact: 0,
-        prefix: 0,
-        suffix: 0,
-        text: ptr::null(),
-        len: 0,
-    };
-    let mut any: i32 = 0 as i32;
-    *score = 0 as i32;
-    while cp != end {
-        while cp != end && *cp as i32 == ' ' as i32 {
-            cp = cp.offset(1);
+
+fn fuzzy_match_group(
+    group: &[u8],
+    characters: &[FuzzyCharacter],
+    fold: bool,
+    score: &mut i32,
+    matched: &mut [::core::ffi::c_char],
+) -> bool {
+    let mut index = 0;
+    let mut any = false;
+    *score = 0;
+    while index != group.len() {
+        while group.get(index) == Some(&b' ') {
+            index += 1;
         }
-        if cp == end {
+        if index == group.len() {
             break;
         }
-        sp = cp;
-        while cp != end && *cp as i32 != ' ' as i32 {
-            cp = cp.offset(1);
+        let start = index;
+        while index != group.len() && group[index] != b' ' {
+            index += 1;
         }
-        if fuzzy_parse_term(sp, cp, &raw mut term) == 0 {
-            return 0 as i32;
-        }
-        any = 1 as i32;
-        if fuzzy_match_term(&raw mut term, tok, cs, ncs, fold, score, matched) == 0 {
-            return 0 as i32;
+        let Some(term) = fuzzy_parse_term(&group[start..index]) else {
+            return false;
+        };
+        any = true;
+        if !fuzzy_match_term(&term, characters, fold, score, matched) {
+            return false;
         }
     }
-    return any;
+    any
 }
 /// Return the highlighted columns for the best matching query group, if any.
 pub unsafe fn fuzzy_match(
-    mut pattern: *const ::core::ffi::c_char,
-    mut text: *const ::core::ffi::c_char,
-    mut width: u_int,
-    mut score: *mut u_int,
+    pattern: *const ::core::ffi::c_char,
+    text: *const ::core::ffi::c_char,
+    width: u_int,
+    score: *mut u_int,
 ) -> *mut bitstr_t {
-    let mut cs: *mut fuzzy_char = ptr::null_mut();
-    let mut matched: Vec<::core::ffi::c_char>;
-    let mut best: Vec<::core::ffi::c_char>;
-    let mut tok: Vec<Utf8Char>;
-    let mut mask: *mut bitstr_t = ptr::null_mut();
-    let mut ncs: u32 = 0;
-    let mut i: u32 = 0;
-    let mut j: u32 = 0;
-    let mut column: u32 = 0;
-    let mut widths: [u32; 5] = [0; 5];
-    let mut start: [u32; 5] = [0; 5];
-    let mut src: [u32; 5] = [0; 5];
-    let mut vis: [u32; 5] = [0; 5];
-    let mut wl: u32 = 0;
-    let mut wc: u32 = 0;
-    let mut wr: u32 = 0;
-    let mut wa: u32 = 0;
-    let mut cp: *const ::core::ffi::c_char = ptr::null();
-    let mut sp: *const ::core::ffi::c_char = ptr::null();
-    let mut bestscore: i32 = 0 as i32;
-    let mut groupscore: i32 = 0;
-    let mut found: i32 = 0 as i32;
-    let mut fold: i32 = 0;
-    if width == 0 as u32 {
+    if width == 0 {
         return ptr::null_mut();
     }
-    cp = pattern;
-    while *cp as i32 == ' ' as i32 || *cp as i32 == '|' as i32 {
-        cp = cp.offset(1);
-    }
-    if *cp as i32 == '\0' as i32 {
+
+    let pattern = CStr::from_ptr(pattern);
+    let pattern_bytes = pattern.to_bytes();
+    if pattern_bytes
+        .iter()
+        .all(|byte| *byte == b' ' || *byte == b'|')
+    {
         if !score.is_null() {
-            *score = 0 as u32;
+            *score = 0;
         }
-        return calloc(((width + 7) >> 3 as i32) as usize, size_of::<bitstr_t>()) as *mut bitstr_t;
+        return calloc(((width + 7) >> 3) as usize, size_of::<bitstr_t>()) as *mut bitstr_t;
     }
-    fold = 1 as i32;
-    cp = pattern;
-    while *cp as i32 != '\0' as i32 {
-        if *cp as i32 >= 'A' as i32 && *cp as i32 <= 'Z' as i32 {
-            fold = 0 as i32;
+
+    let fold = !pattern_bytes
+        .iter()
+        .any(u8::is_ascii_uppercase);
+    let (characters, widths) = fuzzy_scan(CStr::from_ptr(text));
+    let mut matched = vec![
+        0;
+        characters
+            .len()
+            .max(1)
+    ];
+    let mut best = matched.clone();
+    let mut best_score = None;
+    let mut index = 0;
+    while index != pattern_bytes.len() {
+        while matches!(pattern_bytes.get(index), Some(b' ' | b'|')) {
+            index += 1;
+        }
+        if index == pattern_bytes.len() {
             break;
-        } else {
-            cp = cp.offset(1);
         }
-    }
-    cs = fuzzy_scan(text, &raw mut ncs, &raw mut widths as *mut u32);
-    matched = vec![0; ncs.max(1) as usize];
-    best = matched.clone();
-    tok = vec![Utf8Char::EMPTY; strlen(pattern) + 1];
-    cp = pattern;
-    while *cp as i32 != '\0' as i32 {
-        while *cp as i32 == ' ' as i32 || *cp as i32 == '|' as i32 {
-            cp = cp.offset(1);
-        }
-        if *cp as i32 == '\0' as i32 {
-            break;
-        }
-        sp = cp;
-        while *cp as i32 != '\0' as i32 && *cp as i32 != '|' as i32 {
-            cp = cp.offset(1);
+        let start = index;
+        while index != pattern_bytes.len() && pattern_bytes[index] != b'|' {
+            index += 1;
         }
         matched.fill(0);
-        if fuzzy_match_group(sp, cp, tok.as_mut_ptr(), cs, ncs, fold, &raw mut groupscore, matched.as_mut_ptr())
-            != 0
-        {
-            if found == 0 || groupscore > bestscore {
-                found = 1 as i32;
-                bestscore = groupscore;
+        let mut group_score = 0;
+        if fuzzy_match_group(&pattern_bytes[start..index], &characters, fold, &mut group_score, &mut matched) {
+            if best_score.is_none_or(|current| group_score > current) {
+                best_score = Some(group_score);
                 best.copy_from_slice(&matched);
             }
         }
     }
-    if found == 0 {
-        free(cs as *mut ::core::ffi::c_void);
+    let Some(best_score) = best_score else {
         return ptr::null_mut();
-    }
-    wl = widths[Align::Left as usize];
-    wc = widths[Align::Centre as usize];
-    wr = widths[Align::Right as usize];
-    wa = widths[Align::AbsoluteCentre as usize];
-    while wl + wc + wr > width {
-        if wc > 0 as u32 {
-            wc = wc - 1;
-        } else if wr > 0 as u32 {
-            wr = wr - 1;
+    };
+
+    let mut width_left = widths[Align::Left as usize];
+    let mut width_centre = widths[Align::Centre as usize];
+    let mut width_right = widths[Align::Right as usize];
+    let mut width_absolute_centre = widths[Align::AbsoluteCentre as usize];
+    while width_left + width_centre + width_right > width {
+        if width_centre > 0 {
+            width_centre -= 1;
+        } else if width_right > 0 {
+            width_right -= 1;
         } else {
-            wl = wl - 1;
+            width_left -= 1;
         }
     }
-    if wa > width {
-        wa = width;
+    if width_absolute_centre > width {
+        width_absolute_centre = width;
     }
-    start[Align::Left as usize] = 0 as u32;
-    src[Align::Left as usize] = 0 as u32;
-    vis[Align::Left as usize] = wl;
-    start[Align::Right as usize] = width - wr;
-    src[Align::Right as usize] = widths[Align::Right as usize] - wr;
-    vis[Align::Right as usize] = wr;
-    start[Align::Centre as usize] = wl + (width - wr - wl) / 2 - wc / 2;
-    src[Align::Centre as usize] = widths[Align::Centre as usize] / 2 - wc / 2;
-    vis[Align::Centre as usize] = wc;
-    start[Align::AbsoluteCentre as usize] = (width - wa) / 2;
-    src[Align::AbsoluteCentre as usize] = 0 as u32;
-    vis[Align::AbsoluteCentre as usize] = wa;
-    mask = calloc(((width + 7) >> 3 as i32) as usize, size_of::<bitstr_t>()) as *mut bitstr_t;
-    i = 0 as u32;
-    while i < ncs {
-        if best[i as usize] != 0 {
-            if fuzzy_column(
-                cs.offset(i as isize),
-                &raw mut start as *mut u32,
-                &raw mut src as *mut u32,
-                &raw mut vis as *mut u32,
-                &raw mut column,
-            ) == 0 as i32
-            {
-                j = 0 as u32;
-                while j < (*cs.offset(i as isize)).width && column + j < width {
-                    let bit = column + j;
-                    *mask.offset((bit >> 3 as i32) as isize) = (*mask.offset((bit >> 3 as i32) as isize) as i32
-                        | (1 as i32) << (bit & 0x7 as u32))
-                        as bitstr_t;
-                    j = j + 1;
+
+    let mut start = [0; 5];
+    let mut source = [0; 5];
+    let mut visible = [0; 5];
+    start[Align::Right as usize] = width - width_right;
+    source[Align::Right as usize] = widths[Align::Right as usize] - width_right;
+    visible[Align::Left as usize] = width_left;
+    visible[Align::Right as usize] = width_right;
+    start[Align::Centre as usize] = width_left + (width - width_right - width_left) / 2 - width_centre / 2;
+    source[Align::Centre as usize] = widths[Align::Centre as usize] / 2 - width_centre / 2;
+    visible[Align::Centre as usize] = width_centre;
+    start[Align::AbsoluteCentre as usize] = (width - width_absolute_centre) / 2;
+    visible[Align::AbsoluteCentre as usize] = width_absolute_centre;
+
+    let mask = calloc(((width + 7) >> 3) as usize, size_of::<bitstr_t>()) as *mut bitstr_t;
+    for (index, character) in characters
+        .iter()
+        .enumerate()
+    {
+        if best[index] == 0 {
+            continue;
+        }
+        if let Some(column) = fuzzy_column(character, &start, &source, &visible) {
+            for offset in 0..character.width {
+                let bit = column + offset;
+                if bit >= width {
+                    break;
                 }
+                let byte = mask.add((bit >> 3) as usize);
+                *byte |= 1 << (bit & 0x7);
             }
         }
-        i = i + 1;
     }
-    free(cs as *mut ::core::ffi::c_void);
     if !score.is_null() {
-        *score = if bestscore < 0 as i32 {
-            0 as u32
-        } else {
-            bestscore as u32
-        };
+        *score = best_score.max(0) as u32;
     }
-    return mask;
+    mask
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn character_comparison_preserves_raw_byte_edges() {
+        assert!(fuzzy_char_equal(&Utf8Char::EMPTY, &Utf8Char::EMPTY, false));
+        assert!(fuzzy_char_equal(&Utf8Char::from_byte(0), &Utf8Char::from_byte(0), false));
+        assert!(fuzzy_char_equal(&Utf8Char::from_byte(0xff), &Utf8Char::from_byte(0xff), true));
+        assert!(fuzzy_char_equal(&Utf8Char::from_byte(b'A'), &Utf8Char::from_byte(b'a'), true));
+        assert!(!fuzzy_char_equal(&Utf8Char::from_byte(b'A'), &Utf8Char::from_byte(b'a'), false));
+
+        let bytes = [b'x'; Utf8Char::CAPACITY];
+        let character = Utf8Char::from_parts(&bytes, 1);
+        assert!(fuzzy_char_equal(&character, &character, false));
+    }
 }

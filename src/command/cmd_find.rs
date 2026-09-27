@@ -3,7 +3,7 @@ use crate::app::log::LogBytes;
 use crate::app::server::{clients, marked_pane_state, server_check_marked};
 pub use crate::app::server_client::client;
 use crate::command::cmd::{cmd_mouse_pane, cmd_mouse_window};
-use crate::environment::{self as environment, EnvironmentValue};
+use crate::environment::Environment;
 use crate::mux::model::{ModelRegistry, PaneKey, SessionKey, WinLinkKey, WindowKey};
 pub use crate::mux::session::session;
 use crate::mux::session::{
@@ -18,13 +18,19 @@ use crate::mux::window::{
     window_pane_tree_first, window_pane_tree_next, winlink_find_by_index, winlink_next_by_number,
     winlink_previous_by_number, winlinks_first, winlinks_last, winlinks_next,
 };
-use crate::platform::bytes::ByteWriter;
+use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
 use crate::platform::compat::strtonum::strtonum_bytes;
 use crate::terminal::tty_keys::MouseEvent;
 use bstr::ByteSlice;
 use std::ffi::{CStr, CString, c_char};
 use std::fmt;
 use std::ptr;
+
+macro_rules! borrowed_c_str {
+    ($pointer:expr $(,)?) => {
+        CStr::from_ptr($pointer)
+    };
+}
 
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_get_current, cmdq_get_event};
@@ -370,24 +376,24 @@ unsafe fn cmd_find_inside_pane(client: *mut client) -> *mut window_pane {
     let mut pane = window_pane_tree_first();
     while !pane.is_null() {
         if crate::mux::window::window_pane_fd(pane).is_some()
-            && CStr::from_ptr(
+            && borrowed_c_str!(
                 (*pane)
                     .tty
                     .as_ptr(),
-            ) == CStr::from_ptr((*client).ttyname)
+            ) == borrowed_c_str!((*client).ttyname)
         {
             break;
         }
         pane = window_pane_tree_next(pane);
     }
-    if pane.is_null()
-        && let Some(entry) = environment::find_entry((*client).environ, c"TMUX_PANE".as_ptr())
-    {
-        let value = match entry.value() {
-            EnvironmentValue::Cleared => ptr::null(),
-            EnvironmentValue::Value(value) => value.as_ptr(),
-        };
-        pane = window_pane_find_by_id_str(value);
+    if pane.is_null() {
+        let environment: &Environment = &*(*client).environ;
+        if let Some(value) = environment
+            .find_bytes(b"TMUX_PANE")
+            .and_then(|entry| entry.value_bytes())
+        {
+            pane = window_pane_find_by_id_str(build_c_string_or_fatal(|output| output.bytes(&value)).as_ptr());
+        }
     }
     if !pane.is_null() {
         crate::log_debug!(
@@ -395,10 +401,10 @@ unsafe fn cmd_find_inside_pane(client: *mut client) -> *mut window_pane {
             (*pane)
                 .id
                 .get(),
-            LogBytes::c_str(
+            LogBytes::new(
                 (*pane)
                     .tty
-                    .as_ptr()
+                    .as_bytes()
             ),
         );
     }
@@ -598,7 +604,7 @@ unsafe fn cmd_find_match_winlink(state: &mut cmd_find_state, matches: impl Fn(&C
     while !winlink_pointer.is_null() {
         let winlink = &*winlink_pointer;
         let window = &*winlink.window();
-        if matches(CStr::from_ptr(window.name)) {
+        if matches(borrowed_c_str!(window.name)) {
             let found = state.winlink();
             if !found.is_null() {
                 return NameMatch::Ambiguous;
@@ -1024,10 +1030,14 @@ unsafe fn cmd_find_log_state(prefix: &str, state: &cmd_find_state) {
         let session = &*session_pointer;
         let session_id = session.id;
         let session_id = session_id.get();
-        let session_name = session
-            .name
-            .as_ptr();
-        crate::log_debug!("{prefix}: s=${session_id} {}", LogBytes::c_str(session_name));
+        crate::log_debug!(
+            "{prefix}: s=${session_id} {}",
+            LogBytes::new(
+                session
+                    .name
+                    .as_bytes()
+            )
+        );
     }
     let winlink_pointer = state.winlink();
     let window_pointer = state.window();
@@ -1045,7 +1055,7 @@ unsafe fn cmd_find_log_state(prefix: &str, state: &cmd_find_state) {
             winlink.idx as u32,
             (winlink.window() == window_pointer) as i32,
             window_id,
-            LogBytes::c_str(window.name),
+            LogBytes::new(borrowed_c_str!(window.name).to_bytes()),
         );
     }
     let pane_pointer = state.pane();
@@ -1272,7 +1282,7 @@ pub unsafe fn cmd_find_target(
     if flags.contains(FindFlags::CAN_FAIL) {
         flags |= FindFlags::QUIET;
     }
-    let target = (!target.is_null()).then(|| CStr::from_ptr(target));
+    let target = (!target.is_null()).then(|| borrowed_c_str!(target));
     crate::log_debug!(
         "cmd_find_target: target {}, type {}, item {}, flags {}",
         LogBytes(target.map_or(b"none", CStr::to_bytes)),
@@ -1671,7 +1681,7 @@ pub unsafe fn cmd_find_client(
     if target.is_null() {
         return cmd_find_current_client(item, quiet);
     }
-    let name = client_target_name(CStr::from_ptr(target).to_bytes());
+    let name = client_target_name(borrowed_c_str!(target).to_bytes());
     let mut c = clients.tqh_first;
     while !c.is_null() {
         if !(*c)
@@ -1679,8 +1689,8 @@ pub unsafe fn cmd_find_client(
             .is_null()
             && client_target_matches(
                 name,
-                CStr::from_ptr((*c).name).to_bytes(),
-                CStr::from_ptr((*c).ttyname).to_bytes(),
+                borrowed_c_str!((*c).name).to_bytes(),
+                borrowed_c_str!((*c).ttyname).to_bytes(),
             )
         {
             break;
@@ -1695,7 +1705,7 @@ pub unsafe fn cmd_find_client(
             message.bytes(name);
         });
     }
-    crate::log_debug!("cmd_find_client: target {}, return {}", LogBytes::c_str(target), CPointer(c),);
+    crate::log_debug!("cmd_find_client: target {}, return {}", LogBytes::new(name), CPointer(c),);
     c
 }
 

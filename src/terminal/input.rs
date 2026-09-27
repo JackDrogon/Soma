@@ -42,6 +42,7 @@ pub use crate::app::server_client::client_theme;
 pub use crate::app::server_client::input_requests;
 use crate::config::options::OptionStore;
 use crate::mux::alerts::alerts_queue;
+use crate::mux::model::PaneKey;
 use crate::mux::session::session_has;
 
 use crate::mux::window::{
@@ -60,17 +61,11 @@ use crate::terminal::utf8::{Utf8Char, utf8_append, utf8_copy, utf8_isvalid, utf8
 
 use crate::app::server::clients as server_clients;
 use crate::app::server_fn::{server_redraw_window_borders, server_status_window};
-use crate::events::payload::{
-    event_payload_create, event_payload_set_int, event_payload_set_pane, event_payload_set_session,
-    event_payload_set_string, event_payload_set_target, event_payload_set_time, event_payload_set_uint,
-    event_payload_set_window,
-};
+use crate::events::payload::{event_payload_create, event_payload_set_target};
 use crate::events::{events_fire, events_fire_pane};
 
 use crate::app::tmux::{get_timer, getversion, global_options, global_w_options};
-use crate::config::options::{
-    options_get_number, options_get_only, options_remove_or_default, options_set_number,
-};
+use crate::config::options::options_remove_or_default;
 use crate::platform::xmalloc::xmalloc;
 use crate::terminal::colour::{AnsiColour, Colour, ColourPalette};
 use crate::terminal::grid::{
@@ -91,9 +86,9 @@ use crate::terminal::hyperlinks::hyperlinks_put;
 /// `posix_memalign`, where the allocation-failure test refuses it.
 #[repr(align(64))]
 pub struct InputParser {
-    /// The pane replies go to and whose options apply; null for a popup or
+    /// The pane replies go to and whose options apply; none for a popup or
     /// copy-mode screen.
-    pane: *mut window_pane,
+    pane: Option<PaneKey>,
     writer: ScreenWriter,
     palette: *mut ColourPalette,
     /// The client a popup parser belongs to, or null.
@@ -712,13 +707,13 @@ impl InputAction {
             Self::C0Dispatch => input_c0_dispatch(parser),
             Self::Print => input_print(parser),
             Self::TopBitSet => input_top_bit_set(parser),
-            Self::Intermediate => input_intermediate(parser),
-            Self::Parameter => input_parameter(parser),
+            Self::Intermediate => input_intermediate(&mut *parser),
+            Self::Parameter => input_parameter(&mut *parser),
             Self::EscDispatch => input_esc_dispatch(parser),
             Self::CsiDispatch => input_csi_dispatch(parser),
             Self::CollectString => input_input(parser),
             Self::DcsDispatch => input_dcs_dispatch(parser),
-            Self::EndBel => input_end_bel(parser),
+            Self::EndBel => input_end_bel(&mut *parser),
         }
     }
 }
@@ -1012,6 +1007,23 @@ impl Drop for InputDeadlineState {
 }
 
 impl InputParser {
+    fn pane(&self) -> *mut window_pane {
+        let Some(key) = self.pane else {
+            return ptr::null_mut();
+        };
+        // SAFETY: parsers are registered with the server role while its driver owns the core;
+        // this lookup does not re-enter the registry or retain the reference.
+        unsafe {
+            self.deadline_state
+                .core
+                .with_registry(|registry| {
+                    registry
+                        .pane(key)
+                        .map_or(ptr::null_mut(), |pane| ptr::from_ref(pane).cast_mut())
+                })
+        }
+    }
+
     /// A parser in the ground state, registered with `core` for its timers.
     ///
     /// Registration needs the final address, so the allocation is made
@@ -1029,6 +1041,9 @@ impl InputParser {
         let (owner, orders) = core
             .try_register_input_context(address)
             .unwrap_or_else(|_| crate::fatalx!("out of memory"));
+        let pane = pane
+            .as_ref()
+            .and_then(|pane| pane.key);
         allocation.write(Self {
             pane,
             writer: ScreenWriter::default(),
@@ -1084,7 +1099,7 @@ impl Drop for InputParser {
                 input_free_request(request);
                 request = next;
             }
-            screen_write_stop_sync((*parser).pane);
+            screen_write_stop_sync((*parser).pane());
         }
     }
 }
@@ -1133,8 +1148,8 @@ impl InputContexts {
     }
 }
 
-unsafe fn input_arm_deadline(ictx: *mut InputParser, kind: DeadlineKind, at: Instant) {
-    let state = input_deadline_state(ictx);
+unsafe fn input_arm_deadline(parser: *mut InputParser, kind: DeadlineKind, at: Instant) {
+    let state = input_deadline_state(&*parser);
     let (order, revision) = match kind {
         DeadlineKind::InputGround => (state.ground_order, &state.ground_revision),
         DeadlineKind::InputRequest => (state.request_order, &state.request_revision),
@@ -1148,8 +1163,8 @@ unsafe fn input_arm_deadline(ictx: *mut InputParser, kind: DeadlineKind, at: Ins
     ));
 }
 
-unsafe fn input_cancel_deadline(ictx: *mut InputParser, kind: DeadlineKind) {
-    let state = input_deadline_state(ictx);
+unsafe fn input_cancel_deadline(parser: *mut InputParser, kind: DeadlineKind) {
+    let state = input_deadline_state(&*parser);
     state
         .core
         .disarm(DeadlineOwner::Input(state.owner), kind);
@@ -1171,7 +1186,7 @@ pub(crate) unsafe fn input_handle_deadline(core: CoreHandle, due: DueDeadline) {
     let Some(context) = core.input_context(owner) else {
         return;
     };
-    let state = input_deadline_state(context.as_ptr());
+    let state = input_deadline_state(context.as_ref());
     let revision = match due.kind {
         DeadlineKind::InputGround => &state.ground_revision,
         DeadlineKind::InputRequest => &state.request_revision,
@@ -1208,17 +1223,17 @@ unsafe fn input_stop_utf8(parser: *mut InputParser) {
     (*parser).utf8_started = false;
 }
 
-unsafe fn input_fire_pane_title_changed(pane: &window_pane, title: &[u8]) {
+unsafe fn input_fire_pane_title_changed(pane: &mut window_pane, title: &[u8]) {
     let pane_pointer = ptr::from_ref(pane).cast_mut();
     let window = &*pane.window();
-    let window_pointer = ptr::from_ref(window).cast_mut();
     let mut target = cmd_find_state::default();
     let payload = event_payload_create();
     cmd_find_from_pane(&mut target, pane_pointer, crate::command::cmd_find::FindFlags::empty());
     event_payload_set_target(payload, &target);
-    event_payload_set_pane(payload, c"pane".as_ptr(), pane_pointer);
-    event_payload_set_window(payload, c"window".as_ptr(), window_pointer);
-    event_payload_set_string(payload, c"new_title".as_ptr(), |value| value.bytes(title));
+    let payload = &mut *payload;
+    payload.set_pane(b"pane", pane);
+    payload.set_window(b"window", window);
+    payload.set(b"new_title", title);
     events_fire(c"pane-title-changed".as_ptr(), payload);
 }
 
@@ -1241,8 +1256,7 @@ unsafe fn input_start_ground_timer(parser: *mut InputParser) {
 }
 
 /// Back to the default cell and ASCII sets; DECRC then restores this at the origin.
-unsafe fn input_reset_cell(parser: *mut InputParser) {
-    let parser = &mut *parser;
+fn input_reset_cell(parser: &mut InputParser) {
     parser.cell = InputCell {
         cell: grid_default_cell,
         ..InputCell::default()
@@ -1286,8 +1300,8 @@ unsafe fn input_restore_state(parser: *mut InputParser) {
     }
     screen_write_cursormove(writer, Some(saved.cursor_x), Some(saved.cursor_y), false);
 }
-unsafe fn input_deadline_state(ictx: *mut InputParser) -> &'static InputDeadlineState {
-    &(*ictx).deadline_state
+fn input_deadline_state(parser: &InputParser) -> &InputDeadlineState {
+    &parser.deadline_state
 }
 
 fn input_unregister_deadlines(state: &InputDeadlineState) {
@@ -1347,8 +1361,8 @@ pub(crate) unsafe fn input_free(parser: *mut InputParser) {
 /// Drops any sequence in progress and resets the cell; with `clear` nonzero
 /// the pane's screen is reset too.
 pub unsafe fn input_reset(parser: *mut InputParser, clear: i32) {
-    let pane = (*parser).pane;
-    input_reset_cell(parser);
+    let pane = (*parser).pane();
+    input_reset_cell(&mut *parser);
     if clear != 0 && !pane.is_null() {
         let writer: *mut ScreenWriter = &raw mut (*parser).writer;
         *writer = input_pane_writer(pane);
@@ -1609,12 +1623,12 @@ unsafe fn input_write_reply(parser: *mut InputParser, data: &[u8]) {
     {
         replies.extend_from_slice(data);
     } else if !(*parser)
-        .pane
+        .pane()
         .is_null()
     {
         // Replies go back to the pane PTY (upstream: bufferevent_write(ictx->event)).
         crate::mux::window::window_pane_write_raw(
-            (*parser).pane,
+            (*parser).pane(),
             data.as_ptr()
                 .cast(),
             data.len(),
@@ -1726,8 +1740,7 @@ unsafe fn input_print(parser: *mut InputParser) {
         .remove(CellAttributes::CHARSET);
 }
 
-unsafe fn input_intermediate(parser: *mut InputParser) {
-    let parser = &mut *parser;
+fn input_intermediate(parser: &mut InputParser) {
     if !parser
         .intermediates
         .push(parser.current_byte)
@@ -1738,8 +1751,7 @@ unsafe fn input_intermediate(parser: *mut InputParser) {
     }
 }
 
-unsafe fn input_parameter(parser: *mut InputParser) {
-    let parser = &mut *parser;
+fn input_parameter(parser: &mut InputParser) {
     if !parser
         .parameter_bytes
         .push(parser.current_byte)
@@ -1773,7 +1785,7 @@ unsafe fn input_c0_dispatch(parser: *mut InputParser) {
         0x00 => {}
         // BEL
         0x07 => {
-            let pane = (*parser).pane;
+            let pane = (*parser).pane();
             if !pane.is_null() {
                 events_fire_pane(c"pane-bell".as_ptr(), pane);
                 let pane = &*pane;
@@ -1917,7 +1929,7 @@ unsafe fn input_esc_dispatch(parser: *mut InputParser) {
             {
                 palette.reset();
             }
-            input_reset_cell(parser);
+            input_reset_cell(&mut *parser);
             screen_write_reset(writer);
             screen_write_fullredraw(writer);
         }
@@ -2066,7 +2078,7 @@ unsafe fn input_csi_dispatch(parser: *mut InputParser) {
         CsiCommand::ModOff => {
             if (*parser).param(0, 0, 0) == 4 {
                 screen_write_mode_clear(writer, ScreenMode::EXTENDED_KEY_MODES);
-                if options_get_number(global_options, c"extended-keys".as_ptr()) == 2 {
+                if (&mut *global_options).number(b"extended-keys") == 2 {
                     screen_write_mode_set(writer, ScreenMode::EXTENDED_KEYS);
                 }
             }
@@ -2237,7 +2249,7 @@ unsafe fn input_csi_dispatch_modset(parser: *mut InputParser) {
         return;
     }
     let requested = (*parser).param(1, 0, 0);
-    let extended_keys = options_get_number(global_options, c"extended-keys".as_ptr());
+    let extended_keys = (&mut *global_options).number(b"extended-keys");
     if extended_keys == 0 {
         return;
     }
@@ -2386,14 +2398,14 @@ unsafe fn input_cursor_blinking_state(parser: *mut InputParser) -> i32 {
                 .contains(ScreenMode::CURSOR_BLINKING),
         );
     }
-    let style = options_get_number(input_options(parser), c"cursor-style".as_ptr());
+    let style = (&mut *input_options(parser)).number(b"cursor-style");
     // The blinking block, underline and bar styles.
     decrqm_state(matches!(style, 1 | 3 | 5))
 }
 
 /// The pane's options, or the global window options for a parser without a pane.
 unsafe fn input_options(parser: *mut InputParser) -> *mut OptionStore {
-    let pane = (*parser).pane;
+    let pane = (*parser).pane();
     if pane.is_null() {
         global_w_options
     } else {
@@ -2453,7 +2465,7 @@ unsafe fn input_csi_dispatch_rm_private(parser: *mut InputParser) {
             2026 => screen_write_end_sync(writer),
             2031 => {
                 screen_write_mode_clear(writer, ScreenMode::THEME_UPDATES);
-                let pane = (*parser).pane;
+                let pane = (*parser).pane();
                 if !pane.is_null() {
                     (*pane)
                         .flags
@@ -2529,7 +2541,7 @@ unsafe fn input_csi_dispatch_sm_private(parser: *mut InputParser) {
             2004 => screen_write_mode_set(writer, ScreenMode::BRACKET_PASTE),
             2031 => {
                 screen_write_mode_set(writer, ScreenMode::THEME_UPDATES);
-                let pane = (*parser).pane;
+                let pane = (*parser).pane();
                 if !pane.is_null() {
                     (*pane).last_theme = window_pane_get_theme(pane);
                     (*pane)
@@ -2537,7 +2549,7 @@ unsafe fn input_csi_dispatch_sm_private(parser: *mut InputParser) {
                         .remove(PaneFlags::THEMECHANGED);
                 }
             }
-            2026 => screen_write_start_sync((*parser).pane),
+            2026 => screen_write_start_sync((*parser).pane()),
             _ => (*parser).log_unknown("input_csi_dispatch_sm_private"),
         }
     }
@@ -2548,7 +2560,7 @@ unsafe fn input_csi_dispatch_winops(parser: *mut InputParser) {
     let screen = (*parser)
         .writer
         .screen;
-    let pane = (*parser).pane;
+    let pane = (*parser).pane();
     let window: *mut window = if pane.is_null() {
         ptr::null_mut()
     } else {
@@ -2619,7 +2631,7 @@ unsafe fn input_csi_dispatch_winops(parser: *mut InputParser) {
                             let title = (*screen)
                                 .title
                                 .clone();
-                            input_fire_pane_title_changed(&*pane, &title);
+                            input_fire_pane_title_changed(&mut *pane, &title);
                             server_redraw_window_borders(window);
                             server_status_window(window);
                         }
@@ -2824,9 +2836,9 @@ fn apply_sgr_sub_parameters(cell: &mut Cell, param: &[u8]) {
         _ => {}
     }
 }
-unsafe fn input_end_bel(parser: *mut InputParser) {
+fn input_end_bel(parser: &mut InputParser) {
     crate::log_debug!("input_end_bel");
-    (*parser).input_end = input_end_type::INPUT_END_BEL;
+    parser.input_end = input_end_type::INPUT_END_BEL;
 }
 
 /// Entering a DCS, OSC, APC or rename string: `function` names the tmux
@@ -2883,7 +2895,7 @@ unsafe fn input_handle_decrqss(parser: *mut InputParser) {
         }
         CursorStyle::Default => {
             // C keeps the option number in an int (low 32 bits).
-            let option = options_get_number(input_options(parser), c"cursor-style".as_ptr()) as i32;
+            let option = (&mut *input_options(parser)).number(b"cursor-style") as i32;
             if (0..=6).contains(&option) { option } else { 0 }
         }
     };
@@ -2927,7 +2939,7 @@ unsafe fn input_dcs_dispatch(parser: *mut InputParser) {
         input_handle_decrqss(parser);
         return;
     }
-    let allow_passthrough = options_get_number(input_options(parser), c"allow-passthrough".as_ptr());
+    let allow_passthrough = (&mut *input_options(parser)).number(b"allow-passthrough");
     if allow_passthrough == 0 {
         return;
     }
@@ -2997,7 +3009,7 @@ unsafe fn input_exit_osc(parser: *mut InputParser) {
     let argument = CStr::from_bytes_with_nul(&payload.as_bytes_with_nul()[argument_start..])
         .expect("the rest of a C string is a C string");
 
-    let pane = (*parser).pane;
+    let pane = (*parser).pane();
     match option {
         0 | 2 => input_set_title(parser, argument),
         4 => input_osc_4(parser, argument.to_bytes()),
@@ -3035,9 +3047,9 @@ unsafe fn input_exit_osc(parser: *mut InputParser) {
 
 /// OSC 0 or 2 and APC: sets the pane title if `allow-set-title` is on.
 unsafe fn input_set_title(parser: *mut InputParser, title: &CStr) {
-    let pane = (*parser).pane;
+    let pane = (*parser).pane();
     if !pane.is_null()
-        && options_get_number((*pane).options, c"allow-set-title".as_ptr()) != 0
+        && (&mut *(*pane).options).number(b"allow-set-title") != 0
         && screen_set_title(
             (*parser)
                 .writer
@@ -3046,7 +3058,7 @@ unsafe fn input_set_title(parser: *mut InputParser, title: &CStr) {
             true,
         )
     {
-        input_fire_pane_title_changed(&*pane, title.to_bytes());
+        input_fire_pane_title_changed(&mut *pane, title.to_bytes());
         let pane = &*pane;
         let window = &*pane.window();
         let window_pointer = ptr::from_ref(window).cast_mut();
@@ -3073,7 +3085,7 @@ unsafe fn input_exit_apc(parser: *mut InputParser) {
 /// The end of a rename string (`ESC k name ST`): names the window if
 /// `allow-rename` is on; an empty name gives it back to `automatic-rename`.
 unsafe fn input_exit_rename(parser: *mut InputParser) {
-    let pane = (*parser).pane;
+    let pane = (*parser).pane();
     if pane.is_null()
         || (*parser)
             .flags
@@ -3081,7 +3093,7 @@ unsafe fn input_exit_rename(parser: *mut InputParser) {
     {
         return;
     }
-    if options_get_number((*pane).options, c"allow-rename".as_ptr()) == 0 {
+    if (&mut *(*pane).options).number(b"allow-rename") == 0 {
         return;
     }
     let name = (*parser)
@@ -3095,18 +3107,17 @@ unsafe fn input_exit_rename(parser: *mut InputParser) {
     let pane_ref = &*pane;
     let window = &*pane_ref.window();
     let window_pointer = ptr::from_ref(window).cast_mut();
-    let automatic_rename = c"automatic-rename".as_ptr();
     if name.is_empty() {
-        let entry = options_get_only(window.options, automatic_rename);
+        let entry = (&mut *window.options).get_only(b"automatic-rename");
         if !entry.is_null() {
             // Removing a whole option cannot fail.
             let _ = options_remove_or_default(entry, None);
         }
-        if options_get_number(window.options, automatic_rename) == 0 {
+        if (&mut *window.options).number(b"automatic-rename") == 0 {
             window_set_name(window_pointer, c"".as_ptr(), 1);
         }
     } else {
-        options_set_number(window.options, automatic_rename, 0);
+        (&mut *window.options).set_number(b"automatic-rename", 0);
         window_set_name(window_pointer, name.as_ptr(), 1);
     }
     server_redraw_window_borders(window_pointer);
@@ -3395,7 +3406,7 @@ unsafe fn input_set_progress_bar(parser: *mut InputParser, state: progress_bar_s
         state,
         progress,
     );
-    let pane = (*parser).pane;
+    let pane = (*parser).pane();
     if !pane.is_null() {
         let pane = &*pane;
         let window = &*pane.window();
@@ -3470,7 +3481,7 @@ unsafe fn input_osc_9(parser: *mut InputParser, payload: &[u8]) {
 }
 /// OSC 10: sets or queries the pane's default foreground.
 unsafe fn input_osc_10(parser: *mut InputParser, payload: &[u8]) {
-    let pane = (*parser).pane;
+    let pane = (*parser).pane();
     if payload == b"?" {
         if pane.is_null() {
             return;
@@ -3514,7 +3525,7 @@ unsafe fn input_osc_110(parser: *mut InputParser, payload: &[u8]) {
 
 /// OSC 11: sets or queries the pane's default background.
 unsafe fn input_osc_11(parser: *mut InputParser, payload: &[u8]) {
-    let pane = (*parser).pane;
+    let pane = (*parser).pane();
     if payload == b"?" {
         if pane.is_null() {
             return;
@@ -3560,7 +3571,7 @@ unsafe fn input_set_default_colour(
         return;
     };
     change(palette);
-    let pane = (*parser).pane;
+    let pane = (*parser).pane();
     if !pane.is_null() {
         (*pane)
             .flags
@@ -3576,7 +3587,7 @@ unsafe fn input_osc_12(parser: *mut InputParser, payload: &[u8]) {
         .screen;
     if payload == b"?" {
         if !(*parser)
-            .pane
+            .pane()
             .is_null()
         {
             let mut colour = (*screen).cursor_colour;
@@ -3640,34 +3651,34 @@ fn osc_133_is_secondary_prompt(payload: &[u8]) -> bool {
         .is_some_and(|start| matches!(payload.get(start + KIND.len()), None | Some(b';')))
 }
 
-unsafe fn input_fire_command_event(pane: &window_pane, name: &CStr) {
+unsafe fn input_fire_command_event(pane: &mut window_pane, name: &CStr) {
     let pane_pointer = ptr::from_ref(pane).cast_mut();
     let window = &*pane.window();
-    let window_pointer = ptr::from_ref(window).cast_mut();
     let mut target = cmd_find_state::default();
     let start_time = pane.cmd_start_time;
     let end_time = pane.cmd_end_time;
     let payload = event_payload_create();
     cmd_find_from_pane(&mut target, pane_pointer, crate::command::cmd_find::FindFlags::empty());
     event_payload_set_target(payload, &target);
+    let payload = &mut *payload;
     let session = target.session();
     if !session.is_null() {
-        event_payload_set_session(payload, c"session".as_ptr(), session);
+        payload.set_session(b"session", &*session);
     }
     let winlink = target.winlink();
     if !winlink.is_null() {
-        event_payload_set_int(payload, c"window_index".as_ptr(), (*winlink).idx);
+        payload.set_int(b"window_index", (*winlink).idx);
     }
-    event_payload_set_window(payload, c"window".as_ptr(), window_pointer);
-    event_payload_set_pane(payload, c"pane".as_ptr(), pane_pointer);
+    payload.set_window(b"window", window);
+    payload.set_pane(b"pane", pane);
     if pane.cmd_status != -1 {
-        event_payload_set_int(payload, c"command_status".as_ptr(), pane.cmd_status);
+        payload.set_int(b"command_status", pane.cmd_status);
     }
     if start_time != 0 {
-        event_payload_set_time(payload, c"command_start_time".as_ptr(), start_time);
+        payload.set_time(b"command_start_time", start_time);
     }
     if end_time != 0 {
-        event_payload_set_time(payload, c"command_end_time".as_ptr(), end_time);
+        payload.set_time(b"command_end_time", end_time);
     }
     if start_time != 0 {
         // A running command lasts until now; a clock that went back counts as 0.
@@ -3681,15 +3692,15 @@ unsafe fn input_fire_command_event(pane: &window_pane, name: &CStr) {
         };
         let duration = until.max(start_time) - start_time;
         // C reports the duration in a u_int: the low 32 bits.
-        event_payload_set_uint(payload, c"command_duration".as_ptr(), duration as u32);
+        payload.set_uint(b"command_duration", duration as u32);
     }
-    events_fire(name.as_ptr(), payload);
+    events_fire(name.as_ptr(), ptr::from_mut(payload));
 }
 
 /// OSC 133: shell integration marks on the cursor line (A prompt, B
 /// command, C output, D finished) and the events they fire.
 unsafe fn input_osc_133(parser: *mut InputParser, payload: &[u8]) {
-    let pane = (*parser).pane;
+    let pane = (*parser).pane();
     let screen = (*parser)
         .writer
         .screen;
@@ -3760,7 +3771,7 @@ unsafe fn input_osc_133(parser: *mut InputParser, payload: &[u8]) {
                     .flags
                     .insert(PaneFlags::CMDRUNNING);
                 (*pane).cmd_status = -1;
-                input_fire_command_event(&*pane, c"pane-command-started");
+                input_fire_command_event(&mut *pane, c"pane-command-started");
             }
         }
         Some(b'D') => {
@@ -3771,7 +3782,7 @@ unsafe fn input_osc_133(parser: *mut InputParser, payload: &[u8]) {
                     .flags
                     .remove(PaneFlags::CMDRUNNING);
                 (*pane).cmd_status = status;
-                input_fire_command_event(&*pane, c"pane-command-finished");
+                input_fire_command_event(&mut *pane, c"pane-command-finished");
             }
             if !line.is_null() {
                 (*line)
@@ -3791,7 +3802,7 @@ unsafe fn input_osc_133(parser: *mut InputParser, payload: &[u8]) {
 /// OSC 52 with `?`: answers with the top paste buffer, or asks the outer
 /// terminal, as `get-clipboard` says. `selection` is the first one named.
 unsafe fn input_osc_52_reply(parser: *mut InputParser, selection: u8) {
-    let state = options_get_number(global_options, c"get-clipboard".as_ptr());
+    let state = (&mut *global_options).number(b"get-clipboard");
     match state {
         0 => {}
         1 => {
@@ -3852,7 +3863,7 @@ fn parse_osc_52(payload: &[u8]) -> Option<ClipboardRequest<'_>> {
 
 /// OSC 52: sets the clipboard, when `set-clipboard` is `on`, or queries it.
 unsafe fn input_osc_52(parser: *mut InputParser, payload: &[u8]) {
-    if options_get_number(global_options, c"set-clipboard".as_ptr()) != 2 {
+    if (&mut *global_options).number(b"set-clipboard") != 2 {
         return;
     }
     let Some(mut request) = parse_osc_52(payload) else {
@@ -3881,7 +3892,7 @@ unsafe fn input_osc_52(parser: *mut InputParser, payload: &[u8]) {
         .as_mut_ptr()
         .cast();
 
-    let pane = (*parser).pane;
+    let pane = (*parser).pane();
     if pane.is_null() {
         let client = (*parser).client;
         if client.is_null() {
@@ -4137,7 +4148,7 @@ unsafe fn input_free_request(request: *mut input_request) {
 /// pane (palette entry `index`, or the clipboard). A parser without a pane,
 /// or a pane no started client shows, asks nothing.
 unsafe fn input_add_request(parser: *mut InputParser, request_type: input_request_type, index: i32) {
-    let pane = (*parser).pane;
+    let pane = (*parser).pane();
     if pane.is_null() {
         return;
     }
@@ -4156,7 +4167,7 @@ unsafe fn input_add_request(parser: *mut InputParser, request_type: input_reques
                 .tty
                 .flags
                 .contains(TtyFlags::STARTED);
-        if usable && (chosen.is_null() || input_client_more_active(candidate, chosen)) {
+        if usable && (chosen.is_null() || input_client_more_active(&*candidate, &*chosen)) {
             chosen = candidate;
         }
         candidate = (*candidate)
@@ -4199,8 +4210,8 @@ unsafe fn input_add_request(parser: *mut InputParser, request_type: input_reques
 }
 
 /// Whether `client` was active more recently than `other` (tmux `timercmp`).
-unsafe fn input_client_more_active(client: *const client, other: *const client) -> bool {
-    let (time, other_time) = ((*client).activity_time, (*other).activity_time);
+fn input_client_more_active(client: &client, other: &client) -> bool {
+    let (time, other_time) = (client.activity_time, other.activity_time);
     (time.tv_sec, time.tv_usec) > (other_time.tv_sec, other_time.tv_usec)
 }
 
@@ -4212,7 +4223,7 @@ unsafe fn input_request_palette_reply(request: *mut input_request, reply: &input
 /// The outer terminal answered a clipboard request: passes the data on, and
 /// with `get-clipboard` at `both` also keeps it as a paste buffer.
 unsafe fn input_request_clipboard_reply(request: *mut input_request, reply: &input_request_clipboard_data) {
-    let state = options_get_number(global_options, c"get-clipboard".as_ptr());
+    let state = (&mut *global_options).number(b"get-clipboard");
     if state == 0 || state == 1 {
         return;
     }
@@ -4325,7 +4336,7 @@ pub unsafe fn input_cancel_requests(c: *mut client) {
 
 /// Reports the pane's theme (CSI ? 996 n) and clears its pending change.
 unsafe fn input_report_current_theme(parser: *mut InputParser) {
-    let pane = (*parser).pane;
+    let pane = (*parser).pane();
     if pane.is_null() {
         return;
     }
@@ -4371,9 +4382,7 @@ mod tests {
         use crate::app::core::CoreState;
         use crate::app::server::tests::message::MessageLog;
         use crate::app::tmux::{global_options, global_w_options};
-        use crate::config::options::{
-            options_create, options_default, options_free, options_search, options_set_number,
-        };
+        use crate::config::options::{options_create, options_default, options_free, options_search};
         use crate::terminal::colour::{Colour, ColourPalette};
         use crate::terminal::grid::{Cell, grid_get_cell, grid_get_line};
         use crate::terminal::screen::{Screen, screen_free, screen_init};
@@ -4812,7 +4821,7 @@ mod tests {
                 {
                     assert!(!options_default(global_options, options_search(name.as_ptr())).is_null());
                     if let Some(value) = value {
-                        options_set_number(global_options, name.as_ptr(), value);
+                        (&mut *global_options).set_number(name.to_bytes(), value);
                     }
                 }
                 assert!(global_w_options.is_null(), "another test left window options behind");
@@ -4820,7 +4829,7 @@ mod tests {
                 for (name, value) in [(c"cursor-style", None), (c"allow-passthrough", Some(1))] {
                     assert!(!options_default(global_w_options, options_search(name.as_ptr())).is_null());
                     if let Some(value) = value {
-                        options_set_number(global_w_options, name.as_ptr(), value);
+                        (&mut *global_w_options).set_number(name.to_bytes(), value);
                     }
                 }
             }
@@ -4901,7 +4910,7 @@ mod tests {
             let core = Box::new(CoreState::new());
             let handle = core.handle();
             let input = unsafe { input_init(handle, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
-            let owner = DeadlineOwner::Input(unsafe { input_deadline_state(input) }.owner);
+            let owner = DeadlineOwner::Input(unsafe { input_deadline_state(&*input) }.owner);
 
             let request = unsafe { input_make_request(input, input_request_type::INPUT_REQUEST_QUEUE) };
             assert_eq!(unsafe { (*input).request_count }, 1);
@@ -5661,7 +5670,7 @@ mod tests {
         use std::ffi::CString;
         use std::ptr;
 
-        use crate::platform::compat::strtonum::strtonum;
+        use crate::platform::compat::strtonum::strtonum_bytes;
         use crate::platform::libc_bindings::{strchr, strncmp, strpbrk, strsep, strstr, strtol};
         use crate::terminal::colour::Colour;
         use crate::terminal::grid::{Cell, CellAttributes, grid_get_cell, grid_get_line};
@@ -5978,10 +5987,10 @@ mod tests {
                     if field.contains(&b'=') {
                         return 0;
                     }
-                    let field = c_string(&field);
-                    let mut error: *const c_char = ptr::null();
-                    let status = strtonum(field.as_ptr(), 0, 255, &raw mut error);
-                    if error.is_null() { status as i32 } else { 255 }
+                    match strtonum_bytes(&field, 0, 255) {
+                        Ok(status) => status as i32,
+                        Err(_) => 255,
+                    }
                 }
             }
             unsafe fn old_is_secondary_prompt(payload: &[u8]) -> bool {
@@ -6108,16 +6117,19 @@ mod tests {
                         .cast();
                     let mut p = [-1i32; 8];
                     let mut n = 0usize;
-                    let mut error: *const c_char = ptr::null();
                     loop {
                         let out = strsep(&raw mut ptr, c":".as_ptr());
                         if out.is_null() {
                             break;
                         }
                         if *out != 0 {
-                            p[n] = strtonum(out, 0, i64::from(INT_MAX), &raw mut error) as i32;
+                            let value = CStr::from_ptr(out).to_bytes();
+                            let Ok(value) = strtonum_bytes(value, 0, i64::from(INT_MAX)) else {
+                                return;
+                            };
+                            p[n] = value as i32;
                             n += 1;
-                            if !error.is_null() || n == p.len() {
+                            if n == p.len() {
                                 return;
                             }
                         } else {
@@ -6358,7 +6370,7 @@ mod tests {
             let core = Box::new(CoreState::new());
             let handle = core.handle();
             let context = unsafe { parser(handle) };
-            let state = unsafe { input_deadline_state(context) };
+            let state = unsafe { input_deadline_state(&*context) };
             let owner = DeadlineOwner::Input(state.owner);
 
             unsafe {
@@ -6401,9 +6413,9 @@ mod tests {
             let pane = unsafe { parser(handle) };
             let popup = unsafe { parser(handle) };
             let copy = unsafe { parser(handle) };
-            let pane_state = unsafe { input_deadline_state(pane) };
-            let popup_state = unsafe { input_deadline_state(popup) };
-            let copy_state = unsafe { input_deadline_state(copy) };
+            let pane_state = unsafe { input_deadline_state(&*pane) };
+            let popup_state = unsafe { input_deadline_state(&*popup) };
+            let copy_state = unsafe { input_deadline_state(&*copy) };
 
             assert_ne!(pane_state.owner, popup_state.owner);
             assert_ne!(pane_state.owner, copy_state.owner);

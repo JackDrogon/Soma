@@ -1202,11 +1202,11 @@ mod tests {
             let (owned, _peer) = StdUnixStream::pair().expect("failed to create a socket pair");
             let descriptor = OwnedFd::from(owned);
 
-            // SAFETY: the endpoint is created and freed here without ever being opened,
-            // so no task or resource root observes it.
-            let endpoint = unsafe { NativeEndpoint::create(descriptor, ModelLink::Role, true, true) };
+            // No task or resource root observes this endpoint before it is freed.
+            let endpoint = NativeEndpoint::create(descriptor, ModelLink::Role, true, true);
             let census_endpoint = |endpoint: *mut NativeEndpoint| {
                 let mut census = ResourceCensus::new();
+                // SAFETY: the endpoint stays owned by this test until its final reconstruction.
                 unsafe { (*endpoint).census(&mut census) };
                 census.finish()
             };
@@ -1220,6 +1220,7 @@ mod tests {
             );
             assert_eq!(pending_state.payload_bytes, start.payload_bytes);
 
+            // SAFETY: the test still exclusively owns the live endpoint.
             unsafe { (*endpoint).write(b"queued-before-open") };
             let backlogged = census_endpoint(endpoint);
             assert_eq!(backlogged.owned_fds, start.owned_fds + 1);
@@ -1230,6 +1231,7 @@ mod tests {
             );
             assert_eq!(backlogged.faults, 0);
 
+            // SAFETY: this is the one reconstruction of the pointer returned by create.
             drop(unsafe { Box::from_raw(endpoint) });
             assert_eq!(baseline().owned_fds, start.owned_fds);
         }
@@ -1257,13 +1259,15 @@ mod tests {
                 let start = write_path_report(None, ptr::null_mut());
                 let mut state = IoState::default();
                 // No reads: the endpoint under test is the writing end of a pipe.
-                let endpoint =
-                    unsafe { NativeEndpoint::create(OwnedFd::from(writer), ModelLink::Role, false, true) };
+                let endpoint = NativeEndpoint::create(OwnedFd::from(writer), ModelLink::Role, false, true);
+                // SAFETY: the endpoint is live and exclusively driven by this test.
                 unsafe { (*endpoint).open(&mut state.context()) };
 
                 let chunk = vec![b'e'; 1024];
+                // SAFETY: the endpoint remains live and exclusively owned here.
                 unsafe { (*endpoint).write(&chunk) };
                 assert_eq!(
+                    // SAFETY: the endpoint remains live for this read-only observation.
                     unsafe { (*endpoint).pending_write_bytes() },
                     chunk.len(),
                     "the upstream buffer length must still span the whole chunk"
@@ -1280,6 +1284,7 @@ mod tests {
 
                 // Service the endpoint until a write attempt has really been refused.
                 for _ in 0..256 {
+                    // SAFETY: no other owner services this live endpoint.
                     let serviced = unsafe { (*endpoint).service() };
                     assert_eq!(serviced, [None, None], "a full pipe took output");
                     tokio::task::yield_now().await;
@@ -1292,6 +1297,7 @@ mod tests {
                 );
                 assert_eq!(refused.faults, 0);
 
+                // SAFETY: this is the one reconstruction of the pointer returned by create.
                 drop(unsafe { Box::from_raw(endpoint) });
                 drop(state);
                 assert_eq!(baseline().payload_bytes, start.payload_bytes);

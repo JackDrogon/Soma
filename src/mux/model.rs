@@ -10,8 +10,7 @@ use crate::events::monitor::monitor_set;
 use crate::format::format_job;
 use crate::runtime::slots::{GenerationalKey, GenerationalSlots};
 
-// WP8 source-compatibility name only. Remove it when the remaining model
-// fields and call sites import CoreHandle directly.
+// This compatibility name remains until model fields and call sites import CoreHandle directly.
 pub(crate) use crate::app::core::CoreHandle as ModelHandle;
 
 use super::session::{SessionGroup, session};
@@ -691,7 +690,7 @@ mod tests {
         drops: Rc<Cell<usize>>,
     }
 
-    unsafe extern "C" fn accept_nullable_model_keys(
+    extern "C" fn accept_nullable_model_keys(
         _session: Option<SessionKey>,
         _window: Option<WindowKey>,
         _pane: Option<PaneKey>,

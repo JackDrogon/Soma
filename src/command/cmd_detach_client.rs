@@ -1,8 +1,6 @@
 use crate::app::server::clients as server_clients;
 pub use crate::app::server_client::client;
 use crate::app::server_client::{server_client_detach, server_client_exec, server_client_suspend};
-use crate::command::arguments::Args;
-use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_get_args};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_get_source, cmdq_get_target_client};
@@ -15,6 +13,7 @@ pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
 use crate::command::cmd::{CMD_TARGET_CLIENT_USAGE, CmdEntryFlags};
+use crate::platform::bytes::build_c_string_or_fatal;
 pub const CLIENT_READONLY: i32 = 0x800 as i32;
 pub static cmd_detach_client_entry: cmd_entry = cmd_entry {
     name: c"detach-client",
@@ -55,30 +54,38 @@ unsafe fn cmd_detach_client_exec(
     item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
+    // SAFETY: command arguments remain alive and immutable for this synchronous handler.
+    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
     let source = cmdq_get_source(item);
     let mut c: *mut client = cmdq_get_client(item);
     let mut tc: *mut client = cmdq_get_target_client(item);
     let mut r#loop: *mut client = ptr::null_mut();
     let mut s: *mut session = ptr::null_mut();
     let mut msgtype_0: msgtype = msgtype(0);
-    let mut cmd: *const ::core::ffi::c_char = args_get(args, 'E' as u8);
+    let shell_command = arguments.get(b'E');
     if ptr::eq(command.entry(), &cmd_suspend_client_entry) {
         server_client_suspend(tc);
         return Ok(CmdFlow::Normal);
     }
     if (*c).flags & CLIENT_READONLY as u64 != 0 {
-        if args_has(args, 's' as u8) != 0 || args_has(args, b'a') != 0 || c != tc {
+        if arguments.flag_count(b's') != 0 || arguments.flag_count(b'a') != 0 || c != tc {
             cmdq_error_fmt(item, |message| message.bytes(b"client is read-only"));
             return Err(CmdError);
         }
     }
-    if args_has(args, 'P' as u8) != 0 {
+    if arguments.flag_count(b'P') != 0 {
         msgtype_0 = msgtype::MSG_DETACHKILL;
     } else {
         msgtype_0 = msgtype::MSG_DETACH;
     }
-    if args_has(args, 's' as u8) != 0 {
+    let detach = |client| {
+        if let Some(shell_command) = shell_command {
+            server_client_exec(client, build_c_string_or_fatal(|output| output.bytes(shell_command)).as_ptr());
+        } else {
+            server_client_detach(client, msgtype_0);
+        }
+    };
+    if arguments.flag_count(b's') != 0 {
         s = source.session();
         if s.is_null() {
             return Ok(CmdFlow::Normal);
@@ -86,11 +93,7 @@ unsafe fn cmd_detach_client_exec(
         r#loop = server_clients.tqh_first;
         while !r#loop.is_null() {
             if (*r#loop).session == s {
-                if !cmd.is_null() {
-                    server_client_exec(r#loop, cmd);
-                } else {
-                    server_client_detach(r#loop, msgtype_0);
-                }
+                detach(r#loop);
             }
             r#loop = (*r#loop)
                 .entry
@@ -98,7 +101,7 @@ unsafe fn cmd_detach_client_exec(
         }
         return Ok(CmdFlow::Stop);
     }
-    if args_has(args, b'a') != 0 {
+    if arguments.flag_count(b'a') != 0 {
         r#loop = server_clients.tqh_first;
         while !r#loop.is_null() {
             if !(*r#loop)
@@ -106,11 +109,7 @@ unsafe fn cmd_detach_client_exec(
                 .is_null()
                 && r#loop != tc
             {
-                if !cmd.is_null() {
-                    server_client_exec(r#loop, cmd);
-                } else {
-                    server_client_detach(r#loop, msgtype_0);
-                }
+                detach(r#loop);
             }
             r#loop = (*r#loop)
                 .entry
@@ -118,10 +117,6 @@ unsafe fn cmd_detach_client_exec(
         }
         return Ok(CmdFlow::Normal);
     }
-    if !cmd.is_null() {
-        server_client_exec(tc, cmd);
-    } else {
-        server_client_detach(tc, msgtype_0);
-    }
+    detach(tc);
     Ok(CmdFlow::Stop)
 }

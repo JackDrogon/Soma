@@ -1,19 +1,19 @@
-use crate::config::options::{OptionStore, options_get_number};
+use crate::config::options::OptionStore;
 use crate::terminal::colour::Colour;
 pub use crate::terminal::grid::{
-    Cell, Grid, grid_adjust_lines, grid_check_is_clear, grid_clear_lines, grid_create, grid_destroy,
-    grid_duplicate_lines, grid_empty_line, grid_reflow, grid_unwrap_position, grid_wrap_position,
+    Cell, Grid, grid_check_is_clear, grid_clear_lines, grid_create, grid_destroy, grid_duplicate_lines,
+    grid_empty_line, grid_reflow, grid_unwrap_position, grid_wrap_position,
 };
 use crate::terminal::grid::{CellAttributes, CellFlags, GridFlags, Line, PackedCell};
 use crate::terminal::style::style_cursor_colour;
 use crate::terminal::utf8::{Utf8Char, utf8_copy, utf8_to_data};
 use std::ptr;
 
-use crate::app::tmux::{clean_name, global_options};
-use crate::platform::libc_bindings::free;
+use crate::app::tmux::{clean_name_bytes, global_options};
 use crate::terminal::grid_view::{grid_view_clear, grid_view_delete_lines};
 pub use crate::terminal::hyperlinks::Hyperlinks;
 use crate::terminal::screen_write::{WriteLine, screen_write_make_list};
+use bstr::BString;
 use core::cmp::Ordering;
 use core::ffi::CStr;
 use core::fmt;
@@ -481,7 +481,7 @@ pub unsafe fn screen_reinit(s: *mut Screen, check_clear: bool) {
         .wrapping_sub(1);
     screen.mode = ScreenMode::CURSOR | ScreenMode::WRAP | screen.mode & ScreenMode::CRLF;
     // `extended-keys always` turns mode 1 on for every new screen.
-    if options_get_number(global_options, c"extended-keys".as_ptr()) == 2 {
+    if (&mut *global_options).number(b"extended-keys") == 2 {
         screen.mode = screen
             .mode
             .difference(ScreenMode::EXTENDED_KEY_MODES)
@@ -546,7 +546,7 @@ pub unsafe fn screen_reset_tabs(s: *mut Screen) {
 pub unsafe fn screen_set_default_cursor(s: *mut Screen, options: *mut OptionStore) {
     (*s).default_cursor_colour = style_cursor_colour(options, c"cursor-colour".as_ptr());
     // cursor-style is a bounded choice option (0..=6), not a free-form integer.
-    let style = options_get_number(options, c"cursor-style".as_ptr()) as u32;
+    let style = (&mut *options).number(b"cursor-style") as u32;
     (*s).default_mode = ScreenMode::empty();
     screen_set_cursor_style(style, &mut (*s).default_cursor_style, &mut (*s).default_mode);
 }
@@ -580,14 +580,8 @@ pub unsafe fn screen_set_cursor_colour(s: *mut Screen, colour: Colour) {
 ///
 /// # Safety
 /// `name` is NUL-terminated.
-unsafe fn cleaned_name(name: *const ::core::ffi::c_char, untrusted: bool) -> Option<CString> {
-    let cleaned = clean_name(name, untrusted.into());
-    if cleaned.is_null() {
-        return None;
-    }
-    let owned = CStr::from_ptr(cleaned).to_owned();
-    free(cleaned.cast());
-    Some(owned)
+unsafe fn cleaned_name(name: *const ::core::ffi::c_char, untrusted: bool) -> Option<BString> {
+    clean_name_bytes(CStr::from_ptr(name).to_bytes(), untrusted)
 }
 /// Sets the title of `*s` to `title` as `clean_name` cleans it, with `#(`
 /// defused when `untrusted`; false, keeping the title, when `title` is not
@@ -599,7 +593,7 @@ pub unsafe fn screen_set_title(s: *mut Screen, title: *const ::core::ffi::c_char
     let Some(title) = cleaned_name(title, untrusted) else {
         return false;
     };
-    (*s).title = title.into_bytes();
+    (*s).title = title.into();
     true
 }
 /// Sets the path of `*s` as [`screen_set_title`] sets the title.
@@ -610,7 +604,7 @@ pub unsafe fn screen_set_path(s: *mut Screen, path: *const ::core::ffi::c_char, 
     let Some(path) = cleaned_name(path, untrusted) else {
         return false;
     };
-    (*s).path = Some(path);
+    (*s).path = Some(CString::new(path).expect("cleaned name contains no NUL"));
     true
 }
 /// Saves the title of `*s` (`CSI 22 t`), dropping the oldest saved one when
@@ -761,8 +755,9 @@ pub unsafe fn screen_resize(s: *mut Screen, width: u32, height: u32, reflow: boo
 /// from history before adding empty ones at the bottom.
 ///
 /// Returns how many lines above the cursor were deleted, which moves it up.
-unsafe fn screen_resize_y(screen: &mut Screen, height: u32, eat_empty: bool) -> u32 {
-    let grid = &mut *screen.grid;
+fn screen_resize_y(screen: &mut Screen, height: u32, eat_empty: bool) -> u32 {
+    // SAFETY: a live screen owns a live grid until `screen_free`.
+    let grid = unsafe { &mut *screen.grid };
     if height == 0 {
         crate::fatalx!("zero size");
     }
@@ -793,7 +788,7 @@ unsafe fn screen_resize_y(screen: &mut Screen, height: u32, eat_empty: bool) -> 
             grid_view_delete_lines(grid, 0, deleted_above_cursor, Colour::Default);
         }
     }
-    grid_adjust_lines(grid, grid.history_size + height);
+    grid.set_line_count(grid.history_size + height);
     if height > old_height {
         let mut needed = height - old_height;
         if grid
@@ -1047,10 +1042,7 @@ mod tests {
     mod lifecycle {
         use super::*;
         use crate::app::server::tests::message::MessageLog;
-        use crate::config::options::{
-            options_create, options_default, options_free, options_search, options_set_number,
-            options_set_string_value,
-        };
+        use crate::config::options::{options_create, options_default, options_free, options_search};
         use crate::terminal::grid_view::{grid_view_get_cell, grid_view_set_cell};
         use core::mem::MaybeUninit;
 
@@ -1252,7 +1244,7 @@ mod tests {
                 ..Cell::default()
             };
             unsafe {
-                grid_view_set_cell((*s).grid, 1, 2, &main_cell);
+                grid_view_set_cell(&mut *(*s).grid, 1, 2, &main_cell);
                 (*s).cursor_x = 5;
                 (*s).cursor_y = 2;
                 let mut cell = main_cell;
@@ -1349,8 +1341,8 @@ mod tests {
                 for name in [c"cursor-colour", c"cursor-style"] {
                     assert!(!options_default(options, options_search(name.as_ptr())).is_null());
                 }
-                options_set_string_value(options, c"cursor-colour", false, b"red");
-                options_set_number(options, c"cursor-style".as_ptr(), 5);
+                (&mut *options).set_string(b"cursor-colour", b"red", false);
+                (&mut *options).set_number(b"cursor-style", 5);
                 screen_set_default_cursor(s, options);
                 options_free(options);
             }
@@ -1371,7 +1363,7 @@ mod tests {
                     character: Utf8Char::from_byte(byte),
                     ..Cell::default()
                 };
-                unsafe { grid_view_set_cell((*s).grid, 0, y as u32, &cell) };
+                unsafe { grid_view_set_cell(&mut *(*s).grid, 0, y as u32, &cell) };
             }
         }
 
@@ -1567,7 +1559,7 @@ mod tests {
                         character: Utf8Char::from_byte(*byte),
                         ..Cell::default()
                     };
-                    unsafe { grid_view_set_cell((*s).grid, x, 0, &cell) };
+                    unsafe { grid_view_set_cell(&mut *(*s).grid, x, 0, &cell) };
                 }
                 (
                     fixture
@@ -1622,7 +1614,7 @@ mod tests {
                 },
             ];
             for (x, cell) in (0..).zip(&cells) {
-                unsafe { grid_view_set_cell((*s).grid, x, 1, cell) };
+                unsafe { grid_view_set_cell(&mut *(*s).grid, x, 1, cell) };
             }
             let all = unsafe { screen_print(s, None) };
             assert_eq!(all, "0000 \"\"\n0001 \"a中\té\"\n".as_bytes());
@@ -1641,7 +1633,7 @@ mod tests {
             };
             for y in 0..200 {
                 for x in 0..100 {
-                    unsafe { grid_view_set_cell((*s).grid, x, y, &cell) };
+                    unsafe { grid_view_set_cell(&mut *(*s).grid, x, y, &cell) };
                 }
             }
             let printed = unsafe { screen_print(s, None) };

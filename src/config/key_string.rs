@@ -1,6 +1,7 @@
 use crate::platform::bytes::c_string_bytes;
 use crate::terminal::grid::utf8_char;
 use crate::terminal::utf8::{Utf8Char, utf8_append, utf8_from_data, utf8_open, utf8_state, utf8_to_data};
+use bstr::BString;
 use std::ffi::CString;
 /// A key as tmux encodes it: the key itself in the low 40 bits (a value in bits
 /// 0-31 and its [`KeyType`] in bits 32-39), modifiers in bits 40-47 and
@@ -3831,10 +3832,26 @@ const FLAG_LETTERS: [(KeyModifiers, u8); 6] = [
 
 /// Parses a key name as `bind-key`, `send-keys` and key options read it
 /// (upstream `key_string_lookup_string`); `None` if `name` is not a key.
-///
-/// Callers take names from C strings, so `name` holds no NUL.
 #[must_use]
 pub fn parse_key(name: &[u8]) -> Option<Key> {
+    Key::from_name(name)
+}
+
+impl Key {
+    /// Parses a key name, ending it at the first NUL as the old C lookup did.
+    #[must_use]
+    pub fn from_name(name: &[u8]) -> Option<Key> {
+        parse_key_bytes(c_string_bytes(name))
+    }
+
+    /// Prints this key as tmux shows it, with optional flag letters.
+    #[must_use]
+    pub fn name(self, with_flags: bool) -> BString {
+        key_name_bytes(self, with_flags)
+    }
+}
+
+fn parse_key_bytes(name: &[u8]) -> Option<Key> {
     // Whole-name forms come before any modifier prefix.
     if name.eq_ignore_ascii_case(b"None") {
         return Some(Key::NONE);
@@ -4025,13 +4042,16 @@ fn pack_character(character: &Utf8Char) -> Option<utf8_char> {
 /// string it replaces, it never contains NUL.
 #[must_use]
 pub fn key_to_string(key: Key, with_flags: bool) -> Vec<u8> {
+    Vec::from(key.name(with_flags))
+}
+
+fn key_name_bytes(key: Key, with_flags: bool) -> BString {
     let mut name = if key.has(KeyModifiers::LITERAL) {
         // A literal key is its low byte; C printed it into a C string, so NUL
         // printed nothing.
-        c_string_bytes(&[key
+        BString::from(c_string_bytes(&[key
             .bits()
-            .to_le_bytes()[0]])
-        .to_vec()
+            .to_le_bytes()[0]]))
     } else {
         modified_key_name(key)
     };
@@ -4054,12 +4074,12 @@ pub fn key_to_string(key: Key, with_flags: bool) -> Vec<u8> {
 /// string APIs.
 #[must_use]
 pub fn key_to_cstring(key: Key, with_flags: bool) -> CString {
-    CString::new(key_to_string(key, with_flags)).expect("key names contain no NUL")
+    CString::new(key.name(with_flags)).expect("key names contain no NUL")
 }
 
 /// A non-literal key's modifier prefixes and name.
-fn modified_key_name(key: Key) -> Vec<u8> {
-    let mut name = Vec::new();
+fn modified_key_name(key: Key) -> BString {
+    let mut name = BString::default();
     for (letter, modifier) in MODIFIER_PREFIXES {
         if key.has(modifier) {
             name.extend_from_slice(&[letter, b'-']);
@@ -4088,7 +4108,7 @@ fn modified_key_name(key: Key) -> Vec<u8> {
         name.extend_from_slice(c_string_bytes(unicode_character(base).as_bytes()));
     } else if base.bits() > 255 {
         // An invalid key drops the prefixes and shows every bit, flags included.
-        return format!("Invalid#{:x}", key.bits()).into_bytes();
+        return BString::from(format!("Invalid#{:x}", key.bits()));
     } else {
         match base.bits() {
             33..=126 => name.push(base.bits() as u8),
@@ -4134,11 +4154,11 @@ mod tests {
     }
 
     fn parse(name: &str) -> Key {
-        parse_key(name.as_bytes()).unwrap_or(Key::UNKNOWN)
+        Key::from_name(name.as_bytes()).unwrap_or(Key::UNKNOWN)
     }
 
     fn print(key: Key, with_flags: bool) -> String {
-        String::from_utf8(key_to_string(key, with_flags)).expect("key names are UTF-8")
+        String::from_utf8(Vec::from(key.name(with_flags))).expect("key names are UTF-8")
     }
 
     #[test]
@@ -4307,12 +4327,24 @@ mod tests {
             (b"User", None),
         ];
         for &(name, expected) in cases {
-            assert_eq!(parse_key(name), expected, "{:?}", bstr::BStr::new(name));
+            assert_eq!(Key::from_name(name), expected, "{:?}", bstr::BStr::new(name));
         }
 
-        let beyond_unicode = parse_key(b"0x110000").expect("glibc encodes past U+10FFFF");
+        let beyond_unicode = Key::from_name(b"0x110000").expect("glibc encodes past U+10FFFF");
         assert!(beyond_unicode.is_unicode());
-        assert_eq!(key_to_string(beyond_unicode, false), b"\xf4\x90\x80\x80");
+        assert_eq!(beyond_unicode.name(false), b"\xf4\x90\x80\x80");
+    }
+
+    #[test]
+    fn byte_name_methods_cover_c_string_boundaries() {
+        assert_eq!(Key::from_name(b""), None);
+        assert_eq!(Key::from_name(b"missing-key"), None);
+        assert_eq!(Key::from_name(b"F1\0ignored"), Some(Key::F1));
+        assert_eq!(Key::from_name(b"^\xff"), Some(Key::from(0xff) | KeyModifiers::CTRL));
+
+        let literal = Key::from(0xff) | KeyModifiers::LITERAL;
+        assert_eq!(literal.name(false), BString::from(b"\xff"));
+        assert_eq!(Key::from(KeyModifiers::LITERAL.bits()).name(false), BString::default());
     }
 
     /// Printer cases pinned from the differential run, including the C buffer
@@ -4357,8 +4389,8 @@ mod tests {
             (Key::from(0x0200_0080), b"\x80", b"\x80"),
         ];
         for &(key, printed, printed_with_flags) in cases {
-            assert_eq!(bstr::BStr::new(&key_to_string(key, false)), bstr::BStr::new(printed));
-            assert_eq!(bstr::BStr::new(&key_to_string(key, true)), bstr::BStr::new(printed_with_flags));
+            assert_eq!(bstr::BStr::new(&key.name(false)), bstr::BStr::new(printed));
+            assert_eq!(bstr::BStr::new(&key.name(true)), bstr::BStr::new(printed_with_flags));
         }
     }
 
@@ -4394,8 +4426,8 @@ mod tests {
                 }
                 let full = [prefix, name].concat();
                 let shown = bstr::BStr::new(&full);
-                assert_eq!(parse_key(&full), Some(expected), "{shown:?}");
-                assert_eq!(parse_key(&key_to_string(expected, false)), Some(expected), "{shown:?}");
+                assert_eq!(Key::from_name(&full), Some(expected), "{shown:?}");
+                assert_eq!(Key::from_name(&expected.name(false)), Some(expected), "{shown:?}");
             }
         }
     }

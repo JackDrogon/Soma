@@ -1,9 +1,7 @@
 pub use crate::app::server_client::client;
 use crate::app::server_client::{server_client_get_cwd, server_client_unref};
 use crate::command::arguments::Args;
-use crate::command::arguments::{
-    args_count, args_has, args_make_commands, args_make_commands_free, args_string,
-};
+use crate::command::arguments::{args_make_commands, args_make_commands_free};
 use crate::command::arguments::{args_make_commands_now, args_make_commands_prepare};
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
@@ -12,7 +10,7 @@ use crate::command::cmd_queue::{
     cmdq_append, cmdq_continue, cmdq_error_fmt, cmdq_get_client, cmdq_get_command, cmdq_get_state,
     cmdq_get_target, cmdq_get_target_client, cmdq_insert_after,
 };
-use crate::format::format_single_from_target;
+use crate::format::format_single_from_target_bytes;
 pub use crate::mux::session::session;
 use crate::ui::status::status_message_set;
 use std::ptr;
@@ -27,6 +25,7 @@ pub use crate::command::arguments::{args_parse, args_parse_type};
 pub use crate::command::cmd::cmd_entry;
 use crate::command::cmd::cmd_list_free;
 pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+use crate::platform::bytes::build_c_string_or_fatal;
 use crate::platform::libc_bindings::{free, toupper};
 use crate::platform::xmalloc::xcalloc;
 #[derive(Copy, Clone)]
@@ -57,7 +56,7 @@ pub static cmd_if_shell_entry: cmd_entry = cmd_entry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_if_shell_exec,
 };
-unsafe fn cmd_if_shell_args_parse(
+fn cmd_if_shell_args_parse(
     _args: *mut Args,
     mut idx: u32,
     _cause: *mut *mut ::core::ffi::c_char,
@@ -73,26 +72,28 @@ unsafe fn cmd_if_shell_exec(
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
     let command_ptr = (command as *const Command).cast_mut();
-    let args: *mut Args = cmd_get_args(command_ptr);
+    // SAFETY: command arguments remain alive and immutable for this synchronous handler.
+    let arguments = &*cmd_get_args(command_ptr);
     let target = cmdq_get_target(item);
     let mut cdata: *mut cmd_if_shell_data = ptr::null_mut();
     let mut new_item: *mut cmdq_item = ptr::null_mut();
     let mut tc: *mut client = cmdq_get_target_client(item);
     let mut s: *mut session = target.session();
     let mut cmdlist: *mut cmd_list = ptr::null_mut();
-    let mut count: u32 = args_count(args);
-    let mut wait: i32 = (args_has(args, 'b' as u8) == 0) as i32;
-    let shellcmd = format_single_from_target(io.core_handle(), item, args_string(args, 0));
-    if args_has(args, b'F') != 0 {
-        if *shellcmd as i32 != '0' as i32 && *shellcmd as i32 != '\0' as i32 {
+    let count = arguments.count();
+    let wait = (arguments.flag_count(b'b') == 0) as i32;
+    let shell_format = arguments
+        .string(0)
+        .expect("if-shell requires a shell command");
+    let shell_command = format_single_from_target_bytes(io.core_handle(), item, shell_format);
+    if arguments.flag_count(b'F') != 0 {
+        if !shell_command.is_empty() && shell_command[0] != b'0' {
             cmdlist = args_make_commands_now(io.core_handle(), command_ptr, item, 1, 0);
-        } else if count == 3 as u32 {
+        } else if count == 3 {
             cmdlist = args_make_commands_now(io.core_handle(), command_ptr, item, 2, 0);
         } else {
-            free(shellcmd as *mut ::core::ffi::c_void);
             return Ok(CmdFlow::Normal);
         }
-        free(shellcmd as *mut ::core::ffi::c_void);
         if cmdlist.is_null() {
             return Err(CmdError);
         }
@@ -104,7 +105,7 @@ unsafe fn cmd_if_shell_exec(
     cdata = xcalloc(1 as usize, size_of::<cmd_if_shell_data>()) as *mut cmd_if_shell_data;
     (*cdata).cmd_if =
         args_make_commands_prepare(io.core_handle(), command_ptr, item, 1 as u32, ptr::null(), wait, 0 as i32);
-    if count == 3 as u32 {
+    if count == 3 {
         (*cdata).cmd_else = args_make_commands_prepare(
             io.core_handle(),
             command_ptr,
@@ -130,7 +131,7 @@ unsafe fn cmd_if_shell_exec(
     }
     if job_run(
         io,
-        shellcmd,
+        build_c_string_or_fatal(|value| value.bytes(&shell_command)).as_ptr(),
         0 as i32,
         ptr::null_mut(),
         ptr::null_mut(),
@@ -149,13 +150,11 @@ unsafe fn cmd_if_shell_exec(
     {
         cmdq_error_fmt(item, |message| {
             message.bytes(b"failed to run command: ");
-            message.c_str(shellcmd);
+            message.bytes(&shell_command);
         });
-        free(shellcmd as *mut ::core::ffi::c_void);
         cmd_if_shell_free(cdata);
         return Err(CmdError);
     }
-    free(shellcmd as *mut ::core::ffi::c_void);
     if wait == 0 {
         return Ok(CmdFlow::Normal);
     }

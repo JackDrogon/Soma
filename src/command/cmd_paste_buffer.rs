@@ -1,9 +1,8 @@
 use crate::app::paste::{paste_buffer, paste_buffer_data, paste_free, paste_get_name, paste_get_top};
-use crate::platform::libc_bindings::{free, memchr, strlen};
+use crate::platform::bytes::build_c_string_or_fatal;
+use crate::platform::libc_bindings::{free, memchr};
 use std::ptr;
 
-use crate::command::arguments::Args;
-use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
@@ -38,11 +37,7 @@ pub static cmd_paste_buffer_entry: cmd_entry = cmd_entry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_paste_buffer_exec,
 };
-unsafe extern "C" fn cmd_paste_buffer_paste(
-    mut wp: *mut window_pane,
-    mut buf: *const ::core::ffi::c_char,
-    mut len: usize,
-) {
+unsafe fn cmd_paste_buffer_paste(mut wp: *mut window_pane, mut buf: *const ::core::ffi::c_char, mut len: usize) {
     let mut cp: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut n: usize = 0;
     n = utf8_stravisx(&raw mut cp, buf, len, VIS_SAFE | VIS_NOSLASH);
@@ -54,35 +49,32 @@ unsafe fn cmd_paste_buffer_exec(
     item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
+    // SAFETY: command arguments remain live for the command execution.
+    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
     let target = cmdq_get_target(item);
     let mut wp: *mut window_pane = target.pane();
     let mut pb: *mut paste_buffer = ptr::null_mut();
-    let mut sepstr: *const ::core::ffi::c_char = ptr::null();
-    let mut bufname: *const ::core::ffi::c_char = ptr::null();
+    let mut separator: &[u8];
     let mut bufdata: *const ::core::ffi::c_char = ptr::null();
     let mut bufend: *const ::core::ffi::c_char = ptr::null();
     let mut line: *const ::core::ffi::c_char = ptr::null();
-    let mut seplen: usize = 0;
     let mut bufsize: usize = 0;
     let mut len: usize = 0;
-    let mut bracket: i32 = args_has(args, 'p' as u8);
+    let bracket = arguments.flag_count(b'p') != 0;
     if window_pane_exited(wp) != 0 {
         cmdq_error_fmt(item, |message| message.bytes(b"target pane has exited"));
         return Err(CmdError);
     }
-    bufname = ptr::null();
-    if args_has(args, 'b' as u8) != 0 {
-        bufname = args_get(args, 'b' as u8);
-    }
-    if bufname.is_null() {
+    let buffer_name = arguments.get(b'b');
+    if buffer_name.is_none() {
         pb = paste_get_top(ptr::null_mut());
     } else {
-        pb = paste_get_name(bufname);
+        let buffer_name = buffer_name.expect("present buffer flag must have a value");
+        pb = paste_get_name(build_c_string_or_fatal(|output| output.bytes(buffer_name)).as_ptr());
         if pb.is_null() {
             cmdq_error_fmt(item, |message| {
                 message.bytes(b"no buffer ");
-                message.c_str(bufname);
+                message.bytes(buffer_name);
             });
             return Err(CmdError);
         }
@@ -92,18 +84,19 @@ unsafe fn cmd_paste_buffer_exec(
             .flags
             .contains(crate::mux::window::PaneFlags::INPUTOFF)
     {
-        sepstr = args_get(args, 's' as u8);
-        if sepstr.is_null() {
-            if args_has(args, 'r' as u8) != 0 {
-                sepstr = b"\n\0".as_ptr() as *const ::core::ffi::c_char;
-            } else {
-                sepstr = b"\r\0".as_ptr() as *const ::core::ffi::c_char;
+        separator = match arguments.get(b's') {
+            Some(value) => value,
+            None => {
+                if arguments.flag_count(b'r') != 0 {
+                    b"\n"
+                } else {
+                    b"\r"
+                }
             }
-        }
-        seplen = strlen(sepstr);
+        };
         let pane = &*wp;
         let screen = &*pane.screen;
-        if bracket != 0
+        if bracket
             && screen
                 .mode
                 .contains(ScreenMode::BRACKET_PASTE)
@@ -120,17 +113,23 @@ unsafe fn cmd_paste_buffer_exec(
                 break;
             }
             len = line.offset_from(bufdata) as usize;
-            if args_has(args, 'S' as u8) != 0 {
+            if arguments.flag_count(b'S') != 0 {
                 window_pane_write_raw(wp, bufdata as *const ::core::ffi::c_void, len);
             } else {
                 cmd_paste_buffer_paste(wp, bufdata, len);
             }
-            window_pane_write_raw(wp, sepstr as *const ::core::ffi::c_void, seplen);
+            window_pane_write_raw(
+                wp,
+                separator
+                    .as_ptr()
+                    .cast(),
+                separator.len(),
+            );
             bufdata = line.offset(1 as i32 as isize);
         }
         if bufdata != bufend {
             len = bufend.offset_from(bufdata) as usize;
-            if args_has(args, 'S' as u8) != 0 {
+            if arguments.flag_count(b'S') != 0 {
                 window_pane_write_raw(wp, bufdata as *const ::core::ffi::c_void, len);
             } else {
                 cmd_paste_buffer_paste(wp, bufdata, len);
@@ -138,7 +137,7 @@ unsafe fn cmd_paste_buffer_exec(
         }
         let pane = &*wp;
         let screen = &*pane.screen;
-        if bracket != 0
+        if bracket
             && screen
                 .mode
                 .contains(ScreenMode::BRACKET_PASTE)
@@ -146,7 +145,7 @@ unsafe fn cmd_paste_buffer_exec(
             window_pane_write(wp, b"\x1B[201~");
         }
     }
-    if !pb.is_null() && args_has(args, b'd') != 0 {
+    if !pb.is_null() && arguments.flag_count(b'd') != 0 {
         paste_free(pb);
     }
     Ok(CmdFlow::Normal)

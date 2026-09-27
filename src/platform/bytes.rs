@@ -76,11 +76,7 @@ pub(crate) fn try_build_c_string(build: impl FnOnce(&mut ByteWriter)) -> Result<
 /// Sinks that keep a message rather than borrow it inherited `xvasprintf`'s
 /// policy along with its result: there is no partial message worth showing, so a
 /// refused allocation is fatal under the diagnostic C reported.
-///
-/// # Safety
-/// `build` may append through the unsafe [`ByteWriter`] methods, whose pointer
-/// requirements the caller has to meet.
-pub(crate) unsafe fn build_c_string_or_fatal(build: impl FnOnce(&mut ByteWriter)) -> CString {
+pub(crate) fn build_c_string_or_fatal(build: impl FnOnce(&mut ByteWriter)) -> CString {
     // A refused reservation is the ENOMEM `vasprintf` reported.
     let message =
         try_build_c_string(build).unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"));
@@ -116,6 +112,19 @@ impl ByteWriter {
             .extend_from_slice(bytes);
     }
 
+    /// Appends at most `precision` leading raw bytes. A negative precision
+    /// keeps the complete slice, matching C `%.*s`.
+    pub(crate) fn bytes_precision(&mut self, bytes: &[u8], precision: i32) {
+        let taken = if precision < 0 {
+            bytes.len()
+        } else {
+            bytes
+                .len()
+                .min(precision as usize)
+        };
+        self.bytes(&bytes[..taken]);
+    }
+
     /// Appends a NUL-terminated string's bytes, the old `%s`.
     ///
     /// # Safety
@@ -133,17 +142,7 @@ impl ByteWriter {
     /// Same requirement on `value` as [`Self::c_str`].
     pub(crate) unsafe fn c_str_precision(&mut self, value: *const c_char, precision: i32) {
         let available = CStr::from_ptr(value).to_bytes();
-        let taken = if precision < 0 {
-            available.len()
-        } else {
-            // Negative precision already returned the whole string. A non-negative
-            // precision fits in usize.
-            let limit = precision as usize;
-            available
-                .len()
-                .min(limit)
-        };
-        self.bytes(&available[..taken]);
+        self.bytes_precision(available, precision);
     }
 
     /// Appends one byte narrowed from an integer, the old `%c`. This is C's
@@ -294,6 +293,18 @@ mod tests {
                 "precision {precision}"
             );
         }
+    }
+
+    #[test]
+    fn byte_precision_keeps_raw_bytes_within_the_limit() {
+        let value = b"caf\xe9\0tail";
+
+        assert_eq!(built(|writer| writer.bytes_precision(b"", 3)), b"");
+        assert_eq!(built(|writer| writer.bytes_precision(value, 4)), b"caf\xe9");
+        assert_eq!(
+            try_build_bytes(|writer| writer.bytes_precision(value, -1)).expect("message must fit"),
+            value,
+        );
     }
 
     #[test]

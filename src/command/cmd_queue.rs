@@ -8,12 +8,11 @@ use crate::command::cmd_find::{
     cmd_find_valid_state,
 };
 use crate::config::cfg::{cfg_add_cause, cfg_finished};
-use crate::config::key_string::{Key, key_to_string};
+use crate::config::key_string::Key;
 use crate::control::{control_write_fmt, control_write_guard};
 use crate::events::events_fire;
-use crate::events::payload::{
-    event_payload_create, event_payload_set_pointer, event_payload_set_string, event_payload_set_target,
-};
+use crate::events::payload::{event_payload_create, event_payload_set_target};
+use bstr::{BStr, BString};
 use nix::errno::Errno;
 use std::cell::{Cell, UnsafeCell};
 use std::collections::VecDeque;
@@ -31,17 +30,23 @@ use crate::terminal::tty_keys::MouseEvent;
 use crate::terminal::utf8::utf8_sanitize;
 
 use crate::command::arguments::Args;
-use crate::command::arguments::{args_count, args_flag_values, args_flags, args_get, args_print, args_string};
+use crate::command::arguments::args_print;
 use crate::command::cmd::{
     CmdEntryFlags, CmdError, CmdFlow, CmdList, CmdResult, Command, cmd_get_args, cmd_get_entry, cmd_get_group,
-    cmd_get_source, cmd_print,
+    cmd_print,
 };
 pub use crate::command::cmd::{cmd, cmd_list};
 use crate::command::cmd_find::cmd_find_target;
 pub use crate::format::format_tree;
-use crate::format::{format_add, format_add_owned, format_create_no_jobs, format_free, format_merge};
+use crate::format::{format_create_no_jobs, format_free};
 pub use crate::mux::session::session;
 use crate::ui::status::status_message_set;
+
+macro_rules! borrowed_c_str {
+    ($pointer:expr $(,)?) => {
+        CStr::from_ptr($pointer)
+    };
+}
 
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::cmd_entry_flag;
@@ -151,7 +156,7 @@ impl QueueItem {
         }));
         (*item).name = build_c_string_or_fatal(|text| {
             text.bytes(b"[");
-            text.c_str(name);
+            text.bytes(borrowed_c_str!(name).to_bytes());
             write!(text, "/{item:p}]");
         });
         item
@@ -343,7 +348,7 @@ unsafe fn cmdq_name(c: *mut client) -> Vec<u8> {
     {
         name.extend_from_slice(format!("{c:p}").as_bytes());
     } else {
-        name.extend_from_slice(CStr::from_ptr((*c).name).to_bytes());
+        name.extend_from_slice(borrowed_c_str!((*c).name).to_bytes());
     }
     name.push(b'>');
     // C formatted this into a 256-byte buffer with `xsnprintf`, which ends
@@ -365,7 +370,7 @@ unsafe fn cmdq_get(c: *mut client) -> *mut cmdq_list {
     (*c).queue
 }
 /// A new empty queue, owned through the returned pointer until [`cmdq_free`].
-pub unsafe fn cmdq_new() -> *mut cmdq_list {
+pub fn cmdq_new() -> *mut cmdq_list {
     Box::into_raw(Box::new(CommandQueue::new()))
 }
 /// Frees an empty queue; one still holding items is a fatal error, as in C.
@@ -468,11 +473,16 @@ pub(crate) unsafe fn cmdq_add_format(
     key: *const ::core::ffi::c_char,
     build: impl FnOnce(&mut ByteWriter),
 ) {
-    let value = build_c_string_or_fatal(build);
-    format_add_owned(cmdq_state_formats(state), key, value);
+    let value = match try_build_bytes(build) {
+        Ok(value) => BString::from(c_string_bytes(&value)),
+        Err(_) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
+    };
+    let tree = &mut *cmdq_state_formats(state);
+    tree.add_owned(borrowed_c_str!(key).to_bytes(), value);
 }
 pub unsafe fn cmdq_add_formats(state: *mut cmdq_state, ft: *mut format_tree) {
-    format_merge(cmdq_state_formats(state), ft);
+    let tree = &mut *cmdq_state_formats(state);
+    tree.merge(&*ft);
 }
 /// The state's format tree, created on first use.
 unsafe fn cmdq_state_formats(state: *mut cmdq_state) -> *mut format_tree {
@@ -490,21 +500,19 @@ unsafe fn cmdq_state_formats(state: *mut cmdq_state) -> *mut format_tree {
         .get()
 }
 pub unsafe fn cmdq_merge_formats(item: *mut cmdq_item, ft: *mut format_tree) {
+    let tree = &mut *ft;
     if let Some(command) = (*item).command() {
         let entry = cmd_get_entry((&raw const *command).cast_mut());
-        format_add(ft, c"command".as_ptr(), |value| {
-            value.c_str(
-                (*entry)
-                    .name
-                    .as_ptr(),
-            )
-        });
+        let name = (*entry)
+            .name
+            .to_bytes();
+        tree.add(b"command", |value| value.bytes(name));
     }
     let formats = (*cmdq_get_state(item))
         .formats
         .get();
     if !formats.is_null() {
-        format_merge(ft, formats);
+        tree.merge(&*formats);
     }
 }
 /// Queues the batch starting at `item` at the end of `c`'s queue (the global
@@ -601,40 +609,42 @@ pub(crate) unsafe fn cmdq_insert_hook(
     if let Some(current) = current {
         event_payload_set_target(payload, current);
     }
-    event_payload_set_pointer(payload, c"_cmdq_item".as_ptr(), item.cast(), None);
-    let arguments = args_print(args);
-    event_payload_set_string(payload, c"arguments".as_ptr(), |value| value.c_str(arguments));
-    free(arguments.cast());
+    {
+        let payload_ref = &mut *payload;
+        payload_ref.set_pointer(b"_cmdq_item", item, None);
+        let printed_arguments = args_print(args);
+        payload_ref.set(b"arguments", borrowed_c_str!(printed_arguments).to_bytes());
+        free(printed_arguments.cast());
+        let arguments = &*args;
 
-    // Each argument and flag value under its own key: `argument_<n>`,
-    // `flag_<letter>` and `flag_<letter>_<n>`.
-    for index in 0..args_count(args) {
-        let key = build_c_string_or_fatal(|key| write!(key, "argument_{index}"));
-        event_payload_set_string(payload, key.as_ptr(), |value| value.c_str(args_string(args, index)));
-    }
-    for flag in args_flags(args) {
-        let flag_key = build_c_string_or_fatal(|key| {
-            key.bytes(b"flag_");
-            key.bytes(&[flag]);
-        });
-        let value = args_get(args, flag);
-        // A flag without a value is reported as present, not as empty.
-        event_payload_set_string(payload, flag_key.as_ptr(), |text| {
-            if value.is_null() {
-                text.bytes(b"1");
-            } else {
-                text.c_str(value);
+        // Each argument and flag value under its own key: `argument_<n>`,
+        // `flag_<letter>` and `flag_<letter>_<n>`.
+        for index in 0..arguments.count() {
+            let key = format!("argument_{index}");
+            let value = arguments
+                .string(index)
+                .expect("argument index is in range");
+            payload_ref.set(key.as_bytes(), value);
+        }
+        for flag in arguments.flags() {
+            let flag_key = [b"flag_".as_slice(), &[flag]].concat();
+            // A flag without a value is reported as present, not as empty.
+            match arguments.get(flag) {
+                Some(value) => payload_ref.set(&flag_key, value),
+                None => payload_ref.set(&flag_key, b"1"),
             }
-        });
-        for (index, flag_value) in args_flag_values(args, flag)
-            .iter()
-            .enumerate()
-        {
-            let key = build_c_string_or_fatal(|key| {
-                key.bytes(flag_key.as_bytes());
-                write!(key, "_{index}");
-            });
-            event_payload_set_string(payload, key.as_ptr(), |text| text.c_str(flag_value.string_ptr()));
+            for (index, flag_value) in arguments
+                .flag_values(flag)
+                .iter()
+                .enumerate()
+            {
+                let mut key = flag_key.clone();
+                key.extend_from_slice(format!("_{index}").as_bytes());
+                let value = flag_value
+                    .string()
+                    .expect("flag values are strings");
+                payload_ref.set(&key, value);
+            }
         }
     }
     events_fire(name.as_ptr(), payload);
@@ -703,7 +713,7 @@ unsafe fn cmdq_remove_group(item: *mut cmdq_item) {
         }
     }
 }
-unsafe fn cmdq_empty_command(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
+fn cmdq_empty_command(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
     Ok(CmdFlow::Normal)
 }
 /// An unqueued batch with one item per command of the list behind the
@@ -773,8 +783,18 @@ unsafe fn cmdq_find_flag(item: *mut cmdq_item, state: *mut cmd_find_state, flag:
         cmd_find_from_client(state, (*item).target_client, FindFlags::empty());
         return Ok(CmdFlow::Normal);
     };
-    let value = args_get(cmd_get_args(cmdq_get_cmd(item)), letter);
-    if cmd_find_target(state, item, value, flag.r#type, flag.flags) != 0 {
+    let arguments = &*cmd_get_args(cmdq_get_cmd(item));
+    let found = match arguments.get(letter) {
+        Some(value) => cmd_find_target(
+            state,
+            item,
+            build_c_string_or_fatal(|output| output.bytes(value)).as_ptr(),
+            flag.r#type,
+            flag.flags,
+        ),
+        None => cmd_find_target(state, item, ptr::null(), flag.r#type, flag.flags),
+    };
+    if found != 0 {
         cmd_find_clear_state(state, FindFlags::empty());
         return Err(CmdError);
     }
@@ -789,7 +809,7 @@ unsafe fn cmdq_add_message(item: *mut cmdq_item) {
     if c.is_null() {
         server_add_message(|message| {
             message.bytes(b"command: ");
-            message.c_str(printed);
+            message.bytes(borrowed_c_str!(printed).to_bytes());
         });
     } else {
         // Another user's client is marked `[<user>]`, or `[unknown]` when
@@ -804,7 +824,7 @@ unsafe fn cmdq_add_message(item: *mut cmdq_item) {
             } else {
                 build_c_string_or_fatal(|user| {
                     user.bytes(b"[");
-                    user.c_str((*password_entry).pw_name);
+                    user.bytes(borrowed_c_str!((*password_entry).pw_name).to_bytes());
                     user.bytes(b"]");
                 })
             }
@@ -814,21 +834,21 @@ unsafe fn cmdq_add_message(item: *mut cmdq_item) {
             .is_null()
             && key != Key::NONE
         {
-            let key = key_to_string(key, false);
+            let key = key.name(false);
             server_add_message(|message| {
-                message.c_str((*c).name);
+                message.bytes(borrowed_c_str!((*c).name).to_bytes());
                 message.bytes(user.as_bytes());
                 message.bytes(b" key ");
                 message.bytes(&key);
                 message.bytes(b": ");
-                message.c_str(printed);
+                message.bytes(borrowed_c_str!(printed).to_bytes());
             });
         } else {
             server_add_message(|message| {
-                message.c_str((*c).name);
+                message.bytes(borrowed_c_str!((*c).name).to_bytes());
                 message.bytes(user.as_bytes());
                 message.bytes(b" command: ");
-                message.c_str(printed);
+                message.bytes(borrowed_c_str!(printed).to_bytes());
             });
         }
     }
@@ -898,10 +918,10 @@ unsafe fn cmdq_finish_command(
         if let Some(hook_target) = hook_target {
             cmdq_insert_hook(hook_target.session(), item, Some(hook_target), |name| {
                 name.bytes(b"after-");
-                name.c_str(
+                name.bytes(
                     (*entry)
                         .name
-                        .as_ptr(),
+                        .to_bytes(),
                 );
             });
         }
@@ -926,7 +946,7 @@ unsafe fn cmdq_fire_command(mut item: *mut cmdq_item, io: &mut crate::app::drive
             "cmdq_fire_command {}: ({}) {}",
             LogBytes(&queue_name),
             (*item).group,
-            LogBytes::c_str(printed),
+            LogBytes::new(borrowed_c_str!(printed).to_bytes()),
         );
         free(printed.cast());
     }
@@ -941,12 +961,18 @@ unsafe fn cmdq_fire_command(mut item: *mut cmdq_item, io: &mut crate::app::drive
     let quiet = (*entry)
         .flags
         .contains(CmdEntryFlags::CLIENT_CAN_FAIL);
+    let find_client = |target: Option<&BStr>| match target {
+        Some(target) => {
+            cmd_find_client(item, build_c_string_or_fatal(|output| output.bytes(target)).as_ptr(), quiet)
+        }
+        None => cmd_find_client(item, ptr::null(), quiet),
+    };
     '_out: {
         if (*entry)
             .flags
             .contains(CmdEntryFlags::CLIENT_C_FLAG)
         {
-            tc = cmd_find_client(item, args_get(args, b'c'), quiet);
+            tc = find_client((&*args).get(b'c'));
             if tc.is_null() && !quiet {
                 retval = Err(CmdError);
                 break '_out;
@@ -955,7 +981,7 @@ unsafe fn cmdq_fire_command(mut item: *mut cmdq_item, io: &mut crate::app::drive
             .flags
             .contains(CmdEntryFlags::CLIENT_T_FLAG)
         {
-            tc = cmd_find_client(item, args_get(args, b't'), quiet);
+            tc = find_client((&*args).get(b't'));
             if tc.is_null() && !quiet {
                 retval = Err(CmdError);
                 break '_out;
@@ -1056,7 +1082,7 @@ unsafe fn cmdq_error_callback(
 }
 /// An unqueued callback that reports a copy of `error` for its client.
 pub unsafe fn cmdq_get_error(error: *const ::core::ffi::c_char) -> *mut cmdq_item {
-    let error = CStr::from_ptr(error).to_owned();
+    let error = borrowed_c_str!(error).to_owned();
     cmdq_get_callback1(c"cmdq_error_callback".as_ptr(), move |item, io| cmdq_error_callback(item, &error, io))
 }
 /// Runs `c`'s queue (the global one for null) until it is empty or an item
@@ -1172,7 +1198,7 @@ pub(crate) unsafe fn cmdq_print_data(item: *mut cmdq_item, bytes: &[u8]) {
 /// # Safety
 /// `value` must point at a NUL-terminated string valid for this call.
 pub(crate) unsafe fn cmdq_print_c_str(item: *mut cmdq_item, value: *const ::core::ffi::c_char) {
-    cmdq_print_data(item, CStr::from_ptr(value).to_bytes());
+    cmdq_print_data(item, borrowed_c_str!(value).to_bytes());
 }
 
 /// Builds one message and prints it.
@@ -1245,31 +1271,31 @@ unsafe fn cmdq_error_report(item: *mut cmdq_item, message: &mut [u8]) {
 /// Either way it is prefixed with the command's source position when there is
 /// one.
 unsafe fn cmdq_error_record_for_source(cmd: *mut cmd, text: *const ::core::ffi::c_char) {
-    let mut file: *const ::core::ffi::c_char = ptr::null();
-    let mut line: u32 = 0;
-    cmd_get_source(cmd, &raw mut file, &raw mut line);
+    let command = &*cmd;
+    let file = command.file();
+    let line = command.line();
 
     if cfg_finished == 0 {
-        if !file.is_null() {
+        if let Some(file) = file {
             cfg_add_cause(|cause| {
-                cause.c_str(file);
+                cause.bytes(file);
                 write!(cause, ":{line}: ");
-                cause.c_str(text);
+                cause.bytes(borrowed_c_str!(text).to_bytes());
             });
         } else {
-            cfg_add_cause(|cause| cause.c_str(text));
+            cfg_add_cause(|cause| cause.bytes(borrowed_c_str!(text).to_bytes()));
         }
-    } else if !file.is_null() {
+    } else if let Some(file) = file {
         server_add_message(|message| {
             message.bytes(b"message: ");
-            message.c_str(file);
+            message.bytes(file);
             write!(message, ":{line}: ");
-            message.c_str(text);
+            message.bytes(borrowed_c_str!(text).to_bytes());
         });
     } else {
         server_add_message(|message| {
             message.bytes(b"message: ");
-            message.c_str(text);
+            message.bytes(borrowed_c_str!(text).to_bytes());
         });
     }
 }
@@ -1279,9 +1305,9 @@ unsafe fn cmdq_error_record_for_source(cmd: *mut cmd, text: *const ::core::ffi::
 /// message as built, before any sanitizing.
 unsafe fn cmdq_error_write_to_client(c: *mut client, text: *const ::core::ffi::c_char) {
     server_add_message(|message| {
-        message.c_str((*c).name);
+        message.bytes(borrowed_c_str!((*c).name).to_bytes());
         message.bytes(b" message: ");
-        message.c_str(text);
+        message.bytes(borrowed_c_str!(text).to_bytes());
     });
 
     // A client that never announced UTF-8 support gets a sanitized copy, which
@@ -1293,10 +1319,10 @@ unsafe fn cmdq_error_write_to_client(c: *mut client, text: *const ::core::ffi::c
     };
 
     if (*c).flags & CLIENT_CONTROL as u64 != 0 {
-        control_write_fmt(c, |line| line.c_str(text));
+        control_write_fmt(c, |line| line.bytes(borrowed_c_str!(text).to_bytes()));
     } else {
         file_error_fmt(c, |message| {
-            message.c_str(text);
+            message.bytes(borrowed_c_str!(text).to_bytes());
             message.bytes(b"\n");
         });
     }
@@ -1423,28 +1449,22 @@ mod tests {
             Ok(CmdFlow::Wait)
         }
 
-        unsafe fn count_followup(
-            _item: *mut cmdq_item,
-            _io: &mut crate::app::driver::IoContext<'_>,
-        ) -> CmdResult {
+        fn count_followup(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
             FOLLOWUP_COUNT.fetch_add(1, Ordering::SeqCst);
             Ok(CmdFlow::Normal)
         }
 
-        unsafe fn count_pruned(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
+        fn count_pruned(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
             PRUNED_COUNT.fetch_add(1, Ordering::SeqCst);
             Ok(CmdFlow::Normal)
         }
 
-        unsafe fn count_survivor(
-            _item: *mut cmdq_item,
-            _io: &mut crate::app::driver::IoContext<'_>,
-        ) -> CmdResult {
+        fn count_survivor(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
             SURVIVOR_COUNT.fetch_add(1, Ordering::SeqCst);
             Ok(CmdFlow::Normal)
         }
 
-        unsafe fn wait_once(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
+        fn wait_once(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
             WAIT_COUNT.fetch_add(1, Ordering::SeqCst);
             Ok(CmdFlow::Wait)
         }
@@ -1662,8 +1682,7 @@ mod tests {
 
             use crate::command::cmd::{CmdList, cmd_list_new};
             use crate::config::key_bindings::{
-                key_bindings_add, key_bindings_dispatch, key_bindings_get, key_bindings_get_table,
-                key_bindings_remove_table,
+                KeyTable, key_bindings_add, key_bindings_dispatch, key_bindings_get, key_bindings_remove_table,
             };
 
             if std::env::var_os(REBIND_CHILD_ENV).is_none() {
@@ -1682,7 +1701,7 @@ mod tests {
                     let list = Rc::new(list);
                     let bound = Rc::downgrade(&list);
                     key_bindings_add(table.as_ptr(), key, ptr::null(), false, Rc::into_raw(list).cast_mut());
-                    let binding = key_bindings_get(key_bindings_get_table(table.as_ptr(), false), key);
+                    let binding = key_bindings_get(KeyTable::lookup(table.to_bytes(), false), key);
                     key_bindings_dispatch(binding, ptr::null_mut(), client, ptr::null_mut(), ptr::null_mut());
                     assert_eq!(bound.strong_count(), 2, "the binding and the queued item");
 
@@ -1724,7 +1743,7 @@ mod tests {
 
         /// An item's name without its address, which changes between runs.
         unsafe fn item_label(item: *mut cmdq_item) -> String {
-            let name = CStr::from_ptr(cmdq_get_name(item))
+            let name = borrowed_c_str!(cmdq_get_name(item))
                 .to_string_lossy()
                 .into_owned();
             name.split('/')
@@ -1745,7 +1764,7 @@ mod tests {
         static Q_STATE_SECOND: cmd_entry = test_entry(c"q-state-second", record_state);
 
         /// Records the command's name; `q-fail` and `q-stop` end as named.
-        unsafe fn record_command(
+        fn record_command(
             command: &Command,
             _item: *mut cmdq_item,
             _io: &mut crate::app::driver::IoContext<'_>,
@@ -1776,7 +1795,9 @@ mod tests {
                 .to_string_lossy()
                 .into_owned();
             let current = cmdq_get_current(item);
-            let key = key_to_string((*cmdq_get_event(item)).key, false);
+            let key = (*cmdq_get_event(item))
+                .key
+                .name(false);
             let formats = format_create_no_jobs(ptr::null_mut(), ptr::null_mut(), FORMAT_NONE, 0);
             cmdq_merge_formats(item, formats);
             let command = format_value(formats, b"command");
@@ -1795,14 +1816,14 @@ mod tests {
 
         unsafe fn format_value(formats: *mut format_tree, wanted: &[u8]) -> String {
             let mut found = String::from("-");
-            crate::format::format_each(formats, |key, value| {
-                if key.to_bytes() == wanted {
+            (&mut *formats).each(|key, value| {
+                if key == wanted {
                     found = value.map_or_else(
                         || String::from("(null)"),
                         |value| {
-                            value
-                                .to_string_lossy()
-                                .into_owned()
+                            std::str::from_utf8(value)
+                                .expect("test format value is UTF-8")
+                                .to_owned()
                         },
                     );
                 }
@@ -1811,7 +1832,7 @@ mod tests {
         }
 
         /// Records the label captured by the item.
-        unsafe fn record_callback(
+        fn record_callback(
             _item: *mut cmdq_item,
             label: &CStr,
             _io: &mut crate::app::driver::IoContext<'_>,
@@ -1820,10 +1841,7 @@ mod tests {
             Ok(CmdFlow::Normal)
         }
 
-        unsafe fn record_and_wait(
-            _item: *mut cmdq_item,
-            _io: &mut crate::app::driver::IoContext<'_>,
-        ) -> CmdResult {
+        fn record_and_wait(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
             record("q-wait");
             Ok(CmdFlow::Wait)
         }
@@ -2044,9 +2062,7 @@ mod tests {
         use std::sync::Once;
 
         use super::super::*;
-        use crate::format::format_each;
-
-        /// One `(key, value)` pair as `format_each` reported it.
+        /// One `(key, value)` pair as format iteration reported it.
         type Reported = (Vec<u8>, Option<Vec<u8>>);
 
         /// Makes the builtin table safe to walk on a bare tree. `socket_path` is
@@ -2061,16 +2077,8 @@ mod tests {
         fn stored_value(ft: *mut format_tree, key: &[u8]) -> Option<Vec<u8>> {
             let mut collected: Vec<Reported> = Vec::new();
             unsafe {
-                format_each(ft, |key, value| {
-                    collected.push((
-                        key.to_bytes()
-                            .to_vec(),
-                        value.map(|value| {
-                            value
-                                .to_bytes()
-                                .to_vec()
-                        }),
-                    ));
+                (&mut *ft).each(|key, value| {
+                    collected.push((key.to_vec(), value.map(|value| value.to_vec())));
                 });
             }
             collected
@@ -2190,7 +2198,7 @@ mod tests {
         unsafe fn capture_name(name: *const c_char, _ep: *mut event_payload, captured: *mut Vec<Vec<u8>>) {
             let captured = unsafe { &mut *captured };
             captured.push(
-                unsafe { CStr::from_ptr(name) }
+                unsafe { borrowed_c_str!(name) }
                     .to_bytes()
                     .to_vec(),
             );
@@ -2233,11 +2241,7 @@ mod tests {
                 let entry_name = b"new-session\0";
                 cmdq_insert_hook(ptr::null_mut(), item, None, |name| {
                     name.bytes(b"after-");
-                    name.c_str(
-                        entry_name
-                            .as_ptr()
-                            .cast(),
-                    );
+                    name.bytes(c_string_bytes(entry_name));
                 });
                 cmdq_insert_hook(ptr::null_mut(), item, None, |name| name.bytes(b"visible\0hidden"));
 

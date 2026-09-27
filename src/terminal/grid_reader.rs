@@ -2,11 +2,8 @@
 //! target and indentation, following wrapped lines where tmux does.
 
 use std::ffi::CStr;
-use std::ptr;
 
-use crate::terminal::grid::{
-    Cell, CellFlags, Grid, LineFlags, grid_get_cell, grid_in_set, grid_line_length, grid_line_limit,
-};
+use crate::terminal::grid::{Cell, CellFlags, Grid, LineFlags};
 use crate::terminal::utf8::Utf8Char;
 
 /// A cursor moving over a grid for copy mode (tmux `struct grid_reader`).
@@ -282,18 +279,9 @@ impl<'a> GridReader<'a> {
         self.cursor_y = old_y;
     }
 
-    /// The grid for the C-shaped `grid_*` readers: they take `*mut Grid` but
-    /// only read through it, so a pointer from `&grid` is enough.
-    #[inline]
-    fn grid_pointer(&self) -> *mut Grid {
-        ptr::from_ref(self.grid).cast_mut()
-    }
-
     fn cell(&self, x: u32, y: u32) -> Cell {
-        let mut cell = Cell::default();
-        // SAFETY: see `grid_pointer`; `cell` is a live local.
-        unsafe { grid_get_cell(self.grid_pointer(), x, y, &mut cell) };
-        cell
+        self.grid
+            .cell(x, y)
     }
 
     #[inline]
@@ -323,14 +311,14 @@ impl<'a> GridReader<'a> {
     }
 
     fn line_length_at(&self, y: u32) -> u32 {
-        // SAFETY: see `grid_pointer`.
-        unsafe { grid_line_length(self.grid_pointer(), y) }
+        self.grid
+            .line_length(y)
     }
 
     /// Column of the last character on the cursor's line.
     fn line_limit(&self) -> u32 {
-        // SAFETY: see `grid_pointer`.
-        unsafe { grid_line_limit(self.grid_pointer(), self.cursor_y) }
+        self.grid
+            .line_limit(self.cursor_y)
     }
 
     /// Moves left off padding onto the wide character it belongs to.
@@ -341,9 +329,10 @@ impl<'a> GridReader<'a> {
     }
 
     fn in_set_at(&self, x: u32, y: u32, set: &CStr) -> u32 {
-        // SAFETY: see `grid_pointer`; `set` is NUL-terminated.
         // C converts the signed width to unsigned when returning it to the reader.
-        unsafe { grid_in_set(self.grid_pointer(), x, y, set.as_ptr()) }.cast_unsigned()
+        self.grid
+            .in_set(x, y, set)
+            .cast_unsigned()
     }
 
     /// Whether the character before the cursor, the last on its line, is whitespace.
@@ -434,51 +423,49 @@ fn is_indentation(cell: &Cell) -> bool {
 mod tests {
     use super::*;
     use crate::terminal::colour::Colour;
-    use crate::terminal::grid::{
-        grid_create, grid_default_cell, grid_destroy, grid_set_cell, grid_set_padding, grid_set_tab,
-    };
+    use crate::terminal::grid::{grid_default_cell, grid_set_tab};
+    use crate::terminal::grid_view::grid_view_set_padding;
 
     const SEPARATORS: &CStr = c",";
 
     /// Three unwrapped rows, 12 columns:
     /// `foo,,bar baz`, then two spaces, a two-column tab and `x`, then a wide
     /// character followed by `b`.
-    struct Fixture(*mut Grid);
+    struct Fixture(Grid);
 
     impl Fixture {
         fn new() -> Self {
-            let fixture = Self(unsafe { grid_create(12, 3, 0) });
+            let mut fixture = Self(Grid::new(12, 3, 0));
             fixture.text(0, 0, b"foo,,bar baz");
             fixture.text(0, 1, b"  ");
-            unsafe {
-                let mut tab = grid_default_cell;
-                grid_set_tab(&mut tab, 2);
-                grid_set_cell(fixture.0, 2, 1, &tab);
-                grid_set_padding(fixture.0, 3, 1, Colour::Default);
-            }
+            let mut tab = grid_default_cell;
+            grid_set_tab(&mut tab, 2);
+            fixture
+                .0
+                .set_cell(2, 1, &tab);
+            grid_view_set_padding(&mut fixture.0, 3, 1, Colour::Default);
             fixture.text(4, 1, b"x");
             fixture.put(0, 2, "\u{3042}".as_bytes(), 2);
-            unsafe { grid_set_padding(fixture.0, 1, 2, Colour::Default) };
+            grid_view_set_padding(&mut fixture.0, 1, 2, Colour::Default);
             fixture.text(2, 2, b"b");
             fixture
         }
 
-        fn put(&self, x: u32, y: u32, bytes: &[u8], width: u8) {
-            unsafe {
-                let mut cell = grid_default_cell;
-                cell.character = Utf8Char::from_parts(bytes, width);
-                grid_set_cell(self.0, x, y, &cell);
-            }
+        fn put(&mut self, x: u32, y: u32, bytes: &[u8], width: u8) {
+            let mut cell = grid_default_cell;
+            cell.character = Utf8Char::from_parts(bytes, width);
+            self.0
+                .set_cell(x, y, &cell);
         }
 
-        fn text(&self, x: u32, y: u32, text: &[u8]) {
+        fn text(&mut self, x: u32, y: u32, text: &[u8]) {
             for (offset, byte) in (x..).zip(text) {
                 self.put(offset, y, &[*byte], 1);
             }
         }
 
         fn reader(&self, x: u32, y: u32) -> GridReader<'_> {
-            GridReader::new(unsafe { &*self.0 }, x, y)
+            GridReader::new(&self.0, x, y)
         }
 
         /// Where `motion` leaves a reader started at `start`.
@@ -486,12 +473,6 @@ mod tests {
             let mut reader = self.reader(start.0, start.1);
             motion(&mut reader);
             reader.cursor()
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            unsafe { grid_destroy(self.0) };
         }
     }
 

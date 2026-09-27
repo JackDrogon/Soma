@@ -28,12 +28,13 @@ use crate::app::log::{fatal, log_get_level};
 use crate::app::server_client::client;
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::mux::session::session;
+use bstr::BString;
 
 pub use crate::mux::window::{window, window_pane, winlink};
-use crate::platform::libc_bindings::{__errno_location, ENOMEM};
 use core::ffi::c_char;
-use std::collections::TryReserveError;
-use std::ffi::{CStr, CString};
+#[cfg(test)]
+use std::ffi::CStr;
+use std::ffi::CString;
 use std::ptr;
 
 use crate::command::cmd_find::{
@@ -42,32 +43,42 @@ use crate::command::cmd_find::{
 };
 pub use crate::events::payload::event_payload;
 use crate::events::payload::{
-    event_payload_create, event_payload_free, event_payload_log, event_payload_set_client,
-    event_payload_set_int, event_payload_set_pane, event_payload_set_session, event_payload_set_string,
-    event_payload_set_target, event_payload_set_window,
+    event_payload_create, event_payload_free, event_payload_log, event_payload_set_target,
 };
 use crate::mux::session::session_alive;
 
-/// Refusing one of this domain's own allocations keeps `xcalloc`'s contract:
-/// the errno, the byte count and the exit status C reported.
-unsafe fn events_out_of_memory(bytes: usize) -> ! {
-    *__errno_location() = ENOMEM;
-    fatal(c"xcalloc: allocating %zu bytes".as_ptr(), bytes)
+// Legacy event adapters already require their name pointer to be a valid C string.
+macro_rules! event_name {
+    ($name:expr) => {
+        hooks::event_c_bytes!($name)
+    };
 }
 
-/// An owned copy of a borrowed C string, under `xstrdup`'s failure policy:
-/// there is no half-copied name worth keeping, so a refused allocation is fatal
-/// under the diagnostic C reported.
-fn events_own_c_string(value: &CStr) -> CString {
-    fn try_own(value: &CStr) -> Result<CString, TryReserveError> {
-        let bytes = value.to_bytes_with_nul();
-        let mut owned = Vec::new();
-        owned.try_reserve_exact(bytes.len())?;
-        owned.extend_from_slice(bytes);
-        Ok(CString::from_vec_with_nul(owned).expect("the copy kept its single trailing NUL"))
-    }
+/// Refusing one of this domain's own allocations keeps `xcalloc`'s contract:
+/// the errno, the byte count and the exit status C reported.
+fn events_out_of_memory(bytes: usize) -> ! {
+    crate::fatal!(nix::errno::Errno::ENOMEM, "xcalloc: allocating {bytes} bytes")
+}
 
-    try_own(value).unwrap_or_else(|_| unsafe { fatal(c"xstrdup".as_ptr()) })
+fn events_own_c_bytes(value: &[u8]) -> CString {
+    let mut owned = events_copy_bytes(value, 1);
+    owned.push(0);
+    CString::from_vec_with_nul(owned).expect("the copy added one trailing NUL")
+}
+
+/// An owned copy of C-string bytes under `xstrdup`'s failure policy.
+fn events_own_bytes(value: &[u8]) -> BString {
+    events_copy_bytes(value, 0).into()
+}
+
+fn events_copy_bytes(value: &[u8], spare: usize) -> Vec<u8> {
+    let value = crate::platform::bytes::c_string_bytes(value);
+    let mut owned = Vec::new();
+    owned
+        .try_reserve_exact(value.len() + spare)
+        .unwrap_or_else(|_| unsafe { fatal(c"xstrdup".as_ptr()) });
+    owned.extend_from_slice(value);
+    owned
 }
 
 /// Who a sink belongs to, which is what tells a subscription apart from the
@@ -87,7 +98,7 @@ enum SinkRole {
 /// A caller reaches its sink through the `*mut events_sink` [`events_add_sink`]
 /// returned, and nothing else: the fields are the registry's business.
 pub struct events_sink {
-    name: CString,
+    name: BString,
     cb: Box<dyn Fn(*const c_char, *mut event_payload)>,
     role: SinkRole,
     /// Set by a removal that arrived while a fire was running. The sink is
@@ -104,23 +115,23 @@ impl events_sink {
     /// Whether a fire of `name` must call this sink. `generation` is the
     /// counter as it stood when that fire started, so a sink registered during
     /// the fire is not one of its sinks.
-    fn wants(&self, name: &CStr, generation: u32) -> bool {
+    fn wants(&self, name: &[u8], generation: u32) -> bool {
         !self.dead
             && self.generation <= generation
             && self
                 .name
-                .as_c_str()
+                .as_slice()
                 == name
     }
 
     /// Whether this sink is what makes `name` a hook event. A sink somebody
     /// else registered for the same name says nothing about the name.
-    fn is_hook_event(&self, name: &CStr) -> bool {
+    fn is_hook_event(&self, name: &[u8]) -> bool {
         !self.dead
             && self.role == SinkRole::HookEvent
             && self
                 .name
-                .as_c_str()
+                .as_slice()
                 == name
     }
 }
@@ -201,7 +212,7 @@ pub(crate) unsafe fn events_add_sink(
 /// registered for the same name is somebody's subscription to it, which says
 /// nothing about whether the name is a hook.
 pub(crate) unsafe fn events_is_hook_event(name: *const c_char) -> bool {
-    let wanted = CStr::from_ptr(name);
+    let wanted = event_name!(name);
     events_registry()
         .sinks
         .iter()
@@ -234,7 +245,7 @@ unsafe fn events_insert_sink(
 ) -> *mut events_sink {
     // Everything that can fail happens before the registry changes, so a
     // refused allocation cannot leave a half-registered sink behind.
-    let name = events_own_c_string(CStr::from_ptr(name));
+    let name = events_own_bytes(event_name!(name));
     let registry = events_registry();
     registry
         .sinks
@@ -288,11 +299,13 @@ pub(crate) unsafe fn events_remove_sink(es: *mut events_sink) {
 
 pub(crate) unsafe fn events_fire(name: *const c_char, ep: *mut event_payload) {
     let generation = events_registry().generation;
-    event_payload_set_string(ep, c"event".as_ptr(), |value| value.c_str(name));
+    // SAFETY: this fire owns the payload until it is freed below.
+    let payload = &mut *ep;
+    payload.set(b"event", event_name!(name));
     if log_get_level() != 0 {
         event_payload_log(ep, |prefix| {
             prefix.bytes(b"events_fire: ");
-            prefix.c_str(name);
+            prefix.bytes(event_name!(name));
             prefix.bytes(b": ");
         });
     }
@@ -321,7 +334,7 @@ pub(crate) unsafe fn events_fire(name: *const c_char, ep: *mut event_payload) {
 /// reordered while a fire is running: a removal only marks, and a registration
 /// appends a sink the generation stamp then excludes.
 unsafe fn events_call_sinks(name: *const c_char, ep: *mut event_payload, generation: u32) {
-    let wanted = CStr::from_ptr(name);
+    let wanted = event_name!(name);
     let mut index = 0;
     loop {
         let call = {
@@ -354,8 +367,8 @@ unsafe fn events_sink_count(name: &CStr) -> usize {
         .iter()
         .filter(|sink| {
             sink.name
-                .as_c_str()
-                == name
+                .as_slice()
+                == name.to_bytes()
         })
         .count()
 }
@@ -375,74 +388,81 @@ unsafe fn events_watch_sink_drop(es: *mut events_sink, witness: &'static DropWit
     (*es).drop_witness = Some(witness);
 }
 pub(crate) unsafe fn events_fire_client(mut name: *const ::core::ffi::c_char, mut c: *mut client) {
-    let mut ep: *mut event_payload = ptr::null_mut();
     let mut state = cmd_find_state::default();
-    ep = event_payload_create();
+    let ep = event_payload_create();
     cmd_find_from_client(&mut state, c, FindFlags::empty());
     event_payload_set_target(ep, &state);
-    event_payload_set_client(ep, b"client\0".as_ptr() as *const ::core::ffi::c_char, c);
+    // SAFETY: this fire owns the payload, and the client stays live through dispatch.
+    let payload = &mut *ep;
+    let client = &mut *c;
+    payload.set_client(b"client", client);
     let session = state.session();
     if !session.is_null() {
-        event_payload_set_session(ep, c"session".as_ptr(), session);
+        payload.set_session(b"session", &*session);
     }
     let window = state.window();
     if !window.is_null() {
-        event_payload_set_window(ep, c"window".as_ptr(), window);
+        payload.set_window(b"window", &*window);
     }
     let winlink = state.winlink();
     if !winlink.is_null() {
-        event_payload_set_int(ep, c"window_index".as_ptr(), (*winlink).idx);
+        let winlink = &*winlink;
+        payload.set_int(b"window_index", winlink.idx);
     } else if state.index != -1 {
-        event_payload_set_int(ep, c"window_index".as_ptr(), state.index);
+        payload.set_int(b"window_index", state.index);
     }
     let pane = state.pane();
     if !pane.is_null() {
-        event_payload_set_pane(ep, c"pane".as_ptr(), pane);
+        payload.set_pane(b"pane", &mut *pane);
     }
     events_fire(name, ep);
 }
 pub(crate) unsafe fn events_fire_session(mut name: *const ::core::ffi::c_char, mut s: *mut session) {
-    let mut ep: *mut event_payload = ptr::null_mut();
     let mut state = cmd_find_state::default();
-    ep = event_payload_create();
+    let ep = event_payload_create();
     if session_alive(s) != 0 {
         cmd_find_from_session(&mut state, s, FindFlags::empty());
         event_payload_set_target(ep, &state);
     }
-    event_payload_set_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char, s);
+    // SAFETY: this fire owns the payload, and the session stays live through dispatch.
+    let payload = &mut *ep;
+    payload.set_session(b"session", &*s);
     events_fire(name, ep);
 }
 pub(crate) unsafe fn events_fire_window(mut name: *const ::core::ffi::c_char, mut w: *mut window) {
-    let mut ep: *mut event_payload = ptr::null_mut();
     let mut state = cmd_find_state::default();
-    ep = event_payload_create();
+    let ep = event_payload_create();
     cmd_find_from_window(&mut state, w, FindFlags::empty());
     event_payload_set_target(ep, &state);
-    event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, w);
+    // SAFETY: this fire owns the payload, and the window stays live through dispatch.
+    let payload = &mut *ep;
+    payload.set_window(b"window", &*w);
     events_fire(name, ep);
 }
 pub(crate) unsafe fn events_fire_pane(mut name: *const ::core::ffi::c_char, mut wp: *mut window_pane) {
-    let mut ep: *mut event_payload = ptr::null_mut();
     let mut state = cmd_find_state::default();
-    ep = event_payload_create();
+    let ep = event_payload_create();
     cmd_find_from_pane(&mut state, wp, FindFlags::empty());
     event_payload_set_target(ep, &state);
-    event_payload_set_pane(ep, b"pane\0".as_ptr() as *const ::core::ffi::c_char, wp);
+    // SAFETY: this fire owns the payload, and the pane stays live through dispatch.
+    let payload = &mut *ep;
+    payload.set_pane(b"pane", &mut *wp);
     let pane = &*wp;
-    event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, pane.window());
+    payload.set_window(b"window", &*pane.window());
     events_fire(name, ep);
 }
 pub(crate) unsafe fn events_fire_winlink(mut name: *const ::core::ffi::c_char, mut wl: *mut winlink) {
-    let mut ep: *mut event_payload = ptr::null_mut();
     let mut state = cmd_find_state::default();
-    ep = event_payload_create();
+    let ep = event_payload_create();
     cmd_find_from_winlink(&mut state, wl, FindFlags::empty());
     event_payload_set_target(ep, &state);
     // The payload retains the session and window; the winlink itself is only read.
     let winlink = &*wl;
-    event_payload_set_session(ep, b"session\0".as_ptr() as *const ::core::ffi::c_char, winlink.session());
-    event_payload_set_window(ep, b"window\0".as_ptr() as *const ::core::ffi::c_char, winlink.window());
-    event_payload_set_int(ep, b"window_index\0".as_ptr() as *const ::core::ffi::c_char, winlink.idx);
+    // SAFETY: this fire owns the payload until dispatch consumes it.
+    let payload = &mut *ep;
+    payload.set_session(b"session", &*winlink.session());
+    payload.set_window(b"window", &*winlink.window());
+    payload.set_int(b"window_index", winlink.idx);
     events_fire(name, ep);
 }
 /// What one fire owes its sinks, now that a sink is an ordinary Rust callback.
@@ -918,7 +938,7 @@ pub(crate) mod tests {
             /// its own and has nowhere but here to report from.
             static HOOK_CALLS: ::core::sync::atomic::AtomicU32 = ::core::sync::atomic::AtomicU32::new(0);
 
-            unsafe fn hook_cb(_name: *const c_char, _ep: *mut event_payload) {
+            fn hook_cb(_name: *const c_char, _ep: *mut event_payload) {
                 HOOK_CALLS.fetch_add(1, ::core::sync::atomic::Ordering::Relaxed);
             }
 
@@ -997,8 +1017,8 @@ pub(crate) mod tests {
             assert!(!HELD.dropped(), "removing a Box is not dropping its owner");
             assert_eq!(
                 held.name
-                    .as_c_str(),
-                c"held-hook"
+                    .as_slice(),
+                b"held-hook"
             );
             drop(held);
             assert!(HELD.dropped(), "the retained owner must eventually release the sink");
@@ -1103,7 +1123,7 @@ pub(crate) mod tests {
             /// than the size the diagnostic quotes.
             fn fail_size(self) -> usize {
                 match self {
-                    Self::Name => NAME_SIZE + 1,
+                    Self::Name => NAME_SIZE,
                     Self::Room => room_reserve_malloc_size(),
                     Self::Sink => size_of::<events_sink>(),
                 }
@@ -1257,7 +1277,7 @@ pub(crate) mod tests {
             run_child(run_root, CHILD_ENV, site.child_test(entry), site.fail_size(), preload)
         }
 
-        unsafe fn idle_cb(_name: *const c_char, _ep: *mut event_payload) {}
+        fn idle_cb(_name: *const c_char, _ep: *mut event_payload) {}
 
         /// Registers one sink in the child with the interposer already armed, so the
         /// only reservation that can be refused is the case's own.

@@ -1,30 +1,27 @@
-use crate::mux::model::{LayoutNodeKey, PaneKey};
-use crate::platform::libc_bindings::free;
-use crate::runtime::slots::GenerationalKey;
-use std::ptr;
-
+use crate::app::log::{fatalx, log_debug};
 use crate::command::arguments::Args;
-use crate::command::arguments::{args_has, args_percentage_and_expand, args_strtonum_and_expand};
+use crate::command::arguments::{args_percentage_and_expand, args_strtonum_and_expand};
 pub use crate::command::cmd_queue::cmdq_item;
+use crate::events::events_fire_window;
+use crate::mux::model::{LayoutNodeKey, PaneKey};
 use crate::mux::window::LayoutNode;
+pub use crate::mux::window::LayoutTree;
 pub use crate::mux::window::layout_geometry;
 pub use crate::mux::window::layout_type;
 pub use crate::mux::window::pane_lines;
-
-pub use crate::mux::window::LayoutTree;
 use crate::mux::window::window_pane_get_pane_lines;
-pub use crate::mux::window::{window, window_pane};
 use crate::mux::window::{
-    window_active_pane_is_over_zoom, window_get_pane_status, window_pane_get_pane_status,
+    PANE_STATUS_OFF, window_active_pane_is_over_zoom, window_get_pane_status, window_pane_get_pane_status,
     window_pane_is_floating, window_pane_resize, window_pane_scrollbar_reserve, window_push_zoom, window_resize,
 };
-use crate::ui::screen_redraw::redraw_invalidate_scene;
-
-use crate::events::events_fire_window;
-
-use crate::app::log::{fatalx, log_debug};
+pub use crate::mux::window::{window, window_pane};
+use crate::platform::libc_bindings::free;
 pub use crate::platform::libc_bindings::{INT_MAX, UINT_MAX};
 use crate::platform::xmalloc::{xasprintf, xstrdup};
+use crate::runtime::slots::GenerationalKey;
+use crate::ui::screen_redraw::redraw_invalidate_scene;
+use std::ffi::c_char;
+use std::ptr;
 pub const PANE_MINIMUM: i32 = 1;
 pub const PANE_MAXIMUM: i32 = 10000;
 pub const PANE_STATUS_TOP: i32 = 1;
@@ -408,6 +405,18 @@ impl LayoutTree {
         }
     }
 
+    fn add_horizontal_border_for_root(
+        &self,
+        root: Option<LayoutNodeKey>,
+        cell: LayoutNodeKey,
+        status: i32,
+    ) -> bool {
+        let Some(root) = root else {
+            return false;
+        };
+        self.add_horizontal_border(root, cell, status)
+    }
+
     pub(crate) fn fix_offsets(&mut self, root: LayoutNodeKey) {
         if self.is_floating(root) {
             return;
@@ -529,7 +538,7 @@ impl LayoutTree {
         &self,
         cell: LayoutNodeKey,
         kind: layout_type,
-        root: LayoutNodeKey,
+        root: Option<LayoutNodeKey>,
         pane_status: i32,
         horizontal_minimum: u32,
     ) -> u32 {
@@ -541,7 +550,7 @@ impl LayoutTree {
             let (available, minimum) = if kind == layout_type::LAYOUT_LEFTRIGHT {
                 (geometry.sx, horizontal_minimum)
             } else {
-                let border = u32::from(self.add_horizontal_border(root, cell, pane_status));
+                let border = u32::from(self.add_horizontal_border_for_root(root, cell, pane_status));
                 (geometry.sy, PANE_MINIMUM as u32 + border)
             };
             return if available > minimum { available - minimum } else { 0 };
@@ -568,7 +577,7 @@ impl LayoutTree {
         cell: LayoutNodeKey,
         kind: layout_type,
         mut change: i32,
-        root: LayoutNodeKey,
+        root: Option<LayoutNodeKey>,
         pane_status: i32,
         horizontal_minimum: u32,
     ) {
@@ -637,7 +646,7 @@ impl LayoutTree {
         cell: LayoutNodeKey,
         kind: layout_type,
         size: u32,
-        root: LayoutNodeKey,
+        root: Option<LayoutNodeKey>,
         pane_status: i32,
         horizontal_minimum: u32,
     ) {
@@ -659,7 +668,7 @@ impl LayoutTree {
         size: u32,
         count_left: u32,
         size_left: u32,
-        root: LayoutNodeKey,
+        root: Option<LayoutNodeKey>,
         pane_status: i32,
         horizontal_minimum: u32,
     ) -> u32 {
@@ -687,7 +696,7 @@ impl LayoutTree {
         cell: LayoutNodeKey,
         kind: layout_type,
         size: i32,
-        root: LayoutNodeKey,
+        root: Option<LayoutNodeKey>,
         pane_status: i32,
         horizontal_minimum: u32,
     ) -> bool {
@@ -753,7 +762,7 @@ impl LayoutTree {
     pub(crate) fn resize_children(
         &mut self,
         cell: LayoutNodeKey,
-        root: LayoutNodeKey,
+        root: Option<LayoutNodeKey>,
         pane_status: i32,
         horizontal_minimum: u32,
     ) {
@@ -893,18 +902,6 @@ impl LayoutTree {
     }
 }
 
-/// The current tree root; a saved zoom tree uses the same window ownership.
-
-/// Transfer one layout position to a pane without changing its geometry.
-
-/// A compatibility copy refers to the pane without changing its active layout cell.
-
-/// Reset the child list when changing a cell between a leaf and a node.
-
-/// Preserve the child's sibling position while changing its parent node.
-
-/// Reattach a retained leaf or a new node at the end of its parent's ordered children.
-
 /// Adopt the constructed root's dimensions after an arranged layout is installed.
 pub fn layout_resize_window_to_root(window: &mut window, root: LayoutNodeKey) {
     let geometry = window
@@ -915,41 +912,30 @@ pub fn layout_resize_window_to_root(window: &mut window, root: LayoutNodeKey) {
     unsafe { window_resize(window_pointer, geometry.sx, geometry.sy, -1, -1) };
 }
 
-/// Apply a signed change to a `u32` size the way C promotes the `int`.
+/// A user resize delta may cross zero before the existing bounds check rejects it.
 fn apply_size_change(size: u32, change: i32) -> u32 {
-    (size as i64 + i64::from(change)) as u32
+    size.wrapping_add_signed(change)
 }
 
-/// Signed difference of two sizes, matching C `(int)(left - right)`.
+/// Custom `%u` layouts may contain arbitrary dimensions before validation.
 fn size_delta(left: u32, right: u32) -> i32 {
-    (left as i64 - right as i64) as i32
-}
-unsafe fn layout_geometry_init(lg: *mut layout_geometry) {
-    (*lg).sx = UINT_MAX;
-    (*lg).sy = UINT_MAX;
-    (*lg).xoff = INT_MAX;
-    (*lg).yoff = INT_MAX;
+    left.wrapping_sub(right) as i32
 }
 
-pub fn layout_print_tree(
-    tree: &LayoutTree,
-    cell: LayoutNodeKey,
-    header: *const ::core::ffi::c_char,
-    depth: u32,
-) {
-    let mut r#type: *const ::core::ffi::c_char = ptr::null();
+pub fn layout_print_tree(tree: &LayoutTree, cell: LayoutNodeKey, header: *const c_char, depth: u32) {
+    let mut r#type: *const c_char = ptr::null();
     match tree.kind(cell) {
         layout_type::LAYOUT_LEFTRIGHT => {
-            r#type = b"LEFTRIGHT\0".as_ptr() as *const ::core::ffi::c_char;
+            r#type = c"LEFTRIGHT".as_ptr();
         }
         layout_type::LAYOUT_TOPBOTTOM => {
-            r#type = b"TOPBOTTOM\0".as_ptr() as *const ::core::ffi::c_char;
+            r#type = c"TOPBOTTOM".as_ptr();
         }
         layout_type::LAYOUT_WINDOWPANE => {
-            r#type = b"WINDOWPANE\0".as_ptr() as *const ::core::ffi::c_char;
+            r#type = c"WINDOWPANE".as_ptr();
         }
         _ => {
-            r#type = b"UNKNOWN\0".as_ptr() as *const ::core::ffi::c_char;
+            r#type = c"UNKNOWN".as_ptr();
         }
     }
     let parent = tree.parent(cell);
@@ -1008,9 +994,13 @@ pub fn layout_add_horizontal_border(
     tree.add_horizontal_border(root, cell, status)
 }
 pub fn layout_fix_panes(window: &mut window, skip: Option<PaneKey>) {
-    let root = window
-        .layout_root()
-        .expect("layout window must have a root");
+    let root = window.layout_root();
+    if window
+        .panes
+        .is_empty()
+    {
+        return;
+    }
     let model = window
         .model
         .expect("layout window must have a model owner");
@@ -1052,7 +1042,7 @@ pub fn layout_fix_panes(window: &mut window, skip: Option<PaneKey>) {
         if !floating
             && window
                 .layout
-                .add_horizontal_border(root, cell, status)
+                .add_horizontal_border_for_root(root, cell, status)
         {
             if status == PANE_STATUS_TOP {
                 pane.yoff += 1;
@@ -1097,14 +1087,16 @@ pub fn layout_fix_panes(window: &mut window, skip: Option<PaneKey>) {
         unsafe { redraw_invalidate_scene(window_pointer) };
     }
 }
-fn layout_resize_context(window: &window) -> (LayoutNodeKey, i32, u32) {
-    let root = window
-        .layout_root()
-        .expect("layout window must have a root");
+fn layout_resize_context(window: &window) -> (Option<LayoutNodeKey>, i32, u32) {
+    let root = window.layout_root();
     let window_pointer = (window as *const window).cast_mut();
-    // SAFETY: the borrowed window remains live and the status query does not mutate it.
-    let pane_status = unsafe { window_get_pane_status(window_pointer) };
-    let horizontal_minimum = if window.sb == PANE_SCROLLBARS_ALWAYS {
+    let pane_status = if root.is_some() {
+        // SAFETY: the borrowed window remains live and the status query does not mutate it.
+        unsafe { window_get_pane_status(window_pointer) }
+    } else {
+        PANE_STATUS_OFF
+    };
+    let horizontal_minimum = if root.is_some() && window.sb == PANE_SCROLLBARS_ALWAYS {
         let active_pointer = window.active();
         // SAFETY: every live window has an active pane; only its style is read here.
         let scrollbar_style = unsafe { &(*active_pointer).scrollbar_style };
@@ -1486,7 +1478,7 @@ pub fn layout_resize_floating_pane_to(
     pane: &window_pane,
     kind: layout_type,
     mut size: u32,
-    cause: *mut *mut ::core::ffi::c_char,
+    cause: *mut *mut c_char,
 ) -> i32 {
     let window_pointer = pane.window();
     // SAFETY: the pane's registered window remains live during this operation.
@@ -1541,7 +1533,7 @@ pub fn layout_resize_floating_pane(
     kind: layout_type,
     change: i32,
     opposite: bool,
-    cause: *mut *mut ::core::ffi::c_char,
+    cause: *mut *mut c_char,
 ) -> i32 {
     let window_pointer = pane.window();
     // SAFETY: the pane's registered window remains live during this operation.
@@ -1823,12 +1815,10 @@ fn layout_split_check_space(
             }
         }
         layout_type::LAYOUT_TOPBOTTOM => {
-            let root = window
-                .layout_root()
-                .expect("layout window must have a root");
+            let root = window.layout_root();
             if window
                 .layout
-                .add_horizontal_border(root, cell, status)
+                .add_horizontal_border_for_root(root, cell, status)
             {
                 (PANE_MINIMUM * 2 + 2) as u32
             } else {
@@ -2081,27 +2071,25 @@ pub fn layout_floating_pane(
         .set_geometry(new_cell, geometry);
     new_cell
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_close_pane(mut wp: *mut window_pane) {
-    let Some(cell) = (*wp).layout_cell() else {
+pub unsafe fn layout_close_pane(pane_pointer: *mut window_pane) {
+    let pane = &mut *pane_pointer;
+    let Some(cell) = pane.layout_cell() else {
         return;
     };
-    let window_pointer = (*wp).window();
+    let window_pointer = pane.window();
     let window = &mut *window_pointer;
     let mut root = window.layout_root();
     layout_destroy_cell(window, cell, &mut root);
     window.set_layout_root(root);
-    (*wp).set_layout_cell(None);
+    pane.set_layout_cell(None);
     if root.is_some() {
         layout_fix_offsets(window);
-        layout_fix_panes(&mut *window_pointer, None);
+        layout_fix_panes(window, None);
     }
     events_fire_window(c"window-layout-changed".as_ptr(), window_pointer);
 }
 pub fn layout_spread_cell(window: &mut window, parent: LayoutNodeKey) -> i32 {
-    let root = window
-        .layout_root()
-        .expect("layout window must have a root");
+    let root = window.layout_root();
     let mut number = 0;
     for &cell in window
         .layout
@@ -2136,7 +2124,7 @@ pub fn layout_spread_cell(window: &mut window, parent: LayoutNodeKey) -> i32 {
                 .sy;
             if window
                 .layout
-                .add_horizontal_border(root, parent, pane_status)
+                .add_horizontal_border_for_root(root, parent, pane_status)
             {
                 height - 1
             } else {
@@ -2187,7 +2175,7 @@ pub fn layout_spread_cell(window: &mut window, parent: LayoutNodeKey) -> i32 {
         } else {
             let mut height = if window
                 .layout
-                .add_horizontal_border(root, cell, pane_status)
+                .add_horizontal_border_for_root(root, cell, pane_status)
             {
                 each + 1
             } else {
@@ -2239,258 +2227,281 @@ pub fn layout_spread_out(pane: &window_pane) {
         parent = next_parent;
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_get_tiled_cell(
-    mut item: *mut cmdq_item,
-    mut args: *mut Args,
-    mut w: *mut window,
-    mut wp: *mut window_pane,
-    mut flags: i32,
-    mut cause: *mut *mut ::core::ffi::c_char,
+pub unsafe fn layout_get_tiled_cell(
+    item_pointer: *mut cmdq_item,
+    args_pointer: *mut Args,
+    window_pointer: *mut window,
+    pane_pointer: *mut window_pane,
+    flags: i32,
+    cause_pointer: *mut *mut c_char,
 ) -> Option<LayoutNodeKey> {
-    let mut r#type: layout_type = layout_type::LAYOUT_TOPBOTTOM;
-    let mut curval: u32 = 0;
-    let mut size: i32 = -1 as i32;
-    let mut error: *mut ::core::ffi::c_char = ptr::null_mut();
-    if window_pane_is_floating(wp) != 0 {
-        *cause = xstrdup(b"can't split a floating pane\0".as_ptr() as *const ::core::ffi::c_char);
+    // SAFETY: the command owns its arguments for the duration of layout selection.
+    let arguments = &*args_pointer;
+    if window_pane_is_floating(pane_pointer) != 0 {
+        *cause_pointer = xstrdup(c"can't split a floating pane".as_ptr());
         return None;
     }
-    if flags & SPAWN_HORIZONTAL != 0 {
-        r#type = layout_type::LAYOUT_LEFTRIGHT;
-    }
-    if args_has(args, 'l' as u8) != 0 || args_has(args, 'p' as u8) != 0 {
+    let kind = if flags & SPAWN_HORIZONTAL != 0 {
+        layout_type::LAYOUT_LEFTRIGHT
+    } else {
+        layout_type::LAYOUT_TOPBOTTOM
+    };
+    let mut current_value = 0;
+    if arguments.flag_count(b'l') != 0 || arguments.flag_count(b'p') != 0 {
+        let window = &*window_pointer;
+        let pane = &*pane_pointer;
         if flags & SPAWN_FULLSIZE != 0 {
-            if r#type.0 == layout_type::LAYOUT_TOPBOTTOM.0 {
-                curval = (*w).sy;
+            if kind == layout_type::LAYOUT_TOPBOTTOM {
+                current_value = window.sy;
             } else {
-                curval = (*w).sx;
+                current_value = window.sx;
             }
-        } else if r#type.0 == layout_type::LAYOUT_TOPBOTTOM.0 {
-            curval = (*wp).sy;
+        } else if kind == layout_type::LAYOUT_TOPBOTTOM {
+            current_value = pane.sy;
         } else {
-            curval = (*wp).sx;
+            current_value = pane.sx;
         }
     }
-    if args_has(args, 'l' as u8) != 0 {
+    let mut size = -1;
+    let mut error: *mut c_char = ptr::null_mut();
+    if arguments.flag_count(b'l') != 0 {
         size = args_percentage_and_expand(
-            (*w).model
+            (*window_pointer)
+                .model
                 .expect("layout window has no core owner"),
-            args,
-            'l' as u8,
-            0 as i64,
+            args_pointer,
+            b'l',
+            0,
             INT_MAX as i64,
-            curval as i64,
-            item,
+            current_value as i64,
+            item_pointer,
             &raw mut error,
         ) as i32;
-    } else if args_has(args, 'p' as u8) != 0 {
+    } else if arguments.flag_count(b'p') != 0 {
         size = args_strtonum_and_expand(
-            (*w).model
+            (*window_pointer)
+                .model
                 .expect("layout window has no core owner"),
-            args,
-            'p' as u8,
-            0 as i64,
-            100 as i64,
-            item,
+            args_pointer,
+            b'p',
+            0,
+            100,
+            item_pointer,
             &raw mut error,
         ) as i32;
         if error.is_null() {
-            size = (curval * size as u32 / 100) as i32;
+            size = (current_value * size as u32 / 100) as i32;
         }
     }
     if !error.is_null() {
-        xasprintf(cause, b"invalid tiled geometry %s\0".as_ptr() as *const ::core::ffi::c_char, error);
-        free(error as *mut ::core::ffi::c_void);
+        xasprintf(cause_pointer, c"invalid tiled geometry %s".as_ptr(), error);
+        free(error.cast());
         return None;
     }
-    if window_active_pane_is_over_zoom(w) != 0 {
-        window_push_zoom(w, 0 as i32, 1 as i32);
+    if window_active_pane_is_over_zoom(window_pointer) != 0 {
+        window_push_zoom(window_pointer, 0, 1);
     } else {
-        window_push_zoom(w, 1 as i32, flags & SPAWN_ZOOM);
+        window_push_zoom(window_pointer, 1, flags & SPAWN_ZOOM);
     }
-    let cell = layout_split_pane(&mut *w, &mut *wp, r#type, size, flags);
+    let window = &mut *window_pointer;
+    let pane = &mut *pane_pointer;
+    let cell = layout_split_pane(window, pane, kind, size, flags);
     if cell.is_none() {
-        *cause = xstrdup(b"no space for a new pane\0".as_ptr() as *const ::core::ffi::c_char);
+        *cause_pointer = xstrdup(c"no space for a new pane".as_ptr());
     }
     cell
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_get_floating_cell(
-    mut item: *mut cmdq_item,
-    mut args: *mut Args,
-    mut lines: pane_lines,
-    mut w: *mut window,
-    mut wp: *mut window_pane,
-    mut flags: i32,
-    mut cause: *mut *mut ::core::ffi::c_char,
+pub unsafe fn layout_get_floating_cell(
+    item_pointer: *mut cmdq_item,
+    args_pointer: *mut Args,
+    lines: pane_lines,
+    window_pointer: *mut window,
+    pane_pointer: *mut window_pane,
+    flags: i32,
+    cause_pointer: *mut *mut c_char,
 ) -> Option<LayoutNodeKey> {
-    let cell = (*wp)
-        .layout_cell()
-        .expect("pane must have a layout cell");
-    let mut fg: layout_geometry = layout_geometry {
-        sx: 0,
-        sy: 0,
-        xoff: 0,
-        yoff: 0,
+    let mut floating_geometry = layout_geometry {
+        sx: UINT_MAX,
+        sy: UINT_MAX,
+        xoff: INT_MAX,
+        yoff: INT_MAX,
     };
-    layout_geometry_init(&raw mut fg);
     if flags & SPAWN_SPLIT != 0 {
-        if layout_split_floating_cell(&mut *w, cell, &mut fg, lines, flags, cause) != 0 as i32 {
+        // Only splitting reads the target's cell; a pane hidden by zoom has none and is not split here.
+        let pane = &*pane_pointer;
+        let cell = pane
+            .layout_cell()
+            .expect("split target pane must have a layout cell");
+        let window = &mut *window_pointer;
+        if layout_split_floating_cell(window, cell, &mut floating_geometry, lines, flags, cause_pointer) != 0 {
             return None;
         }
-    } else if layout_floating_args_parse(item, args, lines, w, &raw mut fg, cause) != 0 as i32 {
+    } else if layout_floating_args_parse(
+        item_pointer,
+        args_pointer,
+        lines,
+        window_pointer,
+        &raw mut floating_geometry,
+        cause_pointer,
+    ) != 0
+    {
         return None;
     }
+    let pane_window = (*pane_pointer).window();
     if flags & SPAWN_FLOATOVERZOOM != 0 {
-        window_push_zoom((*wp).window(), 0 as i32, 1 as i32);
-    } else if window_active_pane_is_over_zoom(w) != 0 {
-        window_push_zoom((*wp).window(), 0 as i32, 1 as i32);
+        window_push_zoom(pane_window, 0, 1);
+    } else if window_active_pane_is_over_zoom(window_pointer) != 0 {
+        window_push_zoom(pane_window, 0, 1);
     } else {
-        window_push_zoom((*wp).window(), 1 as i32, flags & SPAWN_ZOOM);
+        window_push_zoom(pane_window, 1, flags & SPAWN_ZOOM);
     }
-    let pane = &*wp;
-    Some(layout_floating_pane(&mut *w, Some(pane), fg))
+    let window = &mut *window_pointer;
+    let pane = &*pane_pointer;
+    Some(layout_floating_pane(window, Some(pane), floating_geometry))
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_floating_args_parse(
-    mut item: *mut cmdq_item,
-    mut args: *mut Args,
-    mut lines: pane_lines,
-    mut w: *mut window,
-    mut lg: *mut layout_geometry,
-    mut cause: *mut *mut ::core::ffi::c_char,
+pub unsafe fn layout_floating_args_parse(
+    item_pointer: *mut cmdq_item,
+    args_pointer: *mut Args,
+    lines: pane_lines,
+    window_pointer: *mut window,
+    geometry_pointer: *mut layout_geometry,
+    cause_pointer: *mut *mut c_char,
 ) -> i32 {
-    let mut sx: i32 = 0;
-    let mut sy: i32 = 0;
-    let mut ox: i32 = 0;
-    let mut oy: i32 = 0;
-    let mut error: *mut ::core::ffi::c_char = ptr::null_mut();
-    sx = (if (*lg).sx == UINT_MAX { (*w).sx / 2 } else { (*lg).sx }) as i32;
-    sy = (if (*lg).sy == UINT_MAX { (*w).sy / 4 } else { (*lg).sy }) as i32;
-    ox = (*lg).xoff;
-    oy = (*lg).yoff;
-    if args_has(args, 'x' as u8) != 0 {
-        sx = args_percentage_and_expand(
-            (*w).model
-                .expect("layout window has no core owner"),
-            args,
-            'x' as u8,
-            0 as i64,
+    // SAFETY: the command owns its arguments for the duration of geometry parsing.
+    let arguments = &*args_pointer;
+    let geometry = &mut *geometry_pointer;
+    let model = (*window_pointer)
+        .model
+        .expect("layout window has no core owner");
+    let window_width = (*window_pointer).sx;
+    let window_height = (*window_pointer).sy;
+    let mut width = if geometry.sx == UINT_MAX {
+        window_width / 2
+    } else {
+        geometry.sx
+    } as i32;
+    let mut height = if geometry.sy == UINT_MAX {
+        window_height / 4
+    } else {
+        geometry.sy
+    } as i32;
+    let mut x_offset = geometry.xoff;
+    let mut y_offset = geometry.yoff;
+    let mut error: *mut c_char = ptr::null_mut();
+    if arguments.flag_count(b'x') != 0 {
+        width = args_percentage_and_expand(
+            model,
+            args_pointer,
+            b'x',
+            0,
             PANE_MAXIMUM as i64,
-            (*w).sx as i64,
-            item,
+            window_width as i64,
+            item_pointer,
             &raw mut error,
         ) as i32;
         if !error.is_null() {
-            xasprintf(cause, b"position %s\0".as_ptr() as *const ::core::ffi::c_char, error);
-            free(error as *mut ::core::ffi::c_void);
-            return -1 as i32;
+            xasprintf(cause_pointer, c"position %s".as_ptr(), error);
+            free(error.cast());
+            return -1;
         }
-        if lines.0 != pane_lines::PANE_LINES_NONE.0 {
-            sx -= 2 as i32;
+        if lines != pane_lines::PANE_LINES_NONE {
+            width -= 2;
         }
     }
-    if args_has(args, 'y' as u8) != 0 {
-        sy = args_percentage_and_expand(
-            (*w).model
-                .expect("layout window has no core owner"),
-            args,
-            'y' as u8,
-            0 as i64,
+    if arguments.flag_count(b'y') != 0 {
+        height = args_percentage_and_expand(
+            model,
+            args_pointer,
+            b'y',
+            0,
             PANE_MAXIMUM as i64,
-            (*w).sy as i64,
-            item,
+            window_height as i64,
+            item_pointer,
             &raw mut error,
         ) as i32;
         if !error.is_null() {
-            xasprintf(cause, b"position %s\0".as_ptr() as *const ::core::ffi::c_char, error);
-            free(error as *mut ::core::ffi::c_void);
-            return -1 as i32;
+            xasprintf(cause_pointer, c"position %s".as_ptr(), error);
+            free(error.cast());
+            return -1;
         }
-        if lines.0 != pane_lines::PANE_LINES_NONE.0 {
-            sy -= 2 as i32;
+        if lines != pane_lines::PANE_LINES_NONE {
+            height -= 2;
         }
     }
-    if args_has(args, 'X' as u8) != 0 {
-        ox = args_percentage_and_expand(
-            (*w).model
-                .expect("layout window has no core owner"),
-            args,
-            'X' as u8,
-            -sx as i64,
-            (*w).sx as i64,
-            (*w).sx as i64,
-            item,
+    if arguments.flag_count(b'X') != 0 {
+        x_offset = args_percentage_and_expand(
+            model,
+            args_pointer,
+            b'X',
+            -width as i64,
+            window_width as i64,
+            window_width as i64,
+            item_pointer,
             &raw mut error,
         ) as i32;
         if !error.is_null() {
-            xasprintf(cause, b"position %s\0".as_ptr() as *const ::core::ffi::c_char, error);
-            free(error as *mut ::core::ffi::c_void);
-            return -1 as i32;
+            xasprintf(cause_pointer, c"position %s".as_ptr(), error);
+            free(error.cast());
+            return -1;
         }
     }
-    if args_has(args, 'Y' as u8) != 0 {
-        oy = args_percentage_and_expand(
-            (*w).model
-                .expect("layout window has no core owner"),
-            args,
-            'Y' as u8,
-            -sy as i64,
-            (*w).sy as i64,
-            (*w).sy as i64,
-            item,
+    if arguments.flag_count(b'Y') != 0 {
+        y_offset = args_percentage_and_expand(
+            model,
+            args_pointer,
+            b'Y',
+            -height as i64,
+            window_height as i64,
+            window_height as i64,
+            item_pointer,
             &raw mut error,
         ) as i32;
         if !error.is_null() {
-            xasprintf(cause, b"position %s\0".as_ptr() as *const ::core::ffi::c_char, error);
-            free(error as *mut ::core::ffi::c_void);
-            return -1 as i32;
+            xasprintf(cause_pointer, c"position %s".as_ptr(), error);
+            free(error.cast());
+            return -1;
         }
     }
-    if ox == INT_MAX {
-        if (*w).last_new_pane_x == 0 as u32 {
-            ox = 4 as i32;
+    let window = &mut *window_pointer;
+    if x_offset == INT_MAX {
+        if window.last_new_pane_x == 0 {
+            x_offset = 4;
         } else {
-            ox = ((*w).last_new_pane_x + 4) as i32;
-            if (*w).last_new_pane_x > (*w).sx {
-                ox = 4 as i32;
+            x_offset = (window.last_new_pane_x + 4) as i32;
+            if window.last_new_pane_x > window.sx {
+                x_offset = 4;
             }
         }
-        (*w).last_new_pane_x = ox as u32;
-    } else if args_has(args, 'X' as u8) != 0 {
-        if lines.0 != pane_lines::PANE_LINES_NONE.0 {
-            ox += 1 as i32;
-        }
+        window.last_new_pane_x = x_offset as u32;
+    } else if arguments.flag_count(b'X') != 0 && lines != pane_lines::PANE_LINES_NONE {
+        x_offset += 1;
     }
-    if oy == INT_MAX {
-        if (*w).last_new_pane_y == 0 as u32 {
-            oy = 2 as i32;
+    if y_offset == INT_MAX {
+        if window.last_new_pane_y == 0 {
+            y_offset = 2;
         } else {
-            oy = ((*w).last_new_pane_y + 2) as i32;
-            if (*w).last_new_pane_y > (*w).sy {
-                oy = 2 as i32;
+            y_offset = (window.last_new_pane_y + 2) as i32;
+            if window.last_new_pane_y > window.sy {
+                y_offset = 2;
             }
         }
-        (*w).last_new_pane_y = oy as u32;
-    } else if args_has(args, 'Y' as u8) != 0 {
-        if lines.0 != pane_lines::PANE_LINES_NONE.0 {
-            oy += 1 as i32;
-        }
+        window.last_new_pane_y = y_offset as u32;
+    } else if arguments.flag_count(b'Y') != 0 && lines != pane_lines::PANE_LINES_NONE {
+        y_offset += 1;
     }
-    if sx < PANE_MINIMUM || sx > PANE_MAXIMUM {
-        *cause = xstrdup(b"invalid width\0".as_ptr() as *const ::core::ffi::c_char);
-        return -1 as i32;
+    if !(PANE_MINIMUM..=PANE_MAXIMUM).contains(&width) {
+        *cause_pointer = xstrdup(c"invalid width".as_ptr());
+        return -1;
     }
-    if sy < PANE_MINIMUM || sy > PANE_MAXIMUM {
-        *cause = xstrdup(b"invalid height\0".as_ptr() as *const ::core::ffi::c_char);
-        return -1 as i32;
+    if !(PANE_MINIMUM..=PANE_MAXIMUM).contains(&height) {
+        *cause_pointer = xstrdup(c"invalid height".as_ptr());
+        return -1;
     }
-    (*lg).sx = sx as u32;
-    (*lg).sy = sy as u32;
-    (*lg).xoff = ox;
-    (*lg).yoff = oy;
-    return 0 as i32;
+    geometry.sx = width as u32;
+    geometry.sy = height as u32;
+    geometry.xoff = x_offset;
+    geometry.yoff = y_offset;
+    0
 }
 fn layout_split_floating_cell(
     window: &mut window,
@@ -2498,106 +2509,106 @@ fn layout_split_floating_cell(
     out: &mut layout_geometry,
     lines: pane_lines,
     flags: i32,
-    cause: *mut *mut ::core::ffi::c_char,
+    cause: *mut *mut c_char,
 ) -> i32 {
     let mut old = window
         .layout
         .geometry(cell);
     let mut new = old;
-    let mut tborder: i32 = 1 as i32;
-    let mut bborder: i32 = (window.sy as i64 - 1) as i32;
-    let mut lborder: i32 = 3 as i32;
-    let mut rborder: i32 = (window.sx as i64 - 3) as i32;
-    let mut border: i32 = if lines.0 != pane_lines::PANE_LINES_NONE.0 {
-        1 as i32
-    } else {
-        0 as i32
-    };
-    let mut size: i32 = 0;
-    let mut space: i32 = 0;
-    if lborder > old.xoff - border {
-        old.xoff = lborder + border;
+    let top_border = 1;
+    let bottom_border = window.sy as i32 - 1;
+    let left_border = 3;
+    let right_border = window.sx as i32 - 3;
+    let pane_border = i32::from(lines != pane_lines::PANE_LINES_NONE);
+    if left_border > old.xoff - pane_border {
+        old.xoff = left_border + pane_border;
     }
-    if rborder < old.xoff + old.sx as i32 + border {
-        old.xoff = rborder - old.sx as i32 - border;
+    if right_border < old.xoff + old.sx as i32 + pane_border {
+        old.xoff = right_border - old.sx as i32 - pane_border;
     }
-    if tborder > old.yoff - border {
-        old.yoff = tborder + border;
+    if top_border > old.yoff - pane_border {
+        old.yoff = top_border + pane_border;
     }
-    if bborder < old.yoff + old.sy as i32 + border {
-        old.yoff = bborder - old.sy as i32 - border;
+    if bottom_border < old.yoff + old.sy as i32 + pane_border {
+        old.yoff = bottom_border - old.sy as i32 - pane_border;
     }
-    // Offsets are signed. C promotes them to `u32` and the low 32 bits come back as `int`.
-    let border_pair = i64::from(2 * border);
-    let border_triple = i64::from(3 * border);
     if flags & SPAWN_HORIZONTAL != 0 {
         if flags & SPAWN_BEFORE != 0 {
-            new.xoff = (new.xoff as i64 - old.sx as i64 - border_pair) as i32;
+            new.xoff -= old.sx as i32 + 2 * pane_border;
         } else {
-            new.xoff = (new.xoff as i64 + old.sx as i64 + border_pair) as i32;
+            new.xoff += old.sx as i32 + 2 * pane_border;
         }
     } else if flags & SPAWN_BEFORE != 0 {
-        new.yoff = (new.yoff as i64 - old.sy as i64 - border_pair) as i32;
+        new.yoff -= old.sy as i32 + 2 * pane_border;
     } else {
-        new.yoff = (new.yoff as i64 + old.sy as i64 + border_pair) as i32;
+        new.yoff += old.sy as i32 + 2 * pane_border;
     }
-    if lborder > new.xoff - border {
-        space = (old.xoff as i64 + old.sx as i64 - i64::from(lborder) - border_triple + 1) as i32;
-        size = space / 2 as i32;
-        new.sx = size as u32;
-        old.sx = size as u32;
-        new.xoff = lborder + border;
-        old.xoff = (new.xoff as i64 + new.sx as i64 + border_pair) as i32;
-        if space % 2 as i32 == 0 as i32 {
-            old.sx = (old.sx as i64 - 1) as u32;
+    // A tiny split can reach zero before C's unsigned odd-space adjustment.
+    if left_border > new.xoff - pane_border {
+        let available_space = old.xoff + old.sx as i32 - left_border - 3 * pane_border + 1;
+        let pane_size = available_space / 2;
+        new.sx = pane_size as u32;
+        old.sx = pane_size as u32;
+        new.xoff = left_border + pane_border;
+        old.xoff = new.xoff + new.sx as i32 + 2 * pane_border;
+        if available_space % 2 == 0 {
+            old.sx = old
+                .sx
+                .wrapping_sub(1);
         }
-    } else if rborder < new.xoff + new.sx as i32 + border {
-        space = rborder - old.xoff - 3 as i32 * border + 1 as i32;
-        size = space / 2 as i32;
-        new.sx = size as u32;
-        old.sx = size as u32;
-        new.xoff = (old.xoff as i64 + old.sx as i64 + border_pair) as i32;
-        if space % 2 as i32 == 0 as i32 {
-            new.sx = (new.sx as i64 - 1) as u32;
+    } else if right_border < new.xoff + new.sx as i32 + pane_border {
+        let available_space = right_border - old.xoff - 3 * pane_border + 1;
+        let pane_size = available_space / 2;
+        new.sx = pane_size as u32;
+        old.sx = pane_size as u32;
+        new.xoff = old.xoff + old.sx as i32 + 2 * pane_border;
+        if available_space % 2 == 0 {
+            new.sx = new
+                .sx
+                .wrapping_sub(1);
         }
-    } else if tborder > new.yoff - border {
-        space = (old.sy as i64 + old.yoff as i64 - i64::from(tborder) - border_triple + 1) as i32;
-        size = space / 2 as i32;
-        new.sy = size as u32;
-        old.sy = size as u32;
-        new.yoff = tborder + border;
-        old.yoff = (new.yoff as i64 + new.sy as i64 + border_pair) as i32;
-        if space % 2 as i32 == 0 as i32 {
-            old.sy = (old.sy as i64 - 1) as u32;
+    } else if top_border > new.yoff - pane_border {
+        let available_space = old.sy as i32 + old.yoff - top_border - 3 * pane_border + 1;
+        let pane_size = available_space / 2;
+        new.sy = pane_size as u32;
+        old.sy = pane_size as u32;
+        new.yoff = top_border + pane_border;
+        old.yoff = new.yoff + new.sy as i32 + 2 * pane_border;
+        if available_space % 2 == 0 {
+            old.sy = old
+                .sy
+                .wrapping_sub(1);
         }
-    } else if bborder < new.yoff + new.sy as i32 + border {
-        space = bborder - old.yoff - 3 as i32 * border + 1 as i32;
-        size = space / 2 as i32;
-        new.sy = size as u32;
-        old.sy = size as u32;
-        new.yoff = (old.yoff as i64 + old.sy as i64 + border_pair) as i32;
-        if space % 2 as i32 == 0 as i32 {
-            new.sy = (new.sy as i64 - 1) as u32;
+    } else if bottom_border < new.yoff + new.sy as i32 + pane_border {
+        let available_space = bottom_border - old.yoff - 3 * pane_border + 1;
+        let pane_size = available_space / 2;
+        new.sy = pane_size as u32;
+        old.sy = pane_size as u32;
+        new.yoff = old.yoff + old.sy as i32 + 2 * pane_border;
+        if available_space % 2 == 0 {
+            new.sy = new
+                .sy
+                .wrapping_sub(1);
         }
     }
     if flags & SPAWN_FULLSIZE != 0 {
         if flags & SPAWN_HORIZONTAL != 0 {
-            new.yoff = tborder + border;
-            new.sy = (bborder - tborder - 2 as i32 * border) as u32;
+            new.yoff = top_border + pane_border;
+            new.sy = (bottom_border - top_border - 2 * pane_border) as u32;
             if flags & SPAWN_BEFORE != 0 {
-                new.xoff = lborder + border;
-                new.sx = (old.xoff - new.xoff - 2 as i32 * border) as u32;
+                new.xoff = left_border + pane_border;
+                new.sx = (old.xoff - new.xoff - 2 * pane_border) as u32;
             } else {
-                new.sx = (rborder - new.xoff - border) as u32;
+                new.sx = (right_border - new.xoff - pane_border) as u32;
             }
         } else {
-            new.xoff = lborder + border;
-            new.sx = (rborder - lborder - 2 as i32 * border) as u32;
+            new.xoff = left_border + pane_border;
+            new.sx = (right_border - left_border - 2 * pane_border) as u32;
             if flags & SPAWN_BEFORE != 0 {
-                new.yoff = tborder + border;
-                new.sy = (old.yoff - new.yoff - 2 as i32 * border) as u32;
+                new.yoff = top_border + pane_border;
+                new.sy = (old.yoff - new.yoff - 2 * pane_border) as u32;
             } else {
-                new.sy = (bborder - new.yoff - border) as u32;
+                new.sy = (bottom_border - new.yoff - pane_border) as u32;
             }
         }
     }
@@ -2608,13 +2619,13 @@ fn layout_split_floating_cell(
     {
         // SAFETY: cause is the caller-provided error output.
         unsafe { *cause = xstrdup(c"no space for a new pane".as_ptr()) };
-        return -1 as i32;
+        return -1;
     }
     window
         .layout
         .set_geometry(cell, old);
     *out = new;
-    return 0 as i32;
+    0
 }
 pub fn layout_remove_tile(window: &mut window, cell: LayoutNodeKey) -> i32 {
     if layout_remove_tile_key(window, cell) { 0 } else { -1 }
@@ -2688,4 +2699,46 @@ pub fn layout_insert_tile(window: &mut window, cell: LayoutNodeKey) -> i32 {
     }
     layout_resize_set_size(window, cell, kind, size);
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mux::window::window_empty;
+
+    #[test]
+    fn missing_layout_root_does_not_add_a_horizontal_border() {
+        let mut tree = LayoutTree::default();
+        let cell = tree.create(None);
+
+        assert!(!tree.add_horizontal_border_for_root(None, cell, PANE_STATUS_TOP));
+    }
+
+    #[test]
+    fn fixing_panes_in_an_empty_window_is_a_noop() {
+        let mut window = window_empty();
+
+        layout_fix_panes(&mut window, None);
+    }
+
+    #[test]
+    fn resizing_a_rootless_candidate_cell_matches_pointer_layout_adjustment() {
+        let mut window = window_empty();
+        let cell = window
+            .layout
+            .create(None);
+        window
+            .layout
+            .set_size(cell, 10, 5, 0, 0);
+
+        layout_resize_adjust(&mut window, cell, layout_type::LAYOUT_LEFTRIGHT, 2);
+
+        assert_eq!(
+            window
+                .layout
+                .geometry(cell)
+                .sx,
+            12
+        );
+    }
 }

@@ -3,11 +3,10 @@ use crate::app::server_client::{server_client_set_key_table, server_client_set_s
 use crate::app::server_fn::server_redraw_window;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::environment::environ_update;
-use crate::platform::libc_bindings::{getuid, strcmp, strcspn};
+use crate::platform::bytes::build_c_string_or_fatal;
+use crate::platform::libc_bindings::getuid;
 use std::ptr;
 
-use crate::command::arguments::Args;
-use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_find::{cmd_find_from_session, cmd_find_target};
@@ -15,7 +14,7 @@ pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{
     QueueStateFlags, cmdq_error_fmt, cmdq_get_client, cmdq_get_current, cmdq_get_flags, cmdq_get_target_client,
 };
-use crate::config::key_bindings::{KeyTable, key_bindings_get_table, key_bindings_unref_table};
+use crate::config::key_bindings::{KeyTable, key_bindings_unref_table};
 pub use crate::mux::session::session;
 use crate::mux::session::{session_alive, session_next_session, session_previous_session, session_set_current};
 pub use crate::mux::window::{window, window_pane, winlink};
@@ -53,46 +52,50 @@ unsafe fn cmd_switch_client_exec(
     item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
+    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
     let mut current: *mut cmd_find_state = cmdq_get_current(item);
     let mut target = cmd_find_state::default();
-    let mut tflag: *const ::core::ffi::c_char = args_get(args, b't');
-    let mut r#type: TargetKind = TargetKind::Pane;
-    let mut flags: FindFlags = FindFlags::empty();
+    let target_name = arguments.get(b't');
     let mut visible: i32 = 0;
-    let mut Zflag: i32 = args_has(args, 'Z' as u8);
+    let zoom_flag = i32::from(arguments.flag_count(b'Z') != 0);
     let mut c: *mut client = cmdq_get_client(item);
     let mut tc: *mut client = cmdq_get_target_client(item);
     let mut s: *mut session = ptr::null_mut();
     let mut wl: *mut winlink = ptr::null_mut();
     let mut w: *mut window = ptr::null_mut();
     let mut wp: *mut window_pane = ptr::null_mut();
-    let mut tablename: *const ::core::ffi::c_char = ptr::null();
-    let mut table: *mut KeyTable = ptr::null_mut();
     let mut sort_crit: sort_criteria = sort_criteria {
         order: sort_order::SORT_ACTIVITY,
         reversed: 0,
         order_seq: ptr::null_mut(),
     };
     let mut uid: u32 = 0;
-    if !tflag.is_null()
-        && (*tflag.offset(strcspn(tflag, b":.%\0".as_ptr() as *const ::core::ffi::c_char) as isize) as i32
-            != '\0' as i32
-            || strcmp(tflag, b"=\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32)
-    {
-        r#type = TargetKind::Pane;
-        flags = FindFlags::empty();
+    let pane_target = match target_name {
+        Some(name) => name.contains(&b':') || name.contains(&b'.') || name.contains(&b'%') || name == b"=",
+        None => false,
+    };
+    let (target_type, find_flags) = if pane_target {
+        (TargetKind::Pane, FindFlags::empty())
     } else {
-        r#type = TargetKind::Session;
-        flags = FindFlags::PREFER_UNATTACHED;
-    }
-    if cmd_find_target(&mut target, item, tflag, r#type, flags) != 0 as i32 {
+        (TargetKind::Session, FindFlags::PREFER_UNATTACHED)
+    };
+    let found = match target_name {
+        Some(name) => cmd_find_target(
+            &mut target,
+            item,
+            build_c_string_or_fatal(|value| value.bytes(name)).as_ptr(),
+            target_type,
+            find_flags,
+        ),
+        None => cmd_find_target(&mut target, item, ptr::null(), target_type, find_flags),
+    };
+    if found != 0 {
         return Err(CmdError);
     }
     s = target.session();
     wl = target.winlink();
     wp = target.pane();
-    if args_has(args, 'r' as u8) != 0 {
+    if arguments.flag_count(b'r') != 0 {
         if (*tc).flags & CLIENT_READONLY as u64 != 0 {
             uid = proc_get_peer_uid((*c).peer);
             if uid != getuid() {
@@ -106,13 +109,12 @@ unsafe fn cmd_switch_client_exec(
             (*tc).flags |= (CLIENT_READONLY | CLIENT_IGNORESIZE) as u64;
         }
     }
-    tablename = args_get(args, 'T' as u8);
-    if !tablename.is_null() {
-        table = key_bindings_get_table(tablename, false);
+    if let Some(table_name) = arguments.get(b'T') {
+        let table = KeyTable::lookup(table_name, false);
         if table.is_null() {
             cmdq_error_fmt(item, |message| {
                 message.bytes(b"table ");
-                message.c_str(tablename);
+                message.bytes(table_name);
                 message.bytes(b" doesn't exist");
             });
             return Err(CmdError);
@@ -122,30 +124,28 @@ unsafe fn cmd_switch_client_exec(
         (*tc).keytable = table;
         return Ok(CmdFlow::Normal);
     }
-    sort_crit.order = sort_order_from_string(args_get(args, 'O' as u8));
-    if sort_crit
-        .order
-        .0
-        == sort_order::SORT_END.0
-        && args_has(args, 'O' as u8) != 0
-    {
+    sort_crit.order = match arguments.get(b'O') {
+        Some(order) => sort_order_from_string(build_c_string_or_fatal(|value| value.bytes(order)).as_ptr()),
+        None => sort_order_from_string(ptr::null()),
+    };
+    if sort_crit.order == sort_order::SORT_END && arguments.flag_count(b'O') != 0 {
         cmdq_error_fmt(item, |message| message.bytes(b"invalid sort order"));
         return Err(CmdError);
     }
-    sort_crit.reversed = args_has(args, 'r' as u8);
-    if args_has(args, 'n' as u8) != 0 {
+    sort_crit.reversed = i32::from(arguments.flag_count(b'r') != 0);
+    if arguments.flag_count(b'n') != 0 {
         s = session_next_session((*tc).session, &raw mut sort_crit);
         if s.is_null() {
             cmdq_error_fmt(item, |message| message.bytes(b"can't find next session"));
             return Err(CmdError);
         }
-    } else if args_has(args, 'p' as u8) != 0 {
+    } else if arguments.flag_count(b'p') != 0 {
         s = session_previous_session((*tc).session, &raw mut sort_crit);
         if s.is_null() {
             cmdq_error_fmt(item, |message| message.bytes(b"can't find previous session"));
             return Err(CmdError);
         }
-    } else if args_has(args, 'l' as u8) != 0 {
+    } else if arguments.flag_count(b'l') != 0 {
         if !(*tc)
             .last_session
             .is_null()
@@ -176,7 +176,7 @@ unsafe fn cmd_switch_client_exec(
                 } else {
                     visible = window_pane_is_visible(wp);
                 }
-                if visible == 0 && window_push_zoom(w, 0 as i32, Zflag) != 0 {
+                if visible == 0 && window_push_zoom(w, 0 as i32, zoom_flag) != 0 {
                     server_redraw_window(w);
                 }
                 window_redraw_active_switch(w, wp);
@@ -191,7 +191,7 @@ unsafe fn cmd_switch_client_exec(
             cmd_find_from_session(&mut *current, s, FindFlags::empty());
         }
     }
-    if args_has(args, 'E' as u8) == 0 {
+    if arguments.flag_count(b'E') == 0 {
         environ_update(
             (*s).options,
             (*tc).environ,

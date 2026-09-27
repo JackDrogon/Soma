@@ -1894,8 +1894,7 @@ mod tests {
             .resources()
             .tracked_task_count();
         let (endpoint_stream, mut peer) = StdUnixStream::pair()?;
-        let endpoint =
-            unsafe { NativeEndpoint::create(OwnedFd::from(endpoint_stream), ModelLink::Role, true, true) };
+        let endpoint = NativeEndpoint::create(OwnedFd::from(endpoint_stream), ModelLink::Role, true, true);
         unsafe { (*endpoint).open(&mut driver.io_context()) };
         let service = |_io: &mut IoContext<'_>, source: ResourceEpoch| unsafe {
             if (*endpoint).is_source(source) {

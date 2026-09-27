@@ -1,10 +1,10 @@
 use std::collections::TryReserveError;
-use std::ffi::CStr;
+use std::ffi::{CStr, c_char};
 use std::ptr;
 
 use crate::mux::model::LayoutNodeKey;
 use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
-use crate::platform::libc_bindings::{__ctype_b_loc, free, memmove, sscanf, strcmp};
+use crate::platform::libc_bindings::{__ctype_b_loc, sscanf, strcmp};
 
 pub use crate::format::json::json_node;
 use crate::mux::layout::LayoutTree;
@@ -25,28 +25,37 @@ use crate::format::json::{
     json_find_number, json_find_object, json_find_string, json_get_object, json_parse,
 };
 use crate::mux::resize::recalculate_sizes;
-pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
-use crate::platform::xmalloc::{xasprintf, xcalloc, xmemdup, xreallocarray, xstrdup};
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_parse_ctx {
-    pub version: i64,
-    pub num_active: i32,
-    pub tree: *mut LayoutTree,
-    pub root: Option<LayoutNodeKey>,
-    pub cause: *mut *mut ::core::ffi::c_char,
-    pub size: i32,
-    pub capacity: i32,
-    pub cctxs: *mut layout_parse_cell_ctx,
+use crate::platform::libc_bindings::CTypeMask;
+use crate::platform::xmalloc::{xasprintf, xmemdup, xstrdup};
+struct LayoutParseContext {
+    version: i64,
+    num_active: i32,
+    tree: *mut LayoutTree,
+    root: Option<LayoutNodeKey>,
+    cause: *mut *mut c_char,
+    cells: Vec<LayoutParseCellContext>,
 }
+
+impl LayoutParseContext {
+    fn new(tree: *mut LayoutTree, cause: *mut *mut c_char) -> Self {
+        Self {
+            version: -1,
+            num_active: 0,
+            tree,
+            root: None,
+            cause,
+            cells: Vec::with_capacity(64),
+        }
+    }
+}
+
 #[derive(Copy, Clone)]
-#[repr(C)]
-pub struct layout_parse_cell_ctx {
-    pub cell: LayoutNodeKey,
-    pub active: i32,
-    pub last: i32,
-    pub index: i32,
-    pub zindex: i32,
+struct LayoutParseCellContext {
+    cell: LayoutNodeKey,
+    active: i32,
+    last: i32,
+    index: i32,
+    zindex: i32,
 }
 pub use crate::platform::libc_bindings::INT_MAX;
 pub const PANE_MINIMUM: i32 = 1;
@@ -60,15 +69,15 @@ pub const LAYOUT_V1_MAX_DEPTH: i32 = 1000;
 fn add_parsed_cell_span(total: u32, cell: u32) -> u32 {
     total.wrapping_add(cell.wrapping_add(1))
 }
-fn layout_parse_index_cmp(a: &layout_parse_cell_ctx, b: &layout_parse_cell_ctx) -> std::cmp::Ordering {
+fn layout_parse_index_cmp(a: &LayoutParseCellContext, b: &LayoutParseCellContext) -> std::cmp::Ordering {
     a.index
         .cmp(&b.index)
 }
-fn layout_parse_zindex_cmp(a: &layout_parse_cell_ctx, b: &layout_parse_cell_ctx) -> std::cmp::Ordering {
+fn layout_parse_zindex_cmp(a: &LayoutParseCellContext, b: &LayoutParseCellContext) -> std::cmp::Ordering {
     b.zindex
         .cmp(&a.zindex)
 }
-fn layout_parse_last_cmp(a: &layout_parse_cell_ctx, b: &layout_parse_cell_ctx) -> std::cmp::Ordering {
+fn layout_parse_last_cmp(a: &LayoutParseCellContext, b: &LayoutParseCellContext) -> std::cmp::Ordering {
     b.last
         .cmp(&a.last)
 }
@@ -80,88 +89,49 @@ struct UnserializableCell;
 
 type AppendResult = Result<(), UnserializableCell>;
 
-unsafe extern "C" fn layout_parse_init_ctx(
-    mut pctx: *mut layout_parse_ctx,
-    mut cause: *mut *mut ::core::ffi::c_char,
-) {
-    (*pctx).version = -1 as i64;
-    (*pctx).num_active = 0 as i32;
-    (*pctx).root = None;
-    (*pctx).cause = cause;
-    (*pctx).size = 0 as i32;
-    (*pctx).capacity = 64 as i32;
-    (*pctx).cctxs =
-        xcalloc((*pctx).capacity as usize, size_of::<layout_parse_cell_ctx>()) as *mut layout_parse_cell_ctx;
-}
-unsafe extern "C" fn layout_parse_free_ctx(mut pctx: *mut layout_parse_ctx) {
-    if let Some(root) = (*pctx)
+unsafe fn layout_parse_free_ctx(context: &mut LayoutParseContext) {
+    if let Some(root) = context
         .root
         .take()
     {
-        let tree = &mut *(*pctx).tree;
+        let tree = &mut *context.tree;
         let mut detached_panes = Vec::new();
         tree.remove_subtree(root, false, &mut detached_panes);
     }
-    free((*pctx).cctxs as *mut ::core::ffi::c_void);
-    (*pctx).cctxs = ptr::null_mut();
-    (*pctx).size = 0 as i32;
-    (*pctx).capacity = 0 as i32;
+    context
+        .cells
+        .clear();
 }
-unsafe extern "C" fn layout_parse_add_cctx(
-    mut pctx: *mut layout_parse_ctx,
+fn layout_parse_add_cctx(
+    context: &mut LayoutParseContext,
     cell: LayoutNodeKey,
     mut active: i32,
     mut last: i32,
     mut index: i32,
     mut zindex: i32,
 ) {
-    let mut cctx: *mut layout_parse_cell_ctx = ptr::null_mut();
-    if (*pctx).size >= (*pctx).capacity {
-        (*pctx).capacity *= 2 as i32;
-        (*pctx).cctxs = xreallocarray(
-            (*pctx).cctxs as *mut ::core::ffi::c_void,
-            (*pctx).capacity as usize,
-            size_of::<layout_parse_cell_ctx>(),
-        ) as *mut layout_parse_cell_ctx;
-    }
-    let c2rust_fresh0 = (*pctx).size;
-    (*pctx).size += 1;
-    cctx = (*pctx)
-        .cctxs
-        .offset(c2rust_fresh0 as isize);
-    (*cctx).cell = cell;
-    (*cctx).active = active;
-    (*cctx).last = last;
-    (*cctx).index = index;
-    (*cctx).zindex = zindex;
+    context
+        .cells
+        .push(LayoutParseCellContext {
+            cell,
+            active,
+            last,
+            index,
+            zindex,
+        });
 }
-unsafe fn layout_parse_remove_cctx(mut pctx: *mut layout_parse_ctx, cell: LayoutNodeKey) -> i32 {
-    let mut cctx: *mut layout_parse_cell_ctx = ptr::null_mut();
-    let mut i: i32 = 0;
-    i = 0 as i32;
-    while i < (*pctx).size {
-        if cell
-            == (*(*pctx)
-                .cctxs
-                .offset(i as isize))
-            .cell
-        {
-            (*pctx).size -= 1;
-            cctx = (*pctx)
-                .cctxs
-                .offset((*pctx).size as isize);
-            memmove(
-                (*pctx)
-                    .cctxs
-                    .offset(i as isize) as *mut ::core::ffi::c_void,
-                cctx as *const ::core::ffi::c_void,
-                size_of::<layout_parse_cell_ctx>(),
-            );
-            return 0 as i32;
-        }
-        i += 1;
+fn layout_parse_remove_cctx(context: &mut LayoutParseContext, cell: LayoutNodeKey) -> i32 {
+    if let Some(index) = context
+        .cells
+        .iter()
+        .position(|context| context.cell == cell)
+    {
+        context
+            .cells
+            .swap_remove(index);
+        return 0;
     }
-    return -1 as i32;
+    -1
 }
 fn layout_find_bottomright(tree: &LayoutTree, mut cell: LayoutNodeKey) -> LayoutNodeKey {
     while tree.kind(cell) != layout_type::LAYOUT_WINDOWPANE {
@@ -189,7 +159,7 @@ fn remove_candidate_cell(tree: &mut LayoutTree, cell: LayoutNodeKey, root: &mut 
             geometry.sy as i32 + 1
         };
         let layout_root = (*root).expect("candidate layout root");
-        tree.resize_adjust(neighbour, kind, change, layout_root, 0, PANE_MINIMUM as u32);
+        tree.resize_adjust(neighbour, kind, change, Some(layout_root), 0, PANE_MINIMUM as u32);
     }
     tree.detach(cell);
     tree.remove(cell);
@@ -211,6 +181,14 @@ fn remove_candidate_cell(tree: &mut LayoutTree, cell: LayoutNodeKey, root: &mut 
         None => *root = Some(only_child),
     }
     tree.remove(parent);
+}
+
+fn remove_layout_root(tree: &mut LayoutTree, root: Option<LayoutNodeKey>) -> Vec<crate::mux::model::PaneKey> {
+    let mut detached_panes = Vec::new();
+    if let Some(root) = root {
+        tree.remove_subtree(root, false, &mut detached_panes);
+    }
+    detached_panes
 }
 /// tmux's v1 layout checksum, over the bytes a C string covered.
 fn layout_checksum(layout: &[u8]) -> u16 {
@@ -528,28 +506,13 @@ fn layout_check(tree: &LayoutTree, cell: LayoutNodeKey) -> bool {
     }
     true
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn layout_parse(
-    mut w: *mut window,
-    mut input: *const ::core::ffi::c_char,
-    mut cause: *mut *mut ::core::ffi::c_char,
-) -> i32 {
+pub unsafe fn layout_parse(w: *mut window, input: *const c_char, cause: *mut *mut c_char) -> i32 {
     let mut wp: *mut window_pane = ptr::null_mut();
-    let mut pctx: layout_parse_ctx = layout_parse_ctx {
-        version: 0,
-        num_active: 0,
-        tree: &raw mut (*w).layout,
-        root: None,
-        cause: ptr::null_mut(),
-        size: 0,
-        capacity: 0,
-        cctxs: ptr::null_mut(),
-    };
+    let mut pctx = LayoutParseContext::new(&raw mut (*w).layout, cause);
     let mut sx = 0;
     let mut sy = 0;
-    layout_parse_init_ctx(&raw mut pctx, cause);
     if layout_construct(input, &raw mut pctx) != 0 as i32 {
-        layout_parse_free_ctx(&raw mut pctx);
+        layout_parse_free_ctx(&mut pctx);
         return -1 as i32;
     }
     let with_floating = pctx.version > 1;
@@ -582,7 +545,7 @@ pub unsafe extern "C" fn layout_parse(
                     break;
                 }
                 let child = layout_find_bottomright(tree, root);
-                if pctx.version > 1 && layout_parse_remove_cctx(&raw mut pctx, child) != 0 {
+                if pctx.version > 1 && layout_parse_remove_cctx(&mut pctx, child) != 0 {
                     *cause = xstrdup(c"empty/missing layout parse context".as_ptr());
                     break '_fail;
                 }
@@ -649,11 +612,7 @@ pub unsafe extern "C" fn layout_parse(
                         wp = crate::mux::window::window_pane_next(w, wp);
                     }
                 }
-                let old_root = (*w)
-                    .layout_root()
-                    .expect("current layout root");
-                let mut detached_panes = Vec::new();
-                tree.remove_subtree(old_root, false, &mut detached_panes);
+                let detached_panes = remove_layout_root(tree, (*w).layout_root());
                 (*w).set_layout_root(None);
                 wp = crate::mux::window::window_pane_first(w);
                 while !wp.is_null() {
@@ -675,7 +634,7 @@ pub unsafe extern "C" fn layout_parse(
                 if pctx.version == 1 {
                     events_fire_window(b"window-layout-changed\0".as_ptr() as *const ::core::ffi::c_char, w);
                 }
-                layout_parse_free_ctx(&raw mut pctx);
+                layout_parse_free_ctx(&mut pctx);
                 return 0 as i32;
             }
         }
@@ -688,21 +647,20 @@ pub unsafe extern "C" fn layout_parse(
         let mut detached_panes = Vec::new();
         tree.remove_subtree(root, false, &mut detached_panes);
     }
-    layout_parse_free_ctx(&raw mut pctx);
+    layout_parse_free_ctx(&mut pctx);
     return -1 as i32;
 }
-unsafe extern "C" fn layout_assign_from_ctx(mut w: *mut window, mut pctx: *mut layout_parse_ctx) {
-    let mut wp: *mut window_pane = ptr::null_mut();
-    // SAFETY: cctxs owns at least size initialized cell contexts.
-    let cells = std::slice::from_raw_parts_mut((*pctx).cctxs, (*pctx).size as usize);
-    cells.sort_by(layout_parse_index_cmp);
-    wp = crate::mux::window::window_pane_first(w);
-    for context in cells {
-        let pane = &mut *wp;
+unsafe fn layout_assign_from_ctx(w: *mut window, pctx: *mut LayoutParseContext) {
+    (*pctx)
+        .cells
+        .sort_by(layout_parse_index_cmp);
+    let mut pane_pointer = crate::mux::window::window_pane_first(w);
+    for context in &(*pctx).cells {
+        let pane = &mut *pane_pointer;
         (*w).layout
             .make_leaf(context.cell, pane.model_key());
         pane.set_layout_cell(Some(context.cell));
-        wp = crate::mux::window::window_pane_next(w, wp);
+        pane_pointer = crate::mux::window::window_pane_next(w, pane_pointer);
     }
 }
 unsafe fn layout_assign_fallback_tiled(
@@ -785,8 +743,11 @@ unsafe fn layout_assign_fallback(window_pointer: *mut window, mut root: LayoutNo
         pane_pointer = crate::mux::window::window_pane_next(window_pointer, pane_pointer);
     }
 }
-unsafe extern "C" fn layout_assign(mut w: *mut window, mut pctx: *mut layout_parse_ctx) {
-    if (*pctx).size > 0 as i32 {
+unsafe fn layout_assign(w: *mut window, pctx: *mut LayoutParseContext) {
+    if !(*pctx)
+        .cells
+        .is_empty()
+    {
         layout_assign_from_ctx(w, pctx);
     } else {
         let root = (*w)
@@ -795,7 +756,7 @@ unsafe extern "C" fn layout_assign(mut w: *mut window, mut pctx: *mut layout_par
         layout_assign_fallback(w, root);
     };
 }
-unsafe extern "C" fn layout_construct_cell(
+unsafe fn layout_construct_cell(
     tree: *mut LayoutTree,
     parent: Option<LayoutNodeKey>,
     mut layout: *mut *const ::core::ffi::c_char,
@@ -806,7 +767,7 @@ unsafe extern "C" fn layout_construct_cell(
     let mut yoff: i32 = 0;
     let mut saved: *const ::core::ffi::c_char = ptr::null();
     if *(*__ctype_b_loc()).offset(**layout as u8 as i32 as isize) as i32
-        & C2Rust_Unnamed::_ISdigit.0 as i32 as u16 as i32
+        & CTypeMask::_ISdigit.0 as i32 as u16 as i32
         == 0
     {
         return None;
@@ -823,7 +784,7 @@ unsafe extern "C" fn layout_construct_cell(
         return None;
     }
     while *(*__ctype_b_loc()).offset(**layout as u8 as i32 as isize) as i32
-        & C2Rust_Unnamed::_ISdigit.0 as i32 as u16 as i32
+        & CTypeMask::_ISdigit.0 as i32 as u16 as i32
         != 0
     {
         *layout = (*layout).offset(1);
@@ -833,7 +794,7 @@ unsafe extern "C" fn layout_construct_cell(
     }
     *layout = (*layout).offset(1);
     while *(*__ctype_b_loc()).offset(**layout as u8 as i32 as isize) as i32
-        & C2Rust_Unnamed::_ISdigit.0 as i32 as u16 as i32
+        & CTypeMask::_ISdigit.0 as i32 as u16 as i32
         != 0
     {
         *layout = (*layout).offset(1);
@@ -843,7 +804,7 @@ unsafe extern "C" fn layout_construct_cell(
     }
     *layout = (*layout).offset(1);
     while *(*__ctype_b_loc()).offset(**layout as u8 as i32 as isize) as i32
-        & C2Rust_Unnamed::_ISdigit.0 as i32 as u16 as i32
+        & CTypeMask::_ISdigit.0 as i32 as u16 as i32
         != 0
     {
         *layout = (*layout).offset(1);
@@ -853,7 +814,7 @@ unsafe extern "C" fn layout_construct_cell(
     }
     *layout = (*layout).offset(1);
     while *(*__ctype_b_loc()).offset(**layout as u8 as i32 as isize) as i32
-        & C2Rust_Unnamed::_ISdigit.0 as i32 as u16 as i32
+        & CTypeMask::_ISdigit.0 as i32 as u16 as i32
         != 0
     {
         *layout = (*layout).offset(1);
@@ -862,7 +823,7 @@ unsafe extern "C" fn layout_construct_cell(
         saved = *layout;
         *layout = (*layout).offset(1);
         while *(*__ctype_b_loc()).offset(**layout as u8 as i32 as isize) as i32
-            & C2Rust_Unnamed::_ISdigit.0 as i32 as u16 as i32
+            & CTypeMask::_ISdigit.0 as i32 as u16 as i32
             != 0
         {
             *layout = (*layout).offset(1);
@@ -875,7 +836,7 @@ unsafe extern "C" fn layout_construct_cell(
     (*tree).set_size(cell, sx, sy, xoff, yoff);
     Some(cell)
 }
-unsafe extern "C" fn layout_construct_v1(
+unsafe fn layout_construct_v1(
     tree: *mut LayoutTree,
     parent: Option<LayoutNodeKey>,
     mut layout: *mut *const ::core::ffi::c_char,
@@ -930,7 +891,7 @@ unsafe extern "C" fn layout_construct_v1(
     (*tree).remove_subtree(cell, false, &mut detached_panes);
     None
 }
-unsafe extern "C" fn layout_parse_json(mut jnroot: *mut json_node, mut pctx: *mut layout_parse_ctx) -> i32 {
+unsafe fn layout_parse_json(jnroot: *mut json_node, pctx: *mut LayoutParseContext) -> i32 {
     let mut jn: *mut json_node = ptr::null_mut();
     let mut object: *mut json_node = ptr::null_mut();
     let mut num: i64 = 0;
@@ -965,10 +926,10 @@ unsafe extern "C" fn layout_parse_json(mut jnroot: *mut json_node, mut pctx: *mu
     }
     return -1 as i32;
 }
-unsafe extern "C" fn layout_parse_json_layout(
+unsafe fn layout_parse_json_layout(
     mut node: *mut json_node,
     parent: Option<LayoutNodeKey>,
-    mut pctx: *mut layout_parse_ctx,
+    pctx: *mut LayoutParseContext,
 ) -> Option<LayoutNodeKey> {
     let mut member: *mut json_node = ptr::null_mut();
     let mut array: *mut json_node = ptr::null_mut();
@@ -1152,7 +1113,7 @@ unsafe extern "C" fn layout_parse_json_layout(
                                                             zindex = INT_MAX;
                                                         }
                                                         layout_parse_add_cctx(
-                                                            pctx, cell, active, last, index, zindex,
+                                                            &mut *pctx, cell, active, last, index, zindex,
                                                         );
                                                     }
                                                 } else if json_find_array(
@@ -1204,15 +1165,12 @@ unsafe extern "C" fn layout_parse_json_layout(
     tree.remove_subtree(cell, false, &mut detached_panes);
     None
 }
-unsafe extern "C" fn layout_construct(
-    mut input: *const ::core::ffi::c_char,
-    mut pctx: *mut layout_parse_ctx,
-) -> i32 {
+unsafe fn layout_construct(mut input: *const c_char, pctx: *mut LayoutParseContext) -> i32 {
     let mut json: *mut json_node = ptr::null_mut();
     let mut csum: u16 = 0;
     let mut n: i32 = 0 as i32;
     while *(*__ctype_b_loc()).offset(*input as u8 as i32 as isize) as i32
-        & C2Rust_Unnamed::_ISspace.0 as i32 as u16 as i32
+        & CTypeMask::_ISspace.0 as i32 as u16 as i32
         != 0
     {
         input = input.offset(1);
@@ -1259,163 +1217,107 @@ unsafe extern "C" fn layout_construct(
             *(*pctx).cause = xstrdup(b"more than one active pane\0".as_ptr() as *const ::core::ffi::c_char);
             return -1 as i32;
         }
-        if (*pctx).size == 0 as i32 {
+        if (*pctx)
+            .cells
+            .is_empty()
+        {
             *(*pctx).cause = xstrdup(b"no panes\0".as_ptr() as *const ::core::ffi::c_char);
             return -1 as i32;
         }
-        if layout_parse_ctx_check_indexes(pctx) == 0 {
+        if layout_parse_ctx_check_indexes(&mut *pctx) == 0 {
             return -1 as i32;
         }
     }
     return 0 as i32;
 }
-unsafe extern "C" fn layout_parse_apply_ctx(mut w: *mut window, mut pctx: *mut layout_parse_ctx) {
-    let mut cctx: *mut layout_parse_cell_ctx = ptr::null_mut();
-    let mut wp: *mut window_pane = ptr::null_mut();
-    let mut wpnext: *mut window_pane = ptr::null_mut();
-    let mut i: i32 = 0;
-    wp = crate::mux::window::window_pane_zfirst(w);
-    while !wp.is_null() {
-        wpnext = crate::mux::window::window_pane_znext(w, wp);
-        if window_pane_is_floating(wp) != 0 {
-            let key = (*wp).model_key();
+unsafe fn layout_parse_apply_ctx(w: *mut window, pctx: *mut LayoutParseContext) {
+    let mut pane_pointer = crate::mux::window::window_pane_zfirst(w);
+    while !pane_pointer.is_null() {
+        let next_pane = crate::mux::window::window_pane_znext(w, pane_pointer);
+        if window_pane_is_floating(pane_pointer) != 0 {
+            let key = (*pane_pointer).model_key();
             (*w).z_order
                 .retain(|pane| *pane != key);
         }
-        wp = wpnext;
+        pane_pointer = next_pane;
     }
-    // SAFETY: cctxs owns at least size initialized cell contexts.
-    let cells = std::slice::from_raw_parts_mut((*pctx).cctxs, (*pctx).size as usize);
-    cells.sort_by(layout_parse_zindex_cmp);
-    i = 0 as i32;
-    while i < (*pctx).size {
-        cctx = (*pctx)
-            .cctxs
-            .offset(i as isize);
-        wp = (*w)
+    (*pctx)
+        .cells
+        .sort_by(layout_parse_zindex_cmp);
+    for context in &(*pctx).cells {
+        let pane_pointer = (*w)
             .layout
-            .pane((*cctx).cell);
-        if window_pane_is_floating(wp) != 0 {
+            .pane(context.cell);
+        if window_pane_is_floating(pane_pointer) != 0 {
             (*w).z_order
-                .insert(0, (*wp).model_key());
+                .insert(0, (*pane_pointer).model_key());
         }
-        i += 1;
     }
-    i = 0 as i32;
-    while i < (*pctx).size {
-        cctx = (*pctx)
-            .cctxs
-            .offset(i as isize);
-        if (*cctx).active == 1 as i32 {
-            window_set_active_pane(
-                w,
-                (*w).layout
-                    .pane((*cctx).cell),
-                1 as i32,
-            );
-            break;
-        } else {
-            i += 1;
-        }
+    if let Some(context) = (*pctx)
+        .cells
+        .iter()
+        .find(|context| context.active == 1)
+    {
+        let pane_pointer = (*w)
+            .layout
+            .pane(context.cell);
+        window_set_active_pane(w, pane_pointer, 1);
     }
     while !crate::mux::window::window_pane_last_first(w).is_null() {
-        wp = crate::mux::window::window_pane_last_first(w);
-        window_pane_stack_remove(&raw mut (*w).last_panes, wp);
+        let pane_pointer = crate::mux::window::window_pane_last_first(w);
+        window_pane_stack_remove(&raw mut (*w).last_panes, pane_pointer);
     }
-    // SAFETY: cctxs owns at least size initialized cell contexts.
-    let cells = std::slice::from_raw_parts_mut((*pctx).cctxs, (*pctx).size as usize);
-    cells.sort_by(layout_parse_last_cmp);
-    i = 0 as i32;
-    while i < (*pctx).size {
-        cctx = (*pctx)
-            .cctxs
-            .offset(i as isize);
-        wp = (*w)
-            .layout
-            .pane((*cctx).cell);
-        if !((*cctx).last < 0 as i32 || (*cctx).active == 1 as i32) {
-            window_pane_stack_push(&raw mut (*w).last_panes, wp);
+    (*pctx)
+        .cells
+        .sort_by(layout_parse_last_cmp);
+    for context in &(*pctx).cells {
+        if context.last >= 0 && context.active != 1 {
+            let pane_pointer = (*w)
+                .layout
+                .pane(context.cell);
+            window_pane_stack_push(&raw mut (*w).last_panes, pane_pointer);
         }
-        i += 1;
     }
 }
-unsafe extern "C" fn layout_parse_ctx_check_indexes(mut pctx: *mut layout_parse_ctx) -> i32 {
-    let mut i: i32 = 0;
-    let mut n: i32 = 0;
-    // SAFETY: cctxs owns at least size initialized cell contexts.
-    let cells = std::slice::from_raw_parts_mut((*pctx).cctxs, (*pctx).size as usize);
-    cells.sort_by(layout_parse_index_cmp);
-    i = 1 as i32;
-    while i < (*pctx).size {
-        if (*(*pctx)
-            .cctxs
-            .offset(i as isize))
-        .index
-            == (*(*pctx)
-                .cctxs
-                .offset((i - 1 as i32) as isize))
-            .index
-        {
-            *(*pctx).cause = xstrdup(b"duplicate pane index\0".as_ptr() as *const ::core::ffi::c_char);
-            return 0 as i32;
-        }
-        i += 1;
-    }
-    cells.sort_by(layout_parse_zindex_cmp);
-    n = 0 as i32;
-    while n < (*pctx).size
-        && (*(*pctx)
-            .cctxs
-            .offset(n as isize))
-        .zindex
-            == INT_MAX
+unsafe fn layout_parse_ctx_check_indexes(context: &mut LayoutParseContext) -> i32 {
+    context
+        .cells
+        .sort_by(layout_parse_index_cmp);
+    if context
+        .cells
+        .windows(2)
+        .any(|pair| pair[0].index == pair[1].index)
     {
-        n += 1;
+        *context.cause = xstrdup(c"duplicate pane index".as_ptr());
+        return 0;
     }
-    i = n + 1 as i32;
-    while i < (*pctx).size {
-        if (*(*pctx)
-            .cctxs
-            .offset(i as isize))
-        .zindex
-            == (*(*pctx)
-                .cctxs
-                .offset((i - 1 as i32) as isize))
-            .zindex
-        {
-            *(*pctx).cause = xstrdup(b"duplicate pane z-index\0".as_ptr() as *const ::core::ffi::c_char);
-            return 0 as i32;
-        }
-        i += 1;
-    }
-    cells.sort_by(layout_parse_last_cmp);
-    n = 0 as i32;
-    while n < (*pctx).size
-        && (*(*pctx)
-            .cctxs
-            .offset(n as isize))
-        .last
-            >= 0 as i32
+    context
+        .cells
+        .sort_by(layout_parse_zindex_cmp);
+    let first_floating = context
+        .cells
+        .partition_point(|context| context.zindex == INT_MAX);
+    if context.cells[first_floating..]
+        .windows(2)
+        .any(|pair| pair[0].zindex == pair[1].zindex)
     {
-        n += 1;
+        *context.cause = xstrdup(c"duplicate pane z-index".as_ptr());
+        return 0;
     }
-    i = 1 as i32;
-    while i < n {
-        if (*(*pctx)
-            .cctxs
-            .offset(i as isize))
-        .last
-            == (*(*pctx)
-                .cctxs
-                .offset((i - 1 as i32) as isize))
-            .last
-        {
-            *(*pctx).cause = xstrdup(b"duplicate last pane index\0".as_ptr() as *const ::core::ffi::c_char);
-            return 0 as i32;
-        }
-        i += 1;
+    context
+        .cells
+        .sort_by(layout_parse_last_cmp);
+    let visited_count = context
+        .cells
+        .partition_point(|context| context.last >= 0);
+    if context.cells[..visited_count]
+        .windows(2)
+        .any(|pair| pair[0].last == pair[1].last)
+    {
+        *context.cause = xstrdup(c"duplicate last pane index".as_ptr());
+        return 0;
     }
-    return 1 as i32;
+    1
 }
 
 #[cfg(test)]
@@ -1431,7 +1333,7 @@ mod tests {
     //! the checksum and the envelope are compared against real upstream output
     //! rather than against a second copy of this implementation.
 
-    use crate::platform::bytes::try_build_bytes;
+    use crate::platform::{bytes::try_build_bytes, libc_bindings::free};
     use std::ffi::CString;
 
     use super::*;
@@ -1497,18 +1399,8 @@ mod tests {
         let input = CString::new(input).expect("layout fixture contains NUL");
         let mut cause = ptr::null_mut();
         let mut tree = Box::<LayoutTree>::default();
-        let mut context = layout_parse_ctx {
-            version: -1,
-            num_active: 0,
-            tree: &raw mut *tree,
-            root: None,
-            cause: &raw mut cause,
-            size: 0,
-            capacity: 0,
-            cctxs: ptr::null_mut(),
-        };
+        let mut context = LayoutParseContext::new(&raw mut *tree, &raw mut cause);
         unsafe {
-            layout_parse_init_ctx(&raw mut context, &raw mut cause);
             let result = layout_construct(input.as_ptr(), &raw mut context);
             let message = if cause.is_null() {
                 String::new()
@@ -1519,7 +1411,7 @@ mod tests {
             };
             free(cause.cast());
             if result != 0 {
-                layout_parse_free_ctx(&raw mut context);
+                layout_parse_free_ctx(&mut context);
                 return Err(message);
             }
             let layout = TestLayout {
@@ -1530,8 +1422,10 @@ mod tests {
             };
             context.root = None;
             let version = context.version;
-            let pane_count = context.size;
-            layout_parse_free_ctx(&raw mut context);
+            let pane_count = context
+                .cells
+                .len() as i32;
+            layout_parse_free_ctx(&mut context);
             Ok((layout, version, pane_count))
         }
     }
@@ -1605,6 +1499,13 @@ mod tests {
             Some("invalid layout")
         );
         assert_eq!(appended_v1(&current), body);
+    }
+
+    #[test]
+    fn removing_a_missing_current_layout_is_a_noop() {
+        let mut tree = LayoutTree::default();
+
+        assert!(remove_layout_root(&mut tree, None).is_empty());
     }
 
     #[test]

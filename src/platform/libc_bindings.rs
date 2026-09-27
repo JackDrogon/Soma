@@ -4,7 +4,7 @@
 //! compatibility modules as identified below.
 
 use ::c2rust_bitfields;
-use std::{mem, ptr};
+use std::ptr;
 
 unsafe extern "C" {
     pub type _IO_wide_data;
@@ -133,16 +133,6 @@ impl SocketControlMessage {
     pub const SCM_CREDENTIALS: Self = Self(2);
     pub const SCM_SECURITY: Self = Self(3);
     pub const SCM_PIDFD: Self = Self(4);
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct SocketShutdown(pub ::core::ffi::c_uint);
-
-impl SocketShutdown {
-    pub const SHUT_RD: Self = Self(0);
-    pub const SHUT_WR: Self = Self(1);
-    pub const SHUT_RDWR: Self = Self(2);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1104,20 +1094,21 @@ pub const LC_TIME: ::core::ffi::c_int = __LC_TIME;
 
 pub const PATH_MAX: ::core::ffi::c_int = 4096 as ::core::ffi::c_int;
 pub const MAXPATHLEN: ::core::ffi::c_int = PATH_MAX;
-pub const _PATH_BSHELL: [::core::ffi::c_char; 8] =
-    unsafe { mem::transmute::<[u8; 8], [::core::ffi::c_char; 8]>(*b"/bin/sh\0") };
-pub const _PATH_DEFPATH: [::core::ffi::c_char; 14] =
-    unsafe { mem::transmute::<[u8; 14], [::core::ffi::c_char; 14]>(*b"/usr/bin:/bin\0") };
-pub const _PATH_DEV: [::core::ffi::c_char; 6] =
-    unsafe { mem::transmute::<[u8; 6], [::core::ffi::c_char; 6]>(*b"/dev/\0") };
-pub const _PATH_DEVNULL: [::core::ffi::c_char; 10] =
-    unsafe { mem::transmute::<[u8; 10], [::core::ffi::c_char; 10]>(*b"/dev/null\0") };
-pub const _PATH_TMP: [::core::ffi::c_char; 6] =
-    unsafe { mem::transmute::<[u8; 6], [::core::ffi::c_char; 6]>(*b"/tmp/\0") };
-pub const _PATH_TTY: [::core::ffi::c_char; 9] =
-    unsafe { mem::transmute::<[u8; 9], [::core::ffi::c_char; 9]>(*b"/dev/tty\0") };
-pub const _PATH_VI: [::core::ffi::c_char; 12] =
-    unsafe { mem::transmute::<[u8; 12], [::core::ffi::c_char; 12]>(*b"/usr/bin/vi\0") };
+const fn c_chars<const N: usize>(bytes: [u8; N]) -> [::core::ffi::c_char; N] {
+    let (mut chars, mut index) = ([0; N], 0);
+    while index < N {
+        chars[index] = bytes[index] as ::core::ffi::c_char;
+        index += 1;
+    }
+    chars
+}
+pub const _PATH_BSHELL: [::core::ffi::c_char; 8] = c_chars(*b"/bin/sh\0");
+pub const _PATH_DEFPATH: [::core::ffi::c_char; 14] = c_chars(*b"/usr/bin:/bin\0");
+pub const _PATH_DEV: [::core::ffi::c_char; 6] = c_chars(*b"/dev/\0");
+pub const _PATH_DEVNULL: [::core::ffi::c_char; 10] = c_chars(*b"/dev/null\0");
+pub const _PATH_TMP: [::core::ffi::c_char; 6] = c_chars(*b"/tmp/\0");
+pub const _PATH_TTY: [::core::ffi::c_char; 9] = c_chars(*b"/dev/tty\0");
+pub const _PATH_VI: [::core::ffi::c_char; 12] = c_chars(*b"/usr/bin/vi\0");
 pub const __S_IFMT: ::core::ffi::c_int = 0o170000 as ::core::ffi::c_int;
 pub const S_IFCHR: ::core::ffi::c_int = 0o20000 as ::core::ffi::c_int;
 pub const S_IFREG: ::core::ffi::c_int = 0o100000 as ::core::ffi::c_int;
@@ -1228,7 +1219,6 @@ pub const VIS_GLOB: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
 // slices, with C-signature adapters until their callers are migrated.
 pub(crate) use crate::platform::compat::getprogname::getprogname;
 pub(crate) use crate::platform::compat::recallocarray::recallocarray;
-pub(crate) use crate::platform::compat::strtonum::strtonum;
 
 unsafe extern "C" {
     pub(crate) static mut environ: *mut *mut ::core::ffi::c_char;
@@ -1237,7 +1227,6 @@ unsafe extern "C" {
     pub(crate) static mut program_invocation_short_name: *mut ::core::ffi::c_char;
 
     // BSD libc-compatible APIs supplied by translated modules in `src/platform/compat`.
-    pub(crate) fn getpeereid(_: ::core::ffi::c_int, _: *mut uid_t, _: *mut gid_t) -> ::core::ffi::c_int;
     pub(crate) fn setproctitle(_: *const ::core::ffi::c_char, ...);
 
     pub(crate) fn __cmsg_nxthdr(__mhdr: *mut msghdr, __cmsg: *mut cmsghdr) -> *mut cmsghdr;
@@ -1325,7 +1314,6 @@ unsafe extern "C" {
     pub(crate) fn fprintf(__stream: *mut FILE, __format: *const ::core::ffi::c_char, ...) -> ::core::ffi::c_int;
     pub(crate) fn fputc(__c: ::core::ffi::c_int, __stream: *mut FILE) -> ::core::ffi::c_int;
     pub(crate) fn fputs(__s: *const ::core::ffi::c_char, __stream: *mut FILE) -> ::core::ffi::c_int;
-    pub(crate) fn fstat(__fd: ::core::ffi::c_int, __buf: *mut stat) -> ::core::ffi::c_int;
     pub(crate) fn fread(
         __ptr: *mut ::core::ffi::c_void,
         __size: size_t,
@@ -1370,8 +1358,6 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
     pub(crate) fn gettimeofday(__tv: *mut timeval, __tz: *mut ::core::ffi::c_void) -> ::core::ffi::c_int;
     pub(crate) fn getuid() -> __uid_t;
-    pub(crate) fn gnu_dev_major(__dev: __dev_t) -> ::core::ffi::c_uint;
-    pub(crate) fn gnu_dev_minor(__dev: __dev_t) -> ::core::ffi::c_uint;
     pub(crate) fn glob(
         __pattern: *const ::core::ffi::c_char,
         __flags: ::core::ffi::c_int,
@@ -1498,7 +1484,6 @@ unsafe extern "C" {
         __modes: ::core::ffi::c_int,
         __n: size_t,
     ) -> ::core::ffi::c_int;
-    pub(crate) fn shutdown(__fd: ::core::ffi::c_int, __how: ::core::ffi::c_int) -> ::core::ffi::c_int;
 
     #[link_name = "sigaction"]
     pub(crate) fn libc_sigaction(

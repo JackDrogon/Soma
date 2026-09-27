@@ -352,11 +352,10 @@ impl<F: Future> Future for Watched<F> {
     type Output = F::Output;
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<F::Output> {
-        // SAFETY: the witness is never moved out and never observed through a
-        // pin, and `future` is only ever reached through a pin derived from
-        // this one, so the inner future stays pinned for its whole life.
-        let watched = unsafe { self.get_unchecked_mut() };
-        unsafe { Pin::new_unchecked(&mut watched.future) }.poll(context)
+        // SAFETY: projecting the pin to `future` cannot move either field, and
+        // no other code reaches `future` without going through this projection.
+        let future = unsafe { self.map_unchecked_mut(|watched| &mut watched.future) };
+        future.poll(context)
     }
 }
 

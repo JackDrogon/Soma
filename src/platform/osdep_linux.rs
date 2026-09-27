@@ -1,21 +1,17 @@
-pub use crate::platform::libc_bindings::{EOF, FILE, MAXPATHLEN, TIOCGSID};
-use crate::platform::libc_bindings::{
-    fclose, fgetc, fopen, free, ioctl, pid_t, readlink, size_t, ssize_t, tcgetpgrp,
-};
+pub use crate::platform::libc_bindings::{EOF, MAXPATHLEN, TIOCGSID};
+use crate::platform::libc_bindings::{fclose, fgetc, fopen, free, ioctl, pid_t, readlink, size_t, tcgetpgrp};
 use crate::platform::xmalloc::{xasprintf, xrealloc};
 use std::ptr;
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn osdep_get_name(
-    mut fd: ::core::ffi::c_int,
+
+/// # Safety
+/// `fd` must be live; the returned C allocation belongs to the caller.
+pub unsafe fn osdep_get_name(
+    fd: ::core::ffi::c_int,
     _tty: *mut ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
-    let mut f: *mut FILE = ptr::null_mut();
     let mut path: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut buf: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut len: usize = 0;
-    // fgetc returns c_int, including EOF.
-    let mut ch: i32 = 0;
-    // tcgetpgrp returns a process-group id (pid_t).
     let pgrp: pid_t = tcgetpgrp(fd);
     if pgrp == -1 {
         return ptr::null_mut();
@@ -25,15 +21,14 @@ pub unsafe extern "C" fn osdep_get_name(
         b"/proc/%lld/cmdline\0".as_ptr() as *const ::core::ffi::c_char,
         pgrp as ::core::ffi::c_longlong,
     );
-    f = fopen(path, b"r\0".as_ptr() as *const ::core::ffi::c_char);
+    let f = fopen(path, b"r\0".as_ptr() as *const ::core::ffi::c_char);
     if f.is_null() {
         free(path as *mut ::core::ffi::c_void);
         return ptr::null_mut();
     }
     free(path as *mut ::core::ffi::c_void);
-    buf = ptr::null_mut();
     loop {
-        ch = fgetc(f);
+        let ch = fgetc(f);
         if ch == EOF {
             break;
         }
@@ -57,14 +52,15 @@ pub unsafe extern "C" fn osdep_get_name(
     fclose(f);
     return buf;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn osdep_get_cwd(mut fd: ::core::ffi::c_int) -> *mut ::core::ffi::c_char {
+
+/// # Safety
+/// `fd` must be live; the returned static buffer is borrowed until the next call.
+pub unsafe fn osdep_get_cwd(fd: ::core::ffi::c_int) -> *mut ::core::ffi::c_char {
     static mut target: [::core::ffi::c_char; 4097] = [0; 4097];
     let mut path: *mut ::core::ffi::c_char = ptr::null_mut();
     // tcgetpgrp / TIOCGSID both yield a process-group id (pid_t).
     let pgrp: pid_t = tcgetpgrp(fd);
     let mut sid: pid_t = 0;
-    let mut n: ssize_t = 0;
     if pgrp == -1 {
         return ptr::null_mut();
     }
@@ -73,7 +69,7 @@ pub unsafe extern "C" fn osdep_get_cwd(mut fd: ::core::ffi::c_int) -> *mut ::cor
         b"/proc/%lld/cwd\0".as_ptr() as *const ::core::ffi::c_char,
         pgrp as ::core::ffi::c_longlong,
     );
-    n = readlink(path, &raw mut target as *mut ::core::ffi::c_char, MAXPATHLEN as size_t);
+    let mut n = readlink(path, &raw mut target as *mut ::core::ffi::c_char, MAXPATHLEN as size_t);
     free(path as *mut ::core::ffi::c_void);
     if n == -1 && ioctl(fd, TIOCGSID as ::core::ffi::c_ulong, &raw mut sid) != -1 as ::core::ffi::c_int {
         xasprintf(

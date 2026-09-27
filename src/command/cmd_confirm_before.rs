@@ -16,11 +16,11 @@ pub use crate::command::arguments::{args_parse, args_parse_type};
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::cmd_entry_flag;
 
-use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::{cmd_get_args, cmd_get_entry, cmd_list_first, cmd_list_free};
 use crate::command::cmd_queue::{cmdq_continue, cmdq_error_fmt, cmdq_get_target, cmdq_insert_after};
+use crate::platform::bytes::build_c_string_or_fatal;
 use crate::platform::libc_bindings::free;
-use crate::platform::xmalloc::{xasprintf, xcalloc};
+use crate::platform::xmalloc::xcalloc;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct cmd_confirm_before_data {
@@ -47,7 +47,7 @@ pub static cmd_confirm_before_entry: cmd_entry = cmd_entry {
     flags: CmdEntryFlags::CLIENT_T_FLAG,
     exec: cmd_confirm_before_exec,
 };
-unsafe fn cmd_confirm_before_args_parse(
+fn cmd_confirm_before_args_parse(
     _args: *mut Args,
     _idx: u32,
     _cause: *mut *mut ::core::ffi::c_char,
@@ -60,14 +60,11 @@ unsafe fn cmd_confirm_before_exec(
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
     let command_ptr = (command as *const Command).cast_mut();
-    let mut args: *mut Args = cmd_get_args(command_ptr);
+    // SAFETY: command arguments remain alive and immutable for this synchronous handler.
+    let arguments = &*cmd_get_args(command_ptr);
     let mut cdata: *mut cmd_confirm_before_data = ptr::null_mut();
     let mut tc: *mut client = cmdq_get_target_client(item);
-    let mut new_prompt: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut confirm_key: *const ::core::ffi::c_char = ptr::null();
-    let mut prompt: *const ::core::ffi::c_char = ptr::null();
-    let mut cmd: *const ::core::ffi::c_char = ptr::null();
-    let mut wait: i32 = (args_has(args, 'b' as u8) == 0) as i32;
+    let wait = (arguments.flag_count(b'b') == 0) as i32;
     cdata = xcalloc(1 as usize, size_of::<cmd_confirm_before_data>()) as *mut cmd_confirm_before_data;
     (*cdata).cmdlist = args_make_commands_now(io.core_handle(), command_ptr, item, 0 as u32, 1 as i32);
     if (*cdata)
@@ -80,14 +77,10 @@ unsafe fn cmd_confirm_before_exec(
     if wait != 0 {
         (*cdata).item = item;
     }
-    (*cdata).default_yes = args_has(args, 'y' as u8);
-    confirm_key = args_get(args, 'c' as u8);
-    if !confirm_key.is_null() {
-        if *confirm_key.offset(1isize) as i32 == '\0' as i32
-            && *confirm_key.offset(0isize) as i32 > 31 as i32
-            && (*confirm_key.offset(0isize) as i32) < 127 as i32
-        {
-            (*cdata).confirm_key = *confirm_key.offset(0isize) as u8;
+    (*cdata).default_yes = arguments.flag_count(b'y') as i32;
+    if let Some(confirm_key) = arguments.get(b'c') {
+        if confirm_key.len() == 1 && confirm_key[0] > 31 && confirm_key[0] < 127 {
+            (*cdata).confirm_key = confirm_key[0];
         } else {
             cmdq_error_fmt(item, |message| message.bytes(b"invalid confirm key"));
             cmd_list_free((*cdata).cmdlist);
@@ -97,31 +90,31 @@ unsafe fn cmd_confirm_before_exec(
     } else {
         (*cdata).confirm_key = 'y' as u8;
     }
-    prompt = args_get(args, 'p' as u8);
-    if !prompt.is_null() {
-        xasprintf(&raw mut new_prompt, b"%s \0".as_ptr() as *const ::core::ffi::c_char, prompt);
+    let new_prompt = if let Some(prompt) = arguments.get(b'p') {
+        build_c_string_or_fatal(|output| {
+            output.bytes(prompt);
+            output.bytes(b" ");
+        })
     } else {
-        cmd = (*cmd_get_entry(cmd_list_first((*cdata).cmdlist)))
-            .name
-            .as_ptr();
-        xasprintf(
-            &raw mut new_prompt,
-            b"Confirm '%s'? (%c/n) \0".as_ptr() as *const ::core::ffi::c_char,
-            cmd,
-            (*cdata).confirm_key as i32,
-        );
-    }
+        let command_name = (*cmd_get_entry(cmd_list_first((*cdata).cmdlist))).name;
+        build_c_string_or_fatal(|output| {
+            output.bytes(b"Confirm '");
+            output.bytes(command_name.to_bytes());
+            output.bytes(b"'? (");
+            output.bytes(&[(*cdata).confirm_key]);
+            output.bytes(b"/n) ");
+        })
+    };
     status_prompt_set(
         tc,
         cmdq_get_target(item),
-        new_prompt,
+        new_prompt.as_ptr(),
         ptr::null(),
         Box::new(move |c, s, key| cmd_confirm_before_callback(c, cdata, s, key)),
         Some(Box::new(move || cmd_confirm_before_free(cdata))),
         PROMPT_SINGLE,
         prompt_type::PROMPT_TYPE_COMMAND,
     );
-    free(new_prompt as *mut ::core::ffi::c_void);
     if wait == 0 {
         return Ok(CmdFlow::Normal);
     }

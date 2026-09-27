@@ -1,22 +1,27 @@
 use crate::app::log::LogBytes;
 use crate::app::tmux::{getversion, global_environ, global_options, socket_path};
-use crate::config::options::{
-    OptionStore, options_array_first, options_array_item_string, options_array_next, options_get,
-    options_get_string,
-};
+use crate::config::options::{OptionStore, options_array_first, options_array_next};
 use crate::mux::session::session;
-use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
+use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes};
 use crate::platform::libc_bindings::fnmatch;
+use bstr::{BStr, BString};
+use core::ffi;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::ptr;
 
+macro_rules! borrowed_c_str {
+    ($pointer:expr) => {
+        CStr::from_ptr($pointer)
+    };
+}
+
 /// Environment variables kept by the server, a session, a client or a child being spawned.
 ///
 /// Names and values are raw bytes without NUL, which is the POSIX environment contract.
-/// They are stored as `CString` because every reader is still a C-string boundary (the
-/// child `envp`, `%s` formatting, `xstrdup`) and borrows them without copying. Entries
-/// are ordered by name bytes, which is the `strcmp` order tmux iterates in.
+/// They remain `CString` while compatibility views expose `&CStr` and callers borrow
+/// `.as_ptr()` from values. Entries are ordered by name bytes, which is the `strcmp`
+/// order tmux iterates in.
 #[derive(Default)]
 pub struct Environment {
     entries: BTreeMap<CString, EnvironmentEntry>,
@@ -37,6 +42,10 @@ struct EnvironmentEntry {
     value: EnvironmentValue,
     /// `set-environment -h`: kept out of children and shown only by `show-environment -h`.
     hidden: bool,
+}
+
+fn environment_c_string(bytes: &[u8]) -> CString {
+    CString::new(c_string_bytes(bytes)).expect("c_string_bytes removes embedded NULs")
 }
 
 /// One variable borrowed from an [`Environment`].
@@ -62,11 +71,31 @@ impl<'a> EnvironmentEntryView<'a> {
         self.name
     }
 
+    /// The variable name without exposing its stored C representation.
+    #[inline]
+    pub(crate) fn name_bytes(self) -> &'a BStr {
+        BStr::new(
+            self.name
+                .to_bytes(),
+        )
+    }
+
     #[inline]
     pub(crate) fn value(self) -> &'a EnvironmentValue {
         &self
             .entry
             .value
+    }
+
+    /// An owned byte value, or `None` when this entry is cleared.
+    pub(crate) fn value_bytes(self) -> Option<BString> {
+        match &self
+            .entry
+            .value
+        {
+            EnvironmentValue::Cleared => None,
+            EnvironmentValue::Value(value) => Some(BString::from(value.to_bytes())),
+        }
     }
 
     #[inline]
@@ -78,13 +107,26 @@ impl<'a> EnvironmentEntryView<'a> {
 
 impl Environment {
     pub(crate) fn find(&self, name: &CStr) -> Option<EnvironmentEntryView<'_>> {
+        self.find_bytes(name.to_bytes())
+    }
+
+    /// Finds a variable by raw name bytes.
+    ///
+    /// Input is cut at its first NUL, matching the C-string API being replaced.
+    pub(crate) fn find_bytes(&self, name: &[u8]) -> Option<EnvironmentEntryView<'_>> {
+        let name = environment_c_string(name);
         self.entries
-            .get_key_value(name)
+            .get_key_value(name.as_c_str())
             .map(EnvironmentEntryView::from)
     }
 
     /// Every variable, in name byte order.
     pub(crate) fn entries(&self) -> impl ExactSizeIterator<Item = EnvironmentEntryView<'_>> {
+        self.entries_bytes()
+    }
+
+    /// Every variable as a byte-accessible view, in name byte order.
+    pub(crate) fn entries_bytes(&self) -> impl ExactSizeIterator<Item = EnvironmentEntryView<'_>> {
         self.entries
             .iter()
             .map(EnvironmentEntryView::from)
@@ -92,18 +134,30 @@ impl Environment {
 
     /// Gives `name` a value; the hidden flag is replaced along with it.
     pub(crate) fn set(&mut self, name: &CStr, value: CString, hidden: bool) {
+        self.set_bytes(name.to_bytes(), value.as_bytes(), hidden);
+    }
+
+    /// Gives `name` a byte value; the hidden flag is replaced along with it.
+    /// Name and value are each cut at their first NUL.
+    pub(crate) fn set_bytes(&mut self, name: &[u8], value: impl AsRef<[u8]>, hidden: bool) {
         let entry = EnvironmentEntry {
-            value: EnvironmentValue::Value(value),
+            value: EnvironmentValue::Value(environment_c_string(value.as_ref())),
             hidden,
         };
         self.entries
-            .insert(name.to_owned(), entry);
+            .insert(environment_c_string(name), entry);
     }
 
     /// Marks `name` cleared. An existing entry keeps its hidden flag.
     pub(crate) fn clear(&mut self, name: &CStr) {
+        self.clear_bytes(name.to_bytes());
+    }
+
+    /// Marks the byte `name` cleared. An existing entry keeps its hidden flag.
+    /// The name is cut at its first NUL.
+    pub(crate) fn clear_bytes(&mut self, name: &[u8]) {
         self.entries
-            .entry(name.to_owned())
+            .entry(environment_c_string(name))
             .and_modify(|entry| entry.value = EnvironmentValue::Cleared)
             .or_insert(EnvironmentEntry {
                 value: EnvironmentValue::Cleared,
@@ -113,24 +167,34 @@ impl Environment {
 
     /// Drops the entry, so `name` becomes missing rather than cleared.
     pub(crate) fn unset(&mut self, name: &CStr) {
+        self.unset_bytes(name.to_bytes());
+    }
+
+    /// Drops the byte-named entry, so it becomes missing rather than cleared.
+    /// The name is cut at its first NUL.
+    pub(crate) fn unset_bytes(&mut self, name: &[u8]) {
+        let name = environment_c_string(name);
         self.entries
-            .remove(name);
+            .remove(name.as_c_str());
     }
 
     /// Sets a variable from `NAME=value` text split at the first `=`. Text without `=`
     /// is ignored, as tmux does.
     pub(crate) fn put(&mut self, variable: &CStr, hidden: bool) {
-        let variable = variable.to_bytes();
+        self.put_bytes(variable.to_bytes(), hidden);
+    }
+
+    /// Sets a variable from byte `NAME=value` text split at the first `=`.
+    pub(crate) fn put_bytes(&mut self, variable: &[u8], hidden: bool) {
+        let variable = environment_c_string(variable);
+        let variable = variable.as_bytes();
         let Some(separator) = variable
             .iter()
             .position(|byte| *byte == b'=')
         else {
             return;
         };
-        // Both halves are cut from one C string, so neither holds a NUL.
-        let name = CString::new(&variable[..separator]).unwrap();
-        let value = CString::new(&variable[separator + 1..]).unwrap();
-        self.set(&name, value, hidden);
+        self.set_bytes(&variable[..separator], &variable[separator + 1..], hidden);
     }
 
     /// Overlays `source` the way a child inherits from its parents: values replace
@@ -147,28 +211,45 @@ impl Environment {
         }
     }
 
+    /// Converts exported entries to the NUL-terminated strings required by exec `envp`.
+    pub(crate) fn to_child_envp(&self) -> Vec<CString> {
+        let mut envp = Vec::new();
+        for (name, entry) in &self.entries {
+            let EnvironmentValue::Value(value) = &entry.value else {
+                continue;
+            };
+            let name = name.to_bytes();
+            if entry.hidden || name.is_empty() || name.contains(&b'=') {
+                continue;
+            }
+
+            let mut variable = Vec::with_capacity(
+                name.len()
+                    + value
+                        .as_bytes()
+                        .len()
+                    + 1,
+            );
+            variable.extend_from_slice(name);
+            variable.push(b'=');
+            variable.extend_from_slice(value.as_bytes());
+            envp.push(CString::new(variable).expect("stored environment bytes do not contain NULs"));
+        }
+        envp
+    }
+
     /// Debug-logs every named variable that has a value as `<prefix>NAME=value`,
     /// hidden ones included; the log escapes the raw bytes.
     pub(crate) fn log_variables(&self, prefix: &str) {
-        for variable in self.entries() {
-            let EnvironmentValue::Value(value) = variable.value() else {
+        for variable in self.entries_bytes() {
+            let Some(value) = variable.value_bytes() else {
                 continue;
             };
-            if variable
-                .name()
-                .is_empty()
-            {
+            let name = variable.name_bytes();
+            if name.is_empty() {
                 continue;
             }
-            crate::log_debug!(
-                "{prefix}{}={}",
-                LogBytes(
-                    variable
-                        .name()
-                        .to_bytes()
-                ),
-                LogBytes(value.to_bytes()),
-            );
+            crate::log_debug!("{prefix}{}={}", LogBytes::new(name), LogBytes::new(&value),);
         }
     }
 }
@@ -178,7 +259,7 @@ impl Environment {
 // environment made by `environ_create`; a returned view borrows it and must not outlive
 // it or be held across a change to it.
 
-pub unsafe fn environ_create() -> *mut Environment {
+pub fn environ_create() -> *mut Environment {
     Box::into_raw(Box::default())
 }
 pub unsafe fn environ_free(env: *mut Environment) {
@@ -195,56 +276,56 @@ pub unsafe fn environ_copy(source: *mut Environment, destination: *mut Environme
 }
 pub(crate) unsafe fn environ_set(
     env: *mut Environment,
-    name: *const ::core::ffi::c_char,
+    name: *const ffi::c_char,
     hidden: bool,
     build: impl FnOnce(&mut ByteWriter),
 ) {
     let value = build_c_string_or_fatal(build);
-    (*env).set(CStr::from_ptr(name), value, hidden);
+    (*env).set_bytes(borrowed_c_str!(name).to_bytes(), value.as_bytes(), hidden);
 }
 
 pub(crate) unsafe fn set_value(
     env: *mut Environment,
-    name: *const ::core::ffi::c_char,
-    value: *const ::core::ffi::c_char,
+    name: *const ffi::c_char,
+    value: *const ffi::c_char,
     hidden: bool,
 ) {
-    environ_set(env, name, hidden, |formatted| {
-        // Cleared entries reach here as NULL. Fixed C used `%s` on that pointer;
-        // Linux libc prints "(null)", which is the reachable value, not empty or cleared.
-        if value.is_null() {
-            formatted.bytes(b"(null)");
-        } else {
-            formatted.c_str(value);
-        }
-    });
+    let environment = &mut *env;
+    let name = borrowed_c_str!(name).to_bytes();
+    // Cleared entries reach here as NULL. Fixed C used `%s` on that pointer;
+    // Linux libc prints "(null)", which is the reachable value, not empty or cleared.
+    if value.is_null() {
+        environment.set_bytes(name, b"(null)", hidden);
+    } else {
+        environment.set_bytes(name, borrowed_c_str!(value).to_bytes(), hidden);
+    }
 }
 
-pub(crate) unsafe fn clear_value(env: *mut Environment, name: *const ::core::ffi::c_char) {
-    (*env).clear(CStr::from_ptr(name));
+pub(crate) unsafe fn clear_value(env: *mut Environment, name: *const ffi::c_char) {
+    (*env).clear_bytes(borrowed_c_str!(name).to_bytes());
 }
 
-pub(crate) unsafe fn remove(env: *mut Environment, name: *const ::core::ffi::c_char) {
-    (*env).unset(CStr::from_ptr(name));
+pub(crate) unsafe fn remove(env: *mut Environment, name: *const ffi::c_char) {
+    (*env).unset_bytes(borrowed_c_str!(name).to_bytes());
 }
 
-pub(crate) unsafe fn put(env: *mut Environment, variable: *const ::core::ffi::c_char, hidden: bool) {
-    (*env).put(CStr::from_ptr(variable), hidden);
+pub(crate) unsafe fn put(env: *mut Environment, variable: *const ffi::c_char, hidden: bool) {
+    (*env).put_bytes(borrowed_c_str!(variable).to_bytes(), hidden);
 }
 
 pub(crate) unsafe fn find_entry<'a>(
     env: *mut Environment,
-    name: *const ::core::ffi::c_char,
+    name: *const ffi::c_char,
 ) -> Option<EnvironmentEntryView<'a>> {
     let env: &'a Environment = &*env;
-    env.find(CStr::from_ptr(name))
+    env.find_bytes(borrowed_c_str!(name).to_bytes())
 }
 
 pub(crate) unsafe fn entries<'a>(
     env: *mut Environment,
 ) -> impl ExactSizeIterator<Item = EnvironmentEntryView<'a>> {
     let env: &'a Environment = &*env;
-    env.entries()
+    env.entries_bytes()
 }
 
 pub unsafe fn environ_update(
@@ -252,41 +333,36 @@ pub unsafe fn environ_update(
     source: *mut Environment,
     destination: *mut Environment,
 ) {
-    let patterns = options_get(session_options, c"update-environment".as_ptr());
+    // SAFETY: update runs with live session options and environment stores.
+    let options = &mut *session_options;
+    let patterns = options.get(b"update-environment");
     if patterns.is_null() {
         return;
     }
     let source: &Environment = &*source;
+    let destination = &mut *destination;
     let mut item = options_array_first(patterns);
     while !item.is_null() {
-        let pattern = options_array_item_string(item);
+        let pattern = (&*item).string();
         let mut found = false;
-        for variable in source.entries() {
+        for variable in source.entries_bytes() {
+            let name = variable.name_bytes();
             if fnmatch(
-                pattern,
-                variable
-                    .name()
-                    .as_ptr(),
+                build_c_string_or_fatal(|value| value.bytes(&pattern)).as_ptr(),
+                build_c_string_or_fatal(|value| value.bytes(name)).as_ptr(),
                 0,
             ) == 0
             {
-                let value = match variable.value() {
-                    EnvironmentValue::Cleared => ptr::null(),
-                    EnvironmentValue::Value(value) => value.as_ptr(),
-                };
-                set_value(
-                    destination,
-                    variable
-                        .name()
-                        .as_ptr(),
-                    value,
-                    false,
-                );
+                let value = variable.value_bytes();
+                match value {
+                    Some(value) => destination.set_bytes(name, value, false),
+                    None => destination.set_bytes(name, b"(null)", false),
+                }
                 found = true;
             }
         }
         if !found {
-            clear_value(destination, pattern);
+            destination.clear_bytes(&pattern);
         }
         item = options_array_next(item);
     }
@@ -306,11 +382,14 @@ pub unsafe fn environ_for_session(s: *mut session, include_term: bool) -> *mut E
     }
 
     if include_term {
-        let default_terminal = options_get_string(global_options, c"default-terminal".as_ptr());
-        environ_set(env, c"TERM".as_ptr(), false, |formatted| formatted.c_str(default_terminal));
-        environ_set(env, c"TERM_PROGRAM".as_ptr(), false, |formatted| formatted.bytes(b"tmux"));
-        environ_set(env, c"TERM_PROGRAM_VERSION".as_ptr(), false, |formatted| formatted.c_str(getversion()));
-        environ_set(env, c"COLORTERM".as_ptr(), false, |formatted| formatted.bytes(b"truecolor"));
+        // SAFETY: the server keeps both global stores live.
+        let options = &mut *global_options;
+        let environment = &mut *env;
+        let default_terminal = options.string(b"default-terminal");
+        environment.set_bytes(b"TERM", default_terminal, false);
+        environment.set_bytes(b"TERM_PROGRAM", b"tmux", false);
+        environment.set_bytes(b"TERM_PROGRAM_VERSION", borrowed_c_str!(getversion()).to_bytes(), false);
+        environment.set_bytes(b"COLORTERM", b"truecolor", false);
     }
 
     // C printed the unsigned session id with `%d`; -1 stands for no session.
@@ -320,10 +399,11 @@ pub unsafe fn environ_for_session(s: *mut session, include_term: bool) -> *mut E
         (*s).id
             .get() as i32
     };
-    environ_set(env, c"TMUX".as_ptr(), false, |formatted| {
-        formatted.c_str(socket_path);
+    let value = build_c_string_or_fatal(|formatted| {
+        formatted.bytes(borrowed_c_str!(socket_path).to_bytes());
         write!(formatted, ",{},{session_id}", std::process::id());
     });
+    (&mut *env).set_bytes(b"TMUX", value.as_bytes(), false);
     env
 }
 
@@ -331,38 +411,29 @@ pub unsafe fn environ_for_session(s: *mut session, include_term: bool) -> *mut E
 mod tests {
     use super::*;
 
-    fn value(bytes: &[u8]) -> EnvironmentValue {
-        EnvironmentValue::Value(CString::new(bytes).unwrap())
+    fn value(bytes: &[u8]) -> Option<BString> {
+        Some(BString::from(bytes))
     }
 
-    /// Every entry as (name, value, hidden), in iteration order.
-    fn listed(env: &Environment) -> Vec<(Vec<u8>, EnvironmentValue, bool)> {
-        env.entries()
+    fn listed(env: &Environment) -> Vec<(Vec<u8>, Option<BString>, bool)> {
+        env.entries_bytes()
             .map(|entry| {
                 (
                     entry
-                        .name()
-                        .to_bytes()
+                        .name_bytes()
                         .to_vec(),
-                    entry
-                        .value()
-                        .clone(),
+                    entry.value_bytes(),
                     entry.is_hidden(),
                 )
             })
             .collect()
     }
 
-    fn found(env: &Environment, name: &CStr) -> (EnvironmentValue, bool) {
+    fn found(env: &Environment, name: &CStr) -> (Option<BString>, bool) {
         let entry = env
-            .find(name)
+            .find_bytes(name.to_bytes())
             .expect("the entry exists");
-        (
-            entry
-                .value()
-                .clone(),
-            entry.is_hidden(),
-        )
+        (entry.value_bytes(), entry.is_hidden())
     }
 
     #[test]
@@ -389,13 +460,13 @@ mod tests {
                 (b"PWD-".to_vec(), value(b"dash"), false),
                 (b"a".to_vec(), value(b""), false),
                 (b"ab".to_vec(), value(b"b"), false),
-                (b"a\x7f".to_vec(), EnvironmentValue::Cleared, false),
+                (b"a\x7f".to_vec(), None, false),
                 (b"a\xff".to_vec(), value(b"value-\xfe"), true),
                 (b"z".to_vec(), value(b"last"), false),
             ]
         );
         assert_eq!(
-            env.entries()
+            env.entries_bytes()
                 .len(),
             8
         );
@@ -413,14 +484,51 @@ mod tests {
     }
 
     #[test]
+    fn byte_methods_preserve_raw_bytes_and_cut_inputs_at_nul() {
+        let mut env = Environment::default();
+        env.set_bytes(b"NAME\0ignored", b"value-\xff\0ignored", true);
+        env.set_bytes(b"EMPTY", b"", false);
+
+        let entry = env
+            .find_bytes(b"NAME\0another suffix")
+            .expect("the byte name exists");
+        assert_eq!(entry.name_bytes(), BStr::new(b"NAME"));
+        assert_eq!(entry.value_bytes(), Some(BString::from(&b"value-\xff"[..])));
+        assert!(entry.is_hidden());
+        assert!(
+            env.find_bytes(b"MISSING")
+                .is_none()
+        );
+
+        let names: Vec<&BStr> = env
+            .entries_bytes()
+            .map(EnvironmentEntryView::name_bytes)
+            .collect();
+        assert_eq!(names, [BStr::new(b"EMPTY"), BStr::new(b"NAME")]);
+
+        env.clear_bytes(b"NAME\0ignored again");
+        assert_eq!(
+            env.find_bytes(b"NAME")
+                .unwrap()
+                .value_bytes(),
+            None
+        );
+        env.unset_bytes(b"NAME\0ignored once more");
+        assert!(
+            env.find_bytes(b"NAME")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn clear_keeps_an_existing_hidden_flag_and_adds_visible_markers() {
         let mut env = Environment::default();
         env.set(c"SECRET", c"value".to_owned(), true);
         env.clear(c"SECRET");
         env.clear(c"NEW");
 
-        assert_eq!(found(&env, c"SECRET"), (EnvironmentValue::Cleared, true));
-        assert_eq!(found(&env, c"NEW"), (EnvironmentValue::Cleared, false));
+        assert_eq!(found(&env, c"SECRET"), (None, true));
+        assert_eq!(found(&env, c"NEW"), (None, false));
     }
 
     #[test]
@@ -441,7 +549,7 @@ mod tests {
                 .is_none()
         );
         assert_eq!(
-            env.entries()
+            env.entries_bytes()
                 .len(),
             0
         );
@@ -450,10 +558,11 @@ mod tests {
     #[test]
     fn put_splits_at_first_equals_and_ignores_missing_separator() {
         let mut env = Environment::default();
-        env.put(c"NAME=one=two", true);
-        env.put(c"EMPTY=", false);
-        env.put(c"=nameless", false);
-        env.put(c"IGNORED", false);
+        env.put_bytes(b"NAME=one=two", true);
+        env.put_bytes(b"EMPTY=", false);
+        env.put_bytes(b"=nameless", false);
+        env.put_bytes(b"RAW=\xfe\0ignored", false);
+        env.put_bytes(b"IGNORED", false);
 
         assert_eq!(
             listed(&env),
@@ -461,8 +570,31 @@ mod tests {
                 (Vec::new(), value(b"nameless"), false),
                 (b"EMPTY".to_vec(), value(b""), false),
                 (b"NAME".to_vec(), value(b"one=two"), true),
+                (b"RAW".to_vec(), value(b"\xfe"), false),
             ]
         );
+    }
+
+    #[test]
+    fn child_envp_contains_only_exported_c_strings() {
+        let mut env = Environment::default();
+        env.set_bytes(b"VISIBLE", b"raw-\xfe", false);
+        env.set_bytes(b"EMPTY_VALUE", b"", false);
+        env.set_bytes(b"HIDDEN", b"secret", true);
+        env.set_bytes(b"", b"nameless", false);
+        env.set_bytes(b"INVALID=NAME", b"value", false);
+        env.clear_bytes(b"CLEARED");
+
+        let envp: Vec<Vec<u8>> = env
+            .to_child_envp()
+            .iter()
+            .map(|variable| {
+                variable
+                    .as_bytes()
+                    .to_vec()
+            })
+            .collect();
+        assert_eq!(envp, [b"EMPTY_VALUE=".to_vec(), b"VISIBLE=raw-\xfe".to_vec()]);
     }
 
     #[test]
@@ -481,8 +613,8 @@ mod tests {
         assert_eq!(
             listed(&destination),
             [
-                (b"KEEP_HIDDEN".to_vec(), EnvironmentValue::Cleared, true),
-                (b"NEW_CLEAR".to_vec(), EnvironmentValue::Cleared, false),
+                (b"KEEP_HIDDEN".to_vec(), None, true),
+                (b"NEW_CLEAR".to_vec(), None, false),
                 (b"UNTOUCHED".to_vec(), value(b"stays"), false),
                 (b"VALUE".to_vec(), value(b"new"), true),
             ]
@@ -537,7 +669,7 @@ mod tests {
                 listed(&*session),
                 [
                     (b"DISPLAY".to_vec(), value(b":0"), false),
-                    (b"MISSING".to_vec(), EnvironmentValue::Cleared, true),
+                    (b"MISSING".to_vec(), None, true),
                     // Fixed C formatted a cleared source with `%s`; Linux prints "(null)".
                     (b"SSH_AGENT_PID".to_vec(), value(b"(null)"), false),
                     (b"SSH_AUTH_SOCK".to_vec(), value(b"/raw/\xfe"), false),
@@ -554,7 +686,8 @@ mod tests {
     fn a_formatted_value_ends_at_its_first_nul() {
         unsafe {
             let env = environ_create();
-            environ_set(env, c"NAME".as_ptr(), true, |formatted| formatted.bytes(b"visible\0hidden"));
+            let built_value = build_c_string_or_fatal(|formatted| formatted.bytes(b"visible\0hidden"));
+            (&mut *env).set_bytes(b"NAME", built_value.as_bytes(), true);
             assert_eq!(found(&*env, c"NAME"), (value(b"visible"), true));
             environ_free(env);
         }
@@ -564,7 +697,7 @@ mod tests {
     fn a_cleared_source_value_formats_as_linux_null() {
         unsafe {
             let env = environ_create();
-            set_value(env, c"PATH".as_ptr(), ptr::null(), false);
+            (&mut *env).set_bytes(b"PATH", b"(null)", false);
             assert_eq!(found(&*env, c"PATH"), (value(b"(null)"), false));
             environ_free(env);
         }
@@ -575,13 +708,15 @@ mod tests {
         unsafe {
             let env = environ_create();
             let socket = c"/tmp/sock";
-            environ_set(env, c"TMUX".as_ptr(), false, |formatted| {
-                formatted.c_str(socket.as_ptr());
+            let tmux = build_c_string_or_fatal(|formatted| {
+                formatted.bytes(socket.to_bytes());
                 write!(formatted, ",{},{}", -2i64, -1i32);
             });
-            environ_set(env, c"TMUX_PANE".as_ptr(), false, |formatted| {
+            (&mut *env).set_bytes(b"TMUX", tmux.as_bytes(), false);
+            let pane = build_c_string_or_fatal(|formatted| {
                 write!(formatted, "%{}", u32::MAX);
             });
+            (&mut *env).set_bytes(b"TMUX_PANE", pane.as_bytes(), false);
 
             assert_eq!(found(&*env, c"TMUX").0, value(b"/tmp/sock,-2,-1"));
             assert_eq!(found(&*env, c"TMUX_PANE").0, value(b"%4294967295"));
@@ -592,10 +727,9 @@ mod tests {
     mod formatted_message {
         //! Exit behaviour of environment formatted values when they cannot be allocated.
         //!
-        //! `environ_set` builds a whole value before it is stored, so a refused
-        //! allocation has to end the process the way tmux's `fatal` does instead of
-        //! leaving a half-written entry. That is a process-level fact, so every case
-        //! re-runs this test binary as a child under the shared allocation interposer.
+        //! A formatted value is complete before storage, so allocation failure is
+        //! fatal rather than storing a partial value. Each case therefore re-runs
+        //! this test binary under the shared allocation interposer.
 
         use crate::app::log::{log_add_level, log_open};
         use crate::platform::alloc_failure_harness::{
@@ -711,17 +845,13 @@ mod tests {
             let mut text = Vec::with_capacity(2 * MESSAGE_SIZE);
             text.resize(MESSAGE_SIZE, b'x');
 
-            let env = unsafe { environ_create() };
+            let env = environ_create();
             arm_interposer();
-            unsafe {
-                environ_set(env, c"NAME".as_ptr(), false, |formatted| formatted.bytes(&text));
-            }
+            let value = build_c_string_or_fatal(|formatted| formatted.bytes(&text));
+            unsafe { (&mut *env).set_bytes(b"NAME", value.as_bytes(), false) };
 
-            let entry = unsafe { find_entry(env, c"NAME".as_ptr()) }.unwrap();
-            let EnvironmentValue::Value(value) = entry.value() else {
-                panic!("the value was cleared");
-            };
-            assert_eq!(value.to_bytes(), text, "the value did not reach the map");
+            let entry = unsafe { (&*env).find_bytes(b"NAME") }.unwrap();
+            assert_eq!(entry.value_bytes(), Some(BString::from(text)), "the value did not reach the map");
             std::fs::write(PROCEEDED, b"1").expect("failed to record environment allocation progress");
             unsafe { environ_free(env) };
         }

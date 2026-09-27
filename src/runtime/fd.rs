@@ -1,13 +1,12 @@
 use std::io;
-use std::mem::MaybeUninit;
-use std::os::fd::RawFd;
+use std::os::fd::{BorrowedFd, RawFd};
 
-use crate::platform::libc_bindings::{__S_IFMT, S_IFCHR, S_IFREG, fstat, gnu_dev_major, gnu_dev_minor, stat};
+use nix::sys::stat::{SFlag, fstat, major, minor};
 
-const LINUX_MEMORY_DEVICE_MAJOR: u32 = 1;
-const LINUX_NULL_MINOR: u32 = 3;
-const LINUX_ZERO_MINOR: u32 = 5;
-const LINUX_FULL_MINOR: u32 = 7;
+const LINUX_MEMORY_DEVICE_MAJOR: u64 = 1;
+const LINUX_NULL_MINOR: u64 = 3;
+const LINUX_ZERO_MINOR: u64 = 5;
+const LINUX_FULL_MINOR: u64 = 7;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FdClass {
@@ -24,31 +23,28 @@ pub(crate) enum ImmediateKind {
 }
 
 pub(crate) fn classify(fd: RawFd) -> io::Result<FdClass> {
-    let mut metadata = MaybeUninit::<stat>::uninit();
-    // SAFETY: fstat borrows fd and initializes metadata on success. It neither
-    // takes descriptor ownership nor changes descriptor status flags or offset.
-    if unsafe { fstat(fd, metadata.as_mut_ptr()) } == -1 {
-        return Err(io::Error::last_os_error());
+    if fd < 0 {
+        return Err(io::Error::from_raw_os_error(nix::errno::Errno::EBADF as i32));
     }
-    // SAFETY: fstat returned success, so the complete stat object is initialized.
-    let metadata = unsafe { metadata.assume_init() };
-    // Only the file-type bits are relevant; fstat's mode_t includes other bits.
-    let file_type = metadata.st_mode & (__S_IFMT as u32);
+    // SAFETY: callers keep the descriptor open for this borrowed fstat call.
+    let descriptor = unsafe { BorrowedFd::borrow_raw(fd) };
+    let metadata = fstat(descriptor).map_err(io::Error::from)?;
+    let file_type = SFlag::from_bits_truncate(metadata.st_mode) & SFlag::S_IFMT;
 
-    if file_type == S_IFREG as u32 {
+    if file_type == SFlag::S_IFREG {
         return Ok(FdClass::Immediate(ImmediateKind::RegularFile));
     }
-    if file_type != S_IFCHR as u32 {
+    if file_type != SFlag::S_IFCHR {
         return Ok(FdClass::Pollable);
     }
 
-    // SAFETY: st_rdev is a valid dev_t returned by fstat for this descriptor.
-    let (major, minor) = unsafe { (gnu_dev_major(metadata.st_rdev), gnu_dev_minor(metadata.st_rdev)) };
-    if major != LINUX_MEMORY_DEVICE_MAJOR {
+    let device_major = major(metadata.st_rdev);
+    let device_minor = minor(metadata.st_rdev);
+    if device_major != LINUX_MEMORY_DEVICE_MAJOR {
         return Ok(FdClass::Pollable);
     }
 
-    Ok(match minor {
+    Ok(match device_minor {
         LINUX_NULL_MINOR => FdClass::Immediate(ImmediateKind::Null),
         LINUX_FULL_MINOR => FdClass::Immediate(ImmediateKind::Full),
         LINUX_ZERO_MINOR => FdClass::Immediate(ImmediateKind::Zero),
@@ -137,6 +133,7 @@ mod tests {
         // performs only the async-signal-safe _exit call after forkpty returns.
         let pid = unsafe { forkpty(&raw mut master, ptr::null_mut(), ptr::null(), ptr::null()) };
         if pid == 0 {
+            // SAFETY: the fork child exits immediately without unwinding.
             unsafe { _exit(0) };
         }
         if pid < 0 {

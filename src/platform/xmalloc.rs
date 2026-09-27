@@ -15,7 +15,7 @@ use crate::platform::libc_bindings::{
 };
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xmalloc(size: usize) -> *mut c_void {
+pub extern "C" fn xmalloc(size: usize) -> *mut c_void {
     if size == 0 {
         crate::fatalx!("xmalloc: zero size");
     }
@@ -28,7 +28,7 @@ pub unsafe extern "C" fn xmalloc(size: usize) -> *mut c_void {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xcalloc(nmemb: usize, size: usize) -> *mut c_void {
+pub extern "C" fn xcalloc(nmemb: usize, size: usize) -> *mut c_void {
     if size == 0 || nmemb == 0 {
         crate::fatalx!("xcalloc: zero size");
     }
@@ -121,21 +121,20 @@ pub unsafe extern "C" fn xstrndup(str: *const c_char, maxlen: usize) -> *mut c_c
 /// `ptr` must be readable for `len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xmemdup(ptr: *const c_void, len: usize) -> *mut c_char {
-    // SAFETY: the new block has `len + 1` bytes; the caller guarantees the source.
-    // An empty copy is skipped, as in C, because `ptr` may then be null.
+    // C's `len + 1` wraps to 0 and `xmalloc` then rejects the zero size.
+    let Some(bytes) = len.checked_add(1) else {
+        crate::fatalx!("xmalloc: zero size")
+    };
+    let cp = xmalloc(bytes).cast::<u8>();
+    // SAFETY: the new block has `len + 1` bytes; the caller guarantees the
+    // source. An empty copy is skipped because `ptr` may then be null.
     unsafe {
-        // C's `len + 1` wraps to 0 and `xmalloc` then rejects the zero size.
-        let bytes = match len.checked_add(1) {
-            Some(bytes) => bytes,
-            None => crate::fatalx!("xmalloc: zero size"),
-        };
-        let cp = xmalloc(bytes).cast::<u8>();
         if len != 0 {
             ptr::copy_nonoverlapping(ptr.cast::<u8>(), cp, len);
         }
         *cp.add(len) = 0;
-        cp.cast()
     }
+    cp.cast()
 }
 
 #[unsafe(no_mangle)]
@@ -148,6 +147,7 @@ pub unsafe extern "C" fn xasprintf(ret: *mut *mut c_char, fmt: *const c_char, ar
 pub unsafe extern "C" fn xvasprintf(ret: *mut *mut c_char, fmt: *const c_char, ap: VaList) -> c_int {
     // SAFETY: the caller guarantees a writable `ret` and matching arguments.
     let i = unsafe { vasprintf(ret, fmt, ap.clone()) };
+    // SAFETY: vasprintf initialized the caller's live output pointer.
     if i == -1 || unsafe { (*ret).is_null() } {
         crate::fatal!(Errno::last(), "xvasprintf");
     }

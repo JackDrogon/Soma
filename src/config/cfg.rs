@@ -1,10 +1,11 @@
-use std::ffi::{CStr, CString, OsStr};
+use std::ffi::{CStr, OsStr};
 use std::fs::File;
 use std::mem;
 use std::os::unix::ffi::OsStrExt;
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
 
+use bstr::{BStr, BString};
 use nix::errno::Errno;
 
 use crate::app::log::LogBytes;
@@ -21,7 +22,7 @@ use crate::command::cmd_queue::{
 use crate::control::control_notify_fmt;
 
 use crate::mux::window::window_pane_set_mode;
-use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
+use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
 use crate::platform::libc_bindings::strerror;
 use crate::ui::prompt_history::prompt_load_history;
 use crate::ui::window_copy::{window_copy_add, window_view_mode};
@@ -31,6 +32,12 @@ pub use crate::mux::session::session;
 use crate::mux::session::sessions_first;
 pub use crate::mux::window::window_mode_entry;
 pub use crate::mux::window::window_pane;
+
+macro_rules! borrowed_c_str {
+    ($pointer:expr) => {
+        CStr::from_ptr($pointer)
+    };
+}
 
 pub use crate::platform::libc_bindings::ENOENT;
 pub const CMD_PARSE_QUIET: i32 = 0x1;
@@ -47,7 +54,7 @@ pub static mut cfg_finished: i32 = 0;
 /// consumed later by whichever client or session turns up first. The list now
 /// owns its messages, so its length is the only count and dropping it releases
 /// both the messages and the array.
-static mut CFG_CAUSES: Vec<CString> = Vec::new();
+static mut CFG_CAUSES: Vec<BString> = Vec::new();
 static mut cfg_item: *mut cmdq_item = ptr::null_mut();
 pub static mut cfg_quiet: i32 = 1;
 pub static mut cfg_files: *mut *mut ::core::ffi::c_char = ptr::null_mut();
@@ -92,7 +99,7 @@ pub unsafe fn start_cfg() {
     let flags = if cfg_quiet != 0 { CMD_PARSE_QUIET } else { 0 };
     for index in 0..cfg_nfiles as usize {
         // A file that fails has queued its cause; the rest still load.
-        let _ = load_cfg(CStr::from_ptr(*cfg_files.add(index)), first_client, flags);
+        let _ = load_cfg(borrowed_c_str!(*cfg_files.add(index)), first_client, flags);
     }
 
     cmdq_append(ptr::null_mut(), cmdq_get_callback1(c"cfg_done".as_ptr(), |item, io| cfg_done(item, io)));
@@ -117,7 +124,7 @@ unsafe fn load_cfg(path: &CStr, client: *mut client, flags: i32) -> Result<(), C
             cfg_add_cause(|cause| {
                 cause.bytes(path.to_bytes());
                 cause.bytes(b": ");
-                cause.c_str(strerror(errno));
+                cause.bytes(borrowed_c_str!(strerror(errno)).to_bytes());
             });
             return Err(ConfigLoadFailed);
         }
@@ -193,7 +200,9 @@ unsafe fn queue_config_commands(
     } else {
         cmdq_copy_state(cmdq_get_state(item), current)
     };
-    cmdq_add_format(state, c"current_file".as_ptr(), |value| value.c_str(input.file));
+    cmdq_add_format(state, c"current_file".as_ptr(), |value| {
+        value.bytes(borrowed_c_str!(input.file).to_bytes())
+    });
     let commands = cmdq_get_command(Rc::as_ptr(&list).cast_mut(), state);
     let last_queued = if item.is_null() {
         cmdq_append(ptr::null_mut(), commands)
@@ -214,9 +223,9 @@ unsafe fn queue_config_commands(
 /// the list. Causes stay in the order they happened and are released only by the
 /// code that shows them.
 pub(crate) fn cfg_add_cause(build: impl FnOnce(&mut ByteWriter)) {
-    // SAFETY: any unsafe append inside `build` is written, and justified, in the
-    // caller's own unsafe context.
-    let cause = unsafe { build_c_string_or_fatal(build) };
+    let mut cause = try_build_bytes(build).unwrap_or_else(|_| crate::fatal!(Errno::ENOMEM, "xvasprintf"));
+    let visible_length = c_string_bytes(&cause).len();
+    cause.truncate(visible_length);
 
     // SAFETY: the list is only touched from the server thread, one call at a time.
     let causes = unsafe { &mut *(&raw mut CFG_CAUSES) };
@@ -233,15 +242,15 @@ pub(crate) fn cfg_add_cause(build: impl FnOnce(&mut ByteWriter)) {
             size_of::<*mut ::core::ffi::c_char>() * (causes.len() + 1)
         );
     }
-    causes.push(cause);
+    causes.push(BString::from(cause));
 }
 
 /// Sends one cause on a control client's own channel, where config errors have
 /// their own notification rather than being printed as command output.
-unsafe fn cfg_notify_cause(c: *mut client, cause: &CStr) {
+unsafe fn cfg_notify_cause(c: *mut client, cause: &BStr) {
     control_notify_fmt(c, |line| {
         line.bytes(b"%config-error ");
-        line.bytes(cause.to_bytes());
+        line.bytes(cause);
     });
 }
 
@@ -255,9 +264,9 @@ pub unsafe fn cfg_print_causes(mut item: *mut cmdq_item) {
     // once it ends whether or not a sink kept anything.
     for cause in mem::take(&mut *(&raw mut CFG_CAUSES)) {
         if to_control {
-            cfg_notify_cause(c, &cause);
+            cfg_notify_cause(c, cause.as_ref());
         } else {
-            cmdq_print_data(item, cause.to_bytes());
+            cmdq_print_data(item, cause.as_ref());
         }
     }
 }
@@ -271,7 +280,7 @@ pub unsafe fn cfg_show_causes(mut s: *mut session) {
 
     if !c.is_null() && (*c).flags & CLIENT_CONTROL != 0 {
         for cause in mem::take(&mut *(&raw mut CFG_CAUSES)) {
-            cfg_notify_cause(c, &cause);
+            cfg_notify_cause(c, cause.as_ref());
         }
         return;
     }
@@ -310,7 +319,7 @@ pub unsafe fn cfg_show_causes(mut s: *mut session) {
         );
     }
     for cause in mem::take(&mut *(&raw mut CFG_CAUSES)) {
-        window_copy_add(wp, 0 as i32, |line| line.bytes(cause.to_bytes()));
+        window_copy_add(wp, 0 as i32, |line| line.bytes(&cause));
     }
 }
 
@@ -324,6 +333,7 @@ mod tests {
     //! Allocation failure ends the process, so those cases go through the shared
     //! [`crate::platform::alloc_failure_harness`] instead of being observed here.
 
+    use std::ffi::CString;
     use std::path::{Path, PathBuf};
     use std::sync::{Mutex, MutexGuard};
 
@@ -349,11 +359,7 @@ mod tests {
     fn stored_causes() -> Vec<Vec<u8>> {
         unsafe { &*(&raw const CFG_CAUSES) }
             .iter()
-            .map(|cause| {
-                cause
-                    .to_bytes()
-                    .to_vec()
-            })
+            .map(|cause| cause.to_vec())
             .collect()
     }
 
@@ -380,7 +386,7 @@ mod tests {
     }
 
     fn strerror_text(errno: i32) -> Vec<u8> {
-        unsafe { CStr::from_ptr(strerror(errno)) }
+        unsafe { borrowed_c_str!(strerror(errno)) }
             .to_bytes()
             .to_vec()
     }
@@ -401,7 +407,7 @@ mod tests {
 
         cfg_add_cause(|cause| cause.bytes(b"/etc/tmux.conf:1: unknown command"));
         cfg_add_cause(|cause| cause.bytes(b"second \xff\xfe"));
-        cfg_add_cause(|cause| unsafe { cause.c_str(c"third".as_ptr()) });
+        cfg_add_cause(|cause| cause.bytes(b"third"));
 
         assert_eq!(
             stored_causes(),
@@ -535,7 +541,7 @@ mod tests {
     const PROCEEDED: &str = "proceeded";
 
     /// Bytes `xreallocarray` reported for a new `cfg_ncauses` of `char *` slots.
-    /// This is the C diagnostic total, not the native `CString` element and not
+    /// This is the C diagnostic total, not the native `BString` element and not
     /// the allocator reservation the interposer actually refuses.
     fn cfg_causes_diagnostic_bytes(new_count: usize) -> usize {
         size_of::<*mut ::core::ffi::c_char>() * new_count
@@ -545,40 +551,37 @@ mod tests {
     /// empty `Vec` reserves a whole first block, so the size is measured rather
     /// than assumed.
     fn list_reserve_malloc_size() -> usize {
-        let mut probe = Vec::<CString>::new();
+        let mut probe = Vec::<BString>::new();
         probe
             .try_reserve(1)
             .expect("probe reserve for the empty cause list");
-        probe.capacity() * size_of::<CString>()
+        probe.capacity() * size_of::<BString>()
     }
 
     /// Growing a full list: the allocator reservation, and the C diagnostic total
     /// for the logical new cause count.
     fn nonempty_list_growth() -> (usize, usize) {
-        let mut probe = Vec::<CString>::new();
+        let mut probe = Vec::<BString>::new();
         probe
             .try_reserve(1)
             .expect("probe reserve for the first cause");
-        probe.push(CString::new("0").expect("seed cause"));
+        probe.push(BString::from("0"));
         let fill_to = probe.capacity();
         while probe.len() < fill_to {
             probe
                 .try_reserve(1)
                 .expect("probe reserve while filling the first block");
-            probe.push(
-                CString::new(
-                    probe
-                        .len()
-                        .to_string(),
-                )
-                .expect("fill cause"),
-            );
+            probe.push(BString::from(
+                probe
+                    .len()
+                    .to_string(),
+            ));
         }
         let new_count = probe.len() + 1;
         probe
             .try_reserve(1)
             .expect("probe reserve for nonempty expansion");
-        let malloc_size = probe.capacity() * size_of::<CString>();
+        let malloc_size = probe.capacity() * size_of::<BString>();
         (malloc_size, cfg_causes_diagnostic_bytes(new_count))
     }
 
@@ -586,14 +589,6 @@ mod tests {
     fn message_allocation_failure_exits_like_fatal() {
         // `xvasprintf` is what the fixed C tmux reported for this same failure.
         prove_fatal("message", CHILD_TEST, MESSAGE_SIZE, "fatal: Cannot allocate memory: xvasprintf");
-    }
-
-    /// `try_build_c_string` copies the assembled bytes into a second, independent
-    /// NUL-terminated buffer. Failing that reservation is a different allocation
-    /// from the ByteWriter that built the message.
-    #[test]
-    fn nul_buffer_allocation_failure_exits_like_fatal() {
-        prove_fatal("nul", CHILD_TEST, MESSAGE_SIZE + 1, "fatal: Cannot allocate memory: xvasprintf");
     }
 
     #[test]

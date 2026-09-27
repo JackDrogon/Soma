@@ -124,6 +124,8 @@ pub const PEER_BAD: i32 = 0x1 as i32;
 /// without one leaves the family unreported rather than claiming a zero.
 #[cfg(any(test, soma_internal_resource_probe))]
 pub(crate) fn census(census: &mut crate::runtime::census::ResourceCensus) {
+    // SAFETY: the role thread is the sole reader and writer of the server
+    // process pointer while a census runs between turns.
     if unsafe { crate::app::server::server_proc }.is_null() {
         return;
     }
@@ -205,8 +207,7 @@ pub unsafe fn proc_send(
     }
     0
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_start(mut name: *const ::core::ffi::c_char) -> *mut tmuxproc {
+pub unsafe fn proc_start(mut name: *const ::core::ffi::c_char) -> *mut tmuxproc {
     let mut u: utsname = utsname {
         sysname: [0; 65],
         nodename: [0; 65],
@@ -253,14 +254,15 @@ unsafe fn proc_prepare(mut name: *const ::core::ffi::c_char) -> *mut tmuxproc {
 pub(crate) unsafe fn proc_set_original_signal_mask(mut tp: *mut tmuxproc, mask: sigset_t) {
     (*tp.cast::<Process>()).original_signal_mask = mask;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_restore_signal_mask(mut tp: *mut tmuxproc) {
+pub unsafe fn proc_restore_signal_mask(mut tp: *mut tmuxproc) {
     sigprocmask(SIG_SETMASK, &raw mut (*tp.cast::<Process>()).original_signal_mask, ptr::null_mut());
 }
 unsafe fn proc_dispatch_signals(tp: *mut tmuxproc, driver: &mut RoleDriver) -> std::io::Result<usize> {
     let signalcb = (*tp.cast::<Process>())
         .signalcb
         .expect("non-null function pointer");
+    // SAFETY: proc_prepare_signals installed this callback for the current
+    // role, and dispatch supplies its live role-local I/O context.
     driver.dispatch_signal_turn(|io, signum| unsafe { signalcb(signum, io) })
 }
 
@@ -290,6 +292,8 @@ unsafe fn proc_dispatch_owned_message(peer: *mut tmuxpeer, mut message: PeerMess
 /// Service the peers whose readiness queued them this turn, then close the
 /// peers removed since the last one.
 unsafe fn proc_dispatch_peers(tp: *mut tmuxproc, driver: &mut RoleDriver) {
+    // SAFETY: `tp` remains alive for the role turn. A callback may remove a
+    // peer, so lookup is repeated by epoch instead of retaining a reference.
     driver.dispatch_peer_turn(|driver, source| unsafe {
         // A peer removed after it was queued is no longer in the list.
         if let Some(peer) = proc_find_peer(tp, source) {
@@ -440,20 +444,18 @@ where
     log_debug(b"%s loop exit\0".as_ptr() as *const ::core::ffi::c_char, (*tp.cast::<Process>()).name);
     Ok(())
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_exit(mut tp: *mut tmuxproc) {
+pub unsafe fn proc_exit(mut tp: *mut tmuxproc) {
     (*tp.cast::<Process>()).exit = 1 as i32;
 }
 pub(crate) const PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND: &[i32] = &[SIGPIPE, SIGTSTP];
 pub(crate) const PROC_SIGNAL_DEFAULTS_AFTER_BACKEND: &[i32] =
     &[SIGINT, SIGQUIT, SIGHUP, SIGCHLD, SIGCONT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH];
 
-pub(crate) unsafe fn reset_signal_dispositions(signals: &[i32], action: &sigaction) {
-    let mut signal = signals.as_ptr();
-    let end = signal.add(signals.len());
-    while signal != end {
-        sigaction(*signal, action, ptr::null_mut());
-        signal = signal.add(1);
+pub(crate) fn reset_signal_dispositions(signals: &[i32], action: &sigaction) {
+    for signal in signals {
+        // SAFETY: `signal` comes from the fixed supported-signal tables and
+        // `action` stays live for each disposition update.
+        unsafe { sigaction(*signal, action, ptr::null_mut()) };
     }
 }
 pub unsafe fn proc_prepare_signals(
@@ -482,8 +484,7 @@ pub unsafe fn proc_prepare_signals(
     sigaction(SIGTTOU, &raw mut sa, ptr::null_mut());
     sigaction(SIGQUIT, &raw mut sa, ptr::null_mut());
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_clear_signals(_tp: *mut tmuxproc, mut defaults: i32) {
+pub unsafe fn proc_clear_signals(_tp: *mut tmuxproc, mut defaults: i32) {
     let mut sa: sigaction = sigaction {
         __sigaction_handler: C2Rust_Unnamed_9 {
             sa_handler: None,
@@ -601,8 +602,7 @@ pub(crate) unsafe fn proc_add_peer_connection(
     log_debug(b"add peer %p (%p)\0".as_ptr() as *const ::core::ffi::c_char, peer_ptr, arg);
     peer_ptr
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_remove_peer(mut peer: *mut tmuxpeer) {
+pub unsafe fn proc_remove_peer(mut peer: *mut tmuxpeer) {
     if peer.is_null() {
         return;
     }
@@ -629,8 +629,7 @@ pub unsafe extern "C" fn proc_remove_peer(mut peer: *mut tmuxpeer) {
         .removed_peers
         .push(removed);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_kill_peer(mut peer: *mut tmuxpeer) {
+pub unsafe fn proc_kill_peer(mut peer: *mut tmuxpeer) {
     (*peer.cast::<Peer>()).flags |= PEER_BAD;
     // A bad peer ends from its own service once its output has drained, and
     // one with nothing queued may otherwise never be serviced again.
@@ -716,12 +715,10 @@ pub(crate) unsafe fn proc_free(tp: *mut tmuxproc) {
     );
     drop(process);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_toggle_log(mut tp: *mut tmuxproc) {
+pub unsafe fn proc_toggle_log(mut tp: *mut tmuxproc) {
     log_toggle((*tp.cast::<Process>()).name);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_fork_and_daemon(mut fd: *mut i32) -> i32 {
+pub unsafe fn proc_fork_and_daemon(mut fd: *mut i32) -> i32 {
     let mut pid: i32 = 0;
     let mut pair: [i32; 2] = [0; 2];
     if socketpair(
@@ -753,12 +750,10 @@ pub unsafe extern "C" fn proc_fork_and_daemon(mut fd: *mut i32) -> i32 {
         }
     };
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_get_peer_uid(mut peer: *mut tmuxpeer) -> u32 {
+pub unsafe fn proc_get_peer_uid(mut peer: *mut tmuxpeer) -> u32 {
     return (*peer.cast::<Peer>()).uid;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn proc_get_peer_gid(mut peer: *mut tmuxpeer) -> u32 {
+pub unsafe fn proc_get_peer_gid(mut peer: *mut tmuxpeer) -> u32 {
     return (*peer.cast::<Peer>()).gid;
 }
 
@@ -951,7 +946,7 @@ mod fused_peer_tests {
     }
 
     /// Every role installs a signal callback; these turns deliver no signals.
-    unsafe fn ignore_signal(_: i32, _: &mut crate::app::driver::IoContext<'_>) {}
+    fn ignore_signal(_: i32, _: &mut crate::app::driver::IoContext<'_>) {}
 
     fn wire(message_type: u32, process_id: u32, payload: &[u8]) -> Vec<u8> {
         let length = (WIRE_HEADER_LEN + payload.len()) as u32;

@@ -6,19 +6,19 @@ use crate::app::server_client::{server_client_get_cwd, server_client_unref};
 use crate::command::cmd_find::cmd_find_from_nothing;
 pub use crate::command::cmd_find::cmd_find_state;
 
+use crate::platform::bytes::{build_c_string_or_fatal, c_string_bytes};
 use crate::platform::libc_bindings::{free, strtod, toupper};
-use crate::platform::xmalloc::{xasprintf, xsnprintf, xstrdup};
+use crate::platform::xmalloc::{xmemdup, xstrdup};
 use std::ptr;
 
 use std::time::Duration;
 
+use bstr::BString;
 use tokio::time::Instant;
 
 use crate::command::arguments::Args;
 use crate::command::arguments::args_make_commands_prepare;
-use crate::command::arguments::{
-    args_count, args_get, args_has, args_make_commands, args_make_commands_free, args_string,
-};
+use crate::command::arguments::{args_make_commands, args_make_commands_free};
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd::{cmd_get_args, cmd_list, cmd_list_free};
 pub use crate::command::cmd_queue::cmdq_item;
@@ -27,7 +27,7 @@ use crate::command::cmd_queue::{
     cmdq_get_target, cmdq_get_target_client, cmdq_insert_after, cmdq_print_c_str,
 };
 pub use crate::format::format_tree;
-use crate::format::{format_add, format_create_from_target, format_expand, format_free};
+use crate::format::{format_create_from_target, format_free};
 use crate::mux::PaneId;
 use crate::mux::model::RunShellKey;
 pub use crate::mux::session::session;
@@ -48,19 +48,30 @@ pub use crate::command::arguments::{args_parse, args_parse_type};
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
-#[repr(C)]
 pub struct cmd_run_shell_data {
     pub(crate) core: CoreHandle,
     pub(crate) key: Option<RunShellKey>,
     pub(crate) deadline_order: DeadlineDispatchOrder,
     pub client: *mut client,
-    pub cmd: *mut ::core::ffi::c_char,
+    pub cmd: Option<BString>,
     pub state: *mut args_command_state,
     pub cwd: *mut ::core::ffi::c_char,
     pub item: *mut cmdq_item,
-    pub s: *mut session,
+    target: cmd_find_state,
     pub wp_id: i32,
     pub flags: i32,
+}
+
+impl cmd_run_shell_data {
+    fn session(&self) -> *mut session {
+        self.target
+            .session()
+    }
+
+    fn set_session(&mut self, session: Option<&session>) {
+        self.target
+            .set_session(session);
+    }
 }
 pub const JOB_NOWAIT: i32 = 0x1 as i32;
 pub const JOB_SHOWSTDERR: i32 = 0x10 as i32;
@@ -85,16 +96,17 @@ pub static cmd_run_shell_entry: cmd_entry = cmd_entry {
     exec: cmd_run_shell_exec,
 };
 unsafe fn cmd_run_shell_args_parse(
-    mut args: *mut Args,
+    args: *mut Args,
     _idx: u32,
     _cause: *mut *mut ::core::ffi::c_char,
 ) -> args_parse_type {
-    if args_has(args, 'C' as u8) != 0 {
+    if (&*args).flag_count(b'C') != 0 {
         return args_parse_type::ARGS_PARSE_COMMANDS_OR_STRING;
     }
     return args_parse_type::ARGS_PARSE_STRING;
 }
-unsafe fn cmd_run_shell_print(cdata: *mut cmd_run_shell_data, msg: *const ::core::ffi::c_char) {
+unsafe fn cmd_run_shell_print(cdata: *mut cmd_run_shell_data, message: &[u8]) {
+    let message = c_string_bytes(message);
     let mut wp: *mut window_pane = ptr::null_mut();
     let mut fallback = cmd_find_state::default();
     let mut wme: *mut window_mode_entry = ptr::null_mut();
@@ -106,7 +118,7 @@ unsafe fn cmd_run_shell_print(cdata: *mut cmd_run_shell_data, msg: *const ::core
             .item
             .is_null()
         {
-            cmdq_print_c_str((*cdata).item, msg);
+            cmdq_print_c_str((*cdata).item, build_c_string_or_fatal(|output| output.bytes(message)).as_ptr());
             return;
         }
         if !(*cdata)
@@ -142,34 +154,33 @@ unsafe fn cmd_run_shell_print(cdata: *mut cmd_run_shell_data, msg: *const ::core
             ptr::null_mut(),
         );
     }
-    window_copy_add(wp, 1 as i32, |line| line.c_str(msg));
+    window_copy_add(wp, 1 as i32, |line| line.bytes(message));
 }
 unsafe fn cmd_run_shell_exec(command: &Command, item: *mut cmdq_item, io: &mut IoContext<'_>) -> CmdResult {
     let command_ptr = (command as *const Command).cast_mut();
     let args: *mut Args = cmd_get_args(command_ptr);
+    let arguments = &*args;
     let target = cmdq_get_target(item);
     let mut c: *mut client = cmdq_get_client(item);
     let mut tc: *mut client = cmdq_get_target_client(item);
     let mut s: *mut session = target.session();
     let mut wp: *mut window_pane = target.pane();
-    let mut delay: *const ::core::ffi::c_char = ptr::null();
-    let mut cmd: *const ::core::ffi::c_char = ptr::null();
     let mut ft: *mut format_tree = ptr::null_mut();
     let mut d: f64 = 0.;
     let mut end: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut key: [::core::ffi::c_char; 16] = [0; 16];
-    let mut wait: i32 = (args_has(args, 'b' as u8) == 0) as i32;
-    delay = args_get(args, b'd');
-    if !delay.is_null() {
-        d = strtod(delay, &raw mut end);
+    let wait: i32 = (arguments.flag_count(b'b') == 0) as i32;
+    let delay = arguments.get(b'd');
+    if let Some(delay) = delay {
+        let delay_c = build_c_string_or_fatal(|output| output.bytes(delay));
+        d = strtod(delay_c.as_ptr(), &raw mut end);
         if *end as i32 != '\0' as i32 {
             cmdq_error_fmt(item, |message| {
                 message.bytes(b"invalid delay time: ");
-                message.c_str(delay);
+                message.bytes(delay);
             });
             return Err(CmdError);
         }
-    } else if args_count(args) == 0 as u32 {
+    } else if arguments.count() == 0 {
         return Ok(CmdFlow::Normal);
     }
     let core = io.core_handle();
@@ -187,38 +198,34 @@ unsafe fn cmd_run_shell_exec(command: &Command, item: *mut cmdq_item, io: &mut I
         key: None,
         deadline_order,
         client: ptr::null_mut(),
-        cmd: ptr::null_mut(),
+        cmd: None,
         state: ptr::null_mut(),
         cwd: ptr::null_mut(),
         item: ptr::null_mut(),
-        s: ptr::null_mut(),
+        target: cmd_find_state::default(),
         wp_id: 0,
         flags: 0,
     });
     let cdata = owner.as_mut() as *mut cmd_run_shell_data;
-    if args_has(args, 'C' as u8) == 0 {
-        cmd = args_string(args, 0 as u32);
-        if !cmd.is_null() {
+    if arguments.flag_count(b'C') == 0 {
+        if let Some(command) = arguments.string(0) {
             ft = format_create_from_target(core, item);
-            for i in 1..args_count(args) {
-                xsnprintf(
-                    &raw mut key as *mut ::core::ffi::c_char,
-                    size_of::<[::core::ffi::c_char; 16]>(),
-                    b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-                    i,
-                );
-                format_add(ft, &raw mut key as *mut ::core::ffi::c_char, |value| {
-                    value.c_str(args_string(args, i))
-                });
+            let tree = &mut *ft;
+            for index in 1..arguments.count() {
+                let key = index.to_string();
+                let argument = arguments
+                    .string(index)
+                    .expect("argument index is in range");
+                tree.add(key.as_bytes(), |value| value.bytes(argument));
             }
-            (*cdata).cmd = format_expand(ft, cmd);
+            (*cdata).cmd = Some(tree.expand(command));
             format_free(ft);
         }
     } else {
         (*cdata).state =
             args_make_commands_prepare(core, command_ptr, item, 0 as u32, ptr::null(), wait, 1 as i32);
     }
-    if args_has(args, b't') != 0 && !wp.is_null() {
+    if arguments.flag_count(b't') != 0 && !wp.is_null() {
         (*cdata).wp_id = (*wp)
             .id
             .get() as i32;
@@ -239,19 +246,23 @@ unsafe fn cmd_run_shell_exec(command: &Command, item: *mut cmdq_item, io: &mut I
         let client = &mut *(*cdata).client;
         client.references += 1;
     }
-    if args_has(args, 'c' as u8) != 0 {
-        (*cdata).cwd = xstrdup(args_get(args, 'c' as u8));
+    if let Some(cwd) = arguments.get(b'c') {
+        (*cdata).cwd = xmemdup(
+            cwd.as_ptr()
+                .cast(),
+            cwd.len(),
+        );
     } else {
         (*cdata).cwd = xstrdup(server_client_get_cwd(c, s));
     }
-    if args_has(args, 'E' as u8) != 0 {
+    if arguments.flag_count(b'E') != 0 {
         (*cdata).flags |= JOB_SHOWSTDERR;
     }
-    (*cdata).s = s;
+    (*cdata).set_session(s.as_ref());
     if !s.is_null() {
         session_add_ref(s, b"cmd_run_shell_exec\0".as_ptr() as *const ::core::ffi::c_char);
     }
-    let start_delay = if delay.is_null() {
+    let start_delay = if delay.is_none() {
         Duration::ZERO
     } else {
         // C casts the delay from double to time_t, truncating toward zero.
@@ -324,7 +335,9 @@ pub(crate) unsafe fn cmd_run_shell_handle_deadline(io: &mut IoContext<'_>, due: 
 
 unsafe fn cmd_run_shell_start(mut cdata: *mut cmd_run_shell_data, io: &mut crate::app::driver::IoContext<'_>) {
     let mut c: *mut client = (*cdata).client;
-    let mut cmd: *const ::core::ffi::c_char = (*cdata).cmd;
+    let command = (*cdata)
+        .cmd
+        .as_deref();
     let mut item: *mut cmdq_item = (*cdata).item;
     let mut new_item: *mut cmdq_item = ptr::null_mut();
     let mut cmdlist: *mut cmd_list = ptr::null_mut();
@@ -333,7 +346,7 @@ unsafe fn cmd_run_shell_start(mut cdata: *mut cmd_run_shell_data, io: &mut crate
         .state
         .is_null()
     {
-        if cmd.is_null() {
+        let Some(command) = command else {
             if !(*cdata)
                 .item
                 .is_null()
@@ -342,14 +355,14 @@ unsafe fn cmd_run_shell_start(mut cdata: *mut cmd_run_shell_data, io: &mut crate
             }
             cmd_run_shell_free(cdata);
             return;
-        }
+        };
         if job_run(
             io,
-            cmd,
+            build_c_string_or_fatal(|output| output.bytes(command)).as_ptr(),
             0 as i32,
             ptr::null_mut(),
             ptr::null_mut(),
-            (*cdata).s,
+            (*cdata).session(),
             (*cdata).cwd,
             JobCallbacks {
                 complete: Some(Box::new(move |job, io| cmd_run_shell_callback(job, cdata, io))),
@@ -368,12 +381,12 @@ unsafe fn cmd_run_shell_start(mut cdata: *mut cmd_run_shell_data, io: &mut crate
             {
                 status_message_set(c, -1 as i32, 1 as i32, 0 as i32, 0 as i32, |message| {
                     message.bytes(b"failed to run command: ");
-                    message.c_str(cmd);
+                    message.bytes(command);
                 });
             } else {
                 cmdq_error_fmt((*cdata).item, |message| {
                     message.bytes(b"failed to run command: ");
-                    message.c_str(cmd);
+                    message.bytes(command);
                 });
                 cmdq_continue((*cdata).item);
             }
@@ -416,8 +429,10 @@ unsafe fn cmd_run_shell_callback(
     _io: &mut crate::app::driver::IoContext<'_>,
 ) {
     let mut item: *mut cmdq_item = (*cdata).item;
-    let mut cmd: *mut ::core::ffi::c_char = (*cdata).cmd;
-    let mut msg: *mut ::core::ffi::c_char = ptr::null_mut();
+    let command = (*cdata)
+        .cmd
+        .as_deref()
+        .expect("a completed shell job has a command");
     let mut retcode: i32 = 0;
     let mut status: i32 = 0;
     let output = job_take_output(job);
@@ -434,38 +449,39 @@ unsafe fn cmd_run_shell_callback(
         {
             break;
         }
-        let mut terminated = Vec::with_capacity(line.len() + 1);
-        terminated.extend_from_slice(line);
-        terminated.push(0);
-        cmd_run_shell_print(
-            cdata,
-            terminated
-                .as_ptr()
-                .cast(),
-        );
+        cmd_run_shell_print(cdata, line);
     }
     status = job_get_status(job);
     if status & 0x7f as i32 == 0 as i32 {
         retcode = (status & 0xff00 as i32) >> 8 as i32;
         if retcode != 0 as i32 {
-            xasprintf(&raw mut msg, b"'%s' returned %d\0".as_ptr() as *const ::core::ffi::c_char, cmd, retcode);
+            let mut message = Vec::new();
+            message.extend_from_slice(b"'");
+            message.extend_from_slice(command);
+            message.extend_from_slice(b"' returned ");
+            message.extend_from_slice(
+                retcode
+                    .to_string()
+                    .as_bytes(),
+            );
+            cmd_run_shell_print(cdata, &message);
         }
     } else if ((status & 0x7f as i32) + 1 as i32) as i8 as i32 >> 1 as i32 > 0 as i32 {
         retcode = status & 0x7f as i32;
-        xasprintf(
-            &raw mut msg,
-            b"'%s' terminated by signal %d\0".as_ptr() as *const ::core::ffi::c_char,
-            cmd,
-            retcode,
+        let mut message = Vec::new();
+        message.extend_from_slice(b"'");
+        message.extend_from_slice(command);
+        message.extend_from_slice(b"' terminated by signal ");
+        message.extend_from_slice(
+            retcode
+                .to_string()
+                .as_bytes(),
         );
+        cmd_run_shell_print(cdata, &message);
         retcode += 128 as i32;
     } else {
         retcode = 0 as i32;
     }
-    if !msg.is_null() {
-        cmd_run_shell_print(cdata, msg);
-    }
-    free(msg as *mut ::core::ffi::c_void);
     if !item.is_null() {
         if !cmdq_get_client(item).is_null()
             && (*cmdq_get_client(item))
@@ -483,11 +499,9 @@ unsafe fn cmd_run_shell_free(cdata: *mut cmd_run_shell_data) {
         .key
         .expect("registered run-shell has no model key");
     core.remove_deadline_owner(DeadlineOwner::RunShell(key));
-    if !(*cdata)
-        .s
-        .is_null()
-    {
-        session_remove_ref((*cdata).s, b"cmd_run_shell_free\0".as_ptr() as *const ::core::ffi::c_char);
+    let session = (*cdata).session();
+    if !session.is_null() {
+        session_remove_ref(session, b"cmd_run_shell_free\0".as_ptr() as *const ::core::ffi::c_char);
     }
     if !(*cdata)
         .client
@@ -501,8 +515,11 @@ unsafe fn cmd_run_shell_free(cdata: *mut cmd_run_shell_data) {
     {
         args_make_commands_free((*cdata).state);
     }
-    free((*cdata).cwd as *mut ::core::ffi::c_void);
-    free((*cdata).cmd as *mut ::core::ffi::c_void);
+    free(
+        (*cdata)
+            .cwd
+            .cast(),
+    );
     let owner = core
         .with_registry(|registry| registry.remove_run_shell(key))
         .expect("run-shell registry entry disappeared before final free");

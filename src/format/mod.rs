@@ -4,7 +4,7 @@ pub mod json;
 pub mod regsub;
 
 use crate::app::core::{CoreHandle, FormatStartRequest, StartRequestId};
-use crate::app::log::{fatal, fatalx, log_debug, log_get_level};
+use crate::app::log::{LogBytes, fatal, fatalx, log_debug, log_get_level};
 use crate::app::paste::{
     paste_buffer, paste_buffer_created, paste_buffer_data, paste_buffer_name, paste_get_top, paste_make_sample,
 };
@@ -24,16 +24,16 @@ pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_queue::{
     cmdq_get_client, cmdq_get_event, cmdq_get_target, cmdq_get_target_client, cmdq_merge_formats, cmdq_print_fmt,
 };
-use crate::environment::{self as environment, Environment, EnvironmentValue};
+use crate::environment::Environment;
 use crate::mux::layout_custom::layout_dump;
 use crate::mux::session::{
     next_session_id, session_alive, session_group, session_group_attached_count, session_group_contains,
     session_group_count, session_groups_first, session_groups_next, sessions_first, sessions_next,
 };
 use crate::platform::libc_bindings::{
-    __ctype_b_loc, __xpg_basename, ctime_r, dirname, fnmatch, free, gethostname, getpid, getpwuid, getuid,
-    localtime_r, memcmp, regcomp, regexec, regfree, strcasecmp, strchr, strcmp, strcspn, strftime, strlcat,
-    strlen, strstr, strtod, strtonum, time,
+    __xpg_basename, ctime_r, dirname, fnmatch, free, gethostname, getpid, getpwuid, getuid, localtime_r,
+    regcomp, regexec, regfree, strcasecmp, strchr, strcmp, strcspn, strftime, strlcat, strlen, strstr, strtod,
+    time,
 };
 use crate::terminal::colour::{Colour, colour_toescape};
 use crate::terminal::tty::{TtyFlags, tty_default_colours, tty_window_offset};
@@ -87,33 +87,37 @@ pub use crate::config::options::options_table_entry;
 use crate::config::options_table::{OptionDef, OptionFlags};
 
 use crate::config::options::{
-    OptionArrayItem, OptionEntry, OptionStore, options_array_first, options_array_item_key, options_array_next,
-    options_first, options_get_number, options_get_string, options_is_array, options_name, options_next,
-    options_parse_get, options_to_string,
+    OptionArrayItem, OptionEntry, OptionStore, options_array_first, options_array_next, options_first,
+    options_is_array, options_next, options_parse_get, options_to_string,
 };
 
 use crate::config::cfg::{cfg_files, cfg_nfiles};
-use crate::mux::model::{FormatJobKey, FormatJobScope};
+use crate::mux::model::{
+    FormatJobKey, FormatJobScope, ModelRegistry, PaneKey, SessionKey, WinLinkKey, WindowKey,
+};
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes};
+use crate::platform::compat::strtonum::strtonum_bytes;
 use crate::platform::osdep_linux::{osdep_get_cwd, osdep_get_name};
-use crate::platform::xmalloc::{xasprintf, xmalloc, xmemdup, xsnprintf, xstrdup, xstrndup};
+use crate::platform::xmalloc::{xasprintf, xmemdup, xsnprintf, xstrdup, xstrndup};
 pub use crate::process::job::job;
 use crate::process::job::{JobCallbacks, JobHandle, job_free, job_run, job_take_lines, job_take_output};
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
+use bstr::{BStr, BString, ByteSlice};
 use std::time::Duration;
 use tokio::time::Instant;
 
 pub use crate::platform::libc_bindings::bitstr_t;
-pub use crate::platform::libc_bindings::{CTypeMask as C2Rust_Unnamed, passwd, regex_t, tm};
+pub use crate::platform::libc_bindings::{passwd, regex_t, tm};
 
 pub struct format_tree {
     context: FormatContext,
     pub r#type: format_type,
     pub c: *mut client,
-    pub s: *mut session,
-    pub wl: *mut winlink,
-    pub w: *mut window,
-    pub wp: *mut window_pane,
+    model: Option<CoreHandle>,
+    session: Option<SessionKey>,
+    winlink: Option<WinLinkKey>,
+    window: Option<WindowKey>,
+    pane: Option<PaneKey>,
     pub pb: *mut paste_buffer,
     pub item: *mut cmdq_item,
     pub client: *mut client,
@@ -124,6 +128,78 @@ pub struct format_tree {
     /// Private, so every read and write goes through the helpers that keep the
     /// order.
     entries: Vec<FormatEntry>,
+}
+
+impl format_tree {
+    fn lookup_model<K, T>(&self, key: Option<K>, find: impl FnOnce(&ModelRegistry, K) -> Option<&T>) -> *mut T {
+        let (Some(model), Some(key)) = (self.model, key) else {
+            return ptr::null_mut();
+        };
+        // SAFETY: format trees are only read on the server role thread while
+        // its driver owns the core; the lookup does not retain the reference.
+        unsafe {
+            model.with_registry(|registry| match find(registry, key) {
+                Some(object) => ptr::from_ref(object).cast_mut(),
+                None => ptr::null_mut(),
+            })
+        }
+    }
+
+    /// Returns the target session, or null after it leaves the registry.
+    pub fn session(&self) -> *mut session {
+        self.lookup_model(self.session, ModelRegistry::session)
+    }
+
+    /// Records the target session without retaining its address.
+    pub fn set_session(&mut self, session: Option<&session>) {
+        self.session = None;
+        if let Some(session) = session {
+            self.session = session.key;
+            self.model = session.model;
+        }
+    }
+
+    /// Returns the target winlink, or null after it leaves the registry.
+    pub fn winlink(&self) -> *mut winlink {
+        self.lookup_model(self.winlink, ModelRegistry::winlink)
+    }
+
+    /// Records the target winlink without retaining its address.
+    pub fn set_winlink(&mut self, winlink: Option<&winlink>) {
+        self.winlink = None;
+        if let Some(winlink) = winlink {
+            self.winlink = winlink.key;
+            self.model = Some(winlink.model);
+        }
+    }
+
+    /// Returns the target window storage, including storage retained by panes.
+    pub fn window(&self) -> *mut window {
+        self.lookup_model(self.window, ModelRegistry::window_storage)
+    }
+
+    /// Records the target window without retaining its address.
+    pub fn set_window(&mut self, window: Option<&window>) {
+        self.window = None;
+        if let Some(window) = window {
+            self.window = window.key;
+            self.model = window.model;
+        }
+    }
+
+    /// Returns the target pane, or null after it leaves the registry.
+    pub fn pane(&self) -> *mut window_pane {
+        self.lookup_model(self.pane, ModelRegistry::pane)
+    }
+
+    /// Records the target pane without retaining its address.
+    pub fn set_pane(&mut self, pane: Option<&window_pane>) {
+        self.pane = None;
+        if let Some(pane) = pane {
+            self.pane = pane.key;
+            self.model = pane.model;
+        }
+    }
 }
 
 /// One entry a caller added to a tree.
@@ -261,14 +337,13 @@ pub(crate) fn format_job_registry_fixture(core: CoreHandle) -> Box<format_job> {
     Box::new(format_job::for_test(core, FormatJobState::Idle))
 }
 struct format_modifier {
-    modifier: [::core::ffi::c_char; 3],
-    size: usize,
-    args: Vec<CString>,
+    name: BString,
+    args: Vec<BString>,
 }
 
 impl format_modifier {
-    fn argument(&self, index: usize) -> *const ::core::ffi::c_char {
-        self.args[index].as_ptr()
+    fn argument(&self, index: usize) -> &[u8] {
+        &self.args[index]
     }
 }
 #[derive(Copy, Clone)]
@@ -352,129 +427,99 @@ fn format_entry_position(entries: &[FormatEntry], key: &[u8]) -> Result<usize, u
     })
 }
 
-/// Installs `key` with a value, a timestamp or a lazy callback, dropping
-/// whatever an earlier add left under that key.
-///
-/// The key copy and the slot both happen before anything is replaced, so a
-/// refused allocation ends the process with the tree intact — the guarantee the
-/// C order of `xstrdup` then the tree insert gave.
-unsafe fn format_set_entry(
-    ft: *mut format_tree,
-    key: *const ::core::ffi::c_char,
-    value: Option<CString>,
-    time: i64,
-    cb: Option<StringCallback>,
-) {
-    let entry = FormatEntry {
-        key: build_c_string_or_fatal(|message| message.c_str(key)),
-        value,
-        time,
-        cb,
-    };
-    let entries = &mut (*ft).entries;
-    match format_entry_position(
-        entries,
-        entry
-            .key
-            .as_bytes(),
-    ) {
-        Ok(at) => entries[at] = entry,
-        Err(at) => {
-            if entries
-                .try_reserve(1)
-                .is_err()
-            {
-                fatalx(
-                    b"format entry allocation failed\0"
-                        .as_ptr()
-                        .cast(),
-                );
+impl format_tree {
+    /// Installs `key` with a value assembled by `build`.
+    pub(crate) fn add(&mut self, key: &[u8], build: impl FnOnce(&mut ByteWriter)) {
+        let value = build_c_string_or_fatal(build);
+        self.set_entry(key, Some(value), 0, None);
+    }
+
+    /// Installs an owned byte value, preserving C's first-NUL boundary.
+    pub(crate) fn add_owned(&mut self, key: &[u8], value: BString) {
+        let value = literal_value(c_string_bytes(&value));
+        self.set_entry(key, Some(value), 0, None);
+    }
+
+    /// Installs a timestamp that is formatted only when it is read.
+    pub(crate) fn add_time(&mut self, key: &[u8], seconds: i64) {
+        self.set_entry(key, None, seconds, None);
+    }
+
+    /// Installs a value produced on its first read.
+    pub(crate) fn add_cb(&mut self, key: &[u8], callback: StringCallback) {
+        self.set_entry(key, None, 0, Some(callback));
+    }
+
+    /// Returns an owned copy of a caller-added entry, resolving it if needed.
+    pub(crate) fn get(&mut self, key: &[u8]) -> Option<BString> {
+        let key = c_string_bytes(key);
+        let Ok(at) = format_entry_position(&self.entries, key) else {
+            return None;
+        };
+        let time = self.entries[at].time;
+        if time != 0 {
+            return Some(BString::from(seconds_value(time).into_bytes()));
+        }
+
+        self.resolve_entry(at);
+        self.entries[at]
+            .value
+            .as_ref()
+            .map(|value| BString::from(value.as_bytes()))
+    }
+
+    /// Installs one entry, replacing every producer previously stored at `key`.
+    fn set_entry(&mut self, key: &[u8], value: Option<CString>, time: i64, callback: Option<StringCallback>) {
+        let entry = FormatEntry {
+            key: literal_value(key),
+            value,
+            time,
+            cb: callback,
+        };
+        match format_entry_position(
+            &self.entries,
+            entry
+                .key
+                .as_bytes(),
+        ) {
+            Ok(at) => self.entries[at] = entry,
+            Err(at) => {
+                if self
+                    .entries
+                    .try_reserve(1)
+                    .is_err()
+                {
+                    crate::fatalx!("format entry allocation failed");
+                }
+                self.entries
+                    .insert(at, entry);
             }
-            entries.insert(at, entry);
         }
     }
-}
 
-/// Computes a lazy entry's value once and caches it, so the callback runs at
-/// most once per tree.
-///
-/// The callback is copied out before it runs, so no borrow of the entry is held
-/// while the callback reads the tree. It returns its own value, and a `None`
-/// caches as the empty string, which is what makes the run single.
-unsafe fn format_entry_resolve(ft: *mut format_tree, at: usize) {
-    let entry = &(&(*ft).entries)[at];
-    if entry
-        .value
-        .is_some()
-    {
-        return;
+    /// Computes and caches a lazy entry without borrowing it across the callback.
+    fn resolve_entry(&mut self, at: usize) {
+        let entry = &self.entries[at];
+        if entry
+            .value
+            .is_some()
+        {
+            return;
+        }
+        let Some(callback) = entry.cb else {
+            return;
+        };
+
+        let tree = ptr::from_mut(self);
+        let value = BuiltinCallback::String(callback)
+            .produce(tree)
+            .unwrap_or_else(|| literal_value(b""));
+        self.entries[at].value = Some(value);
     }
-    let Some(cb) = entry.cb else {
-        return;
-    };
-
-    let value = cb(ft).unwrap_or_else(|| literal_value(b""));
-    (&mut (*ft).entries)[at].value = Some(value);
 }
-const FORMAT_UPPER: [*const ::core::ffi::c_char; 26] = [
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    b"pane_id\0".as_ptr() as *const ::core::ffi::c_char,
-    ptr::null(),
-    b"window_flags\0".as_ptr() as *const ::core::ffi::c_char,
-    ptr::null(),
-    b"host\0".as_ptr() as *const ::core::ffi::c_char,
-    b"window_index\0".as_ptr() as *const ::core::ffi::c_char,
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    b"pane_index\0".as_ptr() as *const ::core::ffi::c_char,
-    ptr::null(),
-    ptr::null(),
-    b"session_name\0".as_ptr() as *const ::core::ffi::c_char,
-    b"pane_title\0".as_ptr() as *const ::core::ffi::c_char,
-    ptr::null(),
-    ptr::null(),
-    b"window_name\0".as_ptr() as *const ::core::ffi::c_char,
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-];
-const FORMAT_LOWER: [*const ::core::ffi::c_char; 26] = [
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    b"host_short\0".as_ptr() as *const ::core::ffi::c_char,
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-    ptr::null(),
-];
 #[inline]
-unsafe fn format_logging(mut ft: *mut format_tree) -> i32 {
-    return (log_get_level() != 0 as i32 || (*ft).flags & FORMAT_VERBOSE != 0) as i32;
+unsafe fn format_logging(tree: &format_tree) -> i32 {
+    i32::from(log_get_level() != 0 || tree.flags & FORMAT_VERBOSE != 0)
 }
 unsafe fn format_log(
     es: *mut format_expand_state,
@@ -482,8 +527,8 @@ unsafe fn format_log(
     build: impl FnOnce(&mut ByteWriter),
 ) {
     let ft: *mut format_tree = (*es).ft;
-    const SPACES: &[u8; 11] = b"          \0";
-    if format_logging(ft) == 0 {
+    const SPACES: &[u8; 10] = b"          ";
+    if format_logging(&*ft) == 0 {
         return;
     }
     let s = build_c_string_or_fatal(build);
@@ -497,13 +542,8 @@ unsafe fn format_log(
             message.bytes(b"#");
             // The expansion depth indented the line through `%.*s`, so it is
             // still read as a signed precision and still clamped by `SPACES`.
-            message.c_str_precision(
-                SPACES
-                    .as_ptr()
-                    .cast(),
-                (*es).r#loop as i32,
-            );
-            message.c_str(s.as_ptr());
+            message.bytes_precision(SPACES, (*es).r#loop as i32);
+            message.bytes(s.as_bytes());
         });
     }
 }
@@ -531,9 +571,9 @@ fn append_fixed_float(message: &mut ByteWriter, prec: u32, value: f64) {
     let precision = if precision < 0 { 6 } else { precision as usize };
     write!(message, "{value:.precision$}");
 }
-unsafe fn format_copy_state(to: *mut format_expand_state, from: *mut format_expand_state, flags: i32) {
+fn format_copy_state(to: &mut format_expand_state, from: &format_expand_state, flags: i32) {
     *to = *from;
-    (*to).flags |= flags;
+    to.flags |= flags;
 }
 unsafe fn format_job_update(
     job: *mut job,
@@ -624,15 +664,11 @@ fn format_job_scope(client: Option<&client>) -> FormatJobScope {
     }
 }
 
-unsafe fn enqueue_format_start(core: CoreHandle, key: FormatJobKey) -> StartRequestId {
-    core.try_enqueue_format_start(key)
-        .unwrap_or_else(|_| {
-            fatalx(
-                b"format start queue allocation failed\0"
-                    .as_ptr()
-                    .cast(),
-            )
-        })
+fn enqueue_format_start(core: CoreHandle, key: FormatJobKey) -> StartRequestId {
+    // SAFETY: format jobs enqueue only on their live role thread, which owns
+    // this queue and cannot overlap another access to it.
+    let request = unsafe { core.try_enqueue_format_start(key) };
+    request.unwrap_or_else(|_| crate::fatalx!("format start queue allocation failed"))
 }
 
 pub(crate) unsafe fn format_job_dispatch(driver: &mut crate::app::driver::RoleDriver, remaining: &mut usize) {
@@ -1076,7 +1112,7 @@ unsafe fn format_bytes(buffer: &[u8]) -> *mut ::core::ffi::c_char {
 fn composed_value(build: impl FnOnce(&mut ByteWriter)) -> CString {
     // Safe on its own: only a caller that appends through a pointer method has
     // anything to uphold, and those call sites are already `unsafe`.
-    unsafe { build_c_string_or_fatal(build) }
+    build_c_string_or_fatal(build)
 }
 
 /// One value a callback already knows in full, such as a flag's `0` or `1`.
@@ -1258,7 +1294,7 @@ unsafe fn format_cb_pid(_ft: *mut format_tree) -> Option<CString> {
     return number_value(getpid() as i64);
 }
 unsafe fn format_cb_session_attached_list(mut ft: *mut format_tree) -> Option<CString> {
-    let mut s: *mut session = (*ft).s;
+    let mut s: *mut session = (*ft).session();
     let mut r#loop: *mut client = ptr::null_mut();
     let mut buffer = Vec::new();
     if s.is_null() {
@@ -1279,7 +1315,7 @@ unsafe fn format_cb_session_attached_list(mut ft: *mut format_tree) -> Option<CS
     return nonempty_value(&buffer);
 }
 unsafe fn format_cb_session_alert(mut ft: *mut format_tree) -> Option<CString> {
-    let mut s: *mut session = (*ft).s;
+    let mut s: *mut session = (*ft).session();
     let mut wl: *mut winlink = ptr::null_mut();
     let mut alerts: [::core::ffi::c_char; 1024] = [0; 1024];
     let mut alerted: i32 = 0 as i32;
@@ -1320,7 +1356,7 @@ unsafe fn format_cb_session_alert(mut ft: *mut format_tree) -> Option<CString> {
     return Some(copied_value(&raw const alerts as *const ::core::ffi::c_char));
 }
 unsafe fn format_cb_session_alerts(mut ft: *mut format_tree) -> Option<CString> {
-    let mut s: *mut session = (*ft).s;
+    let mut s: *mut session = (*ft).session();
     let mut wl: *mut winlink = ptr::null_mut();
     let mut alerts: [::core::ffi::c_char; 1024] = [0; 1024];
     let mut tmp: [::core::ffi::c_char; 16] = [0; 16];
@@ -1376,14 +1412,15 @@ unsafe fn format_cb_session_alerts(mut ft: *mut format_tree) -> Option<CString> 
     return Some(copied_value(&raw const alerts as *const ::core::ffi::c_char));
 }
 unsafe fn format_cb_session_stack(mut ft: *mut format_tree) -> Option<CString> {
-    let mut s: *mut session = (*ft).s;
+    let mut s: *mut session = (*ft).session();
     let mut result: [::core::ffi::c_char; 1024] = [0; 1024];
     let mut tmp: [::core::ffi::c_char; 16] = [0; 16];
     if s.is_null() {
         return None;
     }
     let session = &*s;
-    let current_winlink = &*session.current();
+    let current_winlink = session.current();
+    let current_winlink = &*current_winlink;
     xsnprintf(
         &raw mut result as *mut ::core::ffi::c_char,
         size_of::<[::core::ffi::c_char; 1024]>(),
@@ -1424,12 +1461,13 @@ unsafe fn format_cb_window_stack_index(mut ft: *mut format_tree) -> Option<CStri
     let mut idx: u32 = 0;
     let tree = &*ft;
     if tree
-        .wl
+        .winlink()
         .is_null()
     {
         return None;
     }
-    let winlink = &*tree.wl;
+    let winlink = tree.winlink();
+    let winlink = &*winlink;
     s = winlink.session();
     let session = &*s;
     idx = 0 as u32;
@@ -1447,17 +1485,19 @@ unsafe fn format_cb_window_linked_sessions_list(mut ft: *mut format_tree) -> Opt
     let mut buffer = Vec::new();
     let tree = &*ft;
     if tree
-        .wl
+        .winlink()
         .is_null()
     {
         return None;
     }
-    let target_winlink = &*tree.wl;
+    let target_winlink = tree.winlink();
+    let target_winlink = &*target_winlink;
     w = target_winlink.window();
     wl = window_winlinks_first(w);
     while !wl.is_null() {
         let winlink = &*wl;
-        let session = &*winlink.session();
+        let session = winlink.session();
+        let session = &*session;
         if !buffer.is_empty() {
             buffer.push(b',');
         }
@@ -1477,17 +1517,19 @@ unsafe fn format_cb_window_active_sessions(mut ft: *mut format_tree) -> Option<C
     let mut n: u32 = 0 as u32;
     let tree = &*ft;
     if tree
-        .wl
+        .winlink()
         .is_null()
     {
         return None;
     }
-    let target_winlink = &*tree.wl;
+    let target_winlink = tree.winlink();
+    let target_winlink = &*target_winlink;
     w = target_winlink.window();
     wl = window_winlinks_first(w);
     while !wl.is_null() {
         let winlink = &*wl;
-        let session = &*winlink.session();
+        let session = winlink.session();
+        let session = &*session;
         if session.current() == wl {
             n = n + 1;
         }
@@ -1501,17 +1543,19 @@ unsafe fn format_cb_window_active_sessions_list(mut ft: *mut format_tree) -> Opt
     let mut buffer = Vec::new();
     let tree = &*ft;
     if tree
-        .wl
+        .winlink()
         .is_null()
     {
         return None;
     }
-    let target_winlink = &*tree.wl;
+    let target_winlink = tree.winlink();
+    let target_winlink = &*target_winlink;
     w = target_winlink.window();
     wl = window_winlinks_first(w);
     while !wl.is_null() {
         let winlink = &*wl;
-        let session = &*winlink.session();
+        let session = winlink.session();
+        let session = &*session;
         if session.current() == wl {
             if !buffer.is_empty() {
                 buffer.push(b',');
@@ -1534,19 +1578,21 @@ unsafe fn format_cb_window_active_clients(mut ft: *mut format_tree) -> Option<CS
     let mut n: u32 = 0 as u32;
     let tree = &*ft;
     if tree
-        .wl
+        .winlink()
         .is_null()
     {
         return None;
     }
-    let target_winlink = &*tree.wl;
+    let target_winlink = tree.winlink();
+    let target_winlink = &*target_winlink;
     w = target_winlink.window();
     r#loop = server_clients.tqh_first;
     while !r#loop.is_null() {
         client_session = (*r#loop).session;
         if !client_session.is_null() {
             let session = &*client_session;
-            let current_winlink = &*session.current();
+            let current_winlink = session.current();
+            let current_winlink = &*current_winlink;
             if w == current_winlink.window() {
                 n = n + 1;
             }
@@ -1564,19 +1610,21 @@ unsafe fn format_cb_window_active_clients_list(mut ft: *mut format_tree) -> Opti
     let mut buffer = Vec::new();
     let tree = &*ft;
     if tree
-        .wl
+        .winlink()
         .is_null()
     {
         return None;
     }
-    let target_winlink = &*tree.wl;
+    let target_winlink = tree.winlink();
+    let target_winlink = &*target_winlink;
     w = target_winlink.window();
     r#loop = server_clients.tqh_first;
     while !r#loop.is_null() {
         client_session = (*r#loop).session;
         if !client_session.is_null() {
             let session = &*client_session;
-            let current_winlink = &*session.current();
+            let current_winlink = session.current();
+            let current_winlink = &*current_winlink;
             if w == current_winlink.window() {
                 if !buffer.is_empty() {
                     buffer.push(b',');
@@ -1592,7 +1640,7 @@ unsafe fn format_cb_window_active_clients_list(mut ft: *mut format_tree) -> Opti
 }
 unsafe fn format_cb_window_layout(mut ft: *mut format_tree) -> Option<CString> {
     let mut c: *mut client = (*ft).client;
-    let mut w: *mut window = (*ft).w;
+    let mut w: *mut window = (*ft).window();
     let mut flags: i32 = 0 as i32;
     if w.is_null() {
         return None;
@@ -1613,7 +1661,7 @@ unsafe fn format_cb_window_layout(mut ft: *mut format_tree) -> Option<CString> {
 }
 unsafe fn format_cb_window_visible_layout(mut ft: *mut format_tree) -> Option<CString> {
     let mut c: *mut client = (*ft).client;
-    let mut w: *mut window = (*ft).w;
+    let mut w: *mut window = (*ft).window();
     let mut flags: i32 = 0 as i32;
     if w.is_null() {
         return None;
@@ -1630,7 +1678,7 @@ unsafe fn format_cb_window_visible_layout(mut ft: *mut format_tree) -> Option<CS
     return adopted_c_value(layout_dump(&mut window.layout, root, flags));
 }
 unsafe fn format_cb_start_command(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if wp.is_null() {
         return None;
     }
@@ -1638,38 +1686,37 @@ unsafe fn format_cb_start_command(mut ft: *mut format_tree) -> Option<CString> {
     adopted_c_value(cmd_stringify_argv(arguments.len() as i32, arguments.as_mut_ptr()))
 }
 unsafe fn format_cb_start_command_list(mut ft: *mut format_tree) -> Option<CString> {
-    let wp: *mut window_pane = (*ft).wp;
-    if wp.is_null() {
+    let pane = (*ft).pane();
+    if pane.is_null() {
         return None;
     }
-    if (*wp)
-        .argv
-        .is_empty()
-    {
-        return Some(literal_value(b""));
+    Some(join_start_command_arguments(&(*pane).argv))
+}
+
+fn join_start_command_arguments(arguments: &[CString]) -> CString {
+    if arguments.is_empty() {
+        return literal_value(b"");
     }
 
     let mut joined = JoinedValue::new();
-    for (i, argument) in (*wp)
-        .argv
+    for (i, argument) in arguments
         .iter()
         .enumerate()
     {
         // The quoting rules and the quoted copy's allocation both stay C's; the
         // copy is released before the next argument is quoted.
-        let quoted = format_quote_shell_single(argument.as_ptr());
-        let quoted = adopted_c_value(quoted).expect("quoted argument");
-        let argument = quoted.as_bytes();
+        let quoted = quote_shell_single(argument.as_bytes());
+        let argument = quoted.as_slice();
         if i == 0 {
             joined.append(&[argument]);
         } else {
             joined.append(&[b" ".as_slice(), argument]);
         }
     }
-    Some(joined.into_c_string())
+    joined.into_c_string()
 }
 unsafe fn format_cb_start_path(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if wp.is_null() {
         return None;
     }
@@ -1682,7 +1729,7 @@ unsafe fn format_cb_start_path(mut ft: *mut format_tree) -> Option<CString> {
     }
 }
 unsafe fn format_cb_current_command(mut ft: *mut format_tree) -> Option<CString> {
-    let wp = (*ft).wp;
+    let wp = (*ft).pane();
     if wp.is_null()
         || (*wp)
             .shell
@@ -1724,10 +1771,10 @@ unsafe fn format_cb_current_command(mut ft: *mut format_tree) -> Option<CString>
             }
         }
     };
-    adopted_c_value(parse_window_name(command.as_ptr()))
+    adopted_c_value(parse_window_name(command.as_c_str()))
 }
 unsafe fn format_cb_current_path(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     let mut cwd: *mut ::core::ffi::c_char = ptr::null_mut();
     if wp.is_null() {
         return None;
@@ -1741,7 +1788,7 @@ unsafe fn format_cb_current_path(mut ft: *mut format_tree) -> Option<CString> {
     return Some(copied_value(cwd));
 }
 unsafe fn format_cb_history_bytes(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     let mut gd: *mut Grid = ptr::null_mut();
     let mut size: usize = 0;
     if wp.is_null() {
@@ -1760,7 +1807,7 @@ unsafe fn format_cb_history_bytes(mut ft: *mut format_tree) -> Option<CString> {
     return number_value(size);
 }
 unsafe fn format_cb_history_all_bytes(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     let mut gd: *mut Grid = ptr::null_mut();
     if wp.is_null() {
         return None;
@@ -1790,7 +1837,7 @@ unsafe fn format_cb_history_all_bytes(mut ft: *mut format_tree) -> Option<CStrin
     }));
 }
 unsafe fn format_cb_pane_tabs(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     let mut buffer = Vec::new();
     let mut i: u32 = 0;
     if wp.is_null() {
@@ -1817,7 +1864,7 @@ unsafe fn format_cb_pane_tabs(mut ft: *mut format_tree) -> Option<CString> {
     return nonempty_value(&buffer);
 }
 unsafe fn format_cb_pane_fg(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     let mut gc: Cell = Cell::default();
     if wp.is_null() {
         return None;
@@ -1830,15 +1877,15 @@ unsafe fn format_cb_pane_fg(mut ft: *mut format_tree) -> Option<CString> {
 }
 unsafe fn format_cb_pane_flags(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft)
-        .wp
+        .pane()
         .is_null()
     {
-        return Some(copied_value(window_pane_printable_flags((*ft).wp)));
+        return Some(copied_value(window_pane_printable_flags((*ft).pane())));
     }
     return None;
 }
 unsafe fn format_cb_pane_floating_flag(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if !wp.is_null() {
         if window_pane_is_floating(wp) != 0 {
             return Some(literal_value(b"1"));
@@ -1848,10 +1895,11 @@ unsafe fn format_cb_pane_floating_flag(mut ft: *mut format_tree) -> Option<CStri
     return None;
 }
 unsafe fn format_cb_pane_modal_flag(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if !wp.is_null() {
         let pane = &*wp;
-        let window = &*pane.window();
+        let window = pane.window();
+        let window = &*window;
         if wp == window.modal() {
             return Some(literal_value(b"1"));
         }
@@ -1860,7 +1908,7 @@ unsafe fn format_cb_pane_modal_flag(mut ft: *mut format_tree) -> Option<CString>
     return None;
 }
 unsafe fn format_cb_pane_bg(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     let mut gc: Cell = Cell::default();
     if wp.is_null() {
         return None;
@@ -1872,7 +1920,7 @@ unsafe fn format_cb_pane_bg(mut ft: *mut format_tree) -> Option<CString> {
     );
 }
 unsafe fn format_cb_session_group_list(mut ft: *mut format_tree) -> Option<CString> {
-    let mut s: *mut session = (*ft).s;
+    let mut s: *mut session = (*ft).session();
     let mut sg: *mut session_group = ptr::null_mut();
     let mut r#loop: *mut session = ptr::null_mut();
     let mut buffer = Vec::new();
@@ -1899,7 +1947,7 @@ unsafe fn format_cb_session_group_list(mut ft: *mut format_tree) -> Option<CStri
     return nonempty_value(&buffer);
 }
 unsafe fn format_cb_session_group_attached_list(mut ft: *mut format_tree) -> Option<CString> {
-    let mut s: *mut session = (*ft).s;
+    let mut s: *mut session = (*ft).session();
     let mut client_session: *mut session = ptr::null_mut();
     let mut session_loop: *mut session = ptr::null_mut();
     let mut sg: *mut session_group = ptr::null_mut();
@@ -1934,7 +1982,7 @@ unsafe fn format_cb_session_group_attached_list(mut ft: *mut format_tree) -> Opt
     return nonempty_value(&buffer);
 }
 unsafe fn format_cb_pane_in_mode(mut ft: *mut format_tree) -> Option<CString> {
-    let wp: *mut window_pane = (*ft).wp;
+    let wp: *mut window_pane = (*ft).pane();
     if wp.is_null() {
         return None;
     }
@@ -1945,7 +1993,7 @@ unsafe fn format_cb_pane_in_mode(mut ft: *mut format_tree) -> Option<CString> {
     );
 }
 unsafe fn format_cb_pane_at_top(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     let mut status: i32 = 0;
     let mut flag: i32 = 0;
     if wp.is_null() {
@@ -1960,7 +2008,7 @@ unsafe fn format_cb_pane_at_top(mut ft: *mut format_tree) -> Option<CString> {
     return number_value(flag);
 }
 unsafe fn format_cb_pane_at_bottom(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     let mut w: *mut window = ptr::null_mut();
     let mut status: i32 = 0;
     let mut flag: i32 = 0;
@@ -1979,7 +2027,7 @@ unsafe fn format_cb_pane_at_bottom(mut ft: *mut format_tree) -> Option<CString> 
     return number_value(flag);
 }
 unsafe fn format_cb_cursor_character(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     let mut gc: Cell = Cell::default();
     if wp.is_null() {
         return None;
@@ -2010,7 +2058,7 @@ unsafe fn format_cb_cursor_character(mut ft: *mut format_tree) -> Option<CString
     ));
 }
 unsafe fn format_cb_cursor_colour(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if wp.is_null()
         || (*wp)
             .screen
@@ -2289,10 +2337,11 @@ unsafe fn format_cb_mouse_status_range(mut ft: *mut format_tree) -> Option<CStri
 unsafe fn format_cb_alternate_on(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .base
             .saved_grid
@@ -2307,10 +2356,11 @@ unsafe fn format_cb_alternate_on(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_alternate_saved_x(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return number_value(
             pane.base
                 .saved_cursor_x,
@@ -2321,10 +2371,11 @@ unsafe fn format_cb_alternate_saved_x(mut ft: *mut format_tree) -> Option<CStrin
 unsafe fn format_cb_alternate_saved_y(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return number_value(
             pane.base
                 .saved_cursor_y,
@@ -2335,10 +2386,11 @@ unsafe fn format_cb_alternate_saved_y(mut ft: *mut format_tree) -> Option<CStrin
 unsafe fn format_cb_bracket_paste_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .screen
             .is_null()
@@ -2547,11 +2599,7 @@ unsafe fn format_cb_client_key_table(mut ft: *mut format_tree) -> Option<CString
     {
         let client = &*tree.c;
         let key_table = &*client.keytable;
-        return Some(copied_value(
-            key_table
-                .name()
-                .as_ptr(),
-        ));
+        return Some(literal_value(key_table.name_bytes()));
     }
     return None;
 }
@@ -2610,13 +2658,7 @@ unsafe fn format_cb_client_prefix(mut ft: *mut format_tree) -> Option<CString> {
         let client = &*tree.c;
         let key_table = &*client.keytable;
         name = server_client_get_key_table(tree.c);
-        if strcmp(
-            key_table
-                .name()
-                .as_ptr(),
-            name,
-        ) == 0 as i32
-        {
+        if key_table.name_bytes() == owned_format_input(name).as_bytes() {
             return Some(literal_value(b"0"));
         }
         return Some(literal_value(b"1"));
@@ -2829,10 +2871,11 @@ unsafe fn format_cb_config_files(_ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_cursor_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .base
             .mode
@@ -2847,10 +2890,11 @@ unsafe fn format_cb_cursor_flag(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_cursor_shape(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .screen
             .is_null()
@@ -2878,10 +2922,11 @@ unsafe fn format_cb_cursor_shape(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_cursor_very_visible(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .screen
             .is_null()
@@ -2902,10 +2947,11 @@ unsafe fn format_cb_cursor_very_visible(mut ft: *mut format_tree) -> Option<CStr
 unsafe fn format_cb_cursor_x(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return number_value(
             pane.base
                 .cursor_x,
@@ -2916,10 +2962,11 @@ unsafe fn format_cb_cursor_x(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_cursor_y(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return number_value(
             pane.base
                 .cursor_y,
@@ -2930,10 +2977,11 @@ unsafe fn format_cb_cursor_y(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_cursor_blinking(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .screen
             .is_null()
@@ -2954,10 +3002,11 @@ unsafe fn format_cb_cursor_blinking(mut ft: *mut format_tree) -> Option<CString>
 unsafe fn format_cb_history_added(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         let grid = &*pane
             .base
             .grid;
@@ -2966,7 +3015,7 @@ unsafe fn format_cb_history_added(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_history_collected(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if !wp.is_null() {
         let pane = &*wp;
         let grid = &*pane
@@ -2977,7 +3026,7 @@ unsafe fn format_cb_history_collected(mut ft: *mut format_tree) -> Option<CStrin
     return None;
 }
 unsafe fn format_cb_history_generation(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if !wp.is_null() {
         let pane = &*wp;
         let grid = &*pane
@@ -2990,10 +3039,11 @@ unsafe fn format_cb_history_generation(mut ft: *mut format_tree) -> Option<CStri
 unsafe fn format_cb_history_limit(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         let grid = &*pane
             .base
             .grid;
@@ -3004,10 +3054,11 @@ unsafe fn format_cb_history_limit(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_history_size(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         let grid = &*pane
             .base
             .grid;
@@ -3018,10 +3069,11 @@ unsafe fn format_cb_history_size(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_insert_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .base
             .mode
@@ -3036,10 +3088,11 @@ unsafe fn format_cb_insert_flag(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_keypad_cursor_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .base
             .mode
@@ -3054,10 +3107,11 @@ unsafe fn format_cb_keypad_cursor_flag(mut ft: *mut format_tree) -> Option<CStri
 unsafe fn format_cb_keypad_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .base
             .mode
@@ -3072,10 +3126,11 @@ unsafe fn format_cb_keypad_flag(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_mouse_all_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .base
             .mode
@@ -3090,10 +3145,11 @@ unsafe fn format_cb_mouse_all_flag(mut ft: *mut format_tree) -> Option<CString> 
 unsafe fn format_cb_mouse_any_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .base
             .mode
@@ -3108,10 +3164,11 @@ unsafe fn format_cb_mouse_any_flag(mut ft: *mut format_tree) -> Option<CString> 
 unsafe fn format_cb_mouse_button_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .base
             .mode
@@ -3145,10 +3202,11 @@ unsafe fn format_cb_mouse_pane(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_mouse_sgr_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .base
             .mode
@@ -3163,10 +3221,11 @@ unsafe fn format_cb_mouse_sgr_flag(mut ft: *mut format_tree) -> Option<CString> 
 unsafe fn format_cb_mouse_standard_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .base
             .mode
@@ -3181,10 +3240,11 @@ unsafe fn format_cb_mouse_standard_flag(mut ft: *mut format_tree) -> Option<CStr
 unsafe fn format_cb_mouse_utf8_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .base
             .mode
@@ -3333,10 +3393,11 @@ unsafe fn format_cb_next_session_id(_ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_origin_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .base
             .mode
@@ -3351,10 +3412,11 @@ unsafe fn format_cb_origin_flag(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_synchronized_output_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .base
             .mode
@@ -3385,12 +3447,13 @@ unsafe fn format_cb_pane_private_modes(mut ft: *mut format_tree) -> Option<CStri
     ];
     let tree = &*ft;
     if tree
-        .wp
+        .pane()
         .is_null()
     {
         return None;
     }
-    let pane = &*tree.wp;
+    let pane = tree.pane();
+    let pane = &*pane;
     let mode = pane
         .base
         .mode;
@@ -3416,12 +3479,14 @@ unsafe fn format_cb_pane_private_modes(mut ft: *mut format_tree) -> Option<CStri
 unsafe fn format_cb_pane_active(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
-        let window = &*pane.window();
-        if tree.wp == window.active() {
+        let pane = tree.pane();
+        let pane = &*pane;
+        let window = pane.window();
+        let window = &*window;
+        if tree.pane() == window.active() {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -3431,10 +3496,11 @@ unsafe fn format_cb_pane_active(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_at_left(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane.xoff == 0 as i32 {
             return Some(literal_value(b"1"));
         }
@@ -3445,11 +3511,13 @@ unsafe fn format_cb_pane_at_left(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_at_right(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
-        let window = &*pane.window();
+        let pane = tree.pane();
+        let pane = &*pane;
+        let window = pane.window();
+        let window = &*window;
         if pane.xoff + pane.sx as i32 == window.sx as i32 {
             return Some(literal_value(b"1"));
         }
@@ -3458,14 +3526,14 @@ unsafe fn format_cb_pane_at_right(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_pane_bottom(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if !wp.is_null() {
         return number_value((*wp).yoff + (*wp).sy as i32 - 1 as i32);
     }
     return None;
 }
 unsafe fn format_cb_pane_dead(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if !wp.is_null() {
         if window_pane_fd(wp).is_none()
             && (*wp)
@@ -3479,7 +3547,7 @@ unsafe fn format_cb_pane_dead(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_pane_dead_signal(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     let mut name: *const ::core::ffi::c_char = ptr::null();
     if !wp.is_null() {
         if (*wp).flags.contains(PaneFlags::STATUSREADY)
@@ -3497,7 +3565,7 @@ unsafe fn format_cb_pane_dead_signal(mut ft: *mut format_tree) -> Option<CString
     return None;
 }
 unsafe fn format_cb_pane_dead_status(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if !wp.is_null() {
         if (*wp)
             .flags
@@ -3511,7 +3579,7 @@ unsafe fn format_cb_pane_dead_status(mut ft: *mut format_tree) -> Option<CString
     return None;
 }
 unsafe fn format_cb_pane_dead_time(mut ft: *mut format_tree) -> Option<i64> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if !wp.is_null() {
         if (*wp)
             .flags
@@ -3524,7 +3592,7 @@ unsafe fn format_cb_pane_dead_time(mut ft: *mut format_tree) -> Option<i64> {
     return None;
 }
 unsafe fn format_cb_pane_last_output_time(mut ft: *mut format_tree) -> Option<i64> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if !wp.is_null() && (*wp).last_output_time != 0 as i64 {
         return Some((*wp).last_output_time);
     }
@@ -3534,38 +3602,39 @@ unsafe fn format_cb_pane_output_generation(mut ft: *mut format_tree) -> Option<C
     let mut value: u64 = 0;
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         value = pane.output_generation as u64;
         return number_value(value);
     }
     return None;
 }
 unsafe fn format_cb_pane_last_prompt_time(mut ft: *mut format_tree) -> Option<i64> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if !wp.is_null() && (*wp).last_prompt_time != 0 as i64 {
         return Some((*wp).last_prompt_time);
     }
     return None;
 }
 unsafe fn format_cb_pane_command_start_time(mut ft: *mut format_tree) -> Option<i64> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if !wp.is_null() && (*wp).cmd_start_time != 0 as i64 {
         return Some((*wp).cmd_start_time);
     }
     return None;
 }
 unsafe fn format_cb_pane_command_end_time(mut ft: *mut format_tree) -> Option<i64> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if !wp.is_null() && (*wp).cmd_end_time != 0 as i64 {
         return Some((*wp).cmd_end_time);
     }
     return None;
 }
 unsafe fn format_cb_pane_command_running(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if !wp.is_null() {
         return number_value(
             (*wp)
@@ -3576,7 +3645,7 @@ unsafe fn format_cb_pane_command_running(mut ft: *mut format_tree) -> Option<CSt
     return None;
 }
 unsafe fn format_cb_pane_command_duration(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     let mut end: i64 = 0;
     if wp.is_null() || (*wp).cmd_start_time == 0 as i64 {
         return None;
@@ -3595,7 +3664,7 @@ unsafe fn format_cb_pane_command_duration(mut ft: *mut format_tree) -> Option<CS
     return number_value((end - (*wp).cmd_start_time) as i64);
 }
 unsafe fn format_cb_pane_command_status(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if !wp.is_null() && (*wp).cmd_status != -1 as i32 {
         return number_value((*wp).cmd_status);
     }
@@ -3614,10 +3683,11 @@ unsafe fn format_cb_pane_format(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_height(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return number_value(pane.sy);
     }
     return None;
@@ -3625,10 +3695,11 @@ unsafe fn format_cb_pane_height(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_id(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return id_value(
             '%',
             pane.id
@@ -3640,9 +3711,9 @@ unsafe fn format_cb_pane_id(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_index(mut ft: *mut format_tree) -> Option<CString> {
     let mut idx: u32 = 0;
     if !(*ft)
-        .wp
+        .pane()
         .is_null()
-        && window_pane_index((*ft).wp, &raw mut idx) == 0 as i32
+        && window_pane_index((*ft).pane(), &raw mut idx) == 0 as i32
     {
         return number_value(idx);
     }
@@ -3651,10 +3722,11 @@ unsafe fn format_cb_pane_index(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_input_off(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .flags
             .contains(PaneFlags::INPUTOFF)
@@ -3668,10 +3740,11 @@ unsafe fn format_cb_pane_input_off(mut ft: *mut format_tree) -> Option<CString> 
 unsafe fn format_cb_pane_unseen_changes(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .flags
             .contains(PaneFlags::UNSEENCHANGES)
@@ -3685,10 +3758,11 @@ unsafe fn format_cb_pane_unseen_changes(mut ft: *mut format_tree) -> Option<CStr
 unsafe fn format_cb_pane_key_mode(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .screen
             .is_null()
@@ -3713,11 +3787,12 @@ unsafe fn format_cb_pane_key_mode(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_last(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
-        if tree.wp == window_pane_last_first(pane.window()) {
+        let pane = tree.pane();
+        let pane = &*pane;
+        if tree.pane() == window_pane_last_first(pane.window()) {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -3727,20 +3802,21 @@ unsafe fn format_cb_pane_last(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_left(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return number_value(pane.xoff);
     }
     return None;
 }
 unsafe fn format_cb_pane_marked(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft)
-        .wp
+        .pane()
         .is_null()
     {
-        if server_check_marked() != 0 && marked_pane_state().pane() == (*ft).wp {
+        if server_check_marked() != 0 && marked_pane_state().pane() == (*ft).pane() {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -3749,7 +3825,7 @@ unsafe fn format_cb_pane_marked(mut ft: *mut format_tree) -> Option<CString> {
 }
 unsafe fn format_cb_pane_marked_set(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft)
-        .wp
+        .pane()
         .is_null()
     {
         if server_check_marked() != 0 {
@@ -3763,10 +3839,11 @@ unsafe fn format_cb_pane_mode(mut ft: *mut format_tree) -> Option<CString> {
     let mut wme: *mut window_mode_entry = ptr::null_mut();
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         wme = pane.current_mode();
         if !wme.is_null() {
             return Some(copied_value(
@@ -3783,10 +3860,11 @@ unsafe fn format_cb_pane_mode(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_path(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return Some(
             pane.base
                 .path
@@ -3799,21 +3877,22 @@ unsafe fn format_cb_pane_path(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_pid(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
-        && window_pane_fd(tree.wp).is_some()
+        && window_pane_fd(tree.pane()).is_some()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return number_value(pane.pid as i64);
     }
     return None;
 }
 unsafe fn format_cb_pane_pipe(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft)
-        .wp
+        .pane()
         .is_null()
     {
-        if window_pane_pipe_fd((*ft).wp).is_some() {
+        if window_pane_pipe_fd((*ft).pane()).is_some() {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -3823,11 +3902,12 @@ unsafe fn format_cb_pane_pipe(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_pipe_pid(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
-        && window_pane_pipe_fd(tree.wp).is_some()
+        && window_pane_pipe_fd(tree.pane()).is_some()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return number_value(
             pane.pipe_pid
                 .expect("active pipe has a child")
@@ -3839,10 +3919,11 @@ unsafe fn format_cb_pane_pipe_pid(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_pb_progress(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return number_value(
             pane.base
                 .progress_bar
@@ -3854,10 +3935,11 @@ unsafe fn format_cb_pane_pb_progress(mut ft: *mut format_tree) -> Option<CString
 unsafe fn format_cb_pane_pb_state(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         match pane
             .base
             .progress_bar
@@ -3884,7 +3966,7 @@ unsafe fn format_cb_pane_pb_state(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_pane_right(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if !wp.is_null() {
         return number_value((*wp).xoff + (*wp).sx as i32 - 1 as i32);
     }
@@ -3893,10 +3975,11 @@ unsafe fn format_cb_pane_right(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_search_string(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return Some(match &pane.searchstr {
             Some(search) => search.clone(),
             None => CString::default(),
@@ -3907,11 +3990,14 @@ unsafe fn format_cb_pane_search_string(mut ft: *mut format_tree) -> Option<CStri
 unsafe fn format_cb_pane_synchronized(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
-        if options_get_number(pane.options, b"synchronize-panes\0".as_ptr() as *const ::core::ffi::c_char) != 0 {
+        let pane = tree.pane();
+        let pane = &*pane;
+        // SAFETY: pane options stay live with the pane during this callback.
+        let options = &mut *pane.options;
+        if options.number(b"synchronize-panes") != 0 {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -3921,10 +4007,11 @@ unsafe fn format_cb_pane_synchronized(mut ft: *mut format_tree) -> Option<CStrin
 unsafe fn format_cb_pane_title(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return Some(literal_value(
             &pane
                 .base
@@ -3936,10 +4023,11 @@ unsafe fn format_cb_pane_title(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_top(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return number_value(pane.yoff);
     }
     return None;
@@ -3947,10 +4035,11 @@ unsafe fn format_cb_pane_top(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_tty(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return Some(
             pane.tty
                 .clone(),
@@ -3959,7 +4048,7 @@ unsafe fn format_cb_pane_tty(mut ft: *mut format_tree) -> Option<CString> {
     return None;
 }
 unsafe fn format_cb_pane_unzoomed_height(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if wp.is_null() {
         return None;
     }
@@ -4001,14 +4090,15 @@ unsafe fn format_cb_pane_unzoomed_height(mut ft: *mut format_tree) -> Option<CSt
     number_value(height)
 }
 unsafe fn format_cb_pane_unzoomed_width(mut ft: *mut format_tree) -> Option<CString> {
-    let wp: *mut window_pane = (*ft).wp;
+    let wp: *mut window_pane = (*ft).pane();
     if wp.is_null() {
         return None;
     }
     let mut sb_w: i32 = 0;
     let mut sb_pad: i32 = 0;
     let pane = &*wp;
-    let window = &*pane.window();
+    let window = pane.window();
+    let window = &*window;
     let saved = pane.saved_layout_cell();
     let cell = match saved {
         Some(cell) => cell,
@@ -4049,10 +4139,11 @@ unsafe fn format_cb_pane_unzoomed_width(mut ft: *mut format_tree) -> Option<CStr
 unsafe fn format_cb_pane_width(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return number_value(pane.sx);
     }
     return None;
@@ -4060,10 +4151,11 @@ unsafe fn format_cb_pane_width(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_x(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return number_value(pane.xoff);
     }
     return None;
@@ -4071,10 +4163,11 @@ unsafe fn format_cb_pane_x(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_y(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return number_value(pane.yoff);
     }
     return None;
@@ -4082,16 +4175,16 @@ unsafe fn format_cb_pane_y(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_pane_z(mut ft: *mut format_tree) -> Option<CString> {
     let mut idx: u32 = 0;
     if !(*ft)
-        .wp
+        .pane()
         .is_null()
-        && window_pane_zindex((*ft).wp, &raw mut idx) == 0 as i32
+        && window_pane_zindex((*ft).pane(), &raw mut idx) == 0 as i32
     {
         return number_value(idx);
     }
     return None;
 }
 unsafe fn format_cb_pane_zoomed_flag(mut ft: *mut format_tree) -> Option<CString> {
-    let mut wp: *mut window_pane = (*ft).wp;
+    let mut wp: *mut window_pane = (*ft).pane();
     if !wp.is_null() {
         if (*wp)
             .flags
@@ -4106,10 +4199,11 @@ unsafe fn format_cb_pane_zoomed_flag(mut ft: *mut format_tree) -> Option<CString
 unsafe fn format_cb_scroll_region_lower(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return number_value(
             pane.base
                 .scroll_lower,
@@ -4120,10 +4214,11 @@ unsafe fn format_cb_scroll_region_lower(mut ft: *mut format_tree) -> Option<CStr
 unsafe fn format_cb_scroll_region_upper(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         return number_value(
             pane.base
                 .scroll_upper,
@@ -4144,7 +4239,7 @@ unsafe fn format_cb_server_sessions(_ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_session_active(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if tree
-        .s
+        .session()
         .is_null()
         || tree
             .c
@@ -4153,7 +4248,7 @@ unsafe fn format_cb_session_active(mut ft: *mut format_tree) -> Option<CString> 
         return None;
     }
     let client = &*tree.c;
-    if client.session == tree.s {
+    if client.session == tree.session() {
         return Some(literal_value(b"1"));
     }
     return Some(literal_value(b"0"));
@@ -4162,13 +4257,15 @@ unsafe fn format_cb_session_activity_flag(mut ft: *mut format_tree) -> Option<CS
     let mut wl: *mut winlink = ptr::null_mut();
     let tree = &*ft;
     if !tree
-        .s
+        .session()
         .is_null()
     {
-        let session = &mut *tree.s;
+        let session = tree.session();
+        let session = &mut *session;
         wl = winlinks_first(&raw mut session.windows);
         if !wl.is_null() {
-            let winlink = &*tree.wl;
+            let winlink = tree.winlink();
+            let winlink = &*winlink;
             if winlink.flags & WINLINK_ACTIVITY != 0 {
                 return Some(literal_value(b"1"));
             }
@@ -4181,10 +4278,11 @@ unsafe fn format_cb_session_bell_flag(mut ft: *mut format_tree) -> Option<CStrin
     let mut wl: *mut winlink = ptr::null_mut();
     let tree = &*ft;
     if !tree
-        .s
+        .session()
         .is_null()
     {
-        let session = &mut *tree.s;
+        let session = tree.session();
+        let session = &mut *session;
         wl = winlinks_first(&raw mut session.windows);
         if !wl.is_null() {
             if (*wl).flags & WINLINK_BELL != 0 {
@@ -4199,13 +4297,15 @@ unsafe fn format_cb_session_silence_flag(mut ft: *mut format_tree) -> Option<CSt
     let mut wl: *mut winlink = ptr::null_mut();
     let tree = &*ft;
     if !tree
-        .s
+        .session()
         .is_null()
     {
-        let session = &mut *tree.s;
+        let session = tree.session();
+        let session = &mut *session;
         wl = winlinks_first(&raw mut session.windows);
         if !wl.is_null() {
-            let winlink = &*tree.wl;
+            let winlink = tree.winlink();
+            let winlink = &*winlink;
             if winlink.flags & WINLINK_SILENCE != 0 {
                 return Some(literal_value(b"1"));
             }
@@ -4217,10 +4317,11 @@ unsafe fn format_cb_session_silence_flag(mut ft: *mut format_tree) -> Option<CSt
 unsafe fn format_cb_session_attached(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .s
+        .session()
         .is_null()
     {
-        let session = &*tree.s;
+        let session = tree.session();
+        let session = &*session;
         return number_value(session.attached);
     }
     return None;
@@ -4238,10 +4339,10 @@ unsafe fn format_cb_session_format(mut ft: *mut format_tree) -> Option<CString> 
 unsafe fn format_cb_session_group(mut ft: *mut format_tree) -> Option<CString> {
     let mut sg: *mut session_group = ptr::null_mut();
     if !(*ft)
-        .s
+        .session()
         .is_null()
         && {
-            sg = session_group_contains((*ft).s);
+            sg = session_group_contains((*ft).session());
             !sg.is_null()
         }
     {
@@ -4256,10 +4357,10 @@ unsafe fn format_cb_session_group(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_session_group_attached(mut ft: *mut format_tree) -> Option<CString> {
     let mut sg: *mut session_group = ptr::null_mut();
     if !(*ft)
-        .s
+        .session()
         .is_null()
         && {
-            sg = session_group_contains((*ft).s);
+            sg = session_group_contains((*ft).session());
             !sg.is_null()
         }
     {
@@ -4270,10 +4371,10 @@ unsafe fn format_cb_session_group_attached(mut ft: *mut format_tree) -> Option<C
 unsafe fn format_cb_session_group_many_attached(mut ft: *mut format_tree) -> Option<CString> {
     let mut sg: *mut session_group = ptr::null_mut();
     if !(*ft)
-        .s
+        .session()
         .is_null()
         && {
-            sg = session_group_contains((*ft).s);
+            sg = session_group_contains((*ft).session());
             !sg.is_null()
         }
     {
@@ -4287,10 +4388,10 @@ unsafe fn format_cb_session_group_many_attached(mut ft: *mut format_tree) -> Opt
 unsafe fn format_cb_session_group_size(mut ft: *mut format_tree) -> Option<CString> {
     let mut sg: *mut session_group = ptr::null_mut();
     if !(*ft)
-        .s
+        .session()
         .is_null()
         && {
-            sg = session_group_contains((*ft).s);
+            sg = session_group_contains((*ft).session());
             !sg.is_null()
         }
     {
@@ -4300,10 +4401,10 @@ unsafe fn format_cb_session_group_size(mut ft: *mut format_tree) -> Option<CStri
 }
 unsafe fn format_cb_session_grouped(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft)
-        .s
+        .session()
         .is_null()
     {
-        if !session_group_contains((*ft).s).is_null() {
+        if !session_group_contains((*ft).session()).is_null() {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -4313,10 +4414,11 @@ unsafe fn format_cb_session_grouped(mut ft: *mut format_tree) -> Option<CString>
 unsafe fn format_cb_session_id(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .s
+        .session()
         .is_null()
     {
-        let session = &*tree.s;
+        let session = tree.session();
+        let session = &*session;
         return id_value(
             '$',
             session
@@ -4329,10 +4431,11 @@ unsafe fn format_cb_session_id(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_session_many_attached(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .s
+        .session()
         .is_null()
     {
-        let session = &*tree.s;
+        let session = tree.session();
+        let session = &*session;
         if session.attached > 1 as u32 {
             return Some(literal_value(b"1"));
         }
@@ -4342,10 +4445,10 @@ unsafe fn format_cb_session_many_attached(mut ft: *mut format_tree) -> Option<CS
 }
 unsafe fn format_cb_session_marked(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft)
-        .s
+        .session()
         .is_null()
     {
-        if server_check_marked() != 0 && marked_pane_state().session() == (*ft).s {
+        if server_check_marked() != 0 && marked_pane_state().session() == (*ft).session() {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -4355,10 +4458,11 @@ unsafe fn format_cb_session_marked(mut ft: *mut format_tree) -> Option<CString> 
 unsafe fn format_cb_session_name(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .s
+        .session()
         .is_null()
     {
-        let session = &*tree.s;
+        let session = tree.session();
+        let session = &*session;
         return Some(
             session
                 .name
@@ -4370,10 +4474,11 @@ unsafe fn format_cb_session_name(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_session_path(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .s
+        .session()
         .is_null()
     {
-        let session = &*tree.s;
+        let session = tree.session();
+        let session = &*session;
         return session
             .cwd
             .clone();
@@ -4383,10 +4488,11 @@ unsafe fn format_cb_session_path(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_session_windows(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .s
+        .session()
         .is_null()
     {
-        let session = &mut *tree.s;
+        let session = tree.session();
+        let session = &mut *session;
         return number_value(winlink_count(&raw mut session.windows));
     }
     return None;
@@ -4397,17 +4503,19 @@ unsafe fn format_cb_socket_path(_ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_version(_ft: *mut format_tree) -> Option<CString> {
     return Some(copied_value(getversion()));
 }
-unsafe fn format_cb_sixel_support(_ft: *mut format_tree) -> Option<CString> {
+fn format_cb_sixel_support(_ft: *mut format_tree) -> Option<CString> {
     return Some(literal_value(b"0"));
 }
 unsafe fn format_cb_active_window_index(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .s
+        .session()
         .is_null()
     {
-        let session = &*tree.s;
-        let current_winlink = &*session.current();
+        let session = tree.session();
+        let session = &*session;
+        let current_winlink = session.current();
+        let current_winlink = &*current_winlink;
         return number_value(current_winlink.idx);
     }
     return None;
@@ -4416,10 +4524,11 @@ unsafe fn format_cb_last_window_index(mut ft: *mut format_tree) -> Option<CStrin
     let mut wl: *mut winlink = ptr::null_mut();
     let tree = &*ft;
     if !tree
-        .s
+        .session()
         .is_null()
     {
-        let session = &mut *tree.s;
+        let session = tree.session();
+        let session = &mut *session;
         wl = winlinks_last(&raw mut session.windows);
         return number_value((*wl).idx);
     }
@@ -4428,12 +4537,14 @@ unsafe fn format_cb_last_window_index(mut ft: *mut format_tree) -> Option<CStrin
 unsafe fn format_cb_window_active(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wl
+        .winlink()
         .is_null()
     {
-        let winlink = &*tree.wl;
-        let session = &*winlink.session();
-        if tree.wl == session.current() {
+        let winlink = tree.winlink();
+        let winlink = &*winlink;
+        let session = winlink.session();
+        let session = &*session;
+        if tree.winlink() == session.current() {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -4443,10 +4554,11 @@ unsafe fn format_cb_window_active(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_window_activity_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wl
+        .winlink()
         .is_null()
     {
-        let winlink = &*tree.wl;
+        let winlink = tree.winlink();
+        let winlink = &*winlink;
         if winlink.flags & WINLINK_ACTIVITY != 0 {
             return Some(literal_value(b"1"));
         }
@@ -4457,10 +4569,11 @@ unsafe fn format_cb_window_activity_flag(mut ft: *mut format_tree) -> Option<CSt
 unsafe fn format_cb_window_bell_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wl
+        .winlink()
         .is_null()
     {
-        let winlink = &*tree.wl;
+        let winlink = tree.winlink();
+        let winlink = &*winlink;
         if winlink.flags & WINLINK_BELL != 0 {
             return Some(literal_value(b"1"));
         }
@@ -4489,10 +4602,11 @@ unsafe fn format_cb_window_bigger(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_window_cell_height(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .w
+        .window()
         .is_null()
     {
-        let window = &*tree.w;
+        let window = tree.window();
+        let window = &*window;
         return number_value(window.ypixel);
     }
     return None;
@@ -4500,10 +4614,11 @@ unsafe fn format_cb_window_cell_height(mut ft: *mut format_tree) -> Option<CStri
 unsafe fn format_cb_window_cell_width(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .w
+        .window()
         .is_null()
     {
-        let window = &*tree.w;
+        let window = tree.window();
+        let window = &*window;
         return number_value(window.xpixel);
     }
     return None;
@@ -4511,12 +4626,14 @@ unsafe fn format_cb_window_cell_width(mut ft: *mut format_tree) -> Option<CStrin
 unsafe fn format_cb_window_end_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wl
+        .winlink()
         .is_null()
     {
-        let winlink = &*tree.wl;
-        let session = &mut *winlink.session();
-        if tree.wl == winlinks_last(&raw mut session.windows) {
+        let winlink = tree.winlink();
+        let winlink = &*winlink;
+        let session = winlink.session();
+        let session = &mut *session;
+        if tree.winlink() == winlinks_last(&raw mut session.windows) {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -4525,10 +4642,10 @@ unsafe fn format_cb_window_end_flag(mut ft: *mut format_tree) -> Option<CString>
 }
 unsafe fn format_cb_window_flags(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft)
-        .wl
+        .winlink()
         .is_null()
     {
-        return Some(copied_value(window_printable_flags((*ft).wl, 1 as i32)));
+        return Some(copied_value(window_printable_flags((*ft).winlink(), 1 as i32)));
     }
     return None;
 }
@@ -4545,33 +4662,36 @@ unsafe fn format_cb_window_format(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_window_height(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .w
+        .window()
         .is_null()
     {
-        let window = &*tree.w;
+        let window = tree.window();
+        let window = &*window;
         return number_value(window.sy);
     }
     return None;
 }
 unsafe fn format_cb_window_manual_height(mut ft: *mut format_tree) -> Option<CString> {
-    let mut w: *mut window = (*ft).w;
+    let mut w: *mut window = (*ft).window();
     if w.is_null() {
         return None;
     }
-    if options_get_number((*w).options, b"window-size\0".as_ptr() as *const ::core::ffi::c_char)
-        != WINDOW_SIZE_MANUAL as i64
-    {
+    let window = &*w;
+    // SAFETY: window options stay live with the window during this callback.
+    let options = &mut *window.options;
+    if options.number(b"window-size") != WINDOW_SIZE_MANUAL as i64 {
         return Some(literal_value(b""));
     }
-    return Some(composed_value(|value| write!(value, "{}", (*w).manual_sy)));
+    return Some(composed_value(|value| write!(value, "{}", window.manual_sy)));
 }
 unsafe fn format_cb_window_id(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .w
+        .window()
         .is_null()
     {
-        let window = &*tree.w;
+        let window = tree.window();
+        let window = &*window;
         return id_value(
             '@',
             window
@@ -4584,10 +4704,11 @@ unsafe fn format_cb_window_id(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_window_index(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wl
+        .winlink()
         .is_null()
     {
-        let winlink = &*tree.wl;
+        let winlink = tree.winlink();
+        let winlink = &*winlink;
         return number_value(winlink.idx);
     }
     return None;
@@ -4595,12 +4716,14 @@ unsafe fn format_cb_window_index(mut ft: *mut format_tree) -> Option<CString> {
 unsafe fn format_cb_window_last_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wl
+        .winlink()
         .is_null()
     {
-        let winlink = &*tree.wl;
-        let session = &*winlink.session();
-        if tree.wl == session.last_link() {
+        let winlink = tree.winlink();
+        let winlink = &*winlink;
+        let session = winlink.session();
+        let session = &*session;
+        if tree.winlink() == session.last_link() {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -4613,10 +4736,11 @@ unsafe fn format_cb_window_linked(mut ft: *mut format_tree) -> Option<CString> {
     let mut found: i32 = 0 as i32;
     let tree = &*ft;
     if !tree
-        .wl
+        .winlink()
         .is_null()
     {
-        let target_winlink = &*tree.wl;
+        let target_winlink = tree.winlink();
+        let target_winlink = &*target_winlink;
         let target_window = target_winlink.window();
         s = sessions_first();
         while !s.is_null() {
@@ -4644,13 +4768,15 @@ unsafe fn format_cb_window_linked_sessions(mut ft: *mut format_tree) -> Option<C
     let mut n: u32 = 0 as u32;
     let tree = &*ft;
     if tree
-        .wl
+        .winlink()
         .is_null()
     {
         return None;
     }
-    let winlink = &*tree.wl;
-    let session = &*winlink.session();
+    let winlink = tree.winlink();
+    let winlink = &*winlink;
+    let session = winlink.session();
+    let session = &*session;
     w = winlink.window();
     sg = session_groups_first(
         session
@@ -4677,10 +4803,10 @@ unsafe fn format_cb_window_linked_sessions(mut ft: *mut format_tree) -> Option<C
 }
 unsafe fn format_cb_window_marked_flag(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft)
-        .wl
+        .winlink()
         .is_null()
     {
-        if server_check_marked() != 0 && marked_pane_state().winlink() == (*ft).wl {
+        if server_check_marked() != 0 && marked_pane_state().winlink() == (*ft).winlink() {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -4690,12 +4816,13 @@ unsafe fn format_cb_window_marked_flag(mut ft: *mut format_tree) -> Option<CStri
 unsafe fn format_cb_window_modal_pane(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if tree
-        .w
+        .window()
         .is_null()
     {
         return None;
     }
-    let window = &*tree.w;
+    let window = tree.window();
+    let window = &*window;
     let modal_pane = window.modal();
     if !modal_pane.is_null() {
         let pane = &*modal_pane;
@@ -4710,10 +4837,11 @@ unsafe fn format_cb_window_modal_pane(mut ft: *mut format_tree) -> Option<CStrin
 unsafe fn format_cb_window_name(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .w
+        .window()
         .is_null()
     {
-        let window = &*tree.w;
+        let window = tree.window();
+        let window = &*window;
         return Some(copied_value(window.name));
     }
     return None;
@@ -4756,29 +4884,30 @@ unsafe fn format_cb_window_offset_y(mut ft: *mut format_tree) -> Option<CString>
 }
 unsafe fn format_cb_window_panes(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft)
-        .w
+        .window()
         .is_null()
     {
-        return number_value(window_count_panes((*ft).w, 1 as i32));
+        return number_value(window_count_panes((*ft).window(), 1 as i32));
     }
     return None;
 }
 unsafe fn format_cb_window_raw_flags(mut ft: *mut format_tree) -> Option<CString> {
     if !(*ft)
-        .wl
+        .winlink()
         .is_null()
     {
-        return Some(copied_value(window_printable_flags((*ft).wl, 0 as i32)));
+        return Some(copied_value(window_printable_flags((*ft).winlink(), 0 as i32)));
     }
     return None;
 }
 unsafe fn format_cb_window_silence_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wl
+        .winlink()
         .is_null()
     {
-        let winlink = &*tree.wl;
+        let winlink = tree.winlink();
+        let winlink = &*winlink;
         if winlink.flags & WINLINK_SILENCE != 0 {
             return Some(literal_value(b"1"));
         }
@@ -4789,12 +4918,14 @@ unsafe fn format_cb_window_silence_flag(mut ft: *mut format_tree) -> Option<CStr
 unsafe fn format_cb_window_start_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wl
+        .winlink()
         .is_null()
     {
-        let winlink = &*tree.wl;
-        let session = &mut *winlink.session();
-        if tree.wl == winlinks_first(&raw mut session.windows) {
+        let winlink = tree.winlink();
+        let winlink = &*winlink;
+        let session = winlink.session();
+        let session = &mut *session;
+        if tree.winlink() == winlinks_first(&raw mut session.windows) {
             return Some(literal_value(b"1"));
         }
         return Some(literal_value(b"0"));
@@ -4804,33 +4935,36 @@ unsafe fn format_cb_window_start_flag(mut ft: *mut format_tree) -> Option<CStrin
 unsafe fn format_cb_window_width(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .w
+        .window()
         .is_null()
     {
-        let window = &*tree.w;
+        let window = tree.window();
+        let window = &*window;
         return number_value(window.sx);
     }
     return None;
 }
 unsafe fn format_cb_window_manual_width(mut ft: *mut format_tree) -> Option<CString> {
-    let mut w: *mut window = (*ft).w;
+    let mut w: *mut window = (*ft).window();
     if w.is_null() {
         return None;
     }
-    if options_get_number((*w).options, b"window-size\0".as_ptr() as *const ::core::ffi::c_char)
-        != WINDOW_SIZE_MANUAL as i64
-    {
+    let window = &*w;
+    // SAFETY: window options stay live with the window during this callback.
+    let options = &mut *window.options;
+    if options.number(b"window-size") != WINDOW_SIZE_MANUAL as i64 {
         return Some(literal_value(b""));
     }
-    return Some(composed_value(|value| write!(value, "{}", (*w).manual_sx)));
+    return Some(composed_value(|value| write!(value, "{}", window.manual_sx)));
 }
 unsafe fn format_cb_window_zoomed_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .w
+        .window()
         .is_null()
     {
-        let window = &*tree.w;
+        let window = tree.window();
+        let window = &*window;
         if window.flags & WINDOW_ZOOMED != 0 {
             return Some(literal_value(b"1"));
         }
@@ -4841,10 +4975,11 @@ unsafe fn format_cb_window_zoomed_flag(mut ft: *mut format_tree) -> Option<CStri
 unsafe fn format_cb_wrap_flag(mut ft: *mut format_tree) -> Option<CString> {
     let tree = &*ft;
     if !tree
-        .wp
+        .pane()
         .is_null()
     {
-        let pane = &*tree.wp;
+        let pane = tree.pane();
+        let pane = &*pane;
         if pane
             .base
             .mode
@@ -4898,10 +5033,11 @@ unsafe fn format_cb_client_created(mut ft: *mut format_tree) -> Option<i64> {
 unsafe fn format_cb_session_activity(mut ft: *mut format_tree) -> Option<i64> {
     let tree = &*ft;
     if !tree
-        .s
+        .session()
         .is_null()
     {
-        let session = &*tree.s;
+        let session = tree.session();
+        let session = &*session;
         return Some(
             session
                 .activity_time
@@ -4913,10 +5049,11 @@ unsafe fn format_cb_session_activity(mut ft: *mut format_tree) -> Option<i64> {
 unsafe fn format_cb_session_created(mut ft: *mut format_tree) -> Option<i64> {
     let tree = &*ft;
     if !tree
-        .s
+        .session()
         .is_null()
     {
-        let session = &*tree.s;
+        let session = tree.session();
+        let session = &*session;
         return Some(
             session
                 .creation_time
@@ -4928,10 +5065,11 @@ unsafe fn format_cb_session_created(mut ft: *mut format_tree) -> Option<i64> {
 unsafe fn format_cb_session_last_attached(mut ft: *mut format_tree) -> Option<i64> {
     let tree = &*ft;
     if !tree
-        .s
+        .session()
         .is_null()
     {
-        let session = &*tree.s;
+        let session = tree.session();
+        let session = &*session;
         return Some(
             session
                 .last_attached_time
@@ -4946,10 +5084,11 @@ unsafe fn format_cb_start_time(_ft: *mut format_tree) -> Option<i64> {
 unsafe fn format_cb_window_activity(mut ft: *mut format_tree) -> Option<i64> {
     let tree = &*ft;
     if !tree
-        .w
+        .window()
         .is_null()
     {
-        let window = &*tree.w;
+        let window = tree.window();
+        let window = &*window;
         return Some(
             window
                 .activity_time
@@ -4996,6 +5135,19 @@ struct BuiltinEntry {
 enum BuiltinCallback {
     String(StringCallback),
     Time(TimeCallback),
+}
+
+impl BuiltinCallback {
+    fn produce(self, tree: *mut format_tree) -> Option<CString> {
+        // SAFETY: callbacks are crate-owned and may read this live tree, but
+        // callers hold no entry borrow while invoking them.
+        unsafe {
+            match self {
+                Self::String(callback) => callback(tree),
+                Self::Time(callback) => callback(tree).map(seconds_value),
+            }
+        }
+    }
 }
 
 /// Keeps [`FORMAT_TABLE`] to one readable row per key.
@@ -5239,26 +5391,86 @@ fn format_table_get(key: &[u8]) -> Option<&'static BuiltinEntry> {
         .ok()
         .map(|at| &FORMAT_TABLE[at])
 }
-pub unsafe fn format_merge(mut ft: *mut format_tree, mut from: *mut format_tree) {
-    // Only values already resolved to a string carry over: an unresolved
-    // callback, a timestamp and the builtin table all stay behind.
-    for entry in &(*from).entries {
-        if let Some(value) = entry
-            .value
-            .as_ref()
+impl format_tree {
+    /// Copies resolved caller-added values without evaluating other producers.
+    pub(crate) fn merge(&mut self, from: &format_tree) {
+        for entry in &from.entries {
+            if let Some(value) = entry
+                .value
+                .as_ref()
+            {
+                self.add_owned(
+                    entry
+                        .key
+                        .as_bytes(),
+                    BString::from(value.as_bytes()),
+                );
+            }
+        }
+    }
+
+    /// Visits builtins followed by caller-added entries in raw byte order.
+    pub(crate) fn each(&mut self, mut visit: impl FnMut(&BStr, Option<&BStr>)) {
+        let tree = ptr::from_mut(&mut *self);
+        for entry in &FORMAT_TABLE {
+            let produced = entry
+                .callback
+                .produce(tree);
+            if let Some(value) = produced {
+                visit(
+                    BStr::new(
+                        entry
+                            .key
+                            .to_bytes(),
+                    ),
+                    Some(BStr::new(value.as_bytes())),
+                );
+            }
+        }
+
+        let mut at = 0;
+        while at
+            < self
+                .entries
+                .len()
         {
-            format_add_owned(
-                ft,
-                entry
-                    .key
-                    .as_ptr(),
-                value.clone(),
-            );
+            let time = self.entries[at].time;
+            if time != 0 {
+                let value = seconds_value(time);
+                visit(
+                    BStr::new(
+                        self.entries[at]
+                            .key
+                            .as_bytes(),
+                    ),
+                    Some(BStr::new(value.as_bytes())),
+                );
+            } else {
+                self.resolve_entry(at);
+                let entry = &self.entries[at];
+                let value = entry
+                    .value
+                    .as_ref()
+                    .map(|value| BStr::new(value.as_bytes()));
+                visit(
+                    BStr::new(
+                        entry
+                            .key
+                            .as_bytes(),
+                    ),
+                    value,
+                );
+            }
+            at += 1;
         }
     }
 }
+
+pub unsafe fn format_merge(ft: *mut format_tree, from: *mut format_tree) {
+    (&mut *ft).merge(&*from);
+}
 pub unsafe fn format_get_pane(mut ft: *mut format_tree) -> *mut window_pane {
-    return (*ft).wp;
+    return (*ft).pane();
 }
 unsafe fn format_create_add_item(mut ft: *mut format_tree, mut item: *mut cmdq_item) {
     let mut event: *mut key_event = cmdq_get_event(item);
@@ -5282,10 +5494,11 @@ unsafe fn format_create_with_context(
         context,
         r#type: format_type::FORMAT_TYPE_UNKNOWN,
         c: ptr::null_mut(),
-        s: ptr::null_mut(),
-        wl: ptr::null_mut(),
-        w: ptr::null_mut(),
-        wp: ptr::null_mut(),
+        model: None,
+        session: None,
+        winlink: None,
+        window: None,
+        pane: None,
         pb: ptr::null_mut(),
         item,
         client: ptr::null_mut(),
@@ -5349,19 +5562,14 @@ pub unsafe fn format_free(mut ft: *mut format_tree) {
     }
     drop(Box::from_raw(ft));
 }
-pub unsafe fn format_log_debug(mut ft: *mut format_tree, mut prefix: *const ::core::ffi::c_char) {
+pub unsafe fn format_log_debug(ft: *mut format_tree, prefix: *const ::core::ffi::c_char) {
     if log_get_level() == 0 as i32 {
         return;
     }
-    format_each(ft, |key, value| {
-        // `log_debug` is still a C sink, so a key with no value goes on
-        // reaching its `%s` as NULL and prints whatever the platform renders.
-        log_debug(
-            b"%s: %s=%s\0".as_ptr() as *const ::core::ffi::c_char,
-            prefix,
-            key.as_ptr(),
-            value.map_or(ptr::null(), CStr::as_ptr),
-        );
+    let prefix = copied_value(prefix);
+    (&mut *ft).each(|key, value| {
+        let value = value.map_or(b"(null)".as_slice(), AsRef::as_ref);
+        crate::log_debug!("{}: {}={}", LogBytes(prefix.as_bytes()), LogBytes(key.as_ref()), LogBytes(value),);
     });
 }
 
@@ -5374,49 +5582,11 @@ pub unsafe fn format_log_debug(mut ft: *mut format_tree, mut prefix: *const ::co
 /// `visit` runs synchronously and borrows each pair only for its own call. It
 /// must not add to or free the tree.
 pub unsafe fn format_each(ft: *mut format_tree, mut visit: impl FnMut(&CStr, Option<&CStr>)) {
-    // The builtin table first.
-    for entry in &FORMAT_TABLE {
-        let produced = match entry.callback {
-            BuiltinCallback::String(callback) => callback(ft),
-            BuiltinCallback::Time(callback) => callback(ft).map(seconds_value),
-        };
-        if let Some(value) = produced {
-            visit(entry.key, Some(&value));
-        }
-    }
-    // The tree's own entries follow the builtin table, in raw key order. A key
-    // that both segments carry is therefore reported twice, as it was before.
-    let mut at: usize = 0;
-    while at < (&(*ft).entries).len() {
-        let time = (&(*ft).entries)[at].time;
-        if time != 0 as i64 {
-            let value = seconds_value(time);
-            // Read out as pointers, so no borrow of the entry list is alive
-            // while the visitor runs.
-            let key = CStr::from_ptr(
-                (&(*ft).entries)[at]
-                    .key
-                    .as_ptr(),
-            );
-            visit(key, Some(&value));
-        } else {
-            // Resolving may run a lazy producer that reads the tree, so it
-            // happens before anything of the entry is taken out.
-            format_entry_resolve(ft, at);
-            let entry = &(&(*ft).entries)[at];
-            let key = entry
-                .key
-                .as_ptr();
-            let value = entry
-                .value
-                .as_ref()
-                .map_or(ptr::null(), |value| value.as_ptr());
-            // A timestamp added with a zero second count still has no value at
-            // all, and reaches the visitor as `None` exactly as it did in C.
-            visit(CStr::from_ptr(key), (!value.is_null()).then(|| CStr::from_ptr(value)));
-        }
-        at = at + 1;
-    }
+    (&mut *ft).each(|key, value| {
+        let key = literal_value(key.as_ref());
+        let value = value.map(|value| literal_value(value.as_ref()));
+        visit(&key, value.as_deref());
+    });
 }
 /// Installs a key with a value assembled by `build`.
 ///
@@ -5427,107 +5597,73 @@ pub(crate) unsafe fn format_add(
     key: *const ::core::ffi::c_char,
     build: impl FnOnce(&mut ByteWriter),
 ) {
-    let value = build_c_string_or_fatal(build);
-    format_add_owned(ft, key, value);
+    (&mut *ft).add(CStr::from_ptr(key).to_bytes(), build);
 }
 
 /// Installs a key with a value the caller already owns.
 pub(crate) unsafe fn format_add_owned(ft: *mut format_tree, key: *const ::core::ffi::c_char, value: CString) {
-    format_set_entry(ft, key, Some(value), 0 as i64, None);
+    let key = copied_value(key);
+    (&mut *ft).add_owned(key.as_bytes(), BString::from(value.into_bytes()));
 }
 /// Installs a key holding a timestamp, formatted only when something reads it.
 pub(crate) unsafe fn format_add_time(ft: *mut format_tree, key: *const ::core::ffi::c_char, seconds: i64) {
     // A zero second count is kept as it arrives; C never read it as "no
     // timestamp" at this point either, and normalising it here would change
     // which branch every later read takes.
-    format_set_entry(ft, key, None, seconds, None);
+    let key = copied_value(key);
+    (&mut *ft).add_time(key.as_bytes(), seconds);
 }
 /// Installs a key whose value is only computed if something reads it.
 pub unsafe fn format_add_cb(ft: *mut format_tree, key: *const ::core::ffi::c_char, cb: StringCallback) {
-    format_set_entry(ft, key, None, 0 as i64, Some(cb));
+    let key = copied_value(key);
+    (&mut *ft).add_cb(key.as_bytes(), cb);
 }
-unsafe fn format_quote_shell(mut s: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
-    let mut cp: *const ::core::ffi::c_char = ptr::null();
-    let mut out: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut at: *mut ::core::ffi::c_char = ptr::null_mut();
-    out = xmalloc(strlen(s) * 2 + 1) as *mut ::core::ffi::c_char;
-    at = out;
-    cp = s;
-    while *cp as i32 != '\0' as i32 {
-        if !(strchr(b"|&;<>(){}$`\\\"'*?[# =%\n\t\0".as_ptr() as *const ::core::ffi::c_char, *cp as i32)
-            as *const ::core::ffi::c_char)
-            .is_null()
-        {
-            let c2rust_fresh19 = at;
-            at = at.offset(1);
-            *c2rust_fresh19 = '\\' as ::core::ffi::c_char;
+fn quote_shell(value: &[u8]) -> BString {
+    const SPECIAL: &[u8] = b"|&;<>(){}$`\\\"'*?[# =%\n\t";
+
+    let mut quoted = Vec::with_capacity(value.len() * 2);
+    for &byte in value {
+        if SPECIAL.contains(&byte) {
+            quoted.push(b'\\');
         }
-        let c2rust_fresh20 = at;
-        at = at.offset(1);
-        *c2rust_fresh20 = *cp;
-        cp = cp.offset(1);
+        quoted.push(byte);
     }
-    *at = '\0' as ::core::ffi::c_char;
-    return out;
+    quoted.into()
 }
-unsafe fn format_quote_shell_single(mut s: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
-    let mut cp: *const ::core::ffi::c_char = ptr::null();
-    let mut out: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut at: *mut ::core::ffi::c_char = ptr::null_mut();
-    out = xmalloc(strlen(s) * 4 + 3) as *mut ::core::ffi::c_char;
-    at = out;
-    let c2rust_fresh0 = at;
-    at = at.offset(1);
-    *c2rust_fresh0 = '\'' as ::core::ffi::c_char;
-    cp = s;
-    while *cp as i32 != '\0' as i32 {
-        if *cp as i32 == '\'' as i32 {
-            let c2rust_fresh1 = at;
-            at = at.offset(1);
-            *c2rust_fresh1 = '\'' as ::core::ffi::c_char;
-            let c2rust_fresh2 = at;
-            at = at.offset(1);
-            *c2rust_fresh2 = '\\' as ::core::ffi::c_char;
-            let c2rust_fresh3 = at;
-            at = at.offset(1);
-            *c2rust_fresh3 = '\'' as ::core::ffi::c_char;
-            let c2rust_fresh4 = at;
-            at = at.offset(1);
-            *c2rust_fresh4 = '\'' as ::core::ffi::c_char;
+
+fn quote_shell_single(value: &[u8]) -> BString {
+    let mut quoted = Vec::with_capacity(value.len() * 4 + 2);
+    quoted.push(b'\'');
+    for &byte in value {
+        if byte == b'\'' {
+            quoted.extend_from_slice(br"'\''");
         } else {
-            let c2rust_fresh5 = at;
-            at = at.offset(1);
-            *c2rust_fresh5 = *cp;
+            quoted.push(byte);
         }
-        cp = cp.offset(1);
     }
-    let c2rust_fresh6 = at;
-    at = at.offset(1);
-    *c2rust_fresh6 = '\'' as ::core::ffi::c_char;
-    *at = '\0' as ::core::ffi::c_char;
-    return out;
+    quoted.push(b'\'');
+    quoted.into()
 }
-unsafe fn format_quote_style(mut s: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
-    let mut cp: *const ::core::ffi::c_char = ptr::null();
-    let mut out: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut at: *mut ::core::ffi::c_char = ptr::null_mut();
-    out = xmalloc(strlen(s) * 2 + 1) as *mut ::core::ffi::c_char;
-    at = out;
-    cp = s;
-    while *cp as i32 != '\0' as i32 {
-        if *cp as i32 == '#' as i32 {
-            let c2rust_fresh17 = at;
-            at = at.offset(1);
-            *c2rust_fresh17 = '#' as ::core::ffi::c_char;
+
+fn quote_style(value: &[u8]) -> BString {
+    let mut quoted = Vec::with_capacity(value.len() * 2);
+    for &byte in value {
+        if byte == b'#' {
+            quoted.push(b'#');
         }
-        let c2rust_fresh18 = at;
-        at = at.offset(1);
-        *c2rust_fresh18 = *cp;
-        cp = cp.offset(1);
+        quoted.push(byte);
     }
-    *at = '\0' as ::core::ffi::c_char;
-    return out;
+    quoted.into()
 }
+
+unsafe fn owned_format_input(value: *const ::core::ffi::c_char) -> CString {
+    if value.is_null() {
+        literal_value(b"")
+    } else {
+        copied_value(value)
+    }
+}
+
 pub unsafe fn format_pretty_time(mut t: i64, mut seconds: i32) -> *mut ::core::ffi::c_char {
     let mut now_tm: tm = tm {
         tm_sec: 0,
@@ -5709,7 +5845,6 @@ unsafe fn format_find(
     let mut found: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut saved: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut s: [::core::ffi::c_char; 512] = [0; 512];
-    let mut errstr: *const ::core::ffi::c_char = ptr::null();
     let mut t: i64 = 0 as i64;
     let mut tm: tm = tm {
         tm_sec: 0,
@@ -5724,24 +5859,28 @@ unsafe fn format_find(
         tm_gmtoff: 0,
         tm_zone: ptr::null(),
     };
+    let key_value = owned_format_input(key);
+    let key_bytes = key_value.as_bytes();
     let mut option = options_parse_get(global_options, key, false);
     if option.is_none() {
         let tree = &*ft;
         if !tree
-            .wp
+            .pane()
             .is_null()
         {
-            let pane = &*tree.wp;
+            let pane = tree.pane();
+            let pane = &*pane;
             option = options_parse_get(pane.options, key, false);
         }
     }
     if option.is_none() {
         let tree = &*ft;
         if !tree
-            .w
+            .window()
             .is_null()
         {
-            let window = &*tree.w;
+            let window = tree.window();
+            let window = &*window;
             option = options_parse_get(window.options, key, false);
         }
     }
@@ -5751,10 +5890,11 @@ unsafe fn format_find(
     if option.is_none() {
         let tree = &*ft;
         if !tree
-            .s
+            .session()
             .is_null()
         {
-            let session = &*tree.s;
+            let session = tree.session();
+            let session = &*session;
             option = options_parse_get(session.options, key, false);
         }
     }
@@ -5771,7 +5911,7 @@ unsafe fn format_find(
             let value = options_to_string(o, array_key, 1 as i32);
             found = xstrdup(value.as_ptr());
         } else {
-            let builtin = format_table_get(CStr::from_ptr(key).to_bytes());
+            let builtin = format_table_get(key_bytes);
             if let Some(entry) = builtin {
                 // A builtin that answers nothing stops the search here: the
                 // environment is not consulted for a key the table owns.
@@ -5788,44 +5928,33 @@ unsafe fn format_find(
                     }
                 }
             } else {
-                let at = format_entry_position(&(*ft).entries, CStr::from_ptr(key).to_bytes());
-                if let Ok(at) = at {
-                    let time = (&(*ft).entries)[at].time;
-                    if time != 0 as i64 {
-                        t = time;
-                    } else {
-                        format_entry_resolve(ft, at);
-                        // An entry with no value at all still reaches `xstrdup`
-                        // as NULL, the way a zero-second `format_add_time` did.
-                        found = xstrdup(
-                            (&(*ft).entries)[at]
-                                .value
-                                .as_ref()
-                                .map_or(ptr::null(), |value| value.as_ptr()),
-                        );
-                    }
+                let tree = &mut *ft;
+                if format_entry_position(&tree.entries, key_bytes).is_ok() {
+                    found = match tree.get(key_bytes) {
+                        Some(value) => format_bytes(&value),
+                        None => ptr::null_mut(),
+                    };
                 } else {
                     if !modifiers & FORMAT_TIMESTRING as u64 != 0 {
                         let mut envent = None;
                         let tree = &mut *ft;
                         if !tree
-                            .s
+                            .session()
                             .is_null()
                         {
-                            let session = &mut *tree.s;
-                            envent = environment::find_entry(
-                                session
-                                    .environ
-                                    .as_mut(),
-                                key,
-                            );
+                            let session = tree.session();
+                            let session = &mut *session;
+                            envent = session
+                                .environ
+                                .as_ref()
+                                .find_bytes(key_bytes);
                         }
                         if envent.is_none() {
-                            envent = environment::find_entry(global_environ, key);
+                            envent = (&*global_environ).find_bytes(key_bytes);
                         }
                         if let Some(envent) = envent {
-                            if let EnvironmentValue::Value(value) = envent.value() {
-                                found = xstrdup(value.as_ptr());
+                            if let Some(value) = envent.value_bytes() {
+                                found = format_bytes(&value);
                                 break '_found;
                             }
                         }
@@ -5837,10 +5966,11 @@ unsafe fn format_find(
     }
     if modifiers & FORMAT_TIMESTRING as u64 != 0 {
         if t == 0 as i64 && !found.is_null() {
-            t = strtonum(found, 0 as i64, INT64_MAX as i64, &raw mut errstr) as i64;
-            if !errstr.is_null() {
-                t = 0 as i64;
-            }
+            let found_value = owned_format_input(found);
+            t = match strtonum_bytes(found_value.as_bytes(), 0, INT64_MAX) {
+                Ok(seconds) => seconds,
+                Err(_) => 0,
+            };
             free(found as *mut ::core::ffi::c_void);
         }
         if t == 0 as i64 {
@@ -5889,17 +6019,23 @@ unsafe fn format_find(
     }
     if modifiers & FORMAT_QUOTE_SHELL as u64 != 0 {
         saved = found;
-        found = format_quote_shell(saved);
+        let saved_value = owned_format_input(saved);
+        let quoted = quote_shell(saved_value.as_bytes());
+        found = format_bytes(&quoted);
         free(saved as *mut ::core::ffi::c_void);
     }
     if modifiers & FORMAT_QUOTE_SHELL_SQ as u64 != 0 {
         saved = found;
-        found = format_quote_shell_single(saved);
+        let saved_value = owned_format_input(saved);
+        let quoted = quote_shell_single(saved_value.as_bytes());
+        found = format_bytes(&quoted);
         free(saved as *mut ::core::ffi::c_void);
     }
     if modifiers & FORMAT_QUOTE_STYLE as u64 != 0 {
         saved = found;
-        found = format_quote_style(saved);
+        let saved_value = owned_format_input(saved);
+        let quoted = quote_style(saved_value.as_bytes());
+        found = format_bytes(&quoted);
         free(saved as *mut ::core::ffi::c_void);
     }
     if modifiers & FORMAT_QUOTE_ARGUMENTS as u64 != 0 {
@@ -5909,111 +6045,126 @@ unsafe fn format_find(
     }
     return found;
 }
-unsafe fn format_check_time(mut es: *mut format_expand_state, mut check: *mut u32) -> i32 {
-    let mut t: u64 = 0;
-    if !check.is_null() && {
-        *check = *check + 1;
-        *check % FORMAT_TIME_LOOP_CHECK as u32 != 0 as u32
-    } {
-        return 1 as i32;
-    }
-    t = get_timer();
-    if t - (*es).start_time < FORMAT_TIME_LIMIT as u64 {
-        return 1 as i32;
-    }
-    t = t - (*es).start_time;
-    format_log(es, b"format_check_time\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "reached time limit ({t})")
-    });
-    return 0 as i32;
-}
-unsafe fn format_unescape(
-    mut es: *mut format_expand_state,
-    mut s: *const ::core::ffi::c_char,
-    mut n: usize,
-) -> *mut ::core::ffi::c_char {
-    let mut end: *const ::core::ffi::c_char = s.offset(n as isize);
-    let mut out: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut cp: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut brackets: i32 = 0 as i32;
-    let mut check: u32 = 0 as u32;
-    out = xmalloc(n + 1) as *mut ::core::ffi::c_char;
-    cp = out;
-    while s != end {
-        if format_check_time(es, &raw mut check) == 0 {
-            free(out as *mut ::core::ffi::c_void);
-            return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
+fn format_check_time(state: &mut format_expand_state, check: Option<&mut u32>) -> bool {
+    if let Some(check) = check {
+        *check += 1;
+        if *check % FORMAT_TIME_LOOP_CHECK as u32 != 0 {
+            return true;
         }
-        if *s as i32 == '#' as i32
-            && s.offset(1 as i32 as isize) != end
-            && *s.offset(1isize) as i32 == '{' as i32
-        {
+    }
+    let now = get_timer();
+    if now - state.start_time < FORMAT_TIME_LIMIT as u64 {
+        return true;
+    }
+    let elapsed = now - state.start_time;
+    // SAFETY: the expansion state carries its live tree for this synchronous log.
+    unsafe {
+        format_log(ptr::from_mut(state), c"format_check_time".as_ptr(), |message| {
+            write!(message, "reached time limit ({elapsed})")
+        });
+    }
+    false
+}
+
+fn expand_bytes(state: &mut format_expand_state, input: &[u8]) -> BString {
+    // SAFETY: the state and its tree remain live for the synchronous expansion.
+    unsafe { format_expand1_bytes(ptr::from_mut(state), input) }
+}
+
+fn format_unescape_bytes(state: &mut format_expand_state, input: &[u8]) -> BString {
+    let mut output = Vec::with_capacity(input.len());
+    let mut brackets = 0;
+    let mut offset = 0;
+    let mut check = 0;
+    while offset < input.len() {
+        if !format_check_time(state, Some(&mut check)) {
+            return BString::default();
+        }
+        if input[offset..].starts_with(b"#{") {
             brackets += 1;
         }
-        if brackets == 0 as i32
-            && *s as i32 == '#' as i32
-            && s.offset(1 as i32 as isize) != end
-            && !(strchr(b",#{}:\0".as_ptr() as *const ::core::ffi::c_char, *s.offset(1isize) as i32)
-                as *const ::core::ffi::c_char)
-                .is_null()
+        if brackets == 0
+            && input[offset] == b'#'
+            && input
+                .get(offset + 1)
+                .is_some_and(|byte| b",#{}:".contains(byte))
         {
-            s = s.offset(1);
-            let c2rust_fresh21 = cp;
-            cp = cp.offset(1);
-            *c2rust_fresh21 = *s;
+            offset += 1;
+            output.push(input[offset]);
         } else {
-            if *s as i32 == '}' as i32 {
+            if input[offset] == b'}' {
                 brackets -= 1;
             }
-            let c2rust_fresh22 = cp;
-            cp = cp.offset(1);
-            *c2rust_fresh22 = *s;
+            output.push(input[offset]);
         }
-        s = s.offset(1);
+        offset += 1;
     }
-    *cp = '\0' as ::core::ffi::c_char;
-    return out;
+    output.into()
 }
-unsafe fn format_strip(
-    mut es: *mut format_expand_state,
-    mut s: *const ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_char {
-    let mut out: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut cp: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut brackets: i32 = 0 as i32;
-    let mut check: u32 = 0 as u32;
-    out = xmalloc(strlen(s) + 1) as *mut ::core::ffi::c_char;
-    cp = out;
-    while *s as i32 != '\0' as i32 {
-        if format_check_time(es, &raw mut check) == 0 {
-            free(out as *mut ::core::ffi::c_void);
-            return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
+fn format_strip_bytes(state: &mut format_expand_state, input: &[u8]) -> BString {
+    let mut output = Vec::with_capacity(input.len());
+    let mut brackets = 0;
+    let mut offset = 0;
+    let mut check = 0;
+    while offset < input.len() {
+        if !format_check_time(state, Some(&mut check)) {
+            return BString::default();
         }
-        if *s as i32 == '#' as i32 && *s.offset(1isize) as i32 == '{' as i32 {
+        if input[offset..].starts_with(b"#{") {
             brackets += 1;
         }
-        if *s as i32 == '#' as i32
-            && !(strchr(b",#{}:\0".as_ptr() as *const ::core::ffi::c_char, *s.offset(1isize) as i32)
-                as *const ::core::ffi::c_char)
-                .is_null()
+        if input[offset] == b'#'
+            && input
+                .get(offset + 1)
+                .is_some_and(|byte| b",#{}:".contains(byte))
         {
-            if brackets != 0 as i32 {
-                let c2rust_fresh23 = cp;
-                cp = cp.offset(1);
-                *c2rust_fresh23 = *s;
+            if brackets != 0 {
+                output.push(input[offset]);
             }
         } else {
-            if *s as i32 == '}' as i32 {
+            if input[offset] == b'}' {
                 brackets -= 1;
             }
-            let c2rust_fresh24 = cp;
-            cp = cp.offset(1);
-            *c2rust_fresh24 = *s;
+            output.push(input[offset]);
         }
-        s = s.offset(1);
+        offset += 1;
     }
-    *cp = '\0' as ::core::ffi::c_char;
-    return out;
+    output.into()
+}
+fn format_skip_bytes(
+    mut state: Option<&mut format_expand_state>,
+    input: &[u8],
+    mut offset: usize,
+    end: &[u8],
+) -> Option<usize> {
+    let mut brackets = 0;
+    let mut check = 0;
+    while offset < input.len() {
+        if let Some(state) = state.as_deref_mut()
+            && !format_check_time(state, Some(&mut check))
+        {
+            return None;
+        }
+        if input[offset..].starts_with(b"#{") {
+            brackets += 1;
+        }
+        if input[offset] == b'#'
+            && input
+                .get(offset + 1)
+                .is_some_and(|byte| b",#{}:".contains(byte))
+        {
+            offset += 2;
+            continue;
+        }
+        if input[offset] == b'}' {
+            brackets -= 1;
+        }
+        if brackets == 0 && end.contains(&input[offset]) {
+            return Some(offset);
+        }
+        offset += 1;
+    }
+    None
 }
 unsafe fn format_skip1(
     mut es: *mut format_expand_state,
@@ -6023,7 +6174,7 @@ unsafe fn format_skip1(
     let mut brackets: i32 = 0 as i32;
     let mut check: u32 = 0 as u32;
     while *s as i32 != '\0' as i32 {
-        if !es.is_null() && format_check_time(es, &raw mut check) == 0 {
+        if !es.is_null() && !format_check_time(&mut *es, Some(&mut check)) {
             return ptr::null();
         }
         if *s as i32 == '#' as i32 && *s.offset(1isize) as i32 == '{' as i32 {
@@ -6077,179 +6228,108 @@ unsafe fn format_choose(
     free(right.cast());
     Some((expanded_left, expanded_right))
 }
-pub unsafe fn format_true(mut s: *const ::core::ffi::c_char) -> ::core::ffi::c_int {
-    if !s.is_null()
-        && *s as i32 != '\0' as i32
-        && (*s.offset(0isize) as i32 != '0' as i32 || *s.offset(1isize) as i32 != '\0' as i32)
-    {
-        return 1 as i32;
-    }
-    return 0 as i32;
+/// Tests the byte value using tmux's format truth rule.
+pub fn format_true_bytes(value: &[u8]) -> bool {
+    let value = c_string_bytes(value);
+    !value.is_empty() && value != b"0"
 }
-unsafe fn format_is_end(mut c: ::core::ffi::c_char) -> i32 {
-    return (c as i32 == ';' as i32 || c as i32 == ':' as i32) as i32;
-}
-unsafe fn format_add_modifier(
-    list: &mut Vec<format_modifier>,
-    name: *const ::core::ffi::c_char,
-    size: usize,
-    args: Vec<CString>,
-) {
-    let mut modifier = [0; 3];
-    let bytes = std::slice::from_raw_parts(name.cast::<u8>(), size);
-    for (destination, byte) in modifier
-        .iter_mut()
-        .zip(bytes)
-    {
-        *destination = *byte as ::core::ffi::c_char;
+
+pub unsafe fn format_true(value: *const ::core::ffi::c_char) -> ::core::ffi::c_int {
+    if value.is_null() {
+        return 0;
     }
+    let value = owned_format_input(value);
+    i32::from(format_true_bytes(value.as_bytes()))
+}
+fn format_add_modifier(list: &mut Vec<format_modifier>, name: &[u8], args: Vec<BString>) {
     list.push(format_modifier {
-        modifier,
-        size,
+        name: BString::from(name),
         args,
     });
 }
-unsafe fn format_build_modifiers(
-    mut es: *mut format_expand_state,
-    mut s: *mut *const ::core::ffi::c_char,
-) -> Vec<format_modifier> {
-    let mut cp: *const ::core::ffi::c_char = *s;
-    let mut end: *const ::core::ffi::c_char = ptr::null();
+
+fn format_build_modifiers(state: &mut format_expand_state, input: &[u8]) -> (Vec<format_modifier>, usize) {
+    let mut offset = 0;
     let mut list = Vec::new();
-    let mut c: ::core::ffi::c_char = 0;
-    let mut last: [::core::ffi::c_char; 4] = mem::transmute::<[u8; 4], [::core::ffi::c_char; 4]>(*b"X;:\0");
-    let mut value: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut args = Vec::new();
-    while *cp as i32 != '\0' as i32 && *cp as i32 != ':' as i32 {
-        if *cp as i32 == ';' as i32 {
-            cp = cp.offset(1);
+    while offset < input.len() && input[offset] != b':' {
+        if input[offset] == b';' {
+            offset += 1;
         }
-        if *cp as i32 == '\0' as i32 {
+        if offset == input.len() {
             break;
         }
-        if !(strchr(b"labdnwETSWPOVL!<>A\0".as_ptr() as *const ::core::ffi::c_char, *cp.offset(0isize) as i32)
-            as *const ::core::ffi::c_char)
-            .is_null()
-            && format_is_end(*cp.offset(1isize)) != 0
+        let next_is_end = input
+            .get(offset + 1)
+            .is_some_and(|byte| matches!(byte, b';' | b':'));
+        if b"labdnwETSWPOVL!<>A".contains(&input[offset]) && next_is_end {
+            format_add_modifier(&mut list, &input[offset..offset + 1], Vec::new());
+            offset += 1;
+        } else if input
+            .get(offset..offset + 2)
+            .is_some_and(|name| matches!(name, b"||" | b"&&" | b"!!" | b"!=" | b"==" | b"<=" | b">="))
+            && input
+                .get(offset + 2)
+                .is_some_and(|byte| matches!(byte, b';' | b':'))
         {
-            format_add_modifier(&mut list, cp, 1, Vec::new());
-            cp = cp.offset(1);
-        } else if (memcmp(
-            b"||\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-            cp as *const ::core::ffi::c_void,
-            2 as usize,
-        ) == 0 as i32
-            || memcmp(
-                b"&&\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-                cp as *const ::core::ffi::c_void,
-                2 as usize,
-            ) == 0 as i32
-            || memcmp(
-                b"!!\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-                cp as *const ::core::ffi::c_void,
-                2 as usize,
-            ) == 0 as i32
-            || memcmp(
-                b"!=\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-                cp as *const ::core::ffi::c_void,
-                2 as usize,
-            ) == 0 as i32
-            || memcmp(
-                b"==\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-                cp as *const ::core::ffi::c_void,
-                2 as usize,
-            ) == 0 as i32
-            || memcmp(
-                b"<=\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-                cp as *const ::core::ffi::c_void,
-                2 as usize,
-            ) == 0 as i32
-            || memcmp(
-                b">=\0".as_ptr() as *const ::core::ffi::c_char as *const ::core::ffi::c_void,
-                cp as *const ::core::ffi::c_void,
-                2 as usize,
-            ) == 0 as i32)
-            && format_is_end(*cp.offset(2isize)) != 0
-        {
-            format_add_modifier(&mut list, cp, 2, Vec::new());
-            cp = cp.offset(2 as i32 as isize);
+            format_add_modifier(&mut list, &input[offset..offset + 2], Vec::new());
+            offset += 2;
         } else {
-            if (strchr(
-                b"ImCLNPSOVst=pReqWcA\0".as_ptr() as *const ::core::ffi::c_char,
-                *cp.offset(0isize) as i32,
-            ) as *const ::core::ffi::c_char)
-                .is_null()
-            {
+            if !b"ImCLNPSOVst=pReqWcA".contains(&input[offset]) {
                 break;
             }
-            c = *cp.offset(0isize);
-            if format_is_end(*cp.offset(1isize)) != 0 {
-                format_add_modifier(&mut list, cp, 1, Vec::new());
-                cp = cp.offset(1);
+            let name = input[offset];
+            if next_is_end {
+                format_add_modifier(&mut list, &input[offset..offset + 1], Vec::new());
+                offset += 1;
             } else {
-                args = Vec::new();
-                if *(*__ctype_b_loc()).offset(*cp.offset(1isize) as u8 as i32 as isize) as i32
-                    & C2Rust_Unnamed::_ISpunct.0 as i32 as u16 as i32
-                    == 0
-                    || *cp.offset(1isize) as i32 == '-' as i32
-                {
-                    end = format_skip1(
-                        es,
-                        cp.offset(1 as i32 as isize),
-                        b":;\0".as_ptr() as *const ::core::ffi::c_char,
-                    );
-                    if end.is_null() {
+                let mut args = Vec::new();
+                // At the end of the text C read the terminating NUL: not punctuation, so the
+                // unwrapped-argument search below finds no end and gives up.
+                let delimiter = match input.get(offset + 1) {
+                    Some(&byte) => byte,
+                    None => 0,
+                };
+                if !delimiter.is_ascii_punctuation() || delimiter == b'-' {
+                    let Some(end) = format_skip_bytes(Some(&mut *state), input, offset + 1, b":;") else {
                         break;
-                    }
-                    value = format_unescape(
-                        es,
-                        cp.offset(1 as i32 as isize),
-                        end.offset_from(cp.offset(1 as i32 as isize)) as usize,
-                    );
-                    let expanded = format_expand1(es, value);
-                    args.push(adopted_c_value(expanded).expect("format expansion"));
-                    free(value as *mut ::core::ffi::c_void);
-                    format_add_modifier(&mut list, &raw const c, 1, args);
-                    cp = end;
+                    };
+                    let value = format_unescape_bytes(state, &input[offset + 1..end]);
+                    let expanded = expand_bytes(state, &value);
+                    args.push(expanded);
+                    format_add_modifier(&mut list, &[name], args);
+                    offset = end;
                 } else {
-                    last[0usize] = *cp.offset(1isize);
-                    cp = cp.offset(1);
+                    offset += 1;
                     loop {
-                        if *cp.offset(0isize) as i32 == last[0usize] as i32
-                            && format_is_end(*cp.offset(1isize)) != 0
+                        if input[offset] == delimiter
+                            && input
+                                .get(offset + 1)
+                                .is_some_and(|byte| matches!(byte, b';' | b':'))
                         {
-                            cp = cp.offset(1);
+                            offset += 1;
                             break;
-                        } else {
-                            end = format_skip1(
-                                es,
-                                cp.offset(1 as i32 as isize),
-                                &raw mut last as *mut ::core::ffi::c_char,
-                            );
-                            if end.is_null() {
-                                break;
-                            }
-                            cp = cp.offset(1);
-                            value = format_unescape(es, cp, end.offset_from(cp) as usize);
-                            let expanded = format_expand1(es, value);
-                            args.push(adopted_c_value(expanded).expect("format expansion"));
-                            free(value as *mut ::core::ffi::c_void);
-                            cp = end;
-                            if format_is_end(*cp.offset(0isize)) != 0 {
-                                break;
-                            }
+                        }
+                        let ends = [delimiter, b';', b':'];
+                        let Some(end) = format_skip_bytes(Some(&mut *state), input, offset + 1, &ends) else {
+                            break;
+                        };
+                        let value = format_unescape_bytes(state, &input[offset + 1..end]);
+                        let expanded = expand_bytes(state, &value);
+                        args.push(expanded);
+                        offset = end;
+                        if matches!(input[offset], b';' | b':') {
+                            break;
                         }
                     }
-                    format_add_modifier(&mut list, &raw const c, 1, args);
+                    format_add_modifier(&mut list, &[name], args);
                 }
             }
         }
     }
-    if *cp as i32 != ':' as i32 {
-        return Vec::new();
+    if input.get(offset) != Some(&b':') {
+        return (Vec::new(), 0);
     }
-    *s = cp.offset(1 as i32 as isize);
-    list
+    (list, offset + 1)
 }
 unsafe fn format_match_fuzzy(
     mut pattern: *const ::core::ffi::c_char,
@@ -6294,7 +6374,6 @@ unsafe fn format_match(
     mut pattern: *const ::core::ffi::c_char,
     mut text: *const ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
-    let mut s: *const ::core::ffi::c_char = b"\0".as_ptr() as *const ::core::ffi::c_char;
     let mut r: regex_t = regex_t {
         buffer: ptr::null_mut(),
         allocated: 0,
@@ -6306,32 +6385,29 @@ unsafe fn format_match(
         can_be_null_regs_allocated_fastmap_accurate_no_sub_not_bol_not_eol_newline_anchor: [0; 1],
         c2rust_padding: [0; 7],
     };
-    let mut flags: i32 = 0 as i32;
-    if !(*fm)
-        .args
-        .is_empty()
-    {
-        s = (*fm).argument(0);
-    }
-    if !(strchr(s, 'p' as i32) as *const ::core::ffi::c_char).is_null() {
+    let mut match_flags: i32 = 0;
+    let modifier_flags = (&(*fm).args)
+        .first()
+        .map_or(b"".as_slice(), |flags| flags.as_slice());
+    if modifier_flags.contains(&b'p') {
         return format_match_fuzzy(pattern, text, 1 as i32);
     }
-    if !(strchr(s, 'z' as i32) as *const ::core::ffi::c_char).is_null() {
+    if modifier_flags.contains(&b'z') {
         return format_match_fuzzy(pattern, text, 0 as i32);
     }
-    if (strchr(s, 'r' as i32) as *const ::core::ffi::c_char).is_null() {
-        if !(strchr(s, 'i' as i32) as *const ::core::ffi::c_char).is_null() {
-            flags |= FNM_CASEFOLD;
+    if !modifier_flags.contains(&b'r') {
+        if modifier_flags.contains(&b'i') {
+            match_flags |= FNM_CASEFOLD;
         }
-        if fnmatch(pattern, text, flags) != 0 as i32 {
+        if fnmatch(pattern, text, match_flags) != 0 as i32 {
             return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char);
         }
     } else {
-        flags = REG_EXTENDED | REG_NOSUB;
-        if !(strchr(s, 'i' as i32) as *const ::core::ffi::c_char).is_null() {
-            flags |= REG_ICASE;
+        match_flags = REG_EXTENDED | REG_NOSUB;
+        if modifier_flags.contains(&b'i') {
+            match_flags |= REG_ICASE;
         }
-        if regcomp(&raw mut r, pattern, flags) != 0 as i32 {
+        if regcomp(&raw mut r, pattern, match_flags) != 0 as i32 {
             return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char);
         }
         if regexec(&raw mut r, text, 0 as usize, ptr::null_mut(), 0 as i32) != 0 as i32 {
@@ -6354,7 +6430,9 @@ unsafe fn format_sub(
         .args
         .len()
         >= 3
-        && !strchr((*fm).argument(2), 'i' as i32).is_null()
+        && (*fm)
+            .argument(2)
+            .contains(&b'i')
     {
         flags |= REG_ICASE;
     }
@@ -6376,10 +6454,16 @@ unsafe fn format_search(
         .args
         .is_empty()
     {
-        if !strchr((*fm).argument(0), 'i' as i32).is_null() {
+        if (*fm)
+            .argument(0)
+            .contains(&b'i')
+        {
             ignore = 1 as i32;
         }
-        if !strchr((*fm).argument(0), 'r' as i32).is_null() {
+        if (*fm)
+            .argument(0)
+            .contains(&b'r')
+        {
             regex = 1 as i32;
         }
     }
@@ -6396,7 +6480,7 @@ unsafe fn format_bool_op_1(
     negate: bool,
 ) -> *mut ::core::ffi::c_char {
     let expanded = adopted_c_value(format_expand1(es, fmt)).expect("format expansion");
-    let result = (format_true(expanded.as_ptr()) != 0) ^ negate;
+    let result = format_true_bytes(expanded.as_bytes()) ^ negate;
     xstrdup(if result { c"1".as_ptr() } else { c"0".as_ptr() })
 }
 unsafe fn format_bool_op_n(
@@ -6419,11 +6503,11 @@ unsafe fn format_bool_op_n(
         let expanded = adopted_c_value(format_expand1(es, raw.as_ptr())).expect("format expansion");
         format_log(es, b"format_bool_op_n\0".as_ptr() as *const ::core::ffi::c_char, |message| {
             message.bytes(b"operator ");
-            message.c_str(if and { c"&&".as_ptr() } else { c"||".as_ptr() });
+            message.bytes(if and { b"&&" } else { b"||" });
             message.bytes(b" has operand: ");
-            message.c_str(expanded.as_ptr());
+            message.bytes(expanded.as_bytes());
         });
-        result = format_true(expanded.as_ptr()) != 0;
+        result = format_true_bytes(expanded.as_bytes());
         if separator.is_null() {
             break;
         }
@@ -6529,14 +6613,14 @@ unsafe fn format_loop_sessions(
             r#use = all;
         }
         nft = format_create_child(ft, c, item, FORMAT_NONE, (*ft).flags);
-        format_add(nft, b"loop_index\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            write!(message, "{i}")
-        });
-        format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            write!(message, "{}", (i == n - 1 as i32) as i32)
-        });
+        {
+            // SAFETY: `nft` is the live child tree owned by this loop iteration.
+            let tree = &mut *nft;
+            tree.add(b"loop_index", |message| write!(message, "{i}"));
+            tree.add(b"loop_last_flag", |message| write!(message, "{}", (i == n - 1 as i32) as i32));
+        }
         format_defaults(nft, (*ft).c, s, ptr::null_mut(), ptr::null_mut());
-        format_copy_state(&raw mut next, es, 0 as i32);
+        format_copy_state(&mut next, &*es, 0);
         next.ft = nft;
         expanded = format_expand1(&raw mut next, r#use);
         format_free(next.ft);
@@ -6556,7 +6640,7 @@ unsafe fn format_window_name(
     let mut name: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut wl: *mut winlink = ptr::null_mut();
     if (*ft)
-        .s
+        .session()
         .is_null()
     {
         format_log(es, b"format_window_name\0".as_ptr() as *const ::core::ffi::c_char, |message| {
@@ -6566,11 +6650,13 @@ unsafe fn format_window_name(
     }
     name = format_expand1(es, fmt);
     let tree = &*ft;
-    let session = &mut *tree.s;
+    let session = tree.session();
+    let session = &mut *session;
     wl = winlinks_first(&raw mut session.windows);
     while !wl.is_null() {
         let winlink = &*wl;
-        let window = &*winlink.window();
+        let window = winlink.window();
+        let window = &*window;
         if strcmp(window.name, name) == 0 as i32 {
             free(name as *mut ::core::ffi::c_void);
             return xstrdup(b"1\0".as_ptr() as *const ::core::ffi::c_char);
@@ -6580,33 +6666,29 @@ unsafe fn format_window_name(
     free(name as *mut ::core::ffi::c_void);
     return xstrdup(b"0\0".as_ptr() as *const ::core::ffi::c_char);
 }
-unsafe fn format_add_window_neighbour(
-    mut nft: *mut format_tree,
-    mut wl: *mut winlink,
-    mut s: *mut session,
-    mut prefix: *const ::core::ffi::c_char,
-) {
-    let mut o: *mut OptionEntry = ptr::null_mut();
-    let mut oname: *const ::core::ffi::c_char = ptr::null();
-    let mut key: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut prefixed: *mut ::core::ffi::c_char = ptr::null_mut();
+unsafe fn format_add_window_neighbour(nft: *mut format_tree, wl: *mut winlink, s: *mut session, prefix: &[u8]) {
     let winlink = &*wl;
     let session = &*s;
-    let window = &*winlink.window();
-    xasprintf(&raw mut key, b"%s_window_index\0".as_ptr() as *const ::core::ffi::c_char, prefix);
-    format_add(nft, key, |message| write!(message, "{}", winlink.idx as u32));
-    free(key as *mut ::core::ffi::c_void);
-    xasprintf(&raw mut key, b"%s_window_active\0".as_ptr() as *const ::core::ffi::c_char, prefix);
-    format_add(nft, key, |message| write!(message, "{}", (wl == session.current()) as i32));
-    free(key as *mut ::core::ffi::c_void);
-    o = options_first(window.options);
+    let window = winlink.window();
+    let window = &*window;
+    // SAFETY: `nft` is the live child tree owned by the surrounding loop.
+    let tree = &mut *nft;
+    let mut key = prefix.to_vec();
+    key.extend_from_slice(b"_window_index");
+    tree.add(&key, |message| write!(message, "{}", winlink.idx as u32));
+    key.truncate(prefix.len());
+    key.extend_from_slice(b"_window_active");
+    tree.add(&key, |message| write!(message, "{}", (wl == session.current()) as i32));
+
+    let mut o = options_first(window.options);
     while !o.is_null() {
-        oname = options_name(o);
-        if *oname as i32 == '@' as i32 {
-            xasprintf(&raw mut prefixed, b"%s_%s\0".as_ptr() as *const ::core::ffi::c_char, prefix, oname);
+        let option_name = (&*o).name();
+        if option_name.first() == Some(&b'@') {
+            let mut prefixed = prefix.to_vec();
+            prefixed.push(b'_');
+            prefixed.extend_from_slice(&option_name);
             let oval = options_to_string(o, ptr::null(), 1 as i32);
-            format_add(nft, prefixed, |message| message.bytes(oval.as_bytes()));
-            free(prefixed as *mut ::core::ffi::c_void);
+            tree.add(&prefixed, |message| message.bytes(oval.as_bytes()));
         }
         o = options_next(o);
     }
@@ -6618,7 +6700,7 @@ unsafe fn format_loop_windows(
 ) -> *mut ::core::ffi::c_char {
     let mut ft: *mut format_tree = (*es).ft;
     let mut c: *mut client = (*ft).client;
-    let mut s: *mut session = (*ft).s;
+    let mut s: *mut session = (*ft).session();
     let mut item: *mut cmdq_item = (*ft).item;
     let mut nft: *mut format_tree = ptr::null_mut();
     let mut next: format_expand_state = format_expand_state {
@@ -6692,50 +6774,27 @@ unsafe fn format_loop_windows(
                     .get()) as i32,
             (*ft).flags,
         ) as *mut format_tree;
-        format_add(nft, b"loop_index\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            write!(message, "{i}")
-        });
-        format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            write!(message, "{}", (i == n - 1 as i32) as i32)
-        });
-        let session = &*s;
-        if i > 0 as i32 && winlinks[(i - 1) as usize] == session.current() {
-            format_add(nft, b"window_after_active\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"1")
+        {
+            // SAFETY: `nft` is the live child tree owned by this loop iteration.
+            let tree = &mut *nft;
+            tree.add(b"loop_index", |message| write!(message, "{i}"));
+            tree.add(b"loop_last_flag", |message| write!(message, "{}", (i == n - 1 as i32) as i32));
+            let session = &*s;
+            tree.add(b"window_after_active", |message| {
+                write!(message, "{}", (i > 0 && winlinks[(i - 1) as usize] == session.current()) as i32)
             });
-        } else {
-            format_add(nft, b"window_after_active\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"0")
-            });
-        }
-        let session = &*s;
-        if (i + 1 as i32) < n && winlinks[(i + 1) as usize] == session.current() {
-            format_add(nft, b"window_before_active\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"1")
-            });
-        } else {
-            format_add(nft, b"window_before_active\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"0")
+            tree.add(b"window_before_active", |message| {
+                write!(message, "{}", (i + 1 < n && winlinks[(i + 1) as usize] == session.current()) as i32)
             });
         }
         if (i + 1 as i32) < n {
-            format_add_window_neighbour(
-                nft,
-                winlinks[(i + 1) as usize],
-                s,
-                b"next\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            format_add_window_neighbour(nft, winlinks[(i + 1) as usize], s, b"next");
         }
         if i > 0 as i32 {
-            format_add_window_neighbour(
-                nft,
-                winlinks[(i - 1) as usize],
-                s,
-                b"prev\0".as_ptr() as *const ::core::ffi::c_char,
-            );
+            format_add_window_neighbour(nft, winlinks[(i - 1) as usize], s, b"prev");
         }
         format_defaults(nft, (*ft).c, s, wl, ptr::null_mut());
-        format_copy_state(&raw mut next, es, 0 as i32);
+        format_copy_state(&mut next, &*es, 0);
         next.ft = nft;
         expanded = format_expand1(&raw mut next, r#use);
         format_free(nft);
@@ -6784,7 +6843,7 @@ unsafe fn format_loop_panes(
     let mut wp: *mut window_pane = ptr::null_mut();
     let mut i: i32 = 0;
     if (*ft)
-        .w
+        .window()
         .is_null()
     {
         format_log(es, b"format_loop_panes\0".as_ptr() as *const ::core::ffi::c_char, |message| {
@@ -6796,7 +6855,7 @@ unsafe fn format_loop_panes(
         Some(choices) => choices,
         None => (xstrdup(fmt), ptr::null_mut()),
     };
-    let panes = sort_get_panes_window((*ft).w, sc);
+    let panes = sort_get_panes_window((*ft).window(), sc);
     let n = panes.len() as i32;
     i = 0 as i32;
     while i < n {
@@ -6811,7 +6870,8 @@ unsafe fn format_loop_panes(
             )
         });
         let tree = &*ft;
-        let window = &*tree.w;
+        let window = tree.window();
+        let window = &*window;
         if !active.is_null() && wp == window.active() {
             r#use = active;
         } else {
@@ -6827,14 +6887,14 @@ unsafe fn format_loop_panes(
                     .get()) as i32,
             (*ft).flags,
         ) as *mut format_tree;
-        format_add(nft, b"loop_index\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            write!(message, "{i}")
-        });
-        format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            write!(message, "{}", (i == n - 1 as i32) as i32)
-        });
-        format_defaults(nft, (*ft).c, (*ft).s, (*ft).wl, wp);
-        format_copy_state(&raw mut next, es, 0 as i32);
+        {
+            // SAFETY: `nft` is the live child tree owned by this loop iteration.
+            let tree = &mut *nft;
+            tree.add(b"loop_index", |message| write!(message, "{i}"));
+            tree.add(b"loop_last_flag", |message| write!(message, "{}", (i == n - 1 as i32) as i32));
+        }
+        format_defaults(nft, (*ft).c, (*ft).session(), (*ft).winlink(), wp);
+        format_copy_state(&mut next, &*es, 0);
         next.ft = nft;
         expanded = format_expand1(&raw mut next, r#use);
         format_free(nft);
@@ -6876,64 +6936,39 @@ unsafe fn format_loop_add_option(
             tm_zone: ptr::null(),
         },
     };
-    let mut oe: *const OptionDef = options_table_entry(o);
-    let mut name: *const ::core::ffi::c_char = options_name(o);
+    let oe: *const OptionDef = options_table_entry(o);
+    // SAFETY: `o` remains live while the option loop owns its store.
+    let name = (&*o).name();
     let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut is_array: i32 = options_is_array(o);
+    let is_array: i32 = options_is_array(o);
     format_log(es, b"format_loop_add_option\0".as_ptr() as *const ::core::ffi::c_char, |message| {
         message.bytes(b"option loop: ");
-        message.c_str(name);
+        message.bytes(&name);
     });
     nft = format_create_child(ft, (*ft).client, (*ft).item, FORMAT_NONE, (*ft).flags);
-    format_add(nft, b"option_name\0".as_ptr() as *const ::core::ffi::c_char, |message| message.c_str(name));
-    let s = options_to_string(o, ptr::null(), 0 as i32);
-    format_add(nft, b"option_value\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        message.bytes(s.as_bytes())
-    });
-    format_add(nft, b"option_is_array\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{is_array}")
-    });
-    format_add(nft, b"option_array_key\0".as_ptr() as *const ::core::ffi::c_char, |message| message.bytes(b""));
-    format_add(nft, b"option_array_index\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        message.bytes(b"")
-    });
-    format_add(nft, b"option_array_first\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{is_array}")
-    });
-    format_add(nft, b"option_array_last\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{is_array}")
-    });
-    format_add(nft, b"option_array_count\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{n}")
-    });
-    if !oe.is_null()
-        && (*oe)
-            .flags
-            .contains(OptionFlags::HOOK)
     {
-        format_add(nft, b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(b"1")
-        });
-    } else {
-        format_add(nft, b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(b"0")
-        });
+        // SAFETY: `nft` is the live child tree owned by this loop step.
+        let tree = &mut *nft;
+        tree.add(b"option_name", |message| message.bytes(&name));
+        let value = options_to_string(o, ptr::null(), 0 as i32);
+        tree.add(b"option_value", |message| message.bytes(value.as_bytes()));
+        tree.add(b"option_is_array", |message| write!(message, "{is_array}"));
+        tree.add(b"option_array_key", |message| message.bytes(b""));
+        tree.add(b"option_array_index", |message| message.bytes(b""));
+        tree.add(b"option_array_first", |message| write!(message, "{is_array}"));
+        tree.add(b"option_array_last", |message| write!(message, "{is_array}"));
+        tree.add(b"option_array_count", |message| write!(message, "{n}"));
+        let is_hook = !oe.is_null()
+            && (*oe)
+                .flags
+                .contains(OptionFlags::HOOK);
+        tree.add(b"option_is_hook", |message| write!(message, "{}", is_hook as i32));
+        tree.add(b"option_is_user", |message| write!(message, "{}", oe.is_null() as i32));
+        tree.add(b"loop_last_flag", |message| write!(message, "{}", options_next(o).is_null() as i32));
+        tree.add(b"loop_index", |message| write!(message, "{i}"));
     }
-    format_add(nft, b"option_is_user\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{}", oe.is_null() as i32)
-    });
-    if options_next(o).is_null() {
-        format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(b"1")
-        });
-    } else {
-        format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(b"0")
-        });
-    }
-    format_add(nft, b"loop_index\0".as_ptr() as *const ::core::ffi::c_char, |message| write!(message, "{i}"));
-    format_defaults(nft, (*ft).c, (*ft).s, (*ft).wl, (*ft).wp);
-    format_copy_state(&raw mut next, es, 0 as i32);
+    format_defaults(nft, (*ft).c, (*ft).session(), (*ft).winlink(), (*ft).pane());
+    format_copy_state(&mut next, &*es, 0);
     next.ft = nft;
     expanded = format_expand1(&raw mut next, fmt);
     format_free(nft);
@@ -6971,80 +7006,49 @@ unsafe fn format_loop_add_array_item(
             tm_zone: ptr::null(),
         },
     };
-    let mut oe: *const OptionDef = options_table_entry(o);
-    let mut name: *const ::core::ffi::c_char = options_name(o);
-    let mut array_key: *const ::core::ffi::c_char = ptr::null();
+    let oe: *const OptionDef = options_table_entry(o);
+    // SAFETY: the option and item remain live while the option loop owns their store.
+    let name = (&*o).name();
+    let array_key = (&*a).key();
     let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
-    array_key = options_array_item_key(a);
     format_log(es, b"format_loop_add_array_item\0".as_ptr() as *const ::core::ffi::c_char, |message| {
         message.bytes(b"option loop: ");
-        message.c_str(name);
+        message.bytes(&name);
         message.bytes(b"[");
-        message.c_str(array_key);
+        message.bytes(&array_key);
         message.bytes(b"]");
     });
     nft = format_create_child(ft, (*ft).client, (*ft).item, FORMAT_NONE, (*ft).flags);
-    format_add(nft, b"option_name\0".as_ptr() as *const ::core::ffi::c_char, |message| message.c_str(name));
-    let s = options_to_string(o, array_key, 0 as i32);
-    format_add(nft, b"option_value\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        message.bytes(s.as_bytes())
-    });
-    format_add(nft, b"option_is_array\0".as_ptr() as *const ::core::ffi::c_char, |message| message.bytes(b"1"));
-    format_add(nft, b"option_array_key\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        message.c_str(array_key)
-    });
-    format_add(nft, b"option_array_index\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        message.c_str(array_key)
-    });
-    if ptr::addr_eq(a, options_array_first(o)) {
-        format_add(nft, b"option_array_first\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(b"1")
-        });
-    } else {
-        format_add(nft, b"option_array_first\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(b"0")
-        });
-    }
-    if options_array_next(a).is_null() {
-        format_add(nft, b"option_array_last\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(b"1")
-        });
-    } else {
-        format_add(nft, b"option_array_last\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(b"0")
-        });
-    }
-    format_add(nft, b"option_array_count\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{}", n as u32)
-    });
-    if !oe.is_null()
-        && (*oe)
-            .flags
-            .contains(OptionFlags::HOOK)
     {
-        format_add(nft, b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(b"1")
+        // SAFETY: `nft` is the live child tree owned by this loop step.
+        let tree = &mut *nft;
+        tree.add(b"option_name", |message| message.bytes(&name));
+        let value = options_to_string(
+            o,
+            build_c_string_or_fatal(|message| message.bytes(&array_key)).as_ptr(),
+            0 as i32,
+        );
+        tree.add(b"option_value", |message| message.bytes(value.as_bytes()));
+        tree.add(b"option_is_array", |message| message.bytes(b"1"));
+        tree.add(b"option_array_key", |message| message.bytes(&array_key));
+        tree.add(b"option_array_index", |message| message.bytes(&array_key));
+        tree.add(b"option_array_first", |message| {
+            write!(message, "{}", ptr::addr_eq(a, options_array_first(o)) as i32)
         });
-    } else {
-        format_add(nft, b"option_is_hook\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(b"0")
-        });
+        tree.add(b"option_array_last", |message| write!(message, "{}", options_array_next(a).is_null() as i32));
+        tree.add(b"option_array_count", |message| write!(message, "{}", n as u32));
+        let is_hook = !oe.is_null()
+            && (*oe)
+                .flags
+                .contains(OptionFlags::HOOK);
+        tree.add(b"option_is_hook", |message| write!(message, "{}", is_hook as i32));
+        tree.add(b"option_is_user", |message| write!(message, "{}", oe.is_null() as i32));
+        let is_last = options_array_next(a).is_null() && options_next(o).is_null();
+        tree.add(b"loop_last_flag", |message| write!(message, "{}", is_last as i32));
+        tree.add(b"loop_index", |message| write!(message, "{i}"));
     }
-    format_add(nft, b"option_is_user\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{}", oe.is_null() as i32)
-    });
-    if options_array_next(a).is_null() && options_next(o).is_null() {
-        format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(b"1")
-        });
-    } else {
-        format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(b"0")
-        });
-    }
-    format_add(nft, b"loop_index\0".as_ptr() as *const ::core::ffi::c_char, |message| write!(message, "{i}"));
-    format_defaults(nft, (*ft).c, (*ft).s, (*ft).wl, (*ft).wp);
-    format_copy_state(&raw mut next, es, 0 as i32);
+    format_defaults(nft, (*ft).c, (*ft).session(), (*ft).winlink(), (*ft).pane());
+    format_copy_state(&mut next, &*es, 0);
     next.ft = nft;
     expanded = format_expand1(&raw mut next, fmt);
     format_free(nft);
@@ -7079,10 +7083,11 @@ unsafe fn format_loop_options(
             } else {
                 let tree = &*ft;
                 if !tree
-                    .w
+                    .window()
                     .is_null()
                 {
-                    let window = &*tree.w;
+                    let window = tree.window();
+                    let window = &*window;
                     oo = window.options;
                 }
             }
@@ -7092,10 +7097,11 @@ unsafe fn format_loop_options(
             } else {
                 let tree = &*ft;
                 if !tree
-                    .s
+                    .session()
                     .is_null()
                 {
-                    let session = &*tree.s;
+                    let session = tree.session();
+                    let session = &*session;
                     oo = session.options;
                 }
             }
@@ -7103,10 +7109,11 @@ unsafe fn format_loop_options(
             if global == 0 {
                 let tree = &*ft;
                 if !tree
-                    .wp
+                    .pane()
                     .is_null()
                 {
-                    let pane = &*tree.wp;
+                    let pane = tree.pane();
+                    let pane = &*pane;
                     oo = pane.options;
                 }
             }
@@ -7181,10 +7188,11 @@ unsafe fn format_loop_environ(
     {
         let tree = &mut *ft;
         if !tree
-            .s
+            .session()
             .is_null()
         {
-            let session = &mut *tree.s;
+            let session = tree.session();
+            let session = &mut *session;
             env = session
                 .environ
                 .as_mut();
@@ -7204,63 +7212,32 @@ unsafe fn format_loop_environ(
     if env.is_null() {
         return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
     }
-    let entries = environment::entries(env);
+    // SAFETY: `env` remains live for the synchronous environment loop.
+    let entries = (&*env).entries_bytes();
     let entry_count = entries.len();
     for (i, envent) in entries.enumerate() {
+        let name = envent.name_bytes();
+        let value = envent.value_bytes();
         format_log(es, b"format_loop_environ\0".as_ptr() as *const ::core::ffi::c_char, |message| {
             message.bytes(b"environment loop: ");
-            message.bytes(
-                envent
-                    .name()
-                    .to_bytes(),
-            );
+            message.bytes(name);
         });
         nft = format_create_child(ft, c, item, FORMAT_NONE, (*ft).flags);
-        format_add(nft, b"environ_name\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(
-                envent
-                    .name()
-                    .to_bytes(),
-            )
-        });
-        match envent.value() {
-            EnvironmentValue::Cleared => {
-                format_add(nft, b"environ_value\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                    message.bytes(b"")
-                });
-            }
-            EnvironmentValue::Value(value) => {
-                format_add(nft, b"environ_value\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                    message.bytes(value.to_bytes())
-                });
-            }
+        {
+            // SAFETY: `nft` is the live child tree owned by this loop iteration.
+            let tree = &mut *nft;
+            tree.add(b"environ_name", |message| message.bytes(name));
+            tree.add(b"environ_value", |message| match &value {
+                Some(value) => message.bytes(value),
+                None => message.bytes(b""),
+            });
+            tree.add(b"environ_hidden", |message| write!(message, "{}", envent.is_hidden() as i32));
+            tree.add(b"environ_removed", |message| write!(message, "{}", value.is_none() as i32));
+            tree.add(b"loop_last_flag", |message| write!(message, "{}", (i + 1 == entry_count) as i32));
+            tree.add(b"loop_index", |message| write!(message, "{i}"));
         }
-        if envent.is_hidden() {
-            format_add(nft, b"environ_hidden\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"1")
-            });
-        } else {
-            format_add(nft, b"environ_hidden\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"0")
-            });
-        }
-        format_add(nft, b"environ_removed\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            write!(message, "{}", matches!(envent.value(), EnvironmentValue::Cleared) as i32)
-        });
-        if i + 1 == entry_count {
-            format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"1")
-            });
-        } else {
-            format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"0")
-            });
-        }
-        format_add(nft, b"loop_index\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            write!(message, "{i}")
-        });
-        format_defaults(nft, (*ft).c, (*ft).s, (*ft).wl, (*ft).wp);
-        format_copy_state(&raw mut next, es, 0 as i32);
+        format_defaults(nft, (*ft).c, (*ft).session(), (*ft).winlink(), (*ft).pane());
+        format_copy_state(&mut next, &*es, 0);
         next.ft = nft;
         expanded = format_expand1(&raw mut next, fmt);
         format_free(nft);
@@ -7311,14 +7288,14 @@ unsafe fn format_loop_clients(
             message.c_str((*c).name);
         });
         nft = format_create_child(ft, c, item, 0 as i32, (*ft).flags);
-        format_add(nft, b"loop_index\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            write!(message, "{i}")
-        });
-        format_add(nft, b"loop_last_flag\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            write!(message, "{}", (i == n - 1 as i32) as i32)
-        });
-        format_defaults(nft, c, (*ft).s, (*ft).wl, (*ft).wp);
-        format_copy_state(&raw mut next, es, 0 as i32);
+        {
+            // SAFETY: `nft` is the live child tree owned by this loop iteration.
+            let tree = &mut *nft;
+            tree.add(b"loop_index", |message| write!(message, "{i}"));
+            tree.add(b"loop_last_flag", |message| write!(message, "{}", (i == n - 1 as i32) as i32));
+        }
+        format_defaults(nft, c, (*ft).session(), (*ft).winlink(), (*ft).pane());
+        format_copy_state(&mut next, &*es, 0);
         next.ft = nft;
         expanded = format_expand1(&raw mut next, fmt);
         format_free(nft);
@@ -7336,7 +7313,6 @@ unsafe fn format_replace_expression(
     let argc = (*mexp)
         .args
         .len();
-    let mut errstr: *const ::core::ffi::c_char = ptr::null();
     let mut endch: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut value: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut left: *mut ::core::ffi::c_char = ptr::null_mut();
@@ -7367,37 +7343,42 @@ unsafe fn format_replace_expression(
                         .cast(),
                     |message| {
                         message.bytes(b"expression has no valid operator: '");
-                        message.c_str((*mexp).argument(0));
+                        message.bytes((*mexp).argument(0));
                         message.bytes(b"'");
                     },
                 );
                 break '_fail;
             }
         };
-        if argc >= 2 && !strchr((*mexp).argument(1), 'f' as i32).is_null() {
+        if argc >= 2
+            && (*mexp)
+                .argument(1)
+                .contains(&b'f')
+        {
             use_fp = 1 as i32;
             prec = 2 as u32;
         }
         if argc >= 3 {
-            prec = strtonum(
+            prec = match strtonum_bytes(
                 (*mexp).argument(2),
                 -(FORMAT_MAX_PRECISION as i64),
                 FORMAT_MAX_PRECISION as i64,
-                &raw mut errstr,
-            ) as u32;
-            if !errstr.is_null() {
-                format_log(
-                    es,
-                    b"format_replace_expression\0".as_ptr() as *const ::core::ffi::c_char,
-                    |message| {
-                        message.bytes(b"expression precision ");
-                        message.c_str(errstr);
-                        message.bytes(b": ");
-                        message.c_str((*mexp).argument(2));
-                    },
-                );
-                break '_fail;
-            }
+            ) {
+                Ok(precision) => precision as u32,
+                Err(error) => {
+                    format_log(
+                        es,
+                        b"format_replace_expression\0".as_ptr() as *const ::core::ffi::c_char,
+                        |message| {
+                            message.bytes(b"expression precision ");
+                            message.bytes(error.as_bytes());
+                            message.bytes(b": ");
+                            message.bytes((*mexp).argument(2));
+                        },
+                    );
+                    break '_fail;
+                }
+            };
         }
         if let Some((chosen_left, chosen_right)) = format_choose(es, copy, true) {
             left = chosen_left;
@@ -7494,11 +7475,11 @@ pub(crate) unsafe fn format_handle_cycle_due(c: *mut client, due: DueDeadline) {
         (*c).flags |= CLIENT_REDRAWSTATUS as u64;
     }
 }
-unsafe fn format_cycle_start_timer(mut c: *mut client) {
-    let core = (*c)
+unsafe fn format_cycle_start_timer(client: &mut client) {
+    let core = client
         .core_handle
         .expect("client missing core handle");
-    let key = (*c)
+    let key = client
         .model_key
         .expect("client missing model key");
     let owner = DeadlineOwner::Client(key);
@@ -7506,7 +7487,8 @@ unsafe fn format_cycle_start_timer(mut c: *mut client) {
         core.try_arm(
             owner,
             DeadlineKind::ClientFormatCycle,
-            (*c).format_cycle_deadline_order
+            client
+                .format_cycle_deadline_order
                 .expect("client missing format cycle deadline order"),
             Instant::now() + Duration::from_millis(FORMAT_CYCLE_PERIOD as u64),
         )
@@ -7551,7 +7533,7 @@ unsafe fn format_cycle(
             .client
             .is_null()
     {
-        format_cycle_start_timer((*ft).client);
+        format_cycle_start_timer(&mut *(*ft).client);
     }
     start = frames;
     i = 0 as u32;
@@ -7588,7 +7570,7 @@ unsafe fn format_condition(
         let condition = bounded_value(std::slice::from_raw_parts(part.cast(), size), size);
         format_log(es, c"format_replace".as_ptr(), |message| {
             message.bytes(b"condition is: ");
-            message.c_str(condition.as_ptr());
+            message.bytes(condition.as_bytes());
         });
         let found = format_find(ft, condition.as_ptr(), modifiers, time_format);
         let found = if found.is_null() {
@@ -7596,7 +7578,7 @@ unsafe fn format_condition(
             if expanded == condition {
                 format_log(es, c"format_replace".as_ptr(), |message| {
                     message.bytes(b"condition '");
-                    message.c_str(condition.as_ptr());
+                    message.bytes(condition.as_bytes());
                     message.bytes(b"' not found; assuming false");
                 });
                 literal_value(b"")
@@ -7607,19 +7589,19 @@ unsafe fn format_condition(
             let found = adopted_c_value(found).expect("format value");
             format_log(es, c"format_replace".as_ptr(), |message| {
                 message.bytes(b"condition '");
-                message.c_str(condition.as_ptr());
+                message.bytes(condition.as_bytes());
                 message.bytes(b"' found: ");
-                message.c_str(found.as_ptr());
+                message.bytes(found.as_bytes());
             });
             found
         };
 
         part = separator.add(1);
         let next = format_skip1(es, part, c",".as_ptr());
-        if format_true(found.as_ptr()) != 0 {
+        if format_true_bytes(found.as_bytes()) {
             format_log(es, c"format_replace".as_ptr(), |message| {
                 message.bytes(b"condition '");
-                message.c_str(condition.as_ptr());
+                message.bytes(condition.as_bytes());
                 message.bytes(b"' is true");
             });
             if next.is_null() {
@@ -7631,7 +7613,7 @@ unsafe fn format_condition(
         }
         format_log(es, c"format_replace".as_ptr(), |message| {
             message.bytes(b"condition '");
-            message.c_str(condition.as_ptr());
+            message.bytes(condition.as_bytes());
             message.bytes(b"' is false");
         });
         if next.is_null() {
@@ -7659,10 +7641,9 @@ unsafe fn format_replace(
     };
     let sc = &raw mut criteria;
     let mut ft: *mut format_tree = (*es).ft;
-    let mut wp: *mut window_pane = (*ft).wp;
-    let mut errstr: *const ::core::ffi::c_char = ptr::null();
+    let mut wp: *mut window_pane = (*ft).pane();
     let mut copy: *const ::core::ffi::c_char = ptr::null();
-    let mut marker: *const ::core::ffi::c_char = ptr::null();
+    let mut marker: Option<BString> = None;
     let mut time_format: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut copy0: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut new: *mut ::core::ffi::c_char = ptr::null_mut();
@@ -7684,7 +7665,7 @@ unsafe fn format_replace(
     let mut i: u32 = 0;
     let mut nrep: u32 = 0;
     let mut check: u32 = 0 as u32;
-    let mut loop_flags: *const ::core::ffi::c_char = b"\0".as_ptr() as *const ::core::ffi::c_char;
+    let mut loop_flags = BString::default();
     let mut next: format_expand_state = format_expand_state {
         ft: ptr::null_mut(),
         r#loop: 0,
@@ -7705,18 +7686,20 @@ unsafe fn format_replace(
             tm_zone: ptr::null(),
         },
     };
+    let key_bytes = std::slice::from_raw_parts(key.cast(), keylen);
+    let (built_modifiers, key_offset) = format_build_modifiers(&mut *es, key_bytes);
+    list = built_modifiers;
     copy0 = xstrndup(key, keylen);
-    copy = copy0;
-    list = format_build_modifiers(es, &raw mut copy);
+    copy = copy0.add(key_offset);
     for (index, modifier) in list
         .iter_mut()
         .enumerate()
     {
         fm = modifier as *mut format_modifier;
-        if format_logging(ft) != 0 {
+        if format_logging(&*ft) != 0 {
             format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
                 write!(message, "modifier {index} is ");
-                message.c_str(&raw mut (*fm).modifier as *mut ::core::ffi::c_char);
+                message.bytes(&(*fm).name);
             });
             for (argument_index, argument) in (*fm)
                 .args
@@ -7725,12 +7708,16 @@ unsafe fn format_replace(
             {
                 format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
                     write!(message, "modifier {index} argument {argument_index}: ");
-                    message.c_str(argument.as_ptr());
+                    message.bytes(argument);
                 });
             }
         }
-        if (*fm).size == 1 {
-            match (*fm).modifier[0usize] as i32 {
+        if (*fm)
+            .name
+            .len()
+            == 1
+        {
+            match (&(*fm).name)[0] as i32 {
                 109 | 60 | 62 => {
                     cmp = fm;
                 }
@@ -7754,21 +7741,20 @@ unsafe fn format_replace(
                         .args
                         .is_empty()
                     {
-                        limit = strtonum(
+                        limit = match strtonum_bytes(
                             (*fm).argument(0),
                             -(FORMAT_MAX_WIDTH as i64),
                             FORMAT_MAX_WIDTH as i64,
-                            &raw mut errstr,
-                        ) as i32;
-                        if !errstr.is_null() {
-                            limit = 0 as i32;
-                        }
+                        ) {
+                            Ok(limit) => limit as i32,
+                            Err(_) => 0,
+                        };
                         if (*fm)
                             .args
                             .len()
                             >= 2
                         {
-                            marker = (*fm).argument(1);
+                            marker = Some(BString::from((*fm).argument(1)));
                         }
                     }
                 }
@@ -7777,15 +7763,14 @@ unsafe fn format_replace(
                         .args
                         .is_empty()
                     {
-                        width = strtonum(
+                        width = match strtonum_bytes(
                             (*fm).argument(0),
                             -(FORMAT_MAX_WIDTH as i64),
                             FORMAT_MAX_WIDTH as i64,
-                            &raw mut errstr,
-                        ) as i32;
-                        if !errstr.is_null() {
-                            width = 0 as i32;
-                        }
+                        ) {
+                            Ok(width) => width as i32,
+                            Err(_) => 0,
+                        };
                     }
                 }
                 65 => {
@@ -7794,10 +7779,10 @@ unsafe fn format_replace(
                         .args
                         .is_empty()
                     {
-                        cycle_count = strtonum((*fm).argument(0), 1 as i64, 100 as i64, &raw mut errstr) as u32;
-                        if !errstr.is_null() {
-                            cycle_count = 1 as u32;
-                        }
+                        cycle_count = match strtonum_bytes((*fm).argument(0), 1, 100) {
+                            Ok(count) => count as u32,
+                            Err(_) => 1,
+                        };
                     }
                 }
                 119 => {
@@ -7902,7 +7887,8 @@ unsafe fn format_replace(
                                 .contains(&b'f')
                         {
                             free(time_format as *mut ::core::ffi::c_void);
-                            time_format = format_strip(es, (*fm).argument(1));
+                            let stripped = format_strip_bytes(&mut *es, (&(*fm).args)[1].as_bytes());
+                            time_format = format_bytes(&stripped);
                         }
                     }
                 }
@@ -8025,7 +8011,7 @@ unsafe fn format_replace(
                         .len()
                         == 1
                     {
-                        loop_flags = (*fm).argument(0);
+                        loop_flags = BString::from((*fm).argument(0));
                     }
                 }
                 86 => {
@@ -8035,7 +8021,7 @@ unsafe fn format_replace(
                         .len()
                         == 1
                     {
-                        loop_flags = (*fm).argument(0);
+                        loop_flags = BString::from((*fm).argument(0));
                     }
                 }
                 76 => {
@@ -8065,44 +8051,31 @@ unsafe fn format_replace(
                 }
                 _ => {}
             }
-        } else if (*fm).size == 2 {
-            if strcmp(
-                &raw mut (*fm).modifier as *mut ::core::ffi::c_char,
-                b"||\0".as_ptr() as *const ::core::ffi::c_char,
-            ) == 0 as i32
-                || strcmp(
-                    &raw mut (*fm).modifier as *mut ::core::ffi::c_char,
-                    b"&&\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as i32
-            {
+        } else if (*fm)
+            .name
+            .len()
+            == 2
+        {
+            if matches!(
+                (*fm)
+                    .name
+                    .as_bytes(),
+                b"||" | b"&&"
+            ) {
                 bool_op_n = fm;
-            } else if strcmp(
-                &raw mut (*fm).modifier as *mut ::core::ffi::c_char,
-                b"!!\0".as_ptr() as *const ::core::ffi::c_char,
-            ) == 0 as i32
-            {
+            } else if (*fm).name == b"!!" {
                 modifiers |= FORMAT_NOT_NOT as u64;
-            } else if strcmp(
-                &raw mut (*fm).modifier as *mut ::core::ffi::c_char,
-                b"==\0".as_ptr() as *const ::core::ffi::c_char,
-            ) == 0 as i32
-                || strcmp(
-                    &raw mut (*fm).modifier as *mut ::core::ffi::c_char,
-                    b"!=\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as i32
-                || strcmp(
-                    &raw mut (*fm).modifier as *mut ::core::ffi::c_char,
-                    b">=\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as i32
-                || strcmp(
-                    &raw mut (*fm).modifier as *mut ::core::ffi::c_char,
-                    b"<=\0".as_ptr() as *const ::core::ffi::c_char,
-                ) == 0 as i32
-            {
+            } else if matches!(
+                (*fm)
+                    .name
+                    .as_bytes(),
+                b"==" | b"!=" | b">=" | b"<="
+            ) {
                 cmp = fm;
             }
         }
     }
+    let loop_flags = literal_value(&loop_flags);
     '_done: {
         if modifiers & FORMAT_CLIENT_TERMCAP as u64 != 0
             || modifiers & FORMAT_CLIENT_TERMFEAT as u64 != 0
@@ -8141,11 +8114,13 @@ unsafe fn format_replace(
                     }
                 }
                 if modifiers & FORMAT_CLIENT_ENVIRON as u64 != 0 {
-                    value = match environment::find_entry(client.environ, copy) {
-                        Some(envent) => match envent.value() {
-                            EnvironmentValue::Value(environ_value) => xstrdup(environ_value.as_ptr()),
-                            EnvironmentValue::Cleared => xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char),
-                        },
+                    let copy_value = owned_format_input(copy);
+                    let environ_value = match (&*client.environ).find_bytes(copy_value.as_bytes()) {
+                        Some(entry) => entry.value_bytes(),
+                        None => None,
+                    };
+                    value = match environ_value {
+                        Some(environ_value) => format_bytes(&environ_value),
                         None => xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char),
                     };
                 }
@@ -8164,14 +8139,18 @@ unsafe fn format_replace(
                 message.c_str(copy);
                 message.bytes(b"'");
             });
-            value = format_unescape(es, copy, strlen(copy));
+            let literal_input = owned_format_input(copy);
+            let literal = format_unescape_bytes(&mut *es, literal_input.as_bytes());
+            value = format_bytes(&literal);
         } else if modifiers & FORMAT_CHARACTER as u64 != 0 {
             new = format_expand1(es, copy);
-            c = strtonum(new, 32 as i64, 126 as i64, &raw mut errstr) as i32;
-            if !errstr.is_null() {
-                value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-            } else {
-                xasprintf(&raw mut value, b"%c\0".as_ptr() as *const ::core::ffi::c_char, c);
+            let character_value = owned_format_input(new);
+            match strtonum_bytes(character_value.as_bytes(), 32, 126) {
+                Ok(character) => {
+                    c = character as i32;
+                    xasprintf(&raw mut value, b"%c\0".as_ptr() as *const ::core::ffi::c_char, c);
+                }
+                Err(_) => value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char),
             }
             free(new as *mut ::core::ffi::c_void);
         } else if modifiers & FORMAT_COLOUR as u64 != 0 {
@@ -8231,12 +8210,12 @@ unsafe fn format_replace(
                         break '_done;
                     }
                 } else if modifiers & FORMAT_OPTIONS as u64 != 0 {
-                    value = format_loop_options(es, copy, loop_flags);
+                    value = format_loop_options(es, copy, loop_flags.as_ptr());
                     if !value.is_null() {
                         break '_done;
                     }
                 } else if modifiers as u64 & FORMAT_ENVIRON != 0 {
-                    value = format_loop_environ(es, copy, loop_flags);
+                    value = format_loop_environ(es, copy, loop_flags.as_ptr());
                     if !value.is_null() {
                         break '_done;
                     }
@@ -8285,32 +8264,34 @@ unsafe fn format_replace(
                     };
                     left = chosen_left;
                     right = chosen_right;
-                    nrep = strtonum(right, 1 as i64, FORMAT_MAX_REPEAT as i64, &raw mut errstr) as u32;
                     's_1226: {
-                        if !errstr.is_null() {
-                            value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-                        } else {
-                            value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-                            i = 0 as u32;
-                            loop {
-                                if i >= nrep {
-                                    break 's_1226;
-                                }
-                                if format_check_time(es, &raw mut check) == 0 {
-                                    free(right as *mut ::core::ffi::c_void);
-                                    free(left as *mut ::core::ffi::c_void);
-                                    free(value as *mut ::core::ffi::c_void);
-                                    break '_fail;
-                                } else {
-                                    xasprintf(
-                                        &raw mut new,
-                                        b"%s%s\0".as_ptr() as *const ::core::ffi::c_char,
-                                        value,
-                                        left,
-                                    );
-                                    free(value as *mut ::core::ffi::c_void);
-                                    value = new;
-                                    i = i + 1;
+                        let repeat_value = owned_format_input(right);
+                        match strtonum_bytes(repeat_value.as_bytes(), 1, FORMAT_MAX_REPEAT as i64) {
+                            Err(_) => value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char),
+                            Ok(repeat) => {
+                                nrep = repeat as u32;
+                                value = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
+                                i = 0 as u32;
+                                loop {
+                                    if i >= nrep {
+                                        break 's_1226;
+                                    }
+                                    if !format_check_time(&mut *es, Some(&mut check)) {
+                                        free(right as *mut ::core::ffi::c_void);
+                                        free(left as *mut ::core::ffi::c_void);
+                                        free(value as *mut ::core::ffi::c_void);
+                                        break '_fail;
+                                    } else {
+                                        xasprintf(
+                                            &raw mut new,
+                                            b"%s%s\0".as_ptr() as *const ::core::ffi::c_char,
+                                            value,
+                                            left,
+                                        );
+                                        free(value as *mut ::core::ffi::c_void);
+                                        value = new;
+                                        i = i + 1;
+                                    }
                                 }
                             }
                         }
@@ -8325,17 +8306,9 @@ unsafe fn format_replace(
                     value = format_bool_op_1(es, copy, false);
                     break '_done;
                 } else if !bool_op_n.is_null() {
-                    if strcmp(
-                        &raw mut (*bool_op_n).modifier as *mut ::core::ffi::c_char,
-                        b"||\0".as_ptr() as *const ::core::ffi::c_char,
-                    ) == 0 as i32
-                    {
+                    if (*bool_op_n).name == b"||" {
                         value = format_bool_op_n(es, copy, false);
-                    } else if strcmp(
-                        &raw mut (*bool_op_n).modifier as *mut ::core::ffi::c_char,
-                        b"&&\0".as_ptr() as *const ::core::ffi::c_char,
-                    ) == 0 as i32
-                    {
+                    } else if (*bool_op_n).name == b"&&" {
                         value = format_bool_op_n(es, copy, true);
                     }
                     break '_done;
@@ -8343,7 +8316,7 @@ unsafe fn format_replace(
                     let Some((chosen_left, chosen_right)) = format_choose(es, copy, true) else {
                         format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
                             message.bytes(b"compare ");
-                            message.c_str(&raw mut (*cmp).modifier as *mut ::core::ffi::c_char);
+                            message.bytes(&(*cmp).name);
                             message.bytes(b" syntax error: ");
                             message.c_str(copy);
                         });
@@ -8353,26 +8326,22 @@ unsafe fn format_replace(
                     right = chosen_right;
                     format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
                         message.bytes(b"compare ");
-                        message.c_str(&raw mut (*cmp).modifier as *mut ::core::ffi::c_char);
+                        message.bytes(&(*cmp).name);
                         message.bytes(b" left is: ");
                         message.c_str(left);
                     });
                     format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
                         message.bytes(b"compare ");
-                        message.c_str(&raw mut (*cmp).modifier as *mut ::core::ffi::c_char);
+                        message.bytes(&(*cmp).name);
                         message.bytes(b" right is: ");
                         message.c_str(right);
                     });
-                    let name = CStr::from_ptr(
-                        (*cmp)
-                            .modifier
-                            .as_ptr(),
-                    );
-                    if name.to_bytes() == b"m" {
+                    let name = &(*cmp).name;
+                    if name == b"m" {
                         value = format_match(cmp, left, right);
                     } else {
                         let order = CStr::from_ptr(left).cmp(CStr::from_ptr(right));
-                        let result = match name.to_bytes() {
+                        let result = match name.as_bytes() {
                             b"==" => order.is_eq(),
                             b"!=" => order.is_ne(),
                             b"<" => order.is_lt(),
@@ -8447,33 +8416,39 @@ unsafe fn format_replace(
         free(value as *mut ::core::ffi::c_void);
         value = new;
     } else if modifiers & FORMAT_EXPANDTIME as u64 != 0 {
-        format_copy_state(&raw mut next, es, FORMAT_EXPAND_TIME);
+        format_copy_state(&mut next, &*es, FORMAT_EXPAND_TIME);
         new = format_expand1(&raw mut next, value);
         free(value as *mut ::core::ffi::c_void);
         value = new;
     }
     for &substitution in &sub {
-        left = format_expand1(es, (*substitution).argument(0));
-        right = format_expand1(es, (*substitution).argument(1));
-        new = format_sub(substitution, value, left, right);
+        let expanded_left = format_expand1_bytes(es, (*substitution).argument(0));
+        let expanded_right = format_expand1_bytes(es, (*substitution).argument(1));
+        let left_argument = literal_value(&expanded_left);
+        let right_argument = literal_value(&expanded_right);
+        new = format_sub(substitution, value, left_argument.as_ptr(), right_argument.as_ptr());
         format_log(es, b"format_replace\0".as_ptr() as *const ::core::ffi::c_char, |message| {
             message.bytes(b"substitute '");
-            message.c_str(left);
+            message.bytes(&expanded_left);
             message.bytes(b"' to '");
-            message.c_str(right);
+            message.bytes(&expanded_right);
             message.bytes(b"': ");
             message.c_str(new);
         });
         free(value as *mut ::core::ffi::c_void);
         value = new;
-        free(right as *mut ::core::ffi::c_void);
-        free(left as *mut ::core::ffi::c_void);
     }
     if limit > 0 as i32 {
         new = format_trim_left(value, limit as u32);
-        if !marker.is_null() && strcmp(new, value) != 0 as i32 {
+        if let Some(marker) = marker
+            .as_ref()
+            .filter(|_| strcmp(new, value) != 0)
+        {
             free(value as *mut ::core::ffi::c_void);
-            xasprintf(&raw mut value, b"%s%s\0".as_ptr() as *const ::core::ffi::c_char, new, marker);
+            let mut marked = Vec::new();
+            append_c_string_bytes(&mut marked, new);
+            marked.extend_from_slice(marker);
+            value = format_bytes(&marked);
             free(new as *mut ::core::ffi::c_void);
         } else {
             free(value as *mut ::core::ffi::c_void);
@@ -8485,9 +8460,14 @@ unsafe fn format_replace(
         });
     } else if limit < 0 as i32 {
         new = format_trim_right(value, -limit as u32);
-        if !marker.is_null() && strcmp(new, value) != 0 as i32 {
+        if let Some(marker) = marker
+            .as_ref()
+            .filter(|_| strcmp(new, value) != 0)
+        {
             free(value as *mut ::core::ffi::c_void);
-            xasprintf(&raw mut value, b"%s%s\0".as_ptr() as *const ::core::ffi::c_char, marker, new);
+            let mut marked = marker.to_vec();
+            append_c_string_bytes(&mut marked, new);
+            value = format_bytes(&marked);
             free(new as *mut ::core::ffi::c_void);
         } else {
             free(value as *mut ::core::ffi::c_void);
@@ -8542,225 +8522,259 @@ unsafe fn format_replace(
     free(time_format as *mut ::core::ffi::c_void);
     return 0 as i32;
 }
-unsafe fn format_expand1(
-    es: *mut format_expand_state,
-    mut fmt: *const ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_char {
+fn format_alias(byte: u8) -> Option<&'static [u8]> {
+    match byte {
+        b'D' => Some(b"pane_id"),
+        b'F' => Some(b"window_flags"),
+        b'H' => Some(b"host"),
+        b'I' => Some(b"window_index"),
+        b'P' => Some(b"pane_index"),
+        b'S' => Some(b"session_name"),
+        b'T' => Some(b"pane_title"),
+        b'W' => Some(b"window_name"),
+        b'h' => Some(b"host_short"),
+        _ => None,
+    }
+}
+
+unsafe fn format_expand1_bytes(es: *mut format_expand_state, input: &[u8]) -> BString {
     let ft = (*es).ft;
-    let mut buffer = Vec::with_capacity(64);
-    let mut ptr: *const ::core::ffi::c_char = ptr::null();
-    let mut s: *const ::core::ffi::c_char = ptr::null();
-    let mut style_end: *const ::core::ffi::c_char = ptr::null();
-    let mut n: usize = 0;
-    let mut ch: i32 = 0;
-    let mut brackets: i32 = 0;
-    let mut expanded: [::core::ffi::c_char; 8192] = [0; 8192];
-    if fmt.is_null() || *fmt as i32 == '\0' as i32 || format_check_time(es, ptr::null_mut()) == 0 {
-        return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
+    let input = c_string_bytes(input);
+    if input.is_empty() || !format_check_time(&mut *es, None) {
+        return BString::default();
     }
     if (*es).r#loop == FORMAT_LOOP_LIMIT as u32 {
-        format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            // `%u` reinterprets the signed loop-limit constant.
+        format_log(es, c"format_expand1".as_ptr(), |message| {
             write!(message, "reached loop limit ({})", FORMAT_LOOP_LIMIT as u32);
         });
-        return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
+        return BString::default();
     }
-    (*es).r#loop = (*es).r#loop + 1;
-    format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+
+    (*es).r#loop += 1;
+    format_log(es, c"format_expand1".as_ptr(), |message| {
         message.bytes(b"expanding format: ");
-        message.c_str(fmt);
+        message.bytes(input);
     });
-    if (*es).flags & FORMAT_EXPAND_TIME != 0
-        && !(strchr(fmt, '%' as i32) as *const ::core::ffi::c_char).is_null()
-    {
-        if (*es).time == 0 as i64 {
+
+    let mut time_expanded = [0 as ::core::ffi::c_char; 8192];
+    let input = if (*es).flags & FORMAT_EXPAND_TIME != 0 && input.contains(&b'%') {
+        if (*es).time == 0 {
             (*es).time = time(ptr::null_mut());
             localtime_r(&raw mut (*es).time, &raw mut (*es).tm);
         }
-        if format_strftime(
-            &raw mut expanded as *mut ::core::ffi::c_char,
-            size_of::<[::core::ffi::c_char; 8192]>(),
-            fmt,
-            &raw mut (*es).tm,
-        ) == 0 as usize
+        let format = build_c_string_or_fatal(|message| message.bytes(input));
+        if format_strftime(time_expanded.as_mut_ptr(), time_expanded.len(), format.as_ptr(), &raw mut (*es).tm)
+            == 0
         {
-            format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"format is too long")
-            });
-            return xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
+            format_log(es, c"format_expand1".as_ptr(), |message| message.bytes(b"format is too long"));
+            (*es).r#loop -= 1;
+            return BString::default();
         }
-        if format_logging(ft) != 0 && strcmp(&raw mut expanded as *mut ::core::ffi::c_char, fmt) != 0 as i32 {
-            format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+        let expanded = std::slice::from_raw_parts(
+            time_expanded
+                .as_ptr()
+                .cast(),
+            time_expanded.len(),
+        );
+        let expanded = c_string_bytes(expanded);
+        if format_logging(&*ft) != 0 && expanded != input {
+            format_log(es, c"format_expand1".as_ptr(), |message| {
                 message.bytes(b"after time expanded: ");
-                message.c_str(&raw mut expanded as *mut ::core::ffi::c_char);
+                message.bytes(expanded);
             });
         }
-        fmt = &raw mut expanded as *mut ::core::ffi::c_char;
-    }
-    while *fmt as i32 != '\0' as i32 {
-        if *fmt as i32 != '#' as i32 {
-            buffer.push(*fmt as u8);
-            fmt = fmt.add(1);
-        } else {
-            fmt = fmt.offset(1);
-            if *fmt as i32 == '\0' as i32 {
-                break;
-            }
-            ch = *fmt as u8 as i32;
-            fmt = fmt.add(1);
-            match ch {
-                40 => {
-                    brackets = 1 as i32;
-                    ptr = fmt;
-                    while *ptr as i32 != '\0' as i32 {
-                        if *ptr as i32 == '(' as i32 {
-                            brackets += 1;
-                        }
-                        if *ptr as i32 == ')' as i32 && {
-                            brackets -= 1;
-                            brackets == 0 as i32
-                        } {
-                            break;
-                        }
-                        ptr = ptr.offset(1);
-                    }
-                    if *ptr as i32 != ')' as i32 || brackets != 0 as i32 {
-                        break;
-                    }
-                    n = ptr.offset_from(fmt) as usize;
-                    let name = bounded_value(std::slice::from_raw_parts(fmt.cast(), n), n);
-                    format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                        message.bytes(b"found #(): ");
-                        message.c_str(name.as_ptr());
-                    });
-                    let out = if (*ft).flags & FORMAT_NOJOBS != 0 || (*es).flags & FORMAT_EXPAND_NOJOBS != 0 {
-                        format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                            message.bytes(b"#() is disabled")
-                        });
-                        xstrdup(c"".as_ptr())
-                    } else {
-                        let out = format_job_get(es, name.as_ptr());
-                        format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                            message.bytes(b"#() result: ");
-                            message.c_str(out);
-                        });
-                        out
-                    };
-                    append_c_string_bytes(&mut buffer, out);
-                    free(out.cast());
-                    fmt = fmt.offset((n + 1) as isize);
-                    continue;
-                }
-                123 => {
-                    ptr = format_skip1(
-                        es,
-                        (fmt as *mut ::core::ffi::c_char).offset(-(2 as i32 as isize)),
-                        b"}\0".as_ptr() as *const ::core::ffi::c_char,
-                    );
-                    if ptr.is_null() {
-                        break;
-                    }
-                    n = ptr.offset_from(fmt) as usize;
-                    format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                        message.bytes(b"found #{}: ");
-                        message.c_str_precision(fmt, n as i32);
-                    });
-                    if format_replace(es, fmt, n, &mut buffer) != 0 {
-                        break;
-                    }
-                    fmt = fmt.offset((n + 1) as isize);
-                    continue;
-                }
-                91 | 35 => {
-                    ptr = fmt.offset(-((ch == '[' as i32) as i32 as isize));
-                    n = (2 as i32 - (ch == '[' as i32) as i32) as usize;
-                    while *ptr as i32 == '#' as i32 {
-                        ptr = ptr.offset(1);
-                        n = n + 1;
-                    }
-                    if *ptr as i32 == '[' as i32 {
-                        style_end = format_skip1(
-                            es,
-                            fmt.offset(-(2 as i32 as isize)),
-                            b"]\0".as_ptr() as *const ::core::ffi::c_char,
-                        );
-                        format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                            write!(message, "found #*{n}[")
-                        });
-                        let style = std::slice::from_raw_parts(
-                            fmt.sub(2)
-                                .cast::<u8>(),
-                            n + 1,
-                        );
-                        buffer.extend_from_slice(style);
-                        fmt = ptr.offset(1 as i32 as isize);
-                        continue;
-                    }
-                }
-                125 | 44 => {}
-                _ => {
-                    s = ptr::null();
-                    if fmt > style_end {
-                        if ch >= 'A' as i32 && ch <= 'Z' as i32 {
-                            s = FORMAT_UPPER[(ch - 'A' as i32) as usize];
-                        } else if ch >= 'a' as i32 && ch <= 'z' as i32 {
-                            s = FORMAT_LOWER[(ch - 'a' as i32) as usize];
-                        }
-                    }
-                    if s.is_null() {
-                        buffer.extend_from_slice(&[b'#', ch as u8]);
-                        continue;
-                    } else {
-                        n = strlen(s);
-                        format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                            message.bytes(b"found #");
-                            message.narrow_char(ch);
-                            message.bytes(b": ");
-                            message.c_str(s);
-                        });
-                        if format_replace(es, s, n, &mut buffer) != 0 {
-                            break;
-                        } else {
-                            continue;
-                        }
-                    }
-                }
-            }
-            format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                message.bytes(b"found #");
-                message.narrow_char(ch);
-            });
-            buffer.push(ch as u8);
+        expanded
+    } else {
+        input
+    };
+
+    let mut buffer = Vec::with_capacity(input.len());
+    let mut offset = 0;
+    let mut style_end = None;
+    while offset < input.len() {
+        if input[offset] != b'#' {
+            buffer.push(input[offset]);
+            offset += 1;
+            continue;
         }
+        offset += 1;
+        if offset == input.len() {
+            break;
+        }
+
+        let byte = input[offset];
+        offset += 1;
+        match byte {
+            b'(' => {
+                let command_start = offset;
+                let mut brackets = 1;
+                while offset < input.len() && brackets != 0 {
+                    match input[offset] {
+                        b'(' => brackets += 1,
+                        b')' => brackets -= 1,
+                        _ => {}
+                    }
+                    offset += 1;
+                }
+                if brackets != 0 {
+                    break;
+                }
+                let command = &input[command_start..offset - 1];
+                format_log(es, c"format_expand1".as_ptr(), |message| {
+                    message.bytes(b"found #(): ");
+                    message.bytes(command);
+                });
+                if (*ft).flags & FORMAT_NOJOBS == 0 && (*es).flags & FORMAT_EXPAND_NOJOBS == 0 {
+                    let command = build_c_string_or_fatal(|message| message.bytes(command));
+                    let output = format_job_get(es, command.as_ptr());
+                    append_c_string_bytes(&mut buffer, output);
+                    free(output.cast());
+                } else {
+                    format_log(es, c"format_expand1".as_ptr(), |message| message.bytes(b"#() is disabled"));
+                }
+                continue;
+            }
+            b'{' => {
+                let Some(end) = format_skip_bytes(Some(&mut *es), input, offset - 2, b"}") else {
+                    break;
+                };
+                let key = &input[offset..end];
+                format_log(es, c"format_expand1".as_ptr(), |message| {
+                    message.bytes(b"found #{}: ");
+                    message.bytes(key);
+                });
+                let key = build_c_string_or_fatal(|message| message.bytes(key));
+                if format_replace(
+                    es,
+                    key.as_ptr(),
+                    key.as_bytes()
+                        .len(),
+                    &mut buffer,
+                ) != 0
+                {
+                    break;
+                }
+                offset = end + 1;
+                continue;
+            }
+            b'[' | b'#' => {
+                let mut marker = offset - usize::from(byte == b'[');
+                let mut marker_len = 2 - usize::from(byte == b'[');
+                while input.get(marker) == Some(&b'#') {
+                    marker += 1;
+                    marker_len += 1;
+                }
+                if input.get(marker) == Some(&b'[') {
+                    style_end = format_skip_bytes(Some(&mut *es), input, offset - 2, b"]");
+                    format_log(es, c"format_expand1".as_ptr(), |message| {
+                        write!(message, "found #*{marker_len}[")
+                    });
+                    buffer.extend_from_slice(&input[offset - 2..offset - 2 + marker_len + 1]);
+                    offset = marker + 1;
+                    continue;
+                }
+            }
+            b'}' | b',' => {}
+            _ => {
+                let alias = style_end
+                    .is_none_or(|end| offset > end)
+                    .then(|| format_alias(byte))
+                    .flatten();
+                if let Some(alias) = alias {
+                    format_log(es, c"format_expand1".as_ptr(), |message| {
+                        message.bytes(b"found #");
+                        message.bytes(&[byte]);
+                        message.bytes(b": ");
+                        message.bytes(alias);
+                    });
+                    let key = build_c_string_or_fatal(|message| message.bytes(alias));
+                    if format_replace(es, key.as_ptr(), alias.len(), &mut buffer) != 0 {
+                        break;
+                    }
+                    continue;
+                }
+                buffer.extend_from_slice(&[b'#', byte]);
+                continue;
+            }
+        }
+        format_log(es, c"format_expand1".as_ptr(), |message| {
+            message.bytes(b"found #");
+            message.bytes(&[byte]);
+        });
+        buffer.push(byte);
     }
-    let result = format_bytes(&buffer);
-    format_log(es, b"format_expand1\0".as_ptr() as *const ::core::ffi::c_char, |message| {
+
+    format_log(es, c"format_expand1".as_ptr(), |message| {
         message.bytes(b"result is: ");
-        message.c_str(result);
+        message.bytes(&buffer);
     });
-    (*es).r#loop = (*es).r#loop - 1;
-    result
+    (*es).r#loop -= 1;
+    buffer.into()
 }
+
+unsafe fn format_expand1(
+    es: *mut format_expand_state,
+    format: *const ::core::ffi::c_char,
+) -> *mut ::core::ffi::c_char {
+    let format = owned_format_input(format);
+    let expanded = format_expand1_bytes(es, format.as_bytes());
+    format_bytes(&expanded)
+}
+
+impl format_tree {
+    fn expand_with_flags(&mut self, format: &[u8], flags: i32) -> BString {
+        // SAFETY: the state borrows this tree for the synchronous expansion and
+        // callbacks follow the tree's existing reentry contract.
+        unsafe {
+            let mut state: format_expand_state = mem::zeroed();
+            state.ft = self;
+            state.flags = flags;
+            state.start_time = get_timer();
+            format_expand1_bytes(&raw mut state, format)
+        }
+    }
+
+    /// Expands raw format bytes and owns the resulting bytes.
+    pub fn expand(&mut self, format: &[u8]) -> BString {
+        self.expand_with_flags(format, 0)
+    }
+
+    /// Expands raw format bytes after applying strftime substitutions.
+    pub fn expand_time(&mut self, format: &[u8]) -> BString {
+        self.expand_with_flags(format, FORMAT_EXPAND_TIME)
+    }
+}
+
 pub unsafe fn format_expand_time(
-    mut ft: *mut format_tree,
-    mut fmt: *const ::core::ffi::c_char,
+    ft: *mut format_tree,
+    fmt: *const ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
-    let mut es: format_expand_state = mem::zeroed();
-    es.ft = ft;
-    es.flags = FORMAT_EXPAND_TIME;
-    es.start_time = get_timer();
-    return format_expand1(&raw mut es, fmt);
+    let format = owned_format_input(fmt);
+    let expanded = (&mut *ft).expand_time(format.as_bytes());
+    format_bytes(&expanded)
 }
-pub unsafe fn format_expand(
-    mut ft: *mut format_tree,
-    mut fmt: *const ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_char {
-    let mut es: format_expand_state = mem::zeroed();
-    es.ft = ft;
-    es.flags = 0 as i32;
-    es.start_time = get_timer();
-    return format_expand1(&raw mut es, fmt);
+pub unsafe fn format_expand(ft: *mut format_tree, fmt: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
+    let format = owned_format_input(fmt);
+    let expanded = (&mut *ft).expand(format.as_bytes());
+    format_bytes(&expanded)
 }
+
+/// Expands one format against explicit target objects and owns the result.
+pub unsafe fn format_single_bytes(
+    core: CoreHandle,
+    item: *mut cmdq_item,
+    format: &[u8],
+    client: *mut client,
+    session: *mut session,
+    winlink: *mut winlink,
+    pane: *mut window_pane,
+) -> BString {
+    let tree = format_create_defaults(core, item, client, session, winlink, pane);
+    let expanded = (&mut *tree).expand(format);
+    format_free(tree);
+    expanded
+}
+
 pub unsafe fn format_single(
     core: CoreHandle,
     item: *mut cmdq_item,
@@ -8770,9 +8784,23 @@ pub unsafe fn format_single(
     wl: *mut winlink,
     wp: *mut window_pane,
 ) -> *mut ::core::ffi::c_char {
-    let ft = format_create_defaults(core, item, c, s, wl, wp);
-    let expanded = format_expand(ft, fmt);
-    format_free(ft);
+    let format = owned_format_input(fmt);
+    let expanded = format_single_bytes(core, item, format.as_bytes(), c, s, wl, wp);
+    format_bytes(&expanded)
+}
+
+/// Expands one format without jobs and owns the result.
+pub unsafe fn format_single_no_jobs_bytes(
+    item: *mut cmdq_item,
+    format: &[u8],
+    client: *mut client,
+    session: *mut session,
+    winlink: *mut winlink,
+    pane: *mut window_pane,
+) -> BString {
+    let tree = format_create_defaults_no_jobs(item, client, session, winlink, pane);
+    let expanded = (&mut *tree).expand(format);
+    format_free(tree);
     expanded
 }
 
@@ -8784,10 +8812,20 @@ pub unsafe fn format_single_no_jobs(
     wl: *mut winlink,
     wp: *mut window_pane,
 ) -> *mut ::core::ffi::c_char {
-    let ft = format_create_defaults_no_jobs(item, c, s, wl, wp);
-    let expanded = format_expand(ft, fmt);
-    format_free(ft);
-    expanded
+    let format = owned_format_input(fmt);
+    let expanded = format_single_no_jobs_bytes(item, format.as_bytes(), c, s, wl, wp);
+    format_bytes(&expanded)
+}
+
+/// Expands one format using a find state and owns the result.
+pub unsafe fn format_single_from_state_bytes(
+    core: CoreHandle,
+    item: *mut cmdq_item,
+    format: &[u8],
+    client: *mut client,
+    state: &cmd_find_state,
+) -> BString {
+    format_single_bytes(core, item, format, client, state.session(), state.winlink(), state.pane())
 }
 
 pub unsafe fn format_single_from_state(
@@ -8797,7 +8835,19 @@ pub unsafe fn format_single_from_state(
     c: *mut client,
     state: &cmd_find_state,
 ) -> *mut ::core::ffi::c_char {
-    format_single(core, item, fmt, c, state.session(), state.winlink(), state.pane())
+    let format = owned_format_input(fmt);
+    let expanded = format_single_from_state_bytes(core, item, format.as_bytes(), c, state);
+    format_bytes(&expanded)
+}
+
+/// Expands one format using a find state without jobs and owns the result.
+pub unsafe fn format_single_from_state_no_jobs_bytes(
+    item: *mut cmdq_item,
+    format: &[u8],
+    client: *mut client,
+    state: &cmd_find_state,
+) -> BString {
+    format_single_no_jobs_bytes(item, format, client, state.session(), state.winlink(), state.pane())
 }
 
 pub unsafe fn format_single_from_state_no_jobs(
@@ -8806,7 +8856,15 @@ pub unsafe fn format_single_from_state_no_jobs(
     c: *mut client,
     state: &cmd_find_state,
 ) -> *mut ::core::ffi::c_char {
-    format_single_no_jobs(item, fmt, c, state.session(), state.winlink(), state.pane())
+    let format = owned_format_input(fmt);
+    let expanded = format_single_from_state_no_jobs_bytes(item, format.as_bytes(), c, state);
+    format_bytes(&expanded)
+}
+
+/// Expands one format using the queue target and owns the result.
+pub unsafe fn format_single_from_target_bytes(core: CoreHandle, item: *mut cmdq_item, format: &[u8]) -> BString {
+    let target_client = cmdq_get_target_client(item);
+    format_single_from_state_bytes(core, item, format, target_client, cmdq_get_target(item))
 }
 
 pub unsafe fn format_single_from_target(
@@ -8814,16 +8872,24 @@ pub unsafe fn format_single_from_target(
     item: *mut cmdq_item,
     fmt: *const ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
-    let tc = cmdq_get_target_client(item);
-    format_single_from_state(core, item, fmt, tc, cmdq_get_target(item))
+    let format = owned_format_input(fmt);
+    let expanded = format_single_from_target_bytes(core, item, format.as_bytes());
+    format_bytes(&expanded)
+}
+
+/// Expands one format using the queue target without jobs and owns the result.
+pub unsafe fn format_single_from_target_no_jobs_bytes(item: *mut cmdq_item, format: &[u8]) -> BString {
+    let target_client = cmdq_get_target_client(item);
+    format_single_from_state_no_jobs_bytes(item, format, target_client, cmdq_get_target(item))
 }
 
 pub unsafe fn format_single_from_target_no_jobs(
     item: *mut cmdq_item,
     fmt: *const ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
-    let tc = cmdq_get_target_client(item);
-    format_single_from_state_no_jobs(item, fmt, tc, cmdq_get_target(item))
+    let format = owned_format_input(fmt);
+    let expanded = format_single_from_target_no_jobs_bytes(item, format.as_bytes());
+    format_bytes(&expanded)
 }
 
 unsafe fn format_create_defaults_with_context(
@@ -8978,14 +9044,20 @@ pub unsafe fn format_defaults(
     }
     if wp.is_null() && !wl.is_null() {
         let winlink = &*wl;
-        let window = &*winlink.window();
+        let window = winlink.window();
+        let window = &*window;
         wp = window.active();
     }
     if !c.is_null() {
-        format_defaults_client(ft, c);
+        format_defaults_client(
+            &mut *ft,
+            c,
+            (*c).session
+                .as_ref(),
+        );
     }
     if !s.is_null() {
-        format_defaults_session(ft, s);
+        format_defaults_session(&mut *ft, &*s);
     }
     if !wl.is_null() {
         format_defaults_winlink(ft, wl);
@@ -8998,41 +9070,41 @@ pub unsafe fn format_defaults(
         format_defaults_paste_buffer(ft, pb);
     }
 }
-unsafe fn format_defaults_session(mut ft: *mut format_tree, mut s: *mut session) {
-    (*ft).s = s;
+fn format_defaults_session(tree: &mut format_tree, session: &session) {
+    tree.set_session(Some(session));
 }
-unsafe fn format_defaults_client(mut ft: *mut format_tree, mut c: *mut client) {
-    if (*ft)
-        .s
+fn format_defaults_client(tree: &mut format_tree, client: *mut client, session: Option<&session>) {
+    if tree
+        .session()
         .is_null()
     {
-        (*ft).s = (*c).session;
+        tree.set_session(session);
     }
-    (*ft).c = c;
+    tree.c = client;
 }
 pub unsafe fn format_defaults_window(mut ft: *mut format_tree, mut w: *mut window) {
-    (*ft).w = w;
+    (*ft).set_window(w.as_ref());
 }
 unsafe fn format_defaults_winlink(mut ft: *mut format_tree, mut wl: *mut winlink) {
     if (*ft)
-        .w
+        .window()
         .is_null()
     {
         let winlink = &*wl;
         format_defaults_window(ft, winlink.window());
     }
-    (*ft).wl = wl;
+    (*ft).set_winlink(wl.as_ref());
 }
 pub unsafe fn format_defaults_pane(mut ft: *mut format_tree, mut wp: *mut window_pane) {
     let mut wme: *mut window_mode_entry = ptr::null_mut();
     if (*ft)
-        .w
+        .window()
         .is_null()
     {
         let pane = &*wp;
         format_defaults_window(ft, pane.window());
     }
-    (*ft).wp = wp;
+    (*ft).set_pane(wp.as_ref());
     let pane = &*wp;
     wme = pane.current_mode();
     if !wme.is_null() {
@@ -9042,24 +9114,26 @@ pub unsafe fn format_defaults_pane(mut ft: *mut format_tree, mut wp: *mut window
 pub unsafe fn format_defaults_paste_buffer(mut ft: *mut format_tree, mut pb: *mut paste_buffer) {
     (*ft).pb = pb;
 }
-unsafe fn format_is_word_separator(mut ws: *const ::core::ffi::c_char, mut gc: *const Cell) -> i32 {
-    if utf8_cstrhas(ws, &raw const (*gc).character) != 0 {
-        return 1 as i32;
-    }
-    if (*gc)
-        .flags
-        .contains(CellFlags::TAB)
-    {
-        return 1 as i32;
-    }
-    return ((*gc)
-        .character
-        .len() as i32
-        == 1 as i32
-        && (*gc)
+fn format_is_word_separator(word_separators: &[u8], cell: &Cell) -> bool {
+    // SAFETY: the temporary is NUL-terminated for this call and `cell.character` is live.
+    let listed = unsafe {
+        utf8_cstrhas(
+            build_c_string_or_fatal(|message| message.bytes(word_separators)).as_ptr(),
+            ptr::from_ref(&cell.character),
+        ) != 0
+    };
+    listed
+        || cell
+            .flags
+            .contains(CellFlags::TAB)
+        || cell
             .character
-            .first_byte() as i32
-            == ' ' as i32) as i32;
+            .len()
+            == 1
+            && cell
+                .character
+                .first_byte()
+                == b' '
 }
 /// The scratch array the two grid walks below filled cell by cell, and the walk
 /// `utf8_tocstr` then made over it.
@@ -9147,7 +9221,9 @@ impl GridCells {
 /// interrupts, following a wrapped line in either direction.
 pub unsafe fn format_grid_word(gd: *mut Grid, mut x: u32, mut y: u32) -> Option<CString> {
     let mut gc = Cell::default();
-    let ws = options_get_string(global_s_options, c"word-separators".as_ptr());
+    // SAFETY: global session options are live while format callbacks run.
+    let options = &mut *global_s_options;
+    let word_separators = options.string(b"word-separators");
     let mut gl: *const Line;
 
     // Step 1: walk back to the separator in front of the word. Reaching the
@@ -9159,7 +9235,7 @@ pub unsafe fn format_grid_word(gd: *mut Grid, mut x: u32, mut y: u32) -> Option<
         if !gc
             .flags
             .contains(CellFlags::PADDING)
-            && format_is_word_separator(ws, &raw mut gc) != 0
+            && format_is_word_separator(&word_separators, &gc)
         {
             found = true;
             break;
@@ -9217,7 +9293,7 @@ pub unsafe fn format_grid_word(gd: *mut Grid, mut x: u32, mut y: u32) -> Option<
         {
             continue;
         }
-        if format_is_word_separator(ws, &raw mut gc) != 0 {
+        if format_is_word_separator(&word_separators, &gc) {
             break;
         }
         cells.push(&gc.character);
@@ -9341,6 +9417,125 @@ pub const LAYOUT_CUSTOM_OLD_FORMAT: i32 = 0x1 as i32;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod expansion_bytes {
+        use super::*;
+        use crate::app::server::tests::message::global_options_guard;
+        use crate::config::options::{options_create, options_free};
+
+        fn exercise_expansion_methods() {
+            unsafe {
+                let _guard = global_options_guard();
+                global_options = options_create(None);
+                global_w_options = options_create(None);
+                global_s_options = options_create(None);
+                global_environ = Box::into_raw(Box::<Environment>::default());
+
+                let tree = format_create_no_jobs(ptr::null_mut(), ptr::null_mut(), 0, 0);
+                let format_tree = &mut *tree;
+                format_tree.add(b"raw", |message| message.bytes(b"caf\xe9 \xff"));
+                assert_eq!(
+                    format_tree
+                        .expand(b"")
+                        .as_slice(),
+                    b""
+                );
+                assert_eq!(
+                    format_tree
+                        .expand(b"#{raw}")
+                        .as_slice(),
+                    b"caf\xe9 \xff"
+                );
+                assert_eq!(
+                    format_tree
+                        .expand(b"#{q:raw}")
+                        .as_slice(),
+                    b"caf\xe9\\ \xff"
+                );
+                assert_eq!(
+                    format_tree
+                        .expand(b"#{?raw,yes,no}")
+                        .as_slice(),
+                    b"yes"
+                );
+                assert_eq!(
+                    format_tree
+                        .expand(b"head\0#{raw}tail")
+                        .as_slice(),
+                    b"head"
+                );
+                assert_eq!(
+                    format_tree
+                        .expand(b"#{missing}")
+                        .as_slice(),
+                    b""
+                );
+                // A key named like a modifier that takes arguments ends the text right after it.
+                format_tree.add(b"V", |message| message.bytes(b"#0"));
+                assert_eq!(
+                    format_tree
+                        .expand(b"#{V} #{w:V}")
+                        .as_slice(),
+                    b"#0 2"
+                );
+                assert_eq!(
+                    format_tree
+                        .expand_time(b"")
+                        .as_slice(),
+                    b""
+                );
+                assert_eq!(
+                    format_tree
+                        .expand_time(b"\xff")
+                        .as_slice(),
+                    b"\xff"
+                );
+                assert_eq!(
+                    format_tree
+                        .expand_time(b"head\0tail")
+                        .as_slice(),
+                    b"head"
+                );
+                assert_eq!(
+                    format_tree
+                        .expand_time(b"#{missing}")
+                        .as_slice(),
+                    b""
+                );
+
+                format_free(tree);
+                options_free(global_options);
+                options_free(global_w_options);
+                options_free(global_s_options);
+                drop(Box::from_raw(global_environ));
+                global_options = ptr::null_mut();
+                global_w_options = ptr::null_mut();
+                global_s_options = ptr::null_mut();
+                global_environ = ptr::null_mut();
+            }
+        }
+
+        #[test]
+        fn expansion_methods_keep_raw_bytes_and_c_string_boundaries() {
+            exercise_expansion_methods()
+        }
+
+        #[test]
+        fn byte_truth_rule_cuts_at_nul() {
+            assert!(!format_true_bytes(b""));
+            assert!(!format_true_bytes(b"0"));
+            assert!(!format_true_bytes(b"0\0true"));
+            assert!(format_true_bytes(b"00"));
+            assert!(format_true_bytes(b"\xff"));
+        }
+
+        #[test]
+        fn byte_quoting_preserves_non_utf8() {
+            assert_eq!(quote_shell(b"a b\xff").as_slice(), b"a\\ b\xff");
+            assert_eq!(quote_shell_single(b"it's\xff").as_slice(), b"'it'\\''s\xff'");
+            assert_eq!(quote_style(b"a#\xff").as_slice(), b"a##\xff");
+        }
+    }
 
     #[test]
     fn scratch_builders_preserve_raw_bytes_and_order() {
@@ -9498,25 +9693,10 @@ mod tests {
 
             unsafe {
                 let ft = format_create_no_jobs(ptr::null_mut(), ptr::null_mut(), 0, 0);
-                format_add(
-                    ft,
-                    KEY.as_ptr()
-                        .cast(),
-                    |message| {
-                        message.c_str(
-                            EXISTING
-                                .as_ptr()
-                                .cast(),
-                        )
-                    },
-                );
+                let tree = &mut *ft;
+                tree.add(KEY, |message| message.bytes(EXISTING));
                 arm_interposer();
-                format_add(
-                    ft,
-                    KEY.as_ptr()
-                        .cast(),
-                    |message| message.bytes(&text),
-                );
+                tree.add(KEY, |message| message.bytes(&text));
                 format_free(ft);
             }
 
@@ -9534,7 +9714,6 @@ mod tests {
         //! callback runs and what its result caches as, and which entries `format_each`
         //! and `format_merge` are allowed to see.
 
-        use core::ffi::c_char;
         use core::sync::atomic::{AtomicUsize, Ordering};
         use std::ffi::{CStr, CString};
         use std::sync::Once;
@@ -9589,45 +9768,42 @@ mod tests {
         static EACH_SOURCE: LazySource = LazySource::new(Some(c"lazy value"));
         static MERGE_SOURCE: LazySource = LazySource::new(Some(c"never merged"));
         static REPLACED_SOURCE: LazySource = LazySource::new(Some(c"replaced"));
+        static METHOD_SOURCE: LazySource = LazySource::new(Some(c"method value"));
 
-        unsafe fn string_source_cb(_ft: *mut format_tree) -> Option<CString> {
+        fn string_source_cb(_ft: *mut format_tree) -> Option<CString> {
             STRING_SOURCE.produce()
         }
 
-        unsafe fn null_source_cb(_ft: *mut format_tree) -> Option<CString> {
+        fn null_source_cb(_ft: *mut format_tree) -> Option<CString> {
             NULL_SOURCE.produce()
         }
 
-        unsafe fn empty_source_cb(_ft: *mut format_tree) -> Option<CString> {
+        fn empty_source_cb(_ft: *mut format_tree) -> Option<CString> {
             EMPTY_SOURCE.produce()
         }
 
-        unsafe fn each_source_cb(_ft: *mut format_tree) -> Option<CString> {
+        fn each_source_cb(_ft: *mut format_tree) -> Option<CString> {
             EACH_SOURCE.produce()
         }
 
-        unsafe fn merge_source_cb(_ft: *mut format_tree) -> Option<CString> {
+        fn merge_source_cb(_ft: *mut format_tree) -> Option<CString> {
             MERGE_SOURCE.produce()
         }
 
-        unsafe fn replaced_source_cb(_ft: *mut format_tree) -> Option<CString> {
+        fn replaced_source_cb(_ft: *mut format_tree) -> Option<CString> {
             REPLACED_SOURCE.produce()
+        }
+
+        fn method_source_cb(_ft: *mut format_tree) -> Option<CString> {
+            METHOD_SOURCE.produce()
         }
 
         /// Walks the whole tree and keeps every pair in the order it was reported.
         unsafe fn collect(ft: *mut format_tree) -> Vec<Reported> {
             let mut collected: Vec<Reported> = Vec::new();
             unsafe {
-                format_each(ft, |key, value| {
-                    collected.push((
-                        key.to_bytes()
-                            .to_vec(),
-                        value.map(|value| {
-                            value
-                                .to_bytes()
-                                .to_vec()
-                        }),
-                    ));
+                (&mut *ft).each(|key, value| {
+                    collected.push((key.to_vec(), value.map(|value| value.to_vec())));
                 });
             }
             collected
@@ -9685,42 +9861,15 @@ mod tests {
 
         /// Adds a plain string value through the entry point the callers use.
         unsafe fn add_value(ft: *mut format_tree, key: &[u8], value: &[u8]) {
-            unsafe {
-                format_add(
-                    ft,
-                    key.as_ptr()
-                        .cast::<c_char>(),
-                    |message| {
-                        message.c_str(
-                            value
-                                .as_ptr()
-                                .cast::<c_char>(),
-                        )
-                    },
-                )
-            };
+            unsafe { (&mut *ft).add(key, |message| message.bytes(value)) };
         }
 
         unsafe fn add_time(ft: *mut format_tree, key: &[u8], seconds: i64) {
-            unsafe {
-                format_add_time(
-                    ft,
-                    key.as_ptr()
-                        .cast::<c_char>(),
-                    seconds,
-                )
-            };
+            unsafe { (&mut *ft).add_time(key, seconds) };
         }
 
         unsafe fn add_lazy(ft: *mut format_tree, key: &[u8], cb: StringCallback) {
-            unsafe {
-                format_add_cb(
-                    ft,
-                    key.as_ptr()
-                        .cast::<c_char>(),
-                    cb,
-                )
-            };
+            unsafe { (&mut *ft).add_cb(key, cb) };
         }
 
         /// `strcmp` ordered the C tree by unsigned bytes, so a key is neither folded
@@ -9773,8 +9922,8 @@ mod tests {
                 );
                 assert_eq!(STRING_SOURCE.calls(), 0);
 
-                format_entry_resolve(ft, 0);
-                format_entry_resolve(ft, 0);
+                (&mut *ft).resolve_entry(0);
+                (&mut *ft).resolve_entry(0);
 
                 assert_eq!(STRING_SOURCE.calls(), 1);
                 assert_eq!(
@@ -9794,8 +9943,8 @@ mod tests {
                 let ft = tree();
                 add_lazy(ft, b"empty\0", null_source_cb);
 
-                format_entry_resolve(ft, 0);
-                format_entry_resolve(ft, 0);
+                (&mut *ft).resolve_entry(0);
+                (&mut *ft).resolve_entry(0);
 
                 assert_eq!(NULL_SOURCE.calls(), 1);
                 assert_eq!(stored(ft), vec![(b"empty".to_vec(), Some(Vec::new()), 0, true)]);
@@ -9811,7 +9960,7 @@ mod tests {
                 let ft = tree();
 
                 add_lazy(ft, b"key\0", replaced_source_cb);
-                format_entry_resolve(ft, 0);
+                (&mut *ft).resolve_entry(0);
                 assert_eq!(REPLACED_SOURCE.calls(), 1);
                 add_value(ft, b"key\0", b"plain\0");
                 assert_eq!(
@@ -9865,7 +10014,7 @@ mod tests {
                 add_time(from, b"zero\0", 0);
 
                 let ft = tree();
-                format_merge(ft, from);
+                (&mut *ft).merge(&*from);
 
                 assert_eq!(stored(ft), vec![(b"copied".to_vec(), Some(b"yes".to_vec()), 0, false)]);
                 assert_eq!(MERGE_SOURCE.calls(), 0);
@@ -10036,6 +10185,91 @@ mod tests {
                     ))
                 );
                 format_free(ft);
+            }
+        }
+
+        #[test]
+        fn byte_methods_cover_owned_values_lookup_iteration_callbacks_and_merge() {
+            arm_builtin_table();
+            unsafe {
+                let source = tree();
+                let source_tree = &mut *source;
+                source_tree.add_owned(b"merged", BString::from(b"copied".as_slice()));
+
+                let ft = tree();
+                let tree = &mut *ft;
+                tree.add(b"built", |message| message.bytes(b"raw\xff\0ignored"));
+                tree.add_owned(b"\xffkey\0ignored", BString::from(b"\xfevalue\0ignored".as_slice()));
+                tree.add_owned(b"empty", BString::from(b"".as_slice()));
+                tree.add_owned(b"", BString::from(b"nameless".as_slice()));
+                tree.add_time(b"stamp", 42);
+                tree.add_cb(b"lazy", method_source_cb);
+                tree.merge(source_tree);
+
+                let built = tree.get(b"built");
+                assert_eq!(
+                    built
+                        .as_ref()
+                        .map(|value| value.as_slice()),
+                    Some(b"raw\xff".as_slice())
+                );
+                let owned = tree.get(b"\xffkey\0different tail");
+                assert_eq!(
+                    owned
+                        .as_ref()
+                        .map(|value| value.as_slice()),
+                    Some(b"\xfevalue".as_slice())
+                );
+                let empty = tree.get(b"empty");
+                assert_eq!(
+                    empty
+                        .as_ref()
+                        .map(|value| value.as_slice()),
+                    Some(b"".as_slice())
+                );
+                let nameless = tree.get(b"");
+                assert_eq!(
+                    nameless
+                        .as_ref()
+                        .map(|value| value.as_slice()),
+                    Some(b"nameless".as_slice())
+                );
+                let stamp = tree.get(b"stamp");
+                assert_eq!(
+                    stamp
+                        .as_ref()
+                        .map(|value| value.as_slice()),
+                    Some(b"42".as_slice())
+                );
+                let lazy = tree.get(b"lazy");
+                assert_eq!(
+                    lazy.as_ref()
+                        .map(|value| value.as_slice()),
+                    Some(b"method value".as_slice())
+                );
+                assert_eq!(METHOD_SOURCE.calls(), 1);
+                assert!(
+                    tree.get(b"missing")
+                        .is_none()
+                );
+
+                let mut iterated = None;
+                tree.each(|key, value| {
+                    if &key[..] == b"\xffkey" {
+                        iterated = value.map(|value| value.to_vec());
+                    }
+                });
+                assert_eq!(iterated, Some(b"\xfevalue".to_vec()));
+
+                let merged = tree.get(b"merged");
+                assert_eq!(
+                    merged
+                        .as_ref()
+                        .map(|value| value.as_slice()),
+                    Some(b"copied".as_slice())
+                );
+                format_free(ft);
+                format_free(source);
             }
         }
 
@@ -10259,7 +10493,7 @@ mod tests {
             open_child_log();
             let _prepared = Prepared::new();
 
-            let gd = unsafe { grid_create(LINE_CELLS as u32, 1, 0) };
+            let gd = grid_create(LINE_CELLS as u32, 1, 0);
             for (x, byte) in line_bytes()
                 .into_iter()
                 .enumerate()
@@ -10293,7 +10527,7 @@ mod tests {
             open_child_log();
             let _prepared = Prepared::new();
 
-            let gd = unsafe { grid_create(4, 1, 0) };
+            let gd = grid_create(4, 1, 0);
             let mut screen = Screen::default();
             let uri = CString::new(vec![b'h'; URI_LEN]).expect("the URI has no NUL");
             unsafe {
@@ -10321,7 +10555,7 @@ mod tests {
         }
 
         fn assert_size_zero_sentinel_and_first_nul() {
-            let gd = unsafe { grid_create(8, 1, 0) };
+            let gd = grid_create(8, 1, 0);
             put_cell(gd, 0, b"", 2);
             put_cell(gd, 1, b"c", 1);
             let leading = unsafe { format_grid_line(gd, 0) };
@@ -10332,7 +10566,7 @@ mod tests {
             );
             unsafe { grid_destroy(gd) };
 
-            let gd = unsafe { grid_create(8, 1, 0) };
+            let gd = grid_create(8, 1, 0);
             put_cell(gd, 0, b"a", 1);
             put_cell(gd, 1, b"b", 1);
             put_cell(gd, 2, b"\0", 1);
@@ -11173,11 +11407,11 @@ mod tests {
         #[test]
         fn raw_bytes_and_first_nul_match_c() {
             let value = CString::new(b"caf\xe9 \xff".as_slice()).unwrap();
-            let native = built(|writer| unsafe {
+            let native = built(|writer| {
                 writer.bytes(b"format '");
-                writer.c_str(value.as_ptr());
+                writer.bytes(value.as_bytes());
                 writer.bytes(b"' found: ");
-                writer.c_str(value.as_ptr());
+                writer.bytes(value.as_bytes());
             });
             assert_eq!(native, c_reference!(b"format '%s' found: %s\0", value.as_ptr(), value.as_ptr()));
 
@@ -11210,7 +11444,7 @@ mod tests {
 
             let signed = built(|writer| {
                 write!(writer, "applied length limit {limit}: ");
-                unsafe { writer.c_str(text.as_ptr()) };
+                writer.bytes(text.as_bytes());
             });
             assert_eq!(signed, c_reference!(b"applied length limit %d: %s\0", limit, text.as_ptr()));
 
@@ -11221,15 +11455,15 @@ mod tests {
                 writer.bytes(b"found #");
                 writer.narrow_char(ch);
                 writer.bytes(b": ");
-                unsafe { writer.c_str(text.as_ptr()) };
+                writer.bytes(text.as_bytes());
             });
             assert_eq!(narrow, c_reference!(b"found #%c: %s\0", ch, text.as_ptr()));
 
             for precision in [0, 3, 10, 20, -1] {
-                let native = built(|writer| unsafe {
+                let native = built(|writer| {
                     writer.bytes(b"#");
-                    writer.c_str_precision(spaces.as_ptr(), precision);
-                    writer.c_str(text.as_ptr());
+                    writer.bytes_precision(spaces.as_bytes(), precision);
+                    writer.bytes(text.as_bytes());
                 });
                 assert_eq!(
                     native,
@@ -11239,9 +11473,9 @@ mod tests {
             }
 
             let key = CString::new("inner{key}").unwrap();
-            let precision_arg = built(|writer| unsafe {
+            let precision_arg = built(|writer| {
                 writer.bytes(b"found #{}: ");
-                writer.c_str_precision(key.as_ptr(), n as c_int);
+                writer.bytes_precision(key.as_bytes(), n as c_int);
             });
             assert_eq!(precision_arg, c_reference!(b"found #{}: %.*s\0", n as c_int, key.as_ptr()));
         }
@@ -11414,7 +11648,6 @@ mod tests {
         //! shows whether the process still ended under C's own diagnostic.
 
         use std::ffi::{CStr, CString};
-        use std::mem::MaybeUninit;
 
         use crate::app::log::{log_add_level, log_open};
         use crate::platform::alloc_failure_harness::{
@@ -11729,26 +11962,12 @@ mod tests {
                 .iter()
                 .map(|argument| c_string(argument))
                 .collect();
-            // Only the field the callback reads is written. Drop it explicitly;
-            // the MaybeUninit allocation does not drop a partial pane.
-            let mut storage = Box::new(MaybeUninit::<window_pane>::uninit());
-            let wp = storage
-                .as_mut_ptr()
-                .cast::<window_pane>();
-            unsafe {
-                ptr::write(&raw mut (*wp).argv, owned);
-                let value = with_tree(|ft| {
-                    (*ft).wp = wp;
-                    // Armed as late as possible, so only the callback's own growth can
-                    // match the refused size.
-                    if arm {
-                        arm_interposer();
-                    }
-                    format_cb_start_command_list(ft)
-                });
-                ptr::drop_in_place(&raw mut (*wp).argv);
-                value
+            // Armed as late as possible, so only the join's own growth can
+            // match the refused size.
+            if arm {
+                arm_interposer();
             }
+            Some(join_start_command_arguments(&owned))
         }
 
         /// One tree for one callback read. The tree has no client, item or jobs: these

@@ -3,18 +3,16 @@ use crate::platform::libc_bindings::free;
 use std::ptr;
 
 use crate::app::server_fn::{server_link_window, server_status_session, server_unlink_window};
-use crate::command::arguments::Args;
-use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_find::cmd_find_target;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_source};
-use crate::config::options::options_get_number;
 use crate::mux::resize::recalculate_sizes;
 pub use crate::mux::session::session;
 use crate::mux::session::session_renumber_windows;
 pub use crate::mux::window::winlink;
 use crate::mux::window::winlink_shuffle_up;
+use crate::platform::bytes::build_c_string_or_fatal;
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
@@ -64,10 +62,11 @@ unsafe fn cmd_move_window_exec(
     item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
+    // SAFETY: command arguments remain live for the command execution.
+    let arguments = &*crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
     let source = cmdq_get_source(item);
     let mut target = cmd_find_state::default();
-    let tflag: *const ::core::ffi::c_char = args_get(args, b't');
+    let target_flag = arguments.get(b't');
     let mut src: *mut session = source.session();
     let mut dst: *mut session = ptr::null_mut();
     let mut wl: *mut winlink = source.winlink();
@@ -77,8 +76,18 @@ unsafe fn cmd_move_window_exec(
     let mut dflag: i32 = 0;
     let mut sflag: i32 = 0;
     let mut before: i32 = 0;
-    if args_has(args, 'r' as u8) != 0 {
-        if cmd_find_target(&mut target, item, tflag, TargetKind::Session, FindFlags::QUIET) != 0 as i32 {
+    if arguments.flag_count(b'r') != 0 {
+        let result = match target_flag {
+            Some(value) => cmd_find_target(
+                &mut target,
+                item,
+                build_c_string_or_fatal(|output| output.bytes(value)).as_ptr(),
+                TargetKind::Session,
+                FindFlags::QUIET,
+            ),
+            None => cmd_find_target(&mut target, item, ptr::null(), TargetKind::Session, FindFlags::QUIET),
+        };
+        if result != 0 {
             return Err(CmdError);
         }
         session_renumber_windows(target.session());
@@ -86,16 +95,26 @@ unsafe fn cmd_move_window_exec(
         server_status_session(target.session());
         return Ok(CmdFlow::Normal);
     }
-    if cmd_find_target(&mut target, item, tflag, TargetKind::Window, FindFlags::WINDOW_INDEX) != 0 as i32 {
+    let result = match target_flag {
+        Some(value) => cmd_find_target(
+            &mut target,
+            item,
+            build_c_string_or_fatal(|output| output.bytes(value)).as_ptr(),
+            TargetKind::Window,
+            FindFlags::WINDOW_INDEX,
+        ),
+        None => cmd_find_target(&mut target, item, ptr::null(), TargetKind::Window, FindFlags::WINDOW_INDEX),
+    };
+    if result != 0 {
         return Err(CmdError);
     }
     dst = target.session();
     idx = target.index;
-    kflag = args_has(args, 'k' as u8);
-    dflag = args_has(args, b'd');
-    sflag = args_has(args, 's' as u8);
-    before = args_has(args, 'b' as u8);
-    if args_has(args, b'a') != 0 || before != 0 {
+    kflag = i32::from(arguments.flag_count(b'k') != 0);
+    dflag = i32::from(arguments.flag_count(b'd') != 0);
+    sflag = i32::from(arguments.flag_count(b's') != 0);
+    before = i32::from(arguments.flag_count(b'b') != 0);
+    if arguments.flag_count(b'a') != 0 || before != 0 {
         if !target
             .winlink()
             .is_null()
@@ -117,10 +136,12 @@ unsafe fn cmd_move_window_exec(
     if ptr::eq(command.entry(), &cmd_move_window_entry) {
         server_unlink_window(src, wl);
     }
-    if sflag == 0
-        && options_get_number((*src).options, b"renumber-windows\0".as_ptr() as *const ::core::ffi::c_char) != 0
-    {
-        session_renumber_windows(src);
+    if sflag == 0 {
+        // SAFETY: the source session owns its options for the duration of this command.
+        let source_options = &mut *(*src).options;
+        if source_options.number(b"renumber-windows") != 0 {
+            session_renumber_windows(src);
+        }
     }
     recalculate_sizes();
     Ok(CmdFlow::Normal)

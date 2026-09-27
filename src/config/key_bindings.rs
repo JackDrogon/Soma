@@ -11,14 +11,21 @@ use crate::command::cmd_queue::{
     cmdq_new_state,
 };
 pub use crate::config::key_string::Key;
-use crate::config::key_string::key_to_cstring;
+use crate::platform::bytes::c_string_bytes;
 use crate::platform::libc_bindings::free;
+use bstr::{BStr, BString};
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::ops::Bound;
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
+
+macro_rules! borrowed_c_str {
+    ($pointer:expr) => {
+        CStr::from_ptr($pointer)
+    };
+}
 
 pub use crate::command::cmd_queue::cmdq_item;
 
@@ -46,9 +53,9 @@ pub struct KeyTable {
 
 impl KeyTable {
     /// A new table holding the one reference its place in the table list owns.
-    fn new(name: &CStr) -> Self {
+    fn new(name: &[u8]) -> Self {
         KeyTable {
-            name: name.to_owned(),
+            name: CString::new(name).expect("key table names contain no NUL"),
             activity_time: timeval {
                 tv_sec: 0,
                 tv_usec: 0,
@@ -63,6 +70,32 @@ impl KeyTable {
     #[must_use]
     pub fn name(&self) -> &CStr {
         &self.name
+    }
+
+    /// The table name as raw bytes for Rust callers.
+    #[inline]
+    #[must_use]
+    pub fn name_bytes(&self) -> &BStr {
+        BStr::new(
+            self.name
+                .to_bytes(),
+        )
+    }
+
+    /// Finds the table called `name`, creating it when requested.
+    ///
+    /// The name ends at its first NUL, matching the C-string API this replaces.
+    pub unsafe fn lookup(name: &[u8], create: bool) -> *mut KeyTable {
+        let name = c_string_bytes(name);
+        if let Some(table) = key_tables().get(name) {
+            return table.as_ptr();
+        }
+        if !create {
+            return ptr::null_mut();
+        }
+        let table = NonNull::from(Box::leak(Box::new(KeyTable::new(name))));
+        key_tables().insert(BString::from(name), table);
+        table.as_ptr()
     }
 
     /// Takes a reference that [`key_bindings_unref_table`] gives back.
@@ -133,14 +166,39 @@ impl KeyBinding {
             .as_deref()
     }
 
+    /// The optional binding note as raw bytes.
+    #[inline]
+    #[must_use]
+    pub fn note_bytes(&self) -> Option<&BStr> {
+        self.note
+            .as_deref()
+            .map(|note| BStr::new(note.to_bytes()))
+    }
+
     pub fn set_note(&mut self, note: Option<&CStr>) {
-        self.note = note.map(CStr::to_owned);
+        self.set_note_bytes(note.map(CStr::to_bytes));
+    }
+
+    /// Replaces the note with raw bytes, ending it at the first NUL.
+    pub fn set_note_bytes(&mut self, note: Option<&[u8]>) {
+        self.note =
+            note.map(|note| CString::new(c_string_bytes(note)).expect("the note was cut at its first NUL"));
     }
 
     #[inline]
     #[must_use]
     pub fn table_name(&self) -> &CStr {
         &self.table_name
+    }
+
+    /// The containing table name as raw bytes.
+    #[inline]
+    #[must_use]
+    pub fn table_name_bytes(&self) -> &BStr {
+        BStr::new(
+            self.table_name
+                .to_bytes(),
+        )
     }
 
     #[inline]
@@ -159,11 +217,11 @@ pub const CLIENT_READONLY: u64 = 0x800;
 
 /// Every listed table by name, in the byte order C's `strcmp` tree kept. Each
 /// entry owns one of its table's references; see [`KeyTable`].
-static mut KEY_TABLES: BTreeMap<CString, NonNull<KeyTable>> = BTreeMap::new();
+static mut KEY_TABLES: BTreeMap<BString, NonNull<KeyTable>> = BTreeMap::new();
 
 /// The global table list. Callers use the borrow at once and drop it before
 /// calling anything that can reach the list again.
-unsafe fn key_tables() -> &'static mut BTreeMap<CString, NonNull<KeyTable>> {
+unsafe fn key_tables() -> &'static mut BTreeMap<BString, NonNull<KeyTable>> {
     &mut *(&raw mut KEY_TABLES)
 }
 
@@ -188,16 +246,7 @@ impl fmt::Display for AlternateHex {
 /// The table called `name`, created empty when `create` asks and there is none;
 /// null otherwise.
 pub unsafe fn key_bindings_get_table(name: *const ::core::ffi::c_char, create: bool) -> *mut KeyTable {
-    let name = CStr::from_ptr(name);
-    if let Some(table) = key_tables().get(name) {
-        return table.as_ptr();
-    }
-    if !create {
-        return ptr::null_mut();
-    }
-    let table = NonNull::from(Box::leak(Box::new(KeyTable::new(name))));
-    key_tables().insert(name.to_owned(), table);
-    table.as_ptr()
+    KeyTable::lookup(borrowed_c_str!(name).to_bytes(), create)
 }
 pub unsafe fn key_bindings_first_table() -> *mut KeyTable {
     key_tables()
@@ -207,7 +256,14 @@ pub unsafe fn key_bindings_first_table() -> *mut KeyTable {
 }
 pub unsafe fn key_bindings_next_table(table: *mut KeyTable) -> *mut KeyTable {
     key_tables()
-        .range::<CStr, _>((Bound::Excluded((*table).name()), Bound::Unbounded))
+        .range::<[u8], _>((
+            Bound::Excluded(
+                (*table)
+                    .name_bytes()
+                    .as_ref(),
+            ),
+            Bound::Unbounded,
+        ))
         .next()
         .map_or(ptr::null_mut(), |(_, table)| table.as_ptr())
 }
@@ -263,14 +319,14 @@ pub unsafe fn key_bindings_add(
     repeat: bool,
     command_list: *mut cmd_list,
 ) {
-    let table = key_bindings_get_table(name, true);
+    let table = KeyTable::lookup(borrowed_c_str!(name).to_bytes(), true);
     let key = key.without_flags();
-    let note = (!note.is_null()).then(|| CStr::from_ptr(note));
+    let note = (!note.is_null()).then(|| borrowed_c_str!(note).to_bytes());
     if command_list.is_null() {
         let existing = key_bindings_get(table, key);
         if !existing.is_null() {
             if note.is_some() {
-                (*existing).set_note(note);
+                (*existing).set_note_bytes(note);
             }
             // The flag is only ever added here, never cleared.
             if repeat {
@@ -283,7 +339,7 @@ pub unsafe fn key_bindings_add(
     let binding = KeyBinding {
         key,
         command_list: Rc::from_raw(command_list),
-        note: note.map(CStr::to_owned),
+        note: note.map(|note| CString::new(note).expect("C-string notes contain no NUL")),
         table_name: (*table)
             .name
             .clone(),
@@ -297,13 +353,13 @@ pub unsafe fn key_bindings_add(
     crate::log_debug!(
         "key_bindings_add: {} {} = {}",
         AlternateHex(u64::from(key)),
-        LogBytes(key_to_cstring(key, true).to_bytes()),
-        LogBytes(CStr::from_ptr(commands).to_bytes()),
+        LogBytes::new(&key.name(true)),
+        LogBytes::new(borrowed_c_str!(commands).to_bytes()),
     );
     free(commands as *mut ::core::ffi::c_void);
 }
 pub unsafe fn key_bindings_remove(name: *const ::core::ffi::c_char, key: Key) {
-    let table = key_bindings_get_table(name, false);
+    let table = KeyTable::lookup(borrowed_c_str!(name).to_bytes(), false);
     if table.is_null() {
         return;
     }
@@ -317,18 +373,18 @@ pub unsafe fn key_bindings_remove(name: *const ::core::ffi::c_char, key: Key) {
     crate::log_debug!(
         "key_bindings_remove: {} {}",
         AlternateHex(u64::from(key)),
-        LogBytes(key_to_cstring(key, true).to_bytes()),
+        LogBytes::new(&key.name(true)),
     );
     drop(binding);
     // A table with nothing left, not even defaults, leaves the list.
     if (*table).is_empty() {
-        key_tables().remove((*table).name());
+        key_tables().remove((*table).name_bytes());
         key_bindings_unref_table(table);
     }
 }
 /// Returns the binding on `key` to its default, or unbinds a key that has none.
 pub unsafe fn key_bindings_reset(name: *const ::core::ffi::c_char, key: Key) {
-    let table = key_bindings_get_table(name, false);
+    let table = KeyTable::lookup(borrowed_c_str!(name).to_bytes(), false);
     if table.is_null() {
         return;
     }
@@ -347,11 +403,11 @@ pub unsafe fn key_bindings_reset(name: *const ::core::ffi::c_char, key: Key) {
 /// Takes table `name` off the list; clients using it go back to their default
 /// table.
 pub unsafe fn key_bindings_remove_table(name: *const ::core::ffi::c_char) {
-    let table = key_bindings_get_table(name, false);
+    let table = KeyTable::lookup(borrowed_c_str!(name).to_bytes(), false);
     if table.is_null() {
         return;
     }
-    key_tables().remove((*table).name());
+    key_tables().remove((*table).name_bytes());
     let mut client = server_clients.tqh_first;
     while !client.is_null() {
         if (*client).keytable == table {
@@ -366,7 +422,7 @@ pub unsafe fn key_bindings_remove_table(name: *const ::core::ffi::c_char) {
 /// Returns every binding in table `name` to its default; a table without
 /// defaults is removed.
 pub unsafe fn key_bindings_reset_table(name: *const ::core::ffi::c_char) {
-    let table = key_bindings_get_table(name, false);
+    let table = KeyTable::lookup(borrowed_c_str!(name).to_bytes(), false);
     if table.is_null() {
         return;
     }
@@ -808,7 +864,7 @@ mod tests {
     }
 
     unsafe fn table(name: &CStr) -> *mut KeyTable {
-        key_bindings_get_table(name.as_ptr(), false)
+        KeyTable::lookup(name.to_bytes(), false)
     }
 
     /// Listed table names that start with `prefix`, in list order.
@@ -816,9 +872,7 @@ mod tests {
         let mut names = Vec::new();
         let mut table = key_bindings_first_table();
         while !table.is_null() {
-            let name = (*table)
-                .name()
-                .to_bytes();
+            let name = (*table).name_bytes();
             if name.starts_with(prefix) {
                 names.push(name.to_vec());
             }
@@ -860,15 +914,15 @@ mod tests {
                     .cast_const(),
                 Rc::as_ptr(&first)
             );
-            assert_eq!((*binding).note(), Some(c"first note"));
-            assert_eq!((*binding).table_name(), name);
+            assert_eq!((*binding).note_bytes(), Some(BStr::new(b"first note")));
+            assert_eq!((*binding).table_name_bytes(), BStr::new(name.to_bytes()));
             assert!((*binding).repeat());
             assert_eq!(Rc::strong_count(&first), 2);
 
             // No commands: only the note and repeat flag change.
             key_bindings_add(name.as_ptr(), key, c"second note".as_ptr(), false, ptr::null_mut());
             assert_eq!(key_bindings_get(table, key), binding);
-            assert_eq!((*binding).note(), Some(c"second note"));
+            assert_eq!((*binding).note_bytes(), Some(BStr::new(b"second note")));
             assert!((*binding).repeat());
             assert_eq!(
                 (*binding)
@@ -886,7 +940,7 @@ mod tests {
                     .cast_const(),
                 Rc::as_ptr(&second)
             );
-            assert_eq!((*binding).note(), None);
+            assert_eq!((*binding).note_bytes(), None);
             assert!(!(*binding).repeat());
 
             key_bindings_remove(name.as_ptr(), key | KeyModifiers::SENT);
@@ -999,7 +1053,7 @@ mod tests {
                     .cast_const(),
                 Rc::as_ptr(&default_list)
             );
-            assert_eq!((*binding).note(), Some(c"default"));
+            assert_eq!((*binding).note_bytes(), Some(BStr::new(b"default")));
             assert!(!(*binding).repeat());
             assert_eq!(Rc::strong_count(&user_list), 1);
             assert_eq!(Rc::strong_count(&default_list), 3);
@@ -1024,7 +1078,7 @@ mod tests {
                     .cast_const(),
                 Rc::as_ptr(&kept_list)
             );
-            assert_eq!((*binding).note(), Some(c"kept"));
+            assert_eq!((*binding).note_bytes(), Some(BStr::new(b"kept")));
             assert!((*binding).repeat());
 
             key_bindings_remove_table(name.as_ptr());
@@ -1080,10 +1134,10 @@ mod tests {
         let _guard = table_list_guard();
         unsafe {
             let name = c"kbt-refs";
-            let created = key_bindings_get_table(name.as_ptr(), true);
+            let created = KeyTable::lookup(name.to_bytes(), true);
             assert_eq!((*created).references, 1, "the list's own reference");
             assert!((*created).is_empty());
-            assert_eq!(key_bindings_get_table(name.as_ptr(), true), created);
+            assert_eq!(KeyTable::lookup(name.to_bytes(), true), created);
 
             let list = bind(name, Key::from_char('r'), None, false);
             (*created).add_reference();
@@ -1093,13 +1147,42 @@ mod tests {
             assert!(!key_bindings_get(created, Key::from_char('r')).is_null(), "a user still sees the bindings");
             assert_eq!(Rc::strong_count(&list), 2);
 
-            let recreated = key_bindings_get_table(name.as_ptr(), true);
+            let recreated = KeyTable::lookup(name.to_bytes(), true);
             assert!(recreated != created, "the name is free for a new table");
 
             key_bindings_unref_table(created);
             assert_eq!(Rc::strong_count(&list), 1, "the last reference freed the bindings");
             key_bindings_remove_table(name.as_ptr());
             assert!(table(name).is_null());
+        }
+    }
+
+    #[test]
+    fn byte_table_and_binding_accessors_preserve_raw_names() {
+        let _guard = table_list_guard();
+        unsafe {
+            let full_name = b"kbt-bytes-\xff\0ignored";
+            let visible_name = b"kbt-bytes-\xff";
+            assert!(KeyTable::lookup(b"", false).is_null());
+            assert!(KeyTable::lookup(b"kbt-bytes-missing", false).is_null());
+
+            let table = KeyTable::lookup(full_name, true);
+            assert_eq!((*table).name_bytes(), BStr::new(visible_name));
+            assert_eq!(KeyTable::lookup(visible_name, false), table);
+
+            let name = c"kbt-bytes-\xff";
+            let list = bind(name, Key::from_char('b'), Some(c"note-\xfe"), false);
+            let binding = key_bindings_get(table, Key::from_char('b'));
+            assert_eq!((*binding).note_bytes(), Some(BStr::new(b"note-\xfe")));
+            assert_eq!((*binding).table_name_bytes(), BStr::new(visible_name));
+
+            (*binding).set_note_bytes(Some(b"visible\0hidden"));
+            assert_eq!((*binding).note_bytes(), Some(BStr::new(b"visible")));
+            (*binding).set_note_bytes(None);
+            assert_eq!((*binding).note_bytes(), None);
+
+            key_bindings_remove_table(name.as_ptr());
+            assert_eq!(Rc::strong_count(&list), 1);
         }
     }
 }

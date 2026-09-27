@@ -2,11 +2,10 @@ use crate::app::core::CoreHandle;
 use crate::app::file::file_read;
 pub use crate::app::server_client::client;
 use crate::app::server_client::server_client_unref;
-use crate::command::arguments::Args;
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_get_client, cmdq_get_target_client};
-use crate::format::format_single_from_target;
+use crate::format::format_single_from_target_bytes;
 use crate::terminal::tty::tty_set_selection;
 use std::ptr;
 
@@ -15,19 +14,13 @@ pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::cmd_entry_flag;
 
 use crate::app::paste::paste_set;
-use crate::command::arguments::{args_get, args_has, args_string};
+use crate::command::cmd::CmdEntryFlags;
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd_queue::{cmdq_continue, cmdq_error_fmt};
+use crate::platform::bytes::build_c_string_or_fatal;
 use crate::platform::libc_bindings::{free, strerror};
-use crate::platform::xmalloc::{xcalloc, xmalloc, xstrdup};
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_load_buffer_data {
-    pub client: *mut client,
-    pub item: *mut cmdq_item,
-    pub name: *mut ::core::ffi::c_char,
-}
-use crate::command::cmd::CmdEntryFlags;
+use crate::platform::xmalloc::xmalloc;
+use bstr::BString;
 pub const CLIENT_DEAD: i32 = 0x200 as i32;
 pub static cmd_load_buffer_entry: cmd_entry = cmd_entry {
     name: c"load-buffer",
@@ -53,10 +46,10 @@ unsafe fn cmd_load_buffer_done(
     mut error: i32,
     mut closed: i32,
     buffer: &[u8],
-    cdata: *mut cmd_load_buffer_data,
+    tc: *mut client,
+    item: *mut cmdq_item,
+    name: Option<&[u8]>,
 ) -> usize {
-    let mut tc: *mut client = (*cdata).client;
-    let mut item: *mut cmdq_item = (*cdata).item;
     let bsize = buffer.len();
     let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
     if closed == 0 {
@@ -71,7 +64,16 @@ unsafe fn cmd_load_buffer_done(
     } else if bsize != 0 as usize {
         let copy = xmalloc(bsize);
         ptr::copy_nonoverlapping(buffer.as_ptr(), copy.cast::<u8>(), bsize);
-        if paste_set(copy as *mut ::core::ffi::c_char, bsize, (*cdata).name, &raw mut cause) != 0 as i32 {
+        let paste_result = match name {
+            Some(name) => paste_set(
+                copy as *mut ::core::ffi::c_char,
+                bsize,
+                build_c_string_or_fatal(|value| value.bytes(name)).as_ptr(),
+                &raw mut cause,
+            ),
+            None => paste_set(copy as *mut ::core::ffi::c_char, bsize, ptr::null(), &raw mut cause),
+        };
+        if paste_result != 0 as i32 {
             cmdq_error_fmt(item, |message| message.c_str(cause));
             free(cause as *mut ::core::ffi::c_void);
             free(copy);
@@ -93,8 +95,6 @@ unsafe fn cmd_load_buffer_done(
         }
     }
     cmdq_continue(item);
-    free((*cdata).name as *mut ::core::ffi::c_void);
-    free(cdata as *mut ::core::ffi::c_void);
     0
 }
 unsafe fn cmd_load_buffer_exec(
@@ -102,28 +102,33 @@ unsafe fn cmd_load_buffer_exec(
     item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
-    let mut tc: *mut client = cmdq_get_target_client(item);
-    let cdata = xcalloc(1, size_of::<cmd_load_buffer_data>()) as *mut cmd_load_buffer_data;
-    let mut bufname: *const ::core::ffi::c_char = args_get(args, 'b' as u8);
-    (*cdata).item = item;
-    if !bufname.is_null() {
-        (*cdata).name = xstrdup(bufname);
-    }
-    if args_has(args, 'w' as u8) != 0 && !tc.is_null() {
-        (*cdata).client = tc;
-        let client = &mut *(*cdata).client;
+    // SAFETY: command arguments remain alive and immutable for this synchronous handler.
+    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
+    let buffer_name = arguments
+        .get(b'b')
+        .map(BString::from);
+    let target_client = cmdq_get_target_client(item);
+    let callback_client = if arguments.flag_count(b'w') != 0 && !target_client.is_null() {
+        let client = &mut *target_client;
         client.references += 1;
-    }
-    let path = format_single_from_target(io.core_handle(), item, args_string(args, 0));
+        target_client
+    } else {
+        ptr::null_mut()
+    };
+    let path_format = arguments
+        .string(0)
+        .expect("load-buffer requires a path");
+    let path = format_single_from_target_bytes(io.core_handle(), item, path_format);
     file_read(
         io.core_handle(),
         cmdq_get_client(item),
-        path,
+        build_c_string_or_fatal(|value| value.bytes(&path)).as_ptr(),
         Some(Box::new(move |core, c, path, error, closed, buffer| {
-            cmd_load_buffer_done(core, c, path, error, closed, buffer, cdata)
+            let name = buffer_name
+                .as_ref()
+                .map(BString::as_ref);
+            cmd_load_buffer_done(core, c, path, error, closed, buffer, callback_client, item, name)
         })),
     );
-    free(path as *mut ::core::ffi::c_void);
     Ok(CmdFlow::Wait)
 }

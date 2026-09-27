@@ -14,7 +14,7 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -22,8 +22,9 @@ use std::task::{Context, Poll, Wake, Waker, ready};
 
 use tokio::io::unix::AsyncFd;
 
+use nix::fcntl::{FcntlArg, OFlag, fcntl};
+
 use crate::app::driver::{ContinuationRegistrationError, CoreStep, IoContext, RoleDriver};
-use crate::app::tmux::setblocking;
 use crate::process::job_driver::{JOB_READ_QUANTUM, JobTerminalCause, terminal_from_error};
 use crate::runtime::flow::ResourceEpoch;
 use crate::runtime::identity::ResourceId;
@@ -310,13 +311,11 @@ impl NativeEndpoint {
 
     /// Take ownership of `fd`; the endpoint is opened by the next server loop
     /// turn. Writes before that are queued.
-    pub(crate) unsafe fn create(
-        fd: OwnedFd,
-        model: ModelLink,
-        read_enabled: bool,
-        write_enabled: bool,
-    ) -> *mut Self {
-        setblocking(fd.as_raw_fd(), 0);
+    pub(crate) fn create(fd: OwnedFd, model: ModelLink, read_enabled: bool, write_enabled: bool) -> *mut Self {
+        if let Ok(current) = fcntl(&fd, FcntlArg::F_GETFL) {
+            let flags = OFlag::from_bits_retain(current) | OFlag::O_NONBLOCK;
+            let _ = fcntl(&fd, FcntlArg::F_SETFL(flags));
+        }
         Box::into_raw(Box::new(Self::pending(Descriptor::owned(fd), model, read_enabled, write_enabled)))
     }
 
@@ -893,7 +892,8 @@ pub(crate) unsafe fn visit_owned_endpoints(
 
 /// Service the endpoints whose readiness queued them and route what each one
 /// reported to its owner (pane PTY, pipe-pane, control).
-pub(crate) unsafe fn endpoint_dispatch(driver: &mut RoleDriver) {
+pub(crate) fn endpoint_dispatch(driver: &mut RoleDriver) {
+    // SAFETY: registry owners retain their endpoints through close completion.
     driver.dispatch_endpoint_turn(|io, source| unsafe {
         let mut found = None;
         visit_owned_endpoints(io, |endpoint| {
@@ -1405,7 +1405,7 @@ mod tests {
     async fn a_read_waits_for_its_owner_and_eof_follows_the_tail(driver: &mut RoleDriver) -> io::Result<()> {
         let pty = nix::pty::openpty(None, None)?;
         let mut slave = File::from(pty.slave);
-        let endpoint = unsafe { NativeEndpoint::create(pty.master, ModelLink::Role, true, true) };
+        let endpoint = NativeEndpoint::create(pty.master, ModelLink::Role, true, true);
         unsafe { (*endpoint).open(&mut driver.io_context()) };
         let registered = live_counts();
 
@@ -1614,7 +1614,7 @@ mod tests {
         while let Ok(written) = nix::unistd::write(&writer, &[b'f'; 512]) {
             filled += written;
         }
-        let endpoint = unsafe { NativeEndpoint::create(writer, ModelLink::Role, false, true) };
+        let endpoint = NativeEndpoint::create(writer, ModelLink::Role, false, true);
         unsafe {
             (*endpoint).open(&mut driver.io_context());
             (*endpoint).request_writable();
@@ -1655,7 +1655,7 @@ mod tests {
 
         let (reader, writer) = nix::unistd::pipe2(OFlag::O_NONBLOCK)?;
         fcntl(&writer, FcntlArg::F_SETPIPE_SZ(4096))?;
-        let endpoint = unsafe { NativeEndpoint::create(writer, ModelLink::Role, false, true) };
+        let endpoint = NativeEndpoint::create(writer, ModelLink::Role, false, true);
         unsafe {
             (*endpoint).open(&mut driver.io_context());
             (*endpoint).write(&[b's'; 10_000]);

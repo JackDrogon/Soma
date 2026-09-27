@@ -1,8 +1,7 @@
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 
 use tokio::net::UnixStream;
 
-use crate::platform::libc_bindings::getpeereid;
 use crate::runtime::witness::Descriptor;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -16,18 +15,12 @@ pub(crate) enum PeerCredentials {
 
 impl PeerCredentials {
     fn read(stream: &UnixStream) -> Self {
-        let mut uid = 0;
-        let mut gid = 0;
-        // SAFETY: getpeereid only borrows the live stream descriptor and writes
-        // the two supplied scalar outputs. Failure preserves the old tmux
-        // behavior by recording unavailable credentials rather than rejecting.
-        if unsafe { getpeereid(stream.as_raw_fd(), &raw mut uid, &raw mut gid) } == 0 {
-            Self::Known {
-                uid,
-                gid,
-            }
-        } else {
-            Self::Unavailable
+        match stream.peer_cred() {
+            Ok(credentials) => Self::Known {
+                uid: credentials.uid(),
+                gid: credentials.gid(),
+            },
+            Err(_) => Self::Unavailable,
         }
     }
 }
@@ -203,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn resource_ownership_accepted_connection_keeps_getpeereid_credentials() {
+    fn resource_ownership_accepted_connection_keeps_peer_credentials() {
         let runtime = build_current_thread().expect("failed to build test runtime");
         let _entered = runtime.enter();
         let (stream, _peer) = StdUnixStream::pair().expect("failed to create socket pair");

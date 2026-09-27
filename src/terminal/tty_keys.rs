@@ -13,10 +13,7 @@ use crate::app::server_client::{
     CLIENT_FOCUSED, key_event, server_client_handle_key, server_client_update_theme_colours,
 };
 use crate::app::tmux::global_options;
-use crate::config::key_string::{KEYC_NUSER, Key, KeyModifiers, c0_control, key_to_string};
-use crate::config::options::{
-    options_array_get_index, options_array_item_string, options_get, options_get_number,
-};
+use crate::config::key_string::{KEYC_NUSER, Key, KeyModifiers, c0_control};
 use crate::events::events_fire_client;
 use crate::mux::session::session_theme_changed;
 use crate::mux::window::window_update_focus;
@@ -175,7 +172,7 @@ impl KeyTrie {
             "{action} key {}: {:#x} ({})",
             LogBytes(sequence),
             u64::from(key),
-            LogBytes(&key_to_string(key, true)),
+            LogBytes(&key.name(true)),
         );
     }
 
@@ -1449,13 +1446,13 @@ pub unsafe fn tty_keys_build(tty: *mut tty) {
         let sequence = CStr::from_ptr(tty_term_string((*tty).term, terminfo.code));
         keys.add(sequence.to_bytes(), terminfo.key);
     }
-    let user_keys = options_get(global_options, c"user-keys".as_ptr());
+    let user_keys = (&mut *global_options).get(b"user-keys");
     if !user_keys.is_null() {
         for index in 0..=KEYC_NUSER {
-            let item = options_array_get_index(user_keys, index);
+            let item = (&mut *user_keys).array_item_at(index);
             if !item.is_null() {
-                let sequence = CStr::from_ptr(options_array_item_string(item));
-                keys.add(sequence.to_bytes(), Key::from(u64::from(Key::USER) + u64::from(index)));
+                let sequence = (&*item).string();
+                keys.add(&sequence, Key::from(u64::from(Key::USER) + u64::from(index)));
             }
         }
     }
@@ -1788,7 +1785,7 @@ unsafe fn tty_keys_extended_key(tty: *mut tty, input: &[u8]) -> ParseResult<Key>
         LogBytes::c_str(client.name),
         LogBytes(until_nul(&input[..size])),
         u64::from(key),
-        LogBytes(&key_to_string(key, true)),
+        LogBytes(&key.name(true)),
     );
     Ok(Parsed {
         size,
@@ -2647,7 +2644,7 @@ unsafe fn tty_keys_timer_expired(tty: *mut tty, input: &[u8]) -> bool {
     let client = (*tty).client;
     let name = LogBytes::c_str((*client).name);
     // C keeps escape-time in an int: the low 32 bits of the option number.
-    let mut delay = options_get_number(global_options, c"escape-time".as_ptr()) as i32;
+    let mut delay = (&mut *global_options).number(b"escape-time") as i32;
     if delay == 0 {
         delay = 1;
     }

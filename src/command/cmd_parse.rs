@@ -7,17 +7,24 @@ pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_find::{FindFlags, cmd_find_from_client, cmd_find_valid_state};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_append, cmdq_get_command, cmdq_insert_after, cmdq_print_fmt};
-use crate::environment::{self as environment, EnvironmentValue};
-use crate::format::{format_create_no_jobs, format_defaults, format_expand, format_free, format_true};
+use crate::format::{format_create_no_jobs, format_defaults, format_free, format_true_bytes};
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes};
 pub use crate::platform::libc_bindings::{EOF, wchar_t};
-use crate::platform::libc_bindings::{free, getpwnam, getpwuid, getuid, wctomb};
+use crate::platform::libc_bindings::{getpwnam, getpwuid, getuid, wctomb};
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::rc::Rc;
 use std::{mem, ptr};
+
+use bstr::BString;
+
+macro_rules! borrowed_c_str {
+    ($pointer:expr $(,)?) => {
+        CStr::from_ptr($pointer)
+    };
+}
 
 pub use crate::command::cmd_queue::cmdq_state;
 
@@ -300,7 +307,7 @@ unsafe fn cmd_parse_get_error(
 ) -> ParseError {
     ParseError(build_c_string_or_fatal(|writer| {
         if !file.is_null() {
-            writer.c_str(file);
+            writer.bytes(borrowed_c_str!(file).to_bytes());
             write!(writer, ":{line}: ");
         }
         build(writer);
@@ -323,7 +330,7 @@ unsafe fn cmd_parse_print_commands(input: &cmd_parse_input, list: &CmdList) {
             .file
             .is_null()
         {
-            message.c_str(input.file);
+            message.bytes(borrowed_c_str!(input.file).to_bytes());
             message.bytes(b":");
         }
         write!(message, "{}: ", input.line);
@@ -1327,7 +1334,7 @@ pub unsafe fn cmd_parse_from_string(
 ) -> Result<Rc<CmdList>, ParseError> {
     with_input(pi, |input| {
         input.flags |= CMD_PARSE_ONEGROUP;
-        cmd_parse_buffer(CStr::from_ptr(s).to_bytes(), input)
+        cmd_parse_buffer(borrowed_c_str!(s).to_bytes(), input)
     })
 }
 
@@ -1728,11 +1735,8 @@ impl<'a> ParseContext<'a> {
             // if_open: IF expanded
             17 => {
                 let [_, expanded] = symbols(right_hand_side);
-                let flag = format_true(
-                    expanded
-                        .into_token()
-                        .as_ptr(),
-                ) != 0;
+                let expanded = expanded.into_token();
+                let flag = format_true_bytes(expanded.as_bytes());
                 self.scopes
                     .push(flag);
                 Flag(flag)
@@ -1749,11 +1753,8 @@ impl<'a> ParseContext<'a> {
             // if_elif: ELIF expanded
             19 => {
                 let [_, expanded] = symbols(right_hand_side);
-                let flag = format_true(
-                    expanded
-                        .into_token()
-                        .as_ptr(),
-                ) != 0;
+                let expanded = expanded.into_token();
+                let flag = format_true_bytes(expanded.as_bytes());
                 *self
                     .scopes
                     .last_mut()
@@ -1978,11 +1979,9 @@ impl<'a> ParseContext<'a> {
             0,
         );
         format_defaults(ft, client, target.session(), target.winlink(), target.pane());
-        let expanded = format_expand(ft, format.as_ptr());
+        let expanded = (&mut *ft).expand(format.to_bytes());
         format_free(ft);
-        let owned = CStr::from_ptr(expanded).to_owned();
-        free(expanded as *mut ::core::ffi::c_void);
-        owned
+        build_c_string_or_fatal(|output| output.bytes(&expanded))
     }
 
     /// Sets `NAME=value` in the global environment unless parsing only or
@@ -2007,7 +2006,7 @@ impl<'a> ParseContext<'a> {
                 .iter()
                 .all(|&taken| taken)
         {
-            environment::put(global_environ, variable.as_ptr(), hidden);
+            (&mut *global_environ).put_bytes(variable.as_bytes(), hidden);
         }
         Ok(())
     }
@@ -2445,16 +2444,12 @@ impl ParseContext<'_> {
             }
             name.push(character as u8);
         }
-        let name = CString::new(name).expect("variable names hold no NUL");
-        if let Some(entry) = environment::find_entry(global_environ, name.as_ptr())
-            && let EnvironmentValue::Value(value) = entry.value()
+        let environment = &*global_environ;
+        if let Some(entry) = environment.find_bytes(&name)
+            && let Some(value) = entry.value_bytes()
         {
-            crate::log_debug!(
-                "yylex_token_variable: {} -> {}",
-                LogBytes(name.as_bytes()),
-                LogBytes(value.as_bytes())
-            );
-            token.extend_from_slice(value.as_bytes());
+            crate::log_debug!("yylex_token_variable: {} -> {}", LogBytes(&name), LogBytes(&value));
+            token.extend_from_slice(&value);
         }
         Ok(())
     }
@@ -2477,32 +2472,30 @@ impl ParseContext<'_> {
             name.push(character as u8);
         }
         let name = CString::new(name).expect("a NUL ends the user name");
-        let mut home: *const ::core::ffi::c_char = ptr::null();
-        if name.is_empty() {
-            if let Some(entry) = environment::find_entry(global_environ, c"HOME".as_ptr())
-                && let EnvironmentValue::Value(value) = entry.value()
-                && !value.is_empty()
+        let home = if name.is_empty() {
+            let environment = &*global_environ;
+            match environment
+                .find_bytes(b"HOME")
+                .and_then(|entry| entry.value_bytes())
             {
-                home = value.as_ptr();
-            }
-            if home.is_null() {
-                let password = getpwuid(getuid());
-                if !password.is_null() {
-                    home = (*password).pw_dir;
+                Some(home) if !home.is_empty() => home,
+                _ => {
+                    let password = getpwuid(getuid());
+                    if password.is_null() {
+                        return Err(RejectedToken);
+                    }
+                    BString::from(borrowed_c_str!((*password).pw_dir).to_bytes())
                 }
             }
         } else {
             let password = getpwnam(name.as_ptr());
-            if !password.is_null() {
-                home = (*password).pw_dir;
+            if password.is_null() {
+                return Err(RejectedToken);
             }
-        }
-        if home.is_null() {
-            return Err(RejectedToken);
-        }
-        let home = CStr::from_ptr(home).to_bytes();
-        crate::log_debug!("yylex_token_tilde: ~{} -> {}", LogBytes(name.as_bytes()), LogBytes(home));
-        token.extend_from_slice(home);
+            BString::from(borrowed_c_str!((*password).pw_dir).to_bytes())
+        };
+        crate::log_debug!("yylex_token_tilde: ~{} -> {}", LogBytes(name.as_bytes()), LogBytes(&home));
+        token.extend_from_slice(&home);
         Ok(())
     }
 
@@ -2931,12 +2924,13 @@ mod parser_error_tests {
 
         use super::*;
         use crate::app::server::tests::message::global_options_guard;
-        use crate::command::cmd::{CMD_LIST_PRINT_ESCAPED, cmd_get_source, cmd_list_print};
+        use crate::command::cmd::{CMD_LIST_PRINT_ESCAPED, cmd_list_print};
         use crate::config::options::{
             OptionStore, options_array_set, options_create, options_default, options_free,
         };
         use crate::config::options_table::OPTIONS_TABLE;
         use crate::environment::{Environment, environ_create, environ_free};
+        use crate::platform::libc_bindings::free;
 
         /// Recorded from the union/TAILQ parser with its global state.
         const SNAPSHOT_HASH: u64 = 18_000_823_724_087_814_064;
@@ -3096,7 +3090,7 @@ mod parser_error_tests {
             if text.is_null() {
                 return "(null)".to_owned();
             }
-            let text_shown = shown(CStr::from_ptr(text).to_bytes());
+            let text_shown = shown(borrowed_c_str!(text).to_bytes());
             free(text as *mut ::core::ffi::c_void);
             text_shown
         }
@@ -3135,22 +3129,13 @@ mod parser_error_tests {
 
         unsafe fn record_environment(out: &mut String, environment: *mut Environment) {
             let mut line = String::from(" environment:");
-            for entry in (*environment).entries() {
-                let value = match entry.value() {
-                    EnvironmentValue::Cleared => "(cleared)".to_owned(),
-                    EnvironmentValue::Value(value) => shown(value.to_bytes()),
+            for entry in (*environment).entries_bytes() {
+                let value = match entry.value_bytes() {
+                    Some(value) => shown(&value),
+                    None => "(cleared)".to_owned(),
                 };
                 let hidden = if entry.is_hidden() { " hidden" } else { "" };
-                write!(
-                    line,
-                    " {}={value}{hidden}",
-                    shown(
-                        entry
-                            .name()
-                            .to_bytes()
-                    )
-                )
-                .unwrap();
+                write!(line, " {}={value}{hidden}", shown(entry.name_bytes())).unwrap();
             }
             writeln!(out, "{line}").unwrap();
         }
@@ -3176,15 +3161,10 @@ mod parser_error_tests {
             writeln!(out, " escaped: {}", take(cmd_list_print(Rc::as_ptr(&list), CMD_LIST_PRINT_ESCAPED)))
                 .unwrap();
             for command in list.commands() {
-                let mut file = ptr::null();
-                let mut line = 0;
-                cmd_get_source((&raw const *command).cast_mut(), &raw mut file, &raw mut line);
-                let file = if file.is_null() {
-                    "(null)".to_owned()
-                } else {
-                    shown(CStr::from_ptr(file).to_bytes())
-                };
-                writeln!(out, "  command at {file}:{line}").unwrap();
+                let file = command
+                    .file()
+                    .map_or_else(|| "(null)".to_owned(), |file| shown(file));
+                writeln!(out, "  command at {file}:{}", command.line()).unwrap();
             }
         }
 

@@ -1,5 +1,6 @@
 use crate::app::server::clients as server_clients;
 pub use crate::app::server_client::client;
+use crate::app::tmux::c_bytes;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::cmdq_print_fmt;
 pub use crate::platform::libc_bindings::{__uid_t, group, id_t, passwd};
@@ -90,19 +91,18 @@ unsafe fn server_acl_update() {
             .tqe_next;
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_acl_init() {
-    if getuid() != 0 as __uid_t {
+pub fn server_acl_init() {
+    // SAFETY: `getuid` has no pointer arguments or caller-side safety preconditions.
+    let uid = unsafe { getuid() };
+    if uid != 0 as __uid_t {
         server_acl_allow(0 as id_t, 0 as i32);
     }
-    server_acl_allow(getuid(), 0 as i32);
+    server_acl_allow(uid, 0 as i32);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_acl_find(mut id: id_t, mut flags: ::core::ffi::c_int) -> ::core::ffi::c_int {
+pub fn server_acl_find(mut id: id_t, mut flags: i32) -> i32 {
     return server_acl_entry_find(id, flags).is_some() as i32;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_acl_display(mut item: *mut cmdq_item) {
+pub unsafe fn server_acl_display(mut item: *mut cmdq_item) {
     let mut pw: *mut passwd = ptr::null_mut();
     let mut gr: *mut group = ptr::null_mut();
     let mut name: *const ::core::ffi::c_char = ptr::null();
@@ -141,7 +141,7 @@ pub unsafe extern "C" fn server_acl_display(mut item: *mut cmdq_item) {
                 b"W"
             };
             cmdq_print_fmt(item, |message| {
-                message.c_str(name);
+                message.bytes(c_bytes!(name));
                 message.bytes(b" (");
                 message.narrow_char(r#type as i32);
                 message.bytes(b",");
@@ -151,8 +151,7 @@ pub unsafe extern "C" fn server_acl_display(mut item: *mut cmdq_item) {
         }
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_acl_allow(mut id: id_t, mut flags: ::core::ffi::c_int) {
+pub fn server_acl_allow(mut id: id_t, mut flags: i32) {
     let key = server_acl_key(id, flags);
     let _ = server_acl_map()
         .entry(key)
@@ -163,8 +162,7 @@ pub unsafe extern "C" fn server_acl_allow(mut id: id_t, mut flags: ::core::ffi::
             }))
         });
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_acl_deny(mut id: id_t, mut flags: ::core::ffi::c_int) {
+pub unsafe fn server_acl_deny(mut id: id_t, mut flags: i32) {
     if server_acl_map()
         .remove(&server_acl_key(id, flags))
         .is_some()
@@ -172,24 +170,21 @@ pub unsafe extern "C" fn server_acl_deny(mut id: id_t, mut flags: ::core::ffi::c
         server_acl_update();
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_acl_allow_write(mut id: id_t, mut flags: ::core::ffi::c_int) {
+pub unsafe fn server_acl_allow_write(mut id: id_t, mut flags: i32) {
     let Some(entry) = server_acl_entry_find(id, flags) else {
         return;
     };
     server_acl_lock_entry(&entry).flags &= !SERVER_ACL_READONLY;
     server_acl_update();
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_acl_deny_write(mut id: id_t, mut flags: ::core::ffi::c_int) {
+pub unsafe fn server_acl_deny_write(mut id: id_t, mut flags: i32) {
     let Some(entry) = server_acl_entry_find(id, flags) else {
         return;
     };
     server_acl_lock_entry(&entry).flags |= SERVER_ACL_READONLY;
     server_acl_update();
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn server_acl_join(mut c: *mut client) -> ::core::ffi::c_int {
+pub unsafe fn server_acl_join(mut c: *mut client) -> i32 {
     let Some(entry) = server_acl_check(c) else {
         return 0 as i32;
     };

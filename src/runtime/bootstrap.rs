@@ -28,9 +28,11 @@ pub(crate) fn block_signals() -> io::Result<()> {
         let mut previous = sigset_t {
             __val: [0; 16],
         };
+        // SAFETY: `all` is a writable sigset output for this libc call.
         if unsafe { sigfillset(&raw mut all) } == -1 {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: both sigsets are live for this process-mask update.
         if unsafe { sigprocmask(SIG_BLOCK, &all, &raw mut previous) } == -1 {
             return Err(io::Error::last_os_error());
         }
@@ -44,6 +46,7 @@ pub(crate) fn restore_signals() -> io::Result<()> {
         let previous = saved
             .get()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "bootstrap mask was not saved"))?;
+        // SAFETY: `previous` is the initialized mask saved by `block_signals`.
         if unsafe { sigprocmask(SIG_SETMASK, &previous, ptr::null_mut()) } == -1 {
             return Err(io::Error::last_os_error());
         }

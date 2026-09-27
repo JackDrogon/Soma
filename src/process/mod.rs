@@ -477,7 +477,7 @@ mod tests {
     }
 
     use crate::app::driver::{RoleDriver, run_role};
-    use crate::environment::{Environment, clear_value, environ_create, environ_free, environ_set};
+    use crate::environment::{Environment, environ_create, environ_free};
     use crate::platform::libc_bindings::{
         __errno_location, __sighandler_t, __sigset_t, _PATH_BSHELL, _exit, ECHILD, F_SETFD, FD_CLOEXEC,
         SA_RESTART, SIG_BLOCK, SIG_DFL, SIG_SETMASK, SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGPIPE, SIGQUIT,
@@ -1492,13 +1492,9 @@ mod tests {
         value: Option<&[u8]>,
         hidden: bool,
     ) {
-        let name = CString::new(name).expect("test environment name contains NUL");
         match value {
-            Some(value) => {
-                let value = CString::new(value).expect("test environment value contains NUL");
-                environ_set(environment, name.as_ptr(), hidden, |formatted| formatted.bytes(value.as_bytes()));
-            }
-            None => clear_value(environment, name.as_ptr()),
+            Some(value) => (&mut *environment).set_bytes(name, value, hidden),
+            None => (&mut *environment).clear_bytes(name),
         }
     }
 
@@ -1565,7 +1561,7 @@ mod tests {
                 ]
             );
             let late_shell = pwd_variant
-                .job_default_shell_variant(c"/bin/custom-shell".as_ptr())
+                .job_default_shell_variant(b"/bin/custom-shell")
                 .expect("late SHELL variant prep failed");
             assert_eq!(
                 environment_entries(late_shell.child_view()),
@@ -1592,7 +1588,7 @@ mod tests {
                 .variant(PwdMode::Preserve)
                 .unwrap();
             let visible_late = visible_base
-                .job_default_shell_variant(c"/bin/new".as_ptr())
+                .job_default_shell_variant(b"/bin/new")
                 .unwrap();
             assert_eq!(
                 environment_entries(visible_late.child_view()),
@@ -2211,8 +2207,8 @@ use core::marker::PhantomData;
 use std::ffi::CStr;
 use std::ptr;
 
-use crate::app::tmux::shell_argv0_name;
-use crate::environment::{self as environment, Environment, EnvironmentEntryView, EnvironmentValue};
+use crate::app::tmux::shell_argv0_name_bytes;
+use crate::environment::{Environment, EnvironmentEntryView};
 use crate::platform::libc_bindings::{
     __pid_t, __sigset_t, _PATH_DEVNULL, _exit, O_RDWR, O_WRONLY, SA_RESTART, SIG_DFL, SIG_SETMASK,
     STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO, chdir, close, closefrom, dup2, environ as libc_environ, open,
@@ -2295,13 +2291,14 @@ impl ExecSignalState {
         }
     }
 
-    pub(crate) unsafe fn reset_dispositions(&self) {
+    pub(crate) fn reset_dispositions(&self) {
         reset_signal_dispositions(PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND, &self.default_action);
         reset_signal_dispositions(PROC_SIGNAL_DEFAULTS_AFTER_BACKEND, &self.default_action);
     }
 
-    pub(crate) unsafe fn restore_mask(&self) {
-        sigprocmask(SIG_SETMASK, &self.old_mask, ptr::null_mut());
+    pub(crate) fn restore_mask(&self) {
+        // SAFETY: `old_mask` is the initialized mask captured before fork.
+        unsafe { sigprocmask(SIG_SETMASK, &self.old_mask, ptr::null_mut()) };
     }
 }
 
@@ -2365,7 +2362,7 @@ pub(crate) struct PreparedShellArgv0 {
 
 impl PreparedShellArgv0 {
     pub(crate) unsafe fn prepare(shell: *const c_char, is_login: bool) -> Result<Self, PreparationError> {
-        let name = CStr::from_ptr(shell_argv0_name(shell)).to_bytes();
+        let name = shell_argv0_name_bytes(CStr::from_ptr(shell).to_bytes());
         let length = name.len() + usize::from(is_login) + 1;
         let mut bytes = Vec::new();
         try_reserve(&mut bytes, length)?;
@@ -2521,17 +2518,15 @@ pub(crate) struct PreparedEnvironmentVariant {
 
 impl PreparedEnvironment {
     pub(crate) unsafe fn prepare(env: *mut Environment) -> Result<Self, PreparationError> {
+        let environment = &*env;
         let mut byte_count = 0usize;
         let mut entry_count = 0usize;
-        for entry in environment::entries(env) {
+        for entry in environment.entries_bytes() {
             if environment_entry_is_exported(entry) {
-                let EnvironmentValue::Value(value) = entry.value() else {
+                let Some(value) = entry.value_bytes() else {
                     continue;
                 };
-                let name = entry
-                    .name()
-                    .to_bytes();
-                let value = value.to_bytes();
+                let name = entry.name_bytes();
                 byte_count += name.len() + 1 + value.len() + 1;
                 entry_count += 1;
             }
@@ -2543,19 +2538,15 @@ impl PreparedEnvironment {
         try_reserve(&mut bytes, byte_count)?;
         try_reserve(&mut pointers, pointer_count)?;
 
-        for entry in environment::entries(env) {
+        for entry in environment.entries_bytes() {
             if environment_entry_is_exported(entry) {
-                let EnvironmentValue::Value(value) = entry.value() else {
+                let Some(value) = entry.value_bytes() else {
                     continue;
                 };
                 let offset = bytes.len();
-                bytes.extend_from_slice(
-                    entry
-                        .name()
-                        .to_bytes(),
-                );
+                bytes.extend_from_slice(entry.name_bytes());
                 bytes.push(b'=');
-                bytes.extend_from_slice(value.to_bytes());
+                bytes.extend_from_slice(&value);
                 bytes.push(0);
                 pointers.push(offset as *mut c_char);
             }
@@ -2596,6 +2587,7 @@ impl PreparedEnvironment {
                     .cast_mut(),
             }),
             PwdMode::Set(value) => {
+                let value = CStr::from_ptr(value).to_bytes();
                 prepare_environment_variant(self.child_view(), b"PWD", value, MissingVariablePosition::Sorted)
             }
         }
@@ -2623,7 +2615,7 @@ impl PreparedEnvironmentVariant {
 
     pub(crate) unsafe fn job_default_shell_variant(
         &self,
-        shell: *const c_char,
+        shell: &[u8],
     ) -> Result<PreparedEnvironmentVariant, PreparationError> {
         prepare_environment_variant(self.child_view(), b"SHELL", shell, MissingVariablePosition::End)
     }
@@ -2635,26 +2627,27 @@ enum MissingVariablePosition {
     End,
 }
 
-unsafe fn environment_entry_is_exported(entry: EnvironmentEntryView) -> bool {
-    if entry.is_hidden() || matches!(entry.value(), EnvironmentValue::Cleared) {
+fn environment_entry_is_exported(entry: EnvironmentEntryView) -> bool {
+    if entry.is_hidden()
+        || entry
+            .value_bytes()
+            .is_none()
+    {
         return false;
     }
-    let name = entry
-        .name()
-        .to_bytes();
+    let name = entry.name_bytes();
     !name.is_empty() && !name.contains(&b'=')
 }
 
 unsafe fn prepare_environment_variant(
     source: ChildEnvp<'_>,
     name: &[u8],
-    value: *const c_char,
+    value: &[u8],
     missing_position: MissingVariablePosition,
 ) -> Result<PreparedEnvironmentVariant, PreparationError> {
     if source.prep_failed() {
         return Err(PreparationError);
     }
-    let value = CStr::from_ptr(value).to_bytes();
     let backing_length = name.len() + 1 + value.len() + 1;
     let mut backing = Vec::new();
     try_reserve(&mut backing, backing_length)?;

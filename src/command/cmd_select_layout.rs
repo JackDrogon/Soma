@@ -1,8 +1,7 @@
 pub use crate::app::server_client::client;
 use crate::platform::libc_bindings::free;
-use std::ptr;
+use std::{ffi::CStr, ptr};
 
-use crate::command::arguments::Args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::cmdq_get_target_client;
 pub use crate::command::cmd_queue::cmdq_item;
@@ -13,7 +12,6 @@ pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
 use crate::app::server_fn::{server_redraw_window, server_unzoom_window};
-use crate::command::arguments::{args_count, args_has, args_string};
 use crate::command::cmd::{CMD_TARGET_WINDOW_USAGE, CmdEntryFlags, cmd_get_args};
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target};
 use crate::events::events_fire_window;
@@ -21,6 +19,7 @@ use crate::mux::layout::layout_spread_out;
 use crate::mux::layout_custom::{layout_dump, layout_parse};
 use crate::mux::layout_set::{layout_set_lookup, layout_set_next, layout_set_previous, layout_set_select};
 use crate::mux::resize::recalculate_sizes;
+use crate::platform::bytes::build_c_string_or_fatal;
 pub const CLIENT_CONTROL: i32 = 0x2000 as i32;
 pub const CLIENT_CONTROL_NEWLAYOUTS: u64 = 0x800000000 as u64;
 pub const LAYOUT_CUSTOM_OLD_FORMAT: i32 = 0x1 as i32;
@@ -86,14 +85,14 @@ unsafe fn cmd_select_layout_exec(
     item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = cmd_get_args((&raw const *command).cast_mut());
+    // SAFETY: command arguments remain live for the command execution.
+    let arguments = &*cmd_get_args((&raw const *command).cast_mut());
     let target = cmdq_get_target(item);
     let mut c: *mut client = cmdq_get_target_client(item);
     let mut wl: *mut winlink = target.winlink();
     let winlink = &*wl;
     let mut w: *mut window = winlink.window();
     let mut wp: *mut window_pane = target.pane();
-    let mut layoutname: *const ::core::ffi::c_char = ptr::null();
     let mut oldlayout: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut next: i32 = 0;
@@ -102,11 +101,11 @@ unsafe fn cmd_select_layout_exec(
     let mut flags: i32 = 0 as i32;
     server_unzoom_window(w);
     next = (ptr::eq(command.entry(), &cmd_next_layout_entry)) as i32;
-    if args_has(args, 'n' as u8) != 0 {
+    if arguments.flag_count(b'n') != 0 {
         next = 1 as i32;
     }
     previous = (ptr::eq(command.entry(), &cmd_previous_layout_entry)) as i32;
-    if args_has(args, 'p' as u8) != 0 {
+    if arguments.flag_count(b'p') != 0 {
         previous = 1 as i32;
     }
     if !c.is_null()
@@ -127,33 +126,50 @@ unsafe fn cmd_select_layout_exec(
             } else {
                 layout_set_previous(w);
             }
-        } else if args_has(args, 'E' as u8) != 0 {
+        } else if arguments.flag_count(b'E') != 0 {
             layout_spread_out(&*wp);
         } else {
-            if args_count(args) != 0 as u32 {
-                layoutname = args_string(args, 0 as u32);
-            } else if args_has(args, 'o' as u8) != 0 {
-                layoutname = oldlayout;
+            let layout_name: Option<&[u8]> = if arguments.count() != 0 {
+                Some(
+                    arguments
+                        .string(0)
+                        .expect("layout argument must be text")
+                        .as_ref(),
+                )
+            } else if arguments.flag_count(b'o') != 0 {
+                if oldlayout.is_null() {
+                    None
+                } else {
+                    Some(CStr::from_ptr(oldlayout).to_bytes())
+                }
             } else {
-                layoutname = ptr::null();
-            }
-            if args_has(args, 'o' as u8) == 0 {
-                if layoutname.is_null() {
+                None
+            };
+            if arguments.flag_count(b'o') == 0 {
+                if layout_name.is_none() {
                     layout = (*w).lastlayout;
                 } else {
-                    layout = layout_set_lookup(layoutname);
+                    let layout_name = layout_name.expect("present layout name");
+                    layout = layout_set_lookup(
+                        build_c_string_or_fatal(|output| output.bytes(layout_name)).as_c_str(),
+                    );
                 }
                 if layout != -1 as i32 {
                     layout_set_select(w, layout as u32);
                     break '_changed;
                 }
             }
-            if !layoutname.is_null() {
-                if layout_parse(w, layoutname, &raw mut cause) == -1 as i32 {
+            if let Some(layout_name) = layout_name {
+                if layout_parse(
+                    w,
+                    build_c_string_or_fatal(|output| output.bytes(layout_name)).as_ptr(),
+                    &raw mut cause,
+                ) == -1 as i32
+                {
                     cmdq_error_fmt(item, |message| {
                         message.c_str(cause);
                         message.bytes(b": ");
-                        message.c_str(layoutname);
+                        message.bytes(layout_name);
                     });
                     free(cause as *mut ::core::ffi::c_void);
                     free((*w).old_layout as *mut ::core::ffi::c_void);

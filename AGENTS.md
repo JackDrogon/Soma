@@ -26,6 +26,19 @@ AI 集成属于后续工作，不是当前任务的隐含要求。
 - Tokio 与 terminfo 的历史验收分别保留在 `_ref/progress/tokio-migration/` 和
   `_ref/progress/ncurses-removal/`，不因后续重构改写。
 
+## 代码定位
+
+- 入口：`src/main.rs` → `src/lib.rs::run` → `src/app/tmux.rs::main`；client/server 生命周期和
+  角色调度见 `src/app/`，资源原语见 `src/runtime/`。
+- 命令解析、目标选择与执行见 `src/command/`；配置选项与按键见 `src/config/`；格式展开见
+  `src/format/`。
+- session/window/pane 与布局见 `src/mux/`；进程、PTY 与 job 见 `src/process/`；私有 peer
+  消息编解码及传输见 `src/ipc/`，公开 control mode 见 `src/control/`。
+- 终端输入、屏幕与 TTY 见 `src/terminal/`；交互窗口模式和状态栏见 `src/ui/`；C ABI 与
+  过渡平台适配见 `src/platform/`。这些目录中的 `AGENTS.md` 只补充各自的局部约束。
+- 测试入口与隔离边界见 `tests/AGENTS.md` 和 `tests/README.md`；真实 e2e 和固定上游
+  回归分别见 `tests/e2e/`、`tests/upstream/`。构建和检查入口以根 `justfile` 为准。
+
 ## 基线与参考边界
 
 - `_ref/code/tmux/` 存放的是上游 tmux 参考源码，不是 Soma 的实现。

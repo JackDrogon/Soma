@@ -1,5 +1,4 @@
 pub use crate::app::server_client::{client, key_event};
-use crate::command::arguments::Args;
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_get_client, cmdq_get_event};
@@ -21,7 +20,6 @@ use crate::ui::window_copy::{
 
 const _: [*const WindowModeDescriptor; 2] = [&raw const window_clock_mode, &raw const window_copy_mode];
 
-use crate::command::arguments::args_has;
 use crate::command::cmd::{CMD_TARGET_PANE_USAGE, CmdEntryFlags};
 use crate::command::cmd::{cmd_get_args, cmd_mouse_pane};
 use crate::command::cmd_queue::{cmdq_get_source, cmdq_get_target};
@@ -73,7 +71,9 @@ unsafe fn cmd_copy_mode_exec(
     item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let mut args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
+    let args = cmd_get_args((command as *const Command).cast_mut());
+    // SAFETY: command arguments remain alive for this synchronous handler.
+    let arguments = &*args;
     let mut event: *mut key_event = cmdq_get_event(item);
     let source = cmdq_get_source(item);
     let target = cmdq_get_target(item);
@@ -86,11 +86,11 @@ unsafe fn cmd_copy_mode_exec(
     let mut tty_sx: u32 = 0;
     let mut tty_sy: u32 = 0;
     let mut line_numbers: i32 = 0;
-    if args_has(args, 'q' as u8) != 0 {
+    if arguments.flag_count(b'q') != 0 {
         window_pane_reset_mode_all(wp);
         return Ok(CmdFlow::Normal);
     }
-    if args_has(args, 'M' as u8) != 0 {
+    if arguments.flag_count(b'M') != 0 {
         wp = cmd_mouse_pane(&raw mut (*event).m, &raw mut s, ptr::null_mut());
         if wp.is_null() {
             return Ok(CmdFlow::Normal);
@@ -110,7 +110,7 @@ unsafe fn cmd_copy_mode_exec(
         );
         return Ok(CmdFlow::Normal);
     }
-    if args_has(args, 's' as u8) != 0 {
+    if arguments.flag_count(b's') != 0 {
         swp = source.pane();
     } else {
         swp = wp;
@@ -125,19 +125,19 @@ unsafe fn cmd_copy_mode_exec(
     }
     if window_pane_set_mode(wp, swp, &raw const window_copy_mode, item, ptr::null_mut(), args) == 0 {
         window_copy_set_line_numbers(wp, line_numbers);
-        if args_has(args, 'M' as u8) != 0 {
+        if arguments.flag_count(b'M') != 0 {
             window_copy_start_drag(c, &raw mut (*event).m);
         }
     } else {
         window_copy_set_line_numbers(wp, line_numbers);
     }
-    if args_has(args, 'u' as u8) != 0 {
+    if arguments.flag_count(b'u') != 0 {
         window_copy_pageup(wp, 0 as i32);
     }
-    if args_has(args, b'd') != 0 {
-        window_copy_pagedown(wp, 0 as i32, args_has(args, 'e' as u8));
+    if arguments.flag_count(b'd') != 0 {
+        window_copy_pagedown(wp, 0 as i32, arguments.flag_count(b'e') as i32);
     }
-    if args_has(args, 'S' as u8) != 0 {
+    if arguments.flag_count(b'S') != 0 {
         tty_window_offset(&raw mut (*c).tty, &raw mut tty_ox, &raw mut tty_oy, &raw mut tty_sx, &raw mut tty_sy);
         window_copy_scroll(
             wp,
@@ -147,7 +147,7 @@ unsafe fn cmd_copy_mode_exec(
                 .m
                 .y,
             tty_oy,
-            args_has(args, 'e' as u8),
+            arguments.flag_count(b'e') as i32,
         );
         return Ok(CmdFlow::Normal);
     }

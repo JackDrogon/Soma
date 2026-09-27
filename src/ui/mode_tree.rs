@@ -1,9 +1,9 @@
+use crate::app::core::CoreHandle;
 use crate::app::log::log_debug;
 pub use crate::app::server_client::client;
 use crate::app::server_fn::{server_redraw_window, server_unzoom_window};
 use crate::app::tmux::global_s_options;
 use crate::command::arguments::Args;
-use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::{CmdFlow, CmdResult, cmd_mouse_at, cmd_template_replace};
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::command::cmd_parse::cmd_parse_and_append;
@@ -12,14 +12,16 @@ use crate::command::cmd_queue::{
     QueueStateFlags, cmdq_append, cmdq_free_state, cmdq_get_client, cmdq_new_state,
 };
 pub use crate::command::cmd_queue::{cmdq_item, cmdq_state};
-use crate::config::options::{OptionStore, options_get_number};
+use crate::config::options::OptionStore;
 use crate::format::draw::{format_draw, format_width};
 pub use crate::format::format_tree;
-use crate::format::{format_add, format_create_defaults, format_expand, format_free};
+use crate::format::{format_create_defaults, format_free};
+use crate::mux::model::PaneKey;
 pub use crate::mux::session::session;
 
 pub use crate::mux::window::window_pane;
-use crate::mux::window::window_zoom;
+use crate::mux::window::{resolve_mode_pane, window_zoom};
+use crate::platform::bytes::build_c_string_or_fatal;
 use crate::platform::xmalloc::{xasprintf, xcalloc, xmalloc, xreallocarray, xstrdup};
 use crate::terminal::colour::{AnsiColour, Colour, ThemeColour};
 use crate::terminal::grid::{Cell, grid_default_cell};
@@ -45,10 +47,10 @@ pub use crate::ui::prompt::{
 pub use crate::ui::sort::sort_criteria;
 use crate::ui::sort::{sort_next_order, sort_order_from_string, sort_order_to_string};
 use crate::ui::status::{status_message_set, status_prompt_input_cb};
-use std::{mem, ptr};
+use std::ptr;
 
 pub use crate::config::key_string::Key;
-use crate::config::key_string::{KeyModifiers, key_to_cstring};
+use crate::config::key_string::KeyModifiers;
 use crate::platform::libc_bindings::{free, memcpy, strcasestr, strlen, strstr, tolower, toupper};
 use crate::ui::window_buffer::window_buffer_itemdata;
 use crate::ui::window_client::window_client_itemdata;
@@ -151,12 +153,42 @@ unsafe fn tree_mode(mtd: *mut mode_tree_data) -> *mut dyn TreeMode {
         .modedata
         .assume_init()
 }
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ModePane {
+    model: Option<CoreHandle>,
+    key: Option<PaneKey>,
+}
+
+impl ModePane {
+    pub(crate) fn new(pane: &window_pane) -> Self {
+        Self {
+            model: Some(
+                pane.model
+                    .expect("mode pane must have a core owner"),
+            ),
+            key: Some(pane.model_key()),
+        }
+    }
+
+    pub(crate) fn set(&mut self, pane: &window_pane) {
+        *self = Self::new(pane);
+    }
+
+    pub(crate) fn resolve(self) -> *mut window_pane {
+        let Some(model) = self.model else {
+            return ptr::null_mut();
+        };
+        resolve_mode_pane(model, self.key)
+    }
+}
+
 #[repr(C)]
 pub struct mode_tree_data {
     pub dead: i32,
     pub references: u32,
     pub zoomed: i32,
-    pub wp: *mut window_pane,
+    pub(crate) pane: ModePane,
     pub modedata: std::mem::MaybeUninit<*mut dyn TreeMode>,
     pub menu: *const menu_item,
     pub sort_crit: sort_criteria,
@@ -184,6 +216,19 @@ pub struct mode_tree_data {
     pub search_icase: i32,
     pub help: i32,
 }
+
+impl mode_tree_data {
+    fn pane(&self) -> *mut window_pane {
+        self.pane
+            .resolve()
+    }
+
+    fn set_pane(&mut self, pane: &window_pane) {
+        self.pane
+            .set(pane);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct mode_tree_search_dir(pub u32);
@@ -261,14 +306,8 @@ pub const PROMPT_SINGLE: i32 = 0x1 as i32;
 pub const PROMPT_NOFORMAT: i32 = 0x8 as i32;
 pub const PROMPT_ACCEPT: i32 = 0x20 as i32;
 pub const PROMPT_ISMODE: i32 = 0x800 as i32;
-pub const MODE_TREE_PREFIX_FORMAT: [::core::ffi::c_char; 509] = unsafe {
-    mem::transmute::<
-        [u8; 509],
-        [::core::ffi::c_char; 509],
-    >(
-        *b"#[fg=themelightgrey]#[bg=default]#[noacs]#{p/#{mode_tree_key_width}:#{?#{!=:#{mode_tree_key},},(#{mode_tree_key}),}}#{R:#{?mode_tree_parent_last,    ,#[acs]x#[fg=themelightgrey]#[bg=default]#[noacs]   },#{mode_tree_repeat}}#{?mode_tree_branch,#[acs]#{?mode_tree_last,mq,tq}+#[fg=themelightgrey]#[bg=default]#[noacs] ,}#{?mode_tree_has_children,#{?mode_tree_expanded,#[fg=themered]-#[fg=themelightgrey]#[bg=default]#[noacs] ,#[fg=themegreen]+#[fg=themelightgrey]#[bg=default]#[noacs] },#{?mode_tree_flat,,  }}\0",
-    )
-};
+pub const MODE_TREE_PREFIX_FORMAT: &CStr =
+    c"#[fg=themelightgrey]#[bg=default]#[noacs]#{p/#{mode_tree_key_width}:#{?#{!=:#{mode_tree_key},},(#{mode_tree_key}),}}#{R:#{?mode_tree_parent_last,    ,#[acs]x#[fg=themelightgrey]#[bg=default]#[noacs]   },#{mode_tree_repeat}}#{?mode_tree_branch,#[acs]#{?mode_tree_last,mq,tq}+#[fg=themelightgrey]#[bg=default]#[noacs] ,}#{?mode_tree_has_children,#{?mode_tree_expanded,#[fg=themered]-#[fg=themelightgrey]#[bg=default]#[noacs] ,#[fg=themegreen]+#[fg=themelightgrey]#[bg=default]#[noacs] },#{?mode_tree_flat,,  }}";
 static mode_tree_menu_items: [(&CStr, Key); 4] = [
     (c"Scroll Left", Key::from_char('<')),
     (c"Scroll Right", Key::from_char('>')),
@@ -300,7 +339,7 @@ static mode_tree_help_start: [&CStr; 20] = [
 static mode_tree_help_end: &CStr =
     c"#[fg=themelightgrey]  q, Escape #[#{E:tree-mode-border-style},acs]x#[default] Exit mode";
 pub const MODE_TREE_HELP_DEFAULT_WIDTH: i32 = 39 as i32;
-unsafe extern "C" fn mode_tree_is_lowercase(mut ptr: *const ::core::ffi::c_char) -> i32 {
+unsafe fn mode_tree_is_lowercase(mut ptr: *const ::core::ffi::c_char) -> i32 {
     while *ptr as i32 != '\0' as i32 {
         if *ptr as i32 != tolower(*ptr as u8 as i32) {
             return 0 as i32;
@@ -309,7 +348,7 @@ unsafe extern "C" fn mode_tree_is_lowercase(mut ptr: *const ::core::ffi::c_char)
     }
     return 1 as i32;
 }
-unsafe extern "C" fn mode_tree_find_item(mut mtl: *mut mode_tree_list, mut tag: u64) -> *mut mode_tree_item {
+unsafe fn mode_tree_find_item(mut mtl: *mut mode_tree_list, mut tag: u64) -> *mut mode_tree_item {
     let mut mti: *mut mode_tree_item = ptr::null_mut();
     let mut child: *mut mode_tree_item = ptr::null_mut();
     mti = (*mtl).tqh_first as *mut mode_tree_item;
@@ -327,7 +366,7 @@ unsafe extern "C" fn mode_tree_find_item(mut mtl: *mut mode_tree_list, mut tag: 
     }
     return ptr::null_mut();
 }
-unsafe extern "C" fn mode_tree_free_item(mut mti: *mut mode_tree_item) {
+unsafe fn mode_tree_free_item(mut mti: *mut mode_tree_item) {
     mode_tree_free_items(&raw mut (*mti).children);
     free(
         (*mti)
@@ -349,7 +388,7 @@ unsafe extern "C" fn mode_tree_free_item(mut mti: *mut mode_tree_item) {
     );
     free(mti.cast());
 }
-unsafe extern "C" fn mode_tree_free_items(mut mtl: *mut mode_tree_list) {
+unsafe fn mode_tree_free_items(mut mtl: *mut mode_tree_list) {
     let mut mti: *mut mode_tree_item = ptr::null_mut();
     let mut mti1: *mut mode_tree_item = ptr::null_mut();
     mti = (*mtl).tqh_first as *mut mode_tree_item;
@@ -406,12 +445,12 @@ fn add_pane_offset(origin: u32, offset: i32) -> u32 {
     }
 }
 
-unsafe extern "C" fn mode_tree_check_selected(mut mtd: *mut mode_tree_data) {
+unsafe fn mode_tree_check_selected(mut mtd: *mut mode_tree_data) {
     if let Some(offset) = offset_if_past_window((*mtd).current, (*mtd).height) {
         (*mtd).offset = offset;
     }
 }
-unsafe extern "C" fn mode_tree_clear_lines(mut mtd: *mut mode_tree_data) {
+unsafe fn mode_tree_clear_lines(mut mtd: *mut mode_tree_data) {
     free(
         (*mtd)
             .line_list
@@ -420,11 +459,7 @@ unsafe extern "C" fn mode_tree_clear_lines(mut mtd: *mut mode_tree_data) {
     (*mtd).line_list = ptr::null_mut();
     (*mtd).line_size = 0 as u32;
 }
-unsafe extern "C" fn mode_tree_build_lines(
-    mut mtd: *mut mode_tree_data,
-    mut mtl: *mut mode_tree_list,
-    mut depth: u32,
-) {
+unsafe fn mode_tree_build_lines(mut mtd: *mut mode_tree_data, mut mtl: *mut mode_tree_list, mut depth: u32) {
     let mut mti: *mut mode_tree_item = ptr::null_mut();
     let mut line: *mut mode_tree_line = ptr::null_mut();
     let mut i: u32 = 0;
@@ -475,8 +510,11 @@ unsafe extern "C" fn mode_tree_build_lines(
             (*mti).key = Key::NONE;
         }
         if (*mti).key != Key::NONE {
-            (*mti).keystr = xstrdup(key_to_cstring((*mti).key, false).as_ptr());
-            (*mti).keylen = strlen((*mti).keystr);
+            let key_name = (*mti)
+                .key
+                .name(false);
+            (*mti).keystr = xstrdup(build_c_string_or_fatal(|value| value.bytes(&key_name)).as_ptr());
+            (*mti).keylen = key_name.len();
         } else {
             (*mti).keystr = ptr::null();
             (*mti).keylen = 0 as usize;
@@ -502,7 +540,7 @@ unsafe extern "C" fn mode_tree_build_lines(
             .tqe_next;
     }
 }
-unsafe extern "C" fn mode_tree_clear_tagged(mut mtl: *mut mode_tree_list) {
+unsafe fn mode_tree_clear_tagged(mut mtl: *mut mode_tree_list) {
     let mut mti: *mut mode_tree_item = ptr::null_mut();
     mti = (*mtl).tqh_first as *mut mode_tree_item;
     while !mti.is_null() {
@@ -513,8 +551,7 @@ unsafe extern "C" fn mode_tree_clear_tagged(mut mtl: *mut mode_tree_list) {
             .tqe_next;
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_up(mut mtd: *mut mode_tree_data, mut wrap: i32) {
+pub unsafe fn mode_tree_up(mut mtd: *mut mode_tree_data, mut wrap: i32) {
     if (*mtd).line_size == 0 as u32 {
         return;
     }
@@ -532,8 +569,7 @@ pub unsafe extern "C" fn mode_tree_up(mut mtd: *mut mode_tree_data, mut wrap: i3
         }
     };
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_down(mut mtd: *mut mode_tree_data, mut wrap: i32) -> i32 {
+pub unsafe fn mode_tree_down(mut mtd: *mut mode_tree_data, mut wrap: i32) -> i32 {
     if (*mtd).line_size == 0 as u32 {
         return 0 as i32;
     }
@@ -552,7 +588,7 @@ pub unsafe extern "C" fn mode_tree_down(mut mtd: *mut mode_tree_data, mut wrap: 
     }
     return 1 as i32;
 }
-unsafe extern "C" fn mode_tree_swap(mut mtd: *mut mode_tree_data, mut direction: i32) {
+unsafe fn mode_tree_swap(mut mtd: *mut mode_tree_data, mut direction: i32) {
     let current_line_pointer = (*mtd)
         .line_list
         .offset((*mtd).current as isize);
@@ -616,8 +652,7 @@ pub unsafe fn mode_tree_get_current(mut mtd: *mut mode_tree_data) -> TreeItem {
     let item = &*line.item;
     return item.itemdata;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_get_current_name(mut mtd: *mut mode_tree_data) -> *const ::core::ffi::c_char {
+pub unsafe fn mode_tree_get_current_name(mut mtd: *mut mode_tree_data) -> *const ::core::ffi::c_char {
     let line_pointer = (*mtd)
         .line_list
         .offset((*mtd).current as isize);
@@ -625,13 +660,11 @@ pub unsafe extern "C" fn mode_tree_get_current_name(mut mtd: *mut mode_tree_data
     let item = &*line.item;
     return item.name;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_select_top(mut mtd: *mut mode_tree_data) {
+pub unsafe fn mode_tree_select_top(mut mtd: *mut mode_tree_data) {
     (*mtd).current = 0 as u32;
     (*mtd).offset = 0 as u32;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_expand_current(mut mtd: *mut mode_tree_data) {
+pub unsafe fn mode_tree_expand_current(mut mtd: *mut mode_tree_data) {
     let line_pointer = (*mtd)
         .line_list
         .offset((*mtd).current as isize);
@@ -642,8 +675,7 @@ pub unsafe extern "C" fn mode_tree_expand_current(mut mtd: *mut mode_tree_data) 
         mode_tree_build(mtd);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_collapse_current(mut mtd: *mut mode_tree_data) {
+pub unsafe fn mode_tree_collapse_current(mut mtd: *mut mode_tree_data) {
     let line_pointer = (*mtd)
         .line_list
         .offset((*mtd).current as isize);
@@ -654,7 +686,7 @@ pub unsafe extern "C" fn mode_tree_collapse_current(mut mtd: *mut mode_tree_data
         mode_tree_build(mtd);
     }
 }
-unsafe extern "C" fn mode_tree_get_tag(mut mtd: *mut mode_tree_data, mut tag: u64, mut found: *mut u32) -> i32 {
+unsafe fn mode_tree_get_tag(mut mtd: *mut mode_tree_data, mut tag: u64, mut found: *mut u32) -> i32 {
     let mut i: u32 = 0;
     i = 0 as u32;
     while i < (*mtd).line_size {
@@ -674,8 +706,7 @@ unsafe extern "C" fn mode_tree_get_tag(mut mtd: *mut mode_tree_data, mut tag: u6
     }
     return 0 as i32;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_expand(mut mtd: *mut mode_tree_data, mut tag: u64) {
+pub unsafe fn mode_tree_expand(mut mtd: *mut mode_tree_data, mut tag: u64) {
     let mut found: u32 = 0;
     if mode_tree_get_tag(mtd, tag, &raw mut found) == 0 {
         return;
@@ -690,8 +721,7 @@ pub unsafe extern "C" fn mode_tree_expand(mut mtd: *mut mode_tree_data, mut tag:
         mode_tree_build(mtd);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_set_current(mut mtd: *mut mode_tree_data, mut tag: u64) -> i32 {
+pub unsafe fn mode_tree_set_current(mut mtd: *mut mode_tree_data, mut tag: u64) -> i32 {
     let mut found: u32 = 0;
     if mode_tree_get_tag(mtd, tag, &raw mut found) != 0 {
         (*mtd).current = found;
@@ -707,8 +737,7 @@ pub unsafe extern "C" fn mode_tree_set_current(mut mtd: *mut mode_tree_data, mut
     }
     return 0 as i32;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_count_tagged(mut mtd: *mut mode_tree_data) -> u32 {
+pub unsafe fn mode_tree_count_tagged(mut mtd: *mut mode_tree_data) -> u32 {
     let mut mti: *mut mode_tree_item = ptr::null_mut();
     let mut i: u32 = 0;
     let mut tagged: u32 = 0;
@@ -769,29 +798,34 @@ pub unsafe fn mode_tree_start(
 ) -> *mut mode_tree_data {
     let mut mtd: *mut mode_tree_data = ptr::null_mut();
     mtd = xcalloc(1 as usize, size_of::<mode_tree_data>()) as *mut mode_tree_data;
+    // SAFETY: mode initializers pass their live command arguments for this synchronous setup.
+    let arguments = &*args;
     (*mtd).references = 1 as u32;
-    (*mtd).wp = wp;
+    (*mtd).set_pane(&*wp);
     (*mtd)
         .modedata
         .write(modedata);
     (*mtd).menu = menu;
     if !(*tree_mode(mtd)).has_preview() {
         (*mtd).preview = mode_tree_preview::MODE_TREE_PREVIEW_OFF.0 as i32;
-    } else if args_has(args, 'N' as u8) > 1 as i32 {
+    } else if arguments.flag_count(b'N') > 1 {
         (*mtd).preview = mode_tree_preview::MODE_TREE_PREVIEW_BIG.0 as i32;
-    } else if args_has(args, 'N' as u8) != 0 {
+    } else if arguments.flag_count(b'N') != 0 {
         (*mtd).preview = mode_tree_preview::MODE_TREE_PREVIEW_OFF.0 as i32;
     } else {
         (*mtd).preview = mode_tree_preview::MODE_TREE_PREVIEW_NORMAL.0 as i32;
     }
     (*mtd)
         .sort_crit
-        .order = sort_order_from_string(args_get(args, 'O' as u8));
+        .order = match arguments.get(b'O') {
+        Some(order) => sort_order_from_string(build_c_string_or_fatal(|value| value.bytes(order)).as_ptr()),
+        None => sort_order_from_string(ptr::null()),
+    };
     (*mtd)
         .sort_crit
-        .reversed = args_has(args, 'r' as u8);
-    if args_has(args, 'f' as u8) != 0 {
-        (*mtd).filter = xstrdup(args_get(args, 'f' as u8));
+        .reversed = arguments.flag_count(b'r') as i32;
+    if let Some(filter) = arguments.get(b'f') {
+        (*mtd).filter = xstrdup(build_c_string_or_fatal(|value| value.bytes(filter)).as_ptr());
     } else {
         (*mtd).filter = ptr::null_mut();
     }
@@ -815,10 +849,11 @@ pub unsafe fn mode_tree_start(
         .remove(ScreenMode::CURSOR);
     return mtd;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_zoom(mut mtd: *mut mode_tree_data, mut args: *mut Args) {
-    let pane_pointer = (*mtd).wp;
-    if args_has(args, 'Z' as u8) != 0 {
+pub unsafe fn mode_tree_zoom(mut mtd: *mut mode_tree_data, mut args: *mut Args) {
+    let pane_pointer = (*mtd).pane();
+    // SAFETY: the mode owns the live arguments for the duration of this call.
+    let arguments = &*args;
+    if arguments.flag_count(b'Z') != 0 {
         let pane = &*pane_pointer;
         let window_pointer = pane.window();
         let window = &*window_pointer;
@@ -830,7 +865,7 @@ pub unsafe extern "C" fn mode_tree_zoom(mut mtd: *mut mode_tree_data, mut args: 
         (*mtd).zoomed = -1 as i32;
     };
 }
-unsafe extern "C" fn mode_tree_set_height(mut mtd: *mut mode_tree_data) {
+unsafe fn mode_tree_set_height(mut mtd: *mut mode_tree_data) {
     let screen_pointer = &raw mut (*mtd).screen;
     let screen = &*screen_pointer;
     let grid = &*screen.grid;
@@ -863,8 +898,7 @@ unsafe extern "C" fn mode_tree_set_height(mut mtd: *mut mode_tree_data) {
         (*mtd).height = screen_y;
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_build(mut mtd: *mut mode_tree_data) {
+pub unsafe fn mode_tree_build(mut mtd: *mut mode_tree_data) {
     let screen_pointer = &raw mut (*mtd).screen;
     let mut tag: u64 = 0;
     if !(*mtd)
@@ -964,15 +998,14 @@ pub unsafe extern "C" fn mode_tree_build(mut mtd: *mut mode_tree_data) {
     }
     mode_tree_check_selected(mtd);
 }
-unsafe extern "C" fn mode_tree_remove_ref(mut mtd: *mut mode_tree_data) {
+unsafe fn mode_tree_remove_ref(mut mtd: *mut mode_tree_data) {
     (*mtd).references -= 1;
     if (*mtd).references == 0 {
         free(mtd.cast());
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_free(mut mtd: *mut mode_tree_data) {
-    let pane_pointer = (*mtd).wp;
+pub unsafe fn mode_tree_free(mut mtd: *mut mode_tree_data) {
+    let pane_pointer = (*mtd).pane();
     if (*mtd).zoomed == 0 as i32 {
         let pane = &*pane_pointer;
         server_unzoom_window(pane.window());
@@ -994,13 +1027,12 @@ pub unsafe extern "C" fn mode_tree_free(mut mtd: *mut mode_tree_data) {
     (*mtd).dead = 1 as i32;
     mode_tree_remove_ref(mtd);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_resize(mut mtd: *mut mode_tree_data, mut sx: u32, mut sy: u32) {
+pub unsafe fn mode_tree_resize(mut mtd: *mut mode_tree_data, mut sx: u32, mut sy: u32) {
     let mut s: *mut Screen = &raw mut (*mtd).screen;
     screen_resize(s, sx, sy, false);
     mode_tree_build(mtd);
     mode_tree_draw(mtd);
-    let pane = &mut *(*mtd).wp;
+    let pane = &mut *(*mtd).pane();
     pane.flags
         .insert(crate::mux::window::PaneFlags::REDRAW);
 }
@@ -1090,27 +1122,19 @@ pub unsafe fn mode_tree_add(
     }
     return mti;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_view_name(
-    mut mtd: *mut mode_tree_data,
-    mut name: *const ::core::ffi::c_char,
-) {
+pub unsafe fn mode_tree_view_name(mut mtd: *mut mode_tree_data, mut name: *const ::core::ffi::c_char) {
     (*mtd).view_name = name;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_draw_as_parent(mut mti: *mut mode_tree_item) {
+pub unsafe fn mode_tree_draw_as_parent(mut mti: *mut mode_tree_item) {
     (*mti).draw_as_parent = 1 as i32;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_no_tag(mut mti: *mut mode_tree_item) {
+pub unsafe fn mode_tree_no_tag(mut mti: *mut mode_tree_item) {
     (*mti).no_tag = 1 as i32;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_align(mut mti: *mut mode_tree_item, mut align: i32) {
+pub unsafe fn mode_tree_align(mut mti: *mut mode_tree_item, mut align: i32) {
     (*mti).align = align;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_remove(mut mtd: *mut mode_tree_data, mut mti: *mut mode_tree_item) {
+pub unsafe fn mode_tree_remove(mut mtd: *mut mode_tree_data, mut mti: *mut mode_tree_item) {
     let mut parent: *mut mode_tree_item = (*mti).parent;
     if !parent.is_null() {
         let item = &mut *mti;
@@ -1153,9 +1177,8 @@ pub unsafe extern "C" fn mode_tree_remove(mut mtd: *mut mode_tree_data, mut mti:
     }
     mode_tree_free_item(mti);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
-    let pane_pointer = (*mtd).wp;
+pub unsafe fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
+    let pane_pointer = (*mtd).pane();
     let mut s: *mut Screen = &raw mut (*mtd).screen;
     let mut line: *mut mode_tree_line = ptr::null_mut();
     let mut mti: *mut mode_tree_item = ptr::null_mut();
@@ -1179,7 +1202,6 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
     let mut prefix_width: u32 = 0;
     let mut left: u32 = 0;
     let mut text: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut prefix: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut tag: *const ::core::ffi::c_char = ptr::null();
     let mut separator: *const ::core::ffi::c_char = ptr::null();
     let mut n: usize = 0;
@@ -1226,6 +1248,8 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
     );
     keylen = 0 as i32;
     i = 0 as u32;
+    // SAFETY: `ft` was just created and remains exclusively owned until `format_free` below.
+    let tree = &mut *ft;
     while i < (*mtd).line_size {
         let line_pointer = (*mtd)
             .line_list
@@ -1277,37 +1301,19 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
             mti = (*line).item;
             screen_write_cursormove(&raw mut ctx, Some(0), Some(i - (*mtd).offset), false);
             if (*mti).key != Key::NONE {
-                format_add(ft, b"mode_tree_key\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                    message.c_str((*mti).keystr)
-                });
+                tree.add(b"mode_tree_key", |message| message.c_str((*mti).keystr));
             } else {
-                format_add(ft, b"mode_tree_key\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                    message.bytes(b"")
-                });
+                tree.add(b"mode_tree_key", |message| message.bytes(b""));
             }
-            format_add(ft, b"mode_tree_key_width\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                write!(message, "{keylen}")
-            });
-            format_add(ft, b"mode_tree_selected\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                write!(message, "{}", (i == (*mtd).current) as i32)
-            });
+            tree.add(b"mode_tree_key_width", |message| write!(message, "{keylen}"));
+            tree.add(b"mode_tree_selected", |message| write!(message, "{}", (i == (*mtd).current) as i32));
             if (*line).depth == 0 as u32 {
-                format_add(ft, b"mode_tree_repeat\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                    write!(message, "{}", 0 as u32)
-                });
-                format_add(ft, b"mode_tree_branch\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                    message.bytes(b"0")
-                });
-                format_add(ft, b"mode_tree_parent_last\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                    message.bytes(b"0")
-                });
+                tree.add(b"mode_tree_repeat", |message| write!(message, "{}", 0 as u32));
+                tree.add(b"mode_tree_branch", |message| message.bytes(b"0"));
+                tree.add(b"mode_tree_parent_last", |message| message.bytes(b"0"));
             } else {
-                format_add(ft, b"mode_tree_repeat\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                    write!(message, "{}", (*line).depth - 1)
-                });
-                format_add(ft, b"mode_tree_branch\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                    message.bytes(b"1")
-                });
+                tree.add(b"mode_tree_repeat", |message| write!(message, "{}", (*line).depth - 1));
+                tree.add(b"mode_tree_branch", |message| message.bytes(b"1"));
                 let item = &*mti;
                 let parent_pointer = item.parent;
                 let parent_is_last = if parent_pointer.is_null() {
@@ -1321,17 +1327,9 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
                     parent_line.last != 0
                 };
                 if parent_is_last {
-                    format_add(
-                        ft,
-                        b"mode_tree_parent_last\0".as_ptr() as *const ::core::ffi::c_char,
-                        |message| message.bytes(b"1"),
-                    );
+                    tree.add(b"mode_tree_parent_last", |message| message.bytes(b"1"));
                 } else {
-                    format_add(
-                        ft,
-                        b"mode_tree_parent_last\0".as_ptr() as *const ::core::ffi::c_char,
-                        |message| message.bytes(b"0"),
-                    );
+                    tree.add(b"mode_tree_parent_last", |message| message.bytes(b"0"));
                 }
             }
             if (*mti)
@@ -1339,25 +1337,15 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
                 .tqh_first
                 .is_null()
             {
-                format_add(ft, b"mode_tree_has_children\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                    message.bytes(b"0")
-                });
+                tree.add(b"mode_tree_has_children", |message| message.bytes(b"0"));
             } else {
-                format_add(ft, b"mode_tree_has_children\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                    message.bytes(b"1")
-                });
+                tree.add(b"mode_tree_has_children", |message| message.bytes(b"1"));
             }
-            format_add(ft, b"mode_tree_last\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                write!(message, "{}", (*line).last)
-            });
-            format_add(ft, b"mode_tree_expanded\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                write!(message, "{}", (*mti).expanded)
-            });
-            format_add(ft, b"mode_tree_flat\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-                write!(message, "{}", (*line).flat)
-            });
-            prefix = format_expand(ft, MODE_TREE_PREFIX_FORMAT.as_ptr());
-            prefix_width = format_width(prefix);
+            tree.add(b"mode_tree_last", |message| write!(message, "{}", (*line).last));
+            tree.add(b"mode_tree_expanded", |message| write!(message, "{}", (*mti).expanded));
+            tree.add(b"mode_tree_flat", |message| write!(message, "{}", (*line).flat));
+            let prefix = tree.expand(MODE_TREE_PREFIX_FORMAT.to_bytes());
+            prefix_width = format_width(build_c_string_or_fatal(|value| value.bytes(&prefix)).as_ptr());
             if prefix_width > w {
                 prefix_width = w;
             }
@@ -1401,7 +1389,7 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
                     &raw mut ctx,
                     &raw const grid_default_cell,
                     prefix_width,
-                    prefix,
+                    build_c_string_or_fatal(|value| value.bytes(&prefix)).as_ptr(),
                     ptr::null_mut(),
                     0 as i32,
                 );
@@ -1426,7 +1414,14 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
                 }
             } else {
                 screen_write_clearendofline(&raw mut ctx, gc.background);
-                format_draw(&raw mut ctx, &raw mut gc, prefix_width, prefix, ptr::null_mut(), 1 as i32);
+                format_draw(
+                    &raw mut ctx,
+                    &raw mut gc,
+                    prefix_width,
+                    build_c_string_or_fatal(|value| value.bytes(&prefix)).as_ptr(),
+                    ptr::null_mut(),
+                    1 as i32,
+                );
                 if left != 0 as u32 {
                     screen_write_cursormove(&raw mut ctx, Some(prefix_width), Some(i - (*mtd).offset), false);
                     format_draw(&raw mut ctx, &raw mut gc, left, text, ptr::null_mut(), 1 as i32);
@@ -1448,7 +1443,6 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
                 }
             }
             free(text.cast());
-            free(prefix.cast());
             if (*mti).tagged != 0 {
                 gc.foreground = dfg;
                 gc0.foreground = dfg0;
@@ -1580,7 +1574,7 @@ pub unsafe extern "C" fn mode_tree_draw(mut mtd: *mut mode_tree_data) {
     }
     ctx.finish();
 }
-unsafe extern "C" fn mode_tree_draw_prompt(mut mtd: *mut mode_tree_data, mut ctx: *mut ScreenWriter) {
+unsafe fn mode_tree_draw_prompt(mut mtd: *mut mode_tree_data, mut ctx: *mut ScreenWriter) {
     let mut s: *mut Screen = &raw mut (*mtd).screen;
     let mut pdd: prompt_draw_data = prompt_draw_data {
         ctx: ptr::null_mut(),
@@ -1612,8 +1606,7 @@ unsafe extern "C" fn mode_tree_draw_prompt(mut mtd: *mut mode_tree_data, mut ctx
     prompt_draw((*mtd).prompt, &raw mut pdd);
     screen_write_cursormove(ctx, Some((*mtd).prompt_cx), Some(py), false);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_clear_prompt(mut mtd: *mut mode_tree_data) {
+pub unsafe fn mode_tree_clear_prompt(mut mtd: *mut mode_tree_data) {
     let mut prompt: *mut prompt = (*mtd).prompt;
     if !(*mtd)
         .prompt
@@ -1627,8 +1620,7 @@ pub unsafe extern "C" fn mode_tree_clear_prompt(mut mtd: *mut mode_tree_data) {
             .remove(ScreenMode::CURSOR);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_has_prompt(mut mtd: *mut mode_tree_data) -> i32 {
+pub unsafe fn mode_tree_has_prompt(mut mtd: *mut mode_tree_data) -> i32 {
     return !(*mtd)
         .prompt
         .is_null() as i32;
@@ -1675,7 +1667,7 @@ pub unsafe fn mode_tree_set_prompt(
 ) {
     let mut s: *mut session = ptr::null_mut();
     let mut oo: *mut OptionStore = ptr::null_mut();
-    let pane = &*(*mtd).wp;
+    let pane = &*(*mtd).pane();
     let mut pd: prompt_create_data = prompt_create_data {
         core: pane
             .model
@@ -1717,8 +1709,9 @@ pub unsafe fn mode_tree_set_prompt(
     (*mtp).mtd = mtd;
     (*mtp).c = c;
     (*mtd).references = (*mtd).references + 1;
-    (*mtd).prompt_top =
-        (options_get_number(oo, b"status-position\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i64) as i32;
+    // SAFETY: `oo` is the selected live session/global option store.
+    let options = &mut *oo;
+    (*mtd).prompt_top = (options.number(b"status-position") == 0) as i32;
     prompt_set_options(&raw mut pd, s);
     pd.prompt = prompt;
     pd.input = input;
@@ -1731,7 +1724,7 @@ pub unsafe fn mode_tree_set_prompt(
     (*mtd).prompt = prompt_create(&mut pd);
     (*mtd).prompt_data = mtp as *mut mode_tree_prompt;
     mode_tree_draw(mtd);
-    let pane = &mut *(*mtd).wp;
+    let pane = &mut *(*mtd).pane();
     pane.flags
         .insert(crate::mux::window::PaneFlags::REDRAW);
     if flags & PROMPT_SINGLE != 0 && flags & PROMPT_ACCEPT != 0 && !c.is_null() {
@@ -1745,7 +1738,7 @@ pub unsafe fn mode_tree_set_prompt(
         );
     }
 }
-unsafe extern "C" fn mode_tree_search_backward(mut mtd: *mut mode_tree_data) -> *mut mode_tree_item {
+unsafe fn mode_tree_search_backward(mut mtd: *mut mode_tree_data) -> *mut mode_tree_item {
     let mut mti: *mut mode_tree_item = ptr::null_mut();
     let mut last: *mut mode_tree_item = ptr::null_mut();
     let mut prev: *mut mode_tree_item = ptr::null_mut();
@@ -1817,7 +1810,7 @@ unsafe extern "C" fn mode_tree_search_backward(mut mtd: *mut mode_tree_data) -> 
     }
     return ptr::null_mut();
 }
-unsafe extern "C" fn mode_tree_search_forward(mut mtd: *mut mode_tree_data) -> *mut mode_tree_item {
+unsafe fn mode_tree_search_forward(mut mtd: *mut mode_tree_data) -> *mut mode_tree_item {
     let mut mti: *mut mode_tree_item = ptr::null_mut();
     let mut last: *mut mode_tree_item = ptr::null_mut();
     let mut next: *mut mode_tree_item = ptr::null_mut();
@@ -1889,7 +1882,7 @@ unsafe extern "C" fn mode_tree_search_forward(mut mtd: *mut mode_tree_data) -> *
     }
     return ptr::null_mut();
 }
-unsafe extern "C" fn mode_tree_search_set(mut mtd: *mut mode_tree_data) {
+unsafe fn mode_tree_search_set(mut mtd: *mut mode_tree_data) {
     let mut mti: *mut mode_tree_item = ptr::null_mut();
     let mut r#loop: *mut mode_tree_item = ptr::null_mut();
     let mut tag: u64 = 0;
@@ -1914,7 +1907,7 @@ unsafe extern "C" fn mode_tree_search_set(mut mtd: *mut mode_tree_data) {
     mode_tree_build(mtd);
     mode_tree_set_current(mtd, tag);
     mode_tree_draw(mtd);
-    let pane = &mut *(*mtd).wp;
+    let pane = &mut *(*mtd).pane();
     pane.flags
         .insert(crate::mux::window::PaneFlags::REDRAW);
 }
@@ -1970,7 +1963,7 @@ unsafe fn mode_tree_filter_callback(
     }
     mode_tree_build(mtd);
     mode_tree_draw(mtd);
-    let pane = &mut *(*mtd).wp;
+    let pane = &mut *(*mtd).pane();
     pane.flags
         .insert(crate::mux::window::PaneFlags::REDRAW);
     if key.0 == prompt_key_result::PROMPT_KEY_HANDLED.0 {
@@ -1978,7 +1971,7 @@ unsafe fn mode_tree_filter_callback(
     }
     return prompt_result::PROMPT_CLOSE;
 }
-unsafe extern "C" fn mode_tree_clear_filter(mut mtd: *mut mode_tree_data) {
+unsafe fn mode_tree_clear_filter(mut mtd: *mut mode_tree_data) {
     free(
         (*mtd)
             .filter
@@ -1987,7 +1980,7 @@ unsafe extern "C" fn mode_tree_clear_filter(mut mtd: *mut mode_tree_data) {
     (*mtd).filter = ptr::null_mut();
     mode_tree_build(mtd);
     mode_tree_draw(mtd);
-    let pane = &mut *(*mtd).wp;
+    let pane = &mut *(*mtd).pane();
     pane.flags
         .insert(crate::mux::window::PaneFlags::REDRAW);
 }
@@ -2002,7 +1995,7 @@ unsafe fn mode_tree_menu_callback(_menu: *mut menu, _idx: u32, key: Key, mtm: *m
     mode_tree_remove_ref(mtd);
     free(mtm.cast());
 }
-unsafe extern "C" fn mode_tree_display_menu(
+unsafe fn mode_tree_display_menu(
     mut mtd: *mut mode_tree_data,
     mut c: *mut client,
     mut x: u32,
@@ -2061,7 +2054,7 @@ unsafe extern "C" fn mode_tree_display_menu(
     // Pane offsets are signed. C adds them as `u32`, which wraps; a negative
     // offset larger than the origin is clamped to 0 (the menu cannot sit left of
     // the pane origin in a way a wrapped coordinate would draw).
-    let pane = &*(*mtd).wp;
+    let pane = &*(*mtd).pane();
     x = add_pane_offset(x, pane.xoff);
     y = add_pane_offset(y, pane.yoff);
     if menu_display(
@@ -2085,7 +2078,7 @@ unsafe extern "C" fn mode_tree_display_menu(
         menu_free(menu);
     }
 }
-unsafe extern "C" fn mode_tree_draw_help_line(
+unsafe fn mode_tree_draw_help_line(
     mut ctx: *mut ScreenWriter,
     mut gc: *const Cell,
     mut ft: *mut format_tree,
@@ -2095,20 +2088,28 @@ unsafe extern "C" fn mode_tree_draw_help_line(
     mut y: u32,
     mut w: u32,
 ) {
-    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut replaced: *mut ::core::ffi::c_char = ptr::null_mut();
     replaced = cmd_template_replace(line, item, 1 as i32);
-    expanded = format_expand(ft, replaced);
+    // SAFETY: `ft` is the live help format tree and is exclusively used in this call.
+    let tree = &mut *ft;
+    let replaced_bytes = std::slice::from_raw_parts(replaced.cast(), strlen(replaced));
+    let expanded = tree.expand(replaced_bytes);
     free(replaced.cast());
     screen_write_cursormove(ctx, Some(x), Some(y), false);
     screen_write_clearcharacter(ctx, w, (*gc).background);
     screen_write_cursormove(ctx, Some(x), Some(y), false);
-    format_draw(ctx, gc, w, expanded, ptr::null_mut(), 0 as i32);
-    free(expanded.cast());
+    format_draw(
+        ctx,
+        gc,
+        w,
+        build_c_string_or_fatal(|value| value.bytes(&expanded)).as_ptr(),
+        ptr::null_mut(),
+        0 as i32,
+    );
 }
-unsafe extern "C" fn mode_tree_draw_help(mut mtd: *mut mode_tree_data, mut ctx: *mut ScreenWriter) {
+unsafe fn mode_tree_draw_help(mut mtd: *mut mode_tree_data, mut ctx: *mut ScreenWriter) {
     let mut s: *mut Screen = &raw mut (*mtd).screen;
-    let pane = &*(*mtd).wp;
+    let pane = &*(*mtd).pane();
     let window_pointer = pane.window();
     let window = &*window_pointer;
     let mut oo: *mut OptionStore = window.options;
@@ -2165,7 +2166,7 @@ unsafe extern "C" fn mode_tree_draw_help(mut mtd: *mut mode_tree_data, mut ctx: 
         ptr::null_mut(),
         ptr::null_mut(),
         ptr::null_mut(),
-        (*mtd).wp,
+        (*mtd).pane(),
     );
     screen_write_cursormove(ctx, Some(x), Some(y), false);
     screen_write_box(ctx, box_w, box_h, box_lines::BOX_LINES_DEFAULT, &raw mut box_gc, ptr::null());
@@ -2184,12 +2185,11 @@ unsafe extern "C" fn mode_tree_draw_help(mut mtd: *mut mode_tree_data, mut ctx: 
     mode_tree_draw_help_line(ctx, &raw mut gc, ft, mode_tree_help_end.as_ptr(), item, x, y, w);
     format_free(ft);
 }
-unsafe extern "C" fn mode_tree_display_help(mut mtd: *mut mode_tree_data) {
+unsafe fn mode_tree_display_help(mut mtd: *mut mode_tree_data) {
     (*mtd).help = 1 as i32;
     mode_tree_draw(mtd);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_key(
+pub unsafe fn mode_tree_key(
     mut mtd: *mut mode_tree_data,
     mut c: *mut client,
     mut key: *mut Key,
@@ -2231,7 +2231,7 @@ pub unsafe extern "C" fn mode_tree_key(
                 || (*m).button & MOUSE_MASK_BUTTONS as u32 != MOUSE_BUTTON_1 as u32
                 || (*m).button & MOUSE_MASK_DRAG as u32 != 0
                 || (*m).button & MOUSE_MASK_BUTTONS as u32 == 3 as u32
-                || cmd_mouse_at((*mtd).wp, m, &raw mut x, &raw mut y, 0 as i32) != 0 as i32
+                || cmd_mouse_at((*mtd).pane(), m, &raw mut x, &raw mut y, 0 as i32) != 0 as i32
             {
                 result = prompt_key_result::PROMPT_KEY_NOT_HANDLED;
             } else {
@@ -2262,7 +2262,7 @@ pub unsafe extern "C" fn mode_tree_key(
         }
         if redraw != 0 || !ptr::addr_eq((*mtd).prompt, prompt) {
             mode_tree_draw(mtd);
-            let pane = &mut *(*mtd).wp;
+            let pane = &mut *(*mtd).pane();
             pane.flags
                 .insert(crate::mux::window::PaneFlags::REDRAW);
         }
@@ -2286,7 +2286,7 @@ pub unsafe extern "C" fn mode_tree_key(
         return 0 as i32;
     }
     if (*key).is_mouse() && !m.is_null() {
-        if cmd_mouse_at((*mtd).wp, m, &raw mut x, &raw mut y, 0 as i32) != 0 as i32 {
+        if cmd_mouse_at((*mtd).pane(), m, &raw mut x, &raw mut y, 0 as i32) != 0 as i32 {
             *key = Key::NONE;
             return 0 as i32;
         }
@@ -2569,8 +2569,7 @@ pub unsafe extern "C" fn mode_tree_key(
     }
     return 0 as i32;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mode_tree_run_command(
+pub unsafe fn mode_tree_run_command(
     mut c: *mut client,
     mut fs: *const cmd_find_state,
     mut template: *const ::core::ffi::c_char,

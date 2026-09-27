@@ -261,10 +261,168 @@ class Contracts:
         self.observe("dead-pane-respawn-fields", self.display(target, fields),
                      f'0|0|"exec sleep 60"|{self.evidence}||')
 
+        self.persistent_relation_contracts()
         self.winlink_contracts()
+        self.monitor_lifetime_contracts()
+        self.alert_queue_contracts()
         self.session_group_contracts()
         self.stale_target_contracts()
+        self.format_target_lifetime_contracts()
         self.option_scope_contracts()
+        self.mode_reference_contracts()
+
+    def monitor_lifetime_contracts(self):
+        """Monitor reports keep the object context that fired before teardown."""
+        self.call("new-session", "-d", "-s", "monitor-control", "exec sleep 60")
+        pane = self.call("split-window", "-d", "-t", "=monitor-control:0", "-P", "-F", "#{pane_id}",
+                         "exec sleep 60")
+        self.call("new-window", "-d", "-t", "=monitor-control:1", "-n", "watched-window", "exec sleep 60")
+        session_id = self.display("=monitor-control:", "#{session_id}")
+        window_id, window_index = self.display("=monitor-control:1", "#{window_id} #{window_index}").split()
+        pane_window, pane_window_index = self.display(pane, "#{window_id} #{window_index}").split()
+
+        control = subprocess.Popen(
+            self.argv("-C", "attach-session", "-t", "=monitor-control"),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        control_buffer = bytearray()
+        control_lines = []
+
+        def send_control(command):
+            control.stdin.write(command.encode() + b"\n")
+            control.stdin.flush()
+
+        def wait_control_line(expected):
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                for line in control_lines:
+                    if line == expected:
+                        return line
+                readable, _, _ = select.select([control.stdout], [], [], 0.05)
+                if not readable:
+                    continue
+                chunk = os.read(control.stdout.fileno(), 65536)
+                assert chunk, ("control client EOF", expected, bytes(control_buffer))
+                control_buffer.extend(chunk)
+                while b"\n" in control_buffer:
+                    line, _, remainder = control_buffer.partition(b"\n")
+                    control_lines.append(line.decode())
+                    control_buffer[:] = remainder
+            raise AssertionError(("control line", expected, control_lines))
+
+        try:
+            send_control("display-message -p monitor-control-ready")
+            wait_control_line("monitor-control-ready")
+            subscriptions = [
+                ("session", f"refresh-client -B 'session::#{{session_name}}'",
+                 f"%subscription-changed session {session_id} - - - : monitor-control"),
+                ("window", f"refresh-client -B 'window:{window_id}:#{{window_name}}'",
+                 f"%subscription-changed window {session_id} {window_id} {window_index} - : watched-window"),
+                ("pane", f"refresh-client -B 'pane:{pane}:#{{pane_id}}'",
+                 f"%subscription-changed pane {session_id} {pane_window} {pane_window_index} {pane} : {pane}"),
+            ]
+            for _, command, _ in subscriptions:
+                send_control(command)
+            reports = [wait_control_line(expected) for _, _, expected in subscriptions]
+            self.observe("monitor-control-before-destroy", reports,
+                         [expected for _, _, expected in subscriptions])
+
+            self.call("kill-pane", "-t", pane)
+            self.call("kill-window", "-t", window_id)
+            self.call("kill-session", "-t", "=monitor-control")
+            self.observe("monitor-control-targets-destroyed", [
+                self.call("select-pane", "-t", pane, status=1, stdout=b"",
+                          stderr=f"can't find pane: {pane}\n".encode()),
+                self.call("select-window", "-t", window_id, status=1, stdout=b"",
+                          stderr=f"can't find window: {window_id}\n".encode()),
+                self.call("has-session", "-t", "=monitor-control", status=1, stdout=b"",
+                          stderr=b"can't find session: monitor-control\n"),
+            ], ["", "", ""])
+        finally:
+            if control.poll() is None:
+                control.terminate()
+                control.wait(timeout=1)
+            control.stdin.close()
+            control.stdout.close()
+            control.stderr.close()
+
+        self.call("new-session", "-d", "-s", "monitor-hooks", "exec sleep 60")
+        hook_pane = self.call("split-window", "-d", "-t", "=monitor-hooks:0", "-P", "-F", "#{pane_id}",
+                              "exec sleep 60")
+        self.call("new-window", "-d", "-t", "=monitor-hooks:1", "exec sleep 60")
+        hook_window, hook_window_index = self.display("=monitor-hooks:1", "#{window_id} #{window_index}").split()
+        pane_window = self.display(hook_pane, "#{window_id}")
+        pane_receipt = self.evidence / "monitor-pane-hook"
+        window_receipt = self.evidence / "monitor-window-hook"
+        session_receipt = self.evidence / "monitor-session-hook"
+
+        self.call("set-hook", "-t", "monitor-hooks", "-B",
+                  "@monitor-pane:%*:#{pane_title}",
+                  f'run-shell \'printf %s "#{{hook_session_name}}|#{{hook_window}}|#{{hook_window_index}}|'
+                  f'#{{hook_pane}}|#{{hook_value}}" > {pane_receipt}\'')
+        self.call("set-hook", "-t", "monitor-hooks", "-B",
+                  "@monitor-window:@*:#{window_name}",
+                  f'run-shell \'printf %s "#{{hook_session_name}}|#{{hook_window}}|#{{hook_window_index}}|'
+                  f'#{{hook_pane}}|#{{hook_value}}" > {window_receipt}\'')
+        self.call("set-hook", "-t", "monitor-hooks", "-B", "@monitor-session::#{@session-monitor-value}",
+                  f'run-shell \'printf %s "#{{hook_session_name}}|#{{hook_window}}|#{{hook_window_index}}|'
+                  f'#{{hook_pane}}|#{{hook_value}}" > {session_receipt}\'')
+        time.sleep(3.1)
+
+        pane_result = f"monitor-hooks|{pane_window}|0|{hook_pane}|pane-changed"
+        window_result = f"monitor-hooks|{hook_window}|{hook_window_index}||window-changed"
+        session_result = "monitor-hooks||||session-changed"
+        self.call("select-pane", "-t", hook_pane, "-T", "pane-changed")
+        self.until(lambda: pane_receipt.read_text() if pane_receipt.exists() else "", pane_result, seconds=4)
+        self.call("kill-pane", "-t", hook_pane)
+        self.call("rename-window", "-t", hook_window, "window-changed")
+        self.until(lambda: window_receipt.read_text() if window_receipt.exists() else "", window_result, seconds=4)
+        self.call("kill-window", "-t", hook_window)
+        self.call("set-option", "-t", "monitor-hooks", "@session-monitor-value", "session-changed")
+        self.until(lambda: session_receipt.read_text() if session_receipt.exists() else "", session_result, seconds=4)
+        self.call("kill-session", "-t", "=monitor-hooks")
+        self.observe("monitor-hook-after-destroy", [
+            pane_receipt.read_text(),
+            window_receipt.read_text(),
+            session_receipt.read_text(),
+        ], [pane_result, window_result, session_result])
+
+    def mode_reference_contracts(self):
+        """Modes must tolerate panes disappearing after their state is built."""
+        self.call("new-session", "-d", "-s", "modes", "-x", "80", "-y", "24",
+                  "printf 'target\\n'; exec sleep 60")
+        target = "=modes:0.0"
+        source = self.call("split-window", "-d", "-t", target, "-P", "-F", "#{pane_id}",
+                           "printf 'needle\\n'; exec sleep 60")
+        self.call("copy-mode", "-s", source, "-t", target)
+        self.observe("source-copy-mode-entered", self.display(target, "#{pane_mode}"), "copy-mode")
+        self.call("kill-pane", "-t", source)
+        self.call("send-keys", "-X", "-t", target, "scroll-up")
+        self.call("send-keys", "-X", "-t", target, "search-forward", "needle")
+        self.call("send-keys", "-X", "-t", target, "refresh-now")
+        self.call("copy-mode", "-q", "-t", target)
+        self.observe("source-copy-mode-after-kill", self.display(target, "#{pane_mode}"), "")
+
+        other = self.call("split-window", "-d", "-t", target, "-P", "-F", "#{pane_id}",
+                          "exec sleep 60")
+        self.call("choose-tree", "-t", target, "-O", "index")
+        self.call("kill-pane", "-t", other)
+        self.call("send-keys", "-t", target, "Down")
+        self.call("copy-mode", "-q", "-t", target)
+        self.until(lambda: self.display(target, "#{pane_mode}"), "")
+        self.observe("choose-tree-after-pane-kill", self.display(target, "#{pane_mode}"), "")
+
+        client, master = self.attach("=modes")
+        other = self.call("split-window", "-d", "-t", target, "-P", "-F", "#{pane_id}",
+                          "exec sleep 60")
+        self.call("choose-client", "-t", target)
+        self.call("kill-pane", "-t", other)
+        self.call("send-keys", "-t", target, "Down")
+        self.call("copy-mode", "-q", "-t", target)
+        self.until(lambda: self.display(target, "#{pane_mode}"), "")
+        self.observe("choose-client-after-pane-kill", self.display(target, "#{pane_mode}"), "")
+        self.call("detach-client", "-t", self.call("list-clients", "-F", "#{client_name}"))
+        self.detached(client, master)
 
     def winlink_contracts(self):
         self.call("new-session", "-d", "-s", "links", "exec sleep 60")
@@ -335,6 +493,78 @@ class Contracts:
         self.call("last-window", "-t", "=sibling")
         self.observe("group-last-window-independent", [self.display(f"={name}:", "#{window_index}")
                                                          for name in ("family", "sibling")], ["0", "0"])
+
+    def alert_queue_contracts(self):
+        """Queued alerts retain windows, preserve order, and leave the same public flags."""
+        self.call("new-session", "-d", "-s", "alerts", "-n", "base", "cat")
+        self.call("new-window", "-d", "-t", "=alerts:1", "-n", "bell", "cat")
+        self.call("new-window", "-d", "-t", "=alerts:2", "-n", "activity", "cat")
+        self.call("new-window", "-d", "-t", "=alerts:3", "-n", "silence", "cat")
+        self.call("set-option", "-t", "alerts", "visual-bell", "on")
+        self.call("set-option", "-w", "-t", "=alerts:bell", "monitor-bell", "on")
+        self.call("set-option", "-w", "-t", "=alerts:activity", "monitor-activity", "on")
+        self.call("set-option", "-w", "-t", "=alerts:silence", "monitor-silence", "1")
+        self.observe(
+            "alert-monitor-options",
+            [
+                self.call("show-options", "-qv", "-t", "alerts", "visual-bell"),
+                self.call("show-options", "-wqv", "-t", "=alerts:bell", "monitor-bell"),
+                self.call("show-options", "-wqv", "-t", "=alerts:activity", "monitor-activity"),
+                self.call("show-options", "-wqv", "-t", "=alerts:silence", "monitor-silence"),
+            ],
+            ["on", "on", "on", "1"],
+        )
+
+        self.call("send-keys", "-t", "=alerts:bell", "-H", "07", "0a")
+        self.until(lambda: self.display("=alerts:bell", "#{window_bell_flag}"), "1")
+        self.call("send-keys", "-t", "=alerts:activity", "-l", "x")
+        self.until(lambda: self.display("=alerts:activity", "#{window_activity_flag}"), "1")
+        self.until(lambda: self.display("=alerts:silence", "#{window_silence_flag}"), "1")
+        self.observe(
+            "alert-window-formats",
+            [
+                self.display("=alerts:bell", "#{window_activity_flag} #{window_bell_flag}"),
+                self.display("=alerts:activity", "#{window_activity_flag} #{window_bell_flag}"),
+                self.display("=alerts:silence", "#{window_silence_flag}"),
+            ],
+            ["0 1", "1 0", "1"],
+        )
+
+        self.call("set-option", "-g", "@queue_events", "")
+        self.call(
+            "set-hook",
+            "-g",
+            "alert-activity",
+            'set -gF @queue_events "#{@queue_events}|activity:#{hook_window_name}"',
+        )
+        self.call(
+            "set-hook",
+            "-g",
+            "window-closed",
+            'set -gF @queue_events "#{@queue_events}|closed:#{hook_window_name}"',
+        )
+        self.call("set-option", "-gw", "monitor-activity", "on")
+        self.call(
+            "new-window", "-d", "-t", "=alerts:4", "-n", "queue-a", "cat", ";",
+            "new-window", "-d", "-t", "=alerts:5", "-n", "queue-doomed", "cat", ";",
+            "new-window", "-d", "-t", "=alerts:6", "-n", "queue-b", "cat", ";",
+            "kill-window", "-t", "=alerts:5",
+        )
+        expected = "|activity:queue-a|closed:queue-doomed|activity:queue-b"
+        self.until(lambda: self.call("show-options", "-gqv", "@queue_events"), expected)
+        self.observe("alert-queue-insertion-order", self.call("show-options", "-gqv", "@queue_events"), expected)
+        self.observe(
+            "alert-queued-window-destroyed",
+            [
+                self.call("list-windows", "-t", "=alerts", "-F", "#{window_name}").splitlines(),
+                self.display("=alerts:queue-a", "#{window_activity_flag} #{window_bell_flag}"),
+                self.display("=alerts:queue-b", "#{window_activity_flag} #{window_bell_flag}"),
+            ],
+            [["base", "bell", "activity", "silence", "queue-a", "queue-b"], "1 0", "1 0"],
+        )
+        self.call("set-option", "-guw", "monitor-activity")
+        self.call("set-hook", "-gu", "alert-activity")
+        self.call("set-hook", "-gu", "window-closed")
 
     def session_group_contracts(self):
         self.call("set-option", "-g", "@group_events", "")
@@ -479,6 +709,69 @@ class Contracts:
                      self.call("select-pane", "-t", "{marked}", **no_mark), "")
         self.observe("marked-join-after-index-reused",
                      self.call("join-pane", "-s", "{marked}", "-t", "=marks:0", **no_mark), "")
+
+    def persistent_relation_contracts(self):
+        """Deferred command state remains valid when its target is destroyed."""
+        started = self.evidence / "relation-job-started"
+        release = self.evidence / "relation-job-release"
+        finished = self.evidence / "relation-job-finished"
+        self.call("new-session", "-d", "-s", "relation-job", "exec sleep 60")
+        job = (f"touch {started}; while [ ! -e {release} ]; do sleep 0.03; done; "
+               f"touch {finished}")
+        self.call("run-shell", "-b", "-t", "=relation-job", job)
+        self.until(started.exists, True)
+        self.call("kill-session", "-t", "=relation-job")
+        release.touch()
+        self.until(finished.exists, True)
+        self.observe("run-shell-job-after-session-destroy", finished.exists(), True)
+
+        delayed = self.evidence / "relation-delay-finished"
+        self.call("new-session", "-d", "-s", "relation-delay", "exec sleep 60")
+        self.call("run-shell", "-b", "-d", "0.15", "-t", "=relation-delay", f"touch {delayed}")
+        self.call("kill-session", "-t", "=relation-delay")
+        self.until(delayed.exists, True)
+        self.observe("run-shell-delay-after-session-destroy", delayed.exists(), True)
+
+        prompt_input = self.evidence / "relation-prompt-input"
+        self.call("new-session", "-d", "-s", "relation-prompt", f"cat > {prompt_input}")
+        prompt_pane = self.call("split-window", "-t", "=relation-prompt:0", "-P", "-F", "#{pane_id}",
+                                "exec sleep 60")
+        client, master = self.attach("=relation-prompt")
+        client_name = self.call("list-clients", "-F", "#{client_name}")
+        self.call("set-option", "-g", "@destroyed_prompt", "unset")
+        self.call("command-prompt", "-P", "-b", "-t", client_name, "-p", "(relation)",
+                  "set-option -g @destroyed_prompt answered")
+        self.call("kill-pane", "-t", prompt_pane)
+        os.write(master, b"answered\r")
+        self.until(lambda: prompt_input.read_text() if prompt_input.exists() else "", "answered\n")
+        self.observe("prompt-answer-after-pane-destroy",
+                     [self.call("show-options", "-gqv", "@destroyed_prompt"), prompt_input.read_text()],
+                     ["unset", "answered\n"])
+        self.call("detach-client", "-t", client_name)
+        self.detached(client, master)
+
+    def format_target_lifetime_contracts(self):
+        """Hook commands keep their format payload after the target is destroyed."""
+        self.call("new-session", "-d", "-s", "format-target", "exec sleep 60")
+        self.call("new-window", "-d", "-t", "=format-target:4", "exec sleep 60")
+        pane, window = self.display("=format-target:4", "#{pane_id} #{window_id}").split()
+        current = self.display("=format-target:", "#{pane_id}|#{window_id}|#{session_name}")
+        ready = self.evidence / "format-target-ready"
+        fields = "#{pane_id}|#{window_id}|#{session_name}|#{hook_pane}|#{hook_window}|#{hook_session_name}"
+        self.call("set-option", "-g", "@format_target", "")
+        hook = f'set-option -gF @format_target "{fields}" ; run-shell -b "touch {ready}"'
+        self.call("set-hook", "-g", "window-unlinked", hook)
+
+        self.call("kill-window", "-t", window)
+        self.until(ready.exists, True)
+        self.observe("format-target-destroyed-before-observe",
+                     self.call("select-pane", "-t", pane, status=1, stdout=b"",
+                               stderr=f"can't find pane: {pane}\n".encode()), "")
+
+        expected = f"{current}||{window}|format-target"
+        self.observe("hook-format-after-target-destroy",
+                     self.call("show-options", "-gqv", "@format_target"), expected)
+        self.call("set-hook", "-gu", "window-unlinked")
 
     def option_scope_contracts(self):
         self.call("new-session", "-d", "-s", "scope", "-x", "80", "-y", "24", "exec sleep 60")

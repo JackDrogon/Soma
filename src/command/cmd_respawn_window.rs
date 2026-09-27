@@ -1,13 +1,13 @@
 pub use crate::app::server_client::client;
 use crate::command::cmd_queue::cmdq_defer_completion;
-use crate::environment::{self as environment, environ_create, environ_free};
+use crate::environment::{environ_create, environ_free};
 use crate::mux::spawn::{RespawnTarget, commit_respawn_request_now, prepare_respawn_request, spawn_context};
 use crate::mux::window::{window_request_respawn, window_respawn_needs_close};
+use crate::platform::bytes::build_c_string_or_fatal;
 use crate::platform::libc_bindings::free;
 use std::ptr;
 
-use crate::command::arguments::Args;
-use crate::command::arguments::{args_flag_values, args_get, args_has, args_to_vector};
+use crate::command::arguments::args_to_vector;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_free_argv};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target, cmdq_get_target_client};
@@ -46,54 +46,51 @@ unsafe fn cmd_respawn_window_exec(
     item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
+    let arguments_pointer = crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
     let target = cmdq_get_target(item);
-    let mut sc: spawn_context = spawn_context {
-        item: ptr::null_mut(),
-        s: ptr::null_mut(),
-        wl: ptr::null_mut(),
-        tc: ptr::null_mut(),
-        wp0: ptr::null_mut(),
-        layout_cell: None,
-        name: ptr::null(),
-        argv: ptr::null_mut(),
-        argc: 0,
-        environ: ptr::null_mut(),
-        idx: 0,
-        cwd: ptr::null(),
-        flags: 0,
-    };
+    let mut sc = spawn_context::default();
     let mut tc: *mut client = cmdq_get_target_client(item);
     let mut s: *mut session = target.session();
     let mut wl: *mut winlink = target.winlink();
     let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
     sc.item = item;
-    sc.s = s;
-    sc.wl = wl;
-    sc.tc = tc;
-    args_to_vector(args, &raw mut sc.argc, &raw mut sc.argv);
+    sc.set_session(s.as_ref());
+    sc.set_winlink(wl.as_ref());
+    sc.client = tc;
+    args_to_vector(arguments_pointer, &raw mut sc.argc, &raw mut sc.argv);
+    // SAFETY: command arguments remain live for the command execution, and the raw borrow above has ended.
+    let arguments = &*arguments_pointer;
     sc.environ = environ_create();
-    for value in args_flag_values(args, 'e' as u8) {
-        environment::put(sc.environ, value.string_ptr(), false);
+    // SAFETY: the newly created environment is uniquely owned by this request.
+    let environment = &mut *sc.environ;
+    for value in arguments.flag_values(b'e') {
+        environment.put_bytes(
+            value
+                .string()
+                .expect("environment flag values are strings"),
+            false,
+        );
     }
-    sc.idx = -1 as i32;
-    sc.cwd = args_get(args, 'c' as u8);
+    sc.index = -1 as i32;
     sc.flags = SPAWN_RESPAWN;
-    if args_has(args, 'E' as u8) != 0 {
+    if arguments.flag_count(b'E') != 0 {
         sc.flags |= SPAWN_EMPTY;
     }
-    if args_has(args, 'k' as u8) != 0 {
+    if arguments.flag_count(b'k') != 0 {
         sc.flags |= SPAWN_KILL;
     }
     let request = match prepare_respawn_request(
         item,
-        sc.s,
-        sc.wl,
-        sc.wp0,
+        sc.session(),
+        sc.winlink(),
+        sc.pane(),
         sc.argc,
         sc.argv,
         sc.environ,
-        sc.cwd,
+        match arguments.get(b'c') {
+            Some(cwd) => build_c_string_or_fatal(|output| output.bytes(cwd)).as_ptr(),
+            None => ptr::null(),
+        },
         sc.flags,
         RespawnTarget::Window,
     ) {

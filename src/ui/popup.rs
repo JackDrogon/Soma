@@ -6,7 +6,7 @@ use crate::app::server_fn::server_redraw_client;
 use crate::app::tmux::global_w_options;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_continue, cmdq_get_client};
-use crate::config::options::{OptionStore, options_get_number};
+use crate::config::options::OptionStore;
 pub use crate::format::format_tree;
 use crate::format::{format_create_defaults, format_free};
 pub use crate::mux::session::session;
@@ -43,7 +43,7 @@ use crate::process::job::{
 };
 
 use crate::config::key_string::{Key, KeyModifiers};
-use crate::platform::libc_bindings::{free, memcpy};
+use crate::platform::libc_bindings::free;
 pub type popup_close_cb = Option<unsafe extern "C" fn(i32, *mut ::core::ffi::c_void) -> ()>;
 pub struct popup_data {
     pub c: *mut client,
@@ -168,11 +168,7 @@ unsafe fn popup_reapply_styles(popup: &mut popup_data) {
         session.current(),
         ptr::null_mut(),
     );
-    memcpy(
-        &raw mut popup.defaults as *mut ::core::ffi::c_void,
-        &raw const grid_default_cell as *const ::core::ffi::c_void,
-        size_of::<Cell>(),
-    );
+    popup.defaults = grid_default_cell;
     style_apply(&raw mut popup.defaults, o, b"popup-style\0".as_ptr() as *const ::core::ffi::c_char, ft);
     if !popup
         .style
@@ -195,11 +191,7 @@ unsafe fn popup_reapply_styles(popup: &mut popup_data) {
     popup
         .defaults
         .attributes = CellAttributes::empty();
-    memcpy(
-        &raw mut popup.border_cell as *mut ::core::ffi::c_void,
-        &raw const grid_default_cell as *const ::core::ffi::c_void,
-        size_of::<Cell>(),
-    );
+    popup.border_cell = grid_default_cell;
     style_apply(
         &raw mut popup.border_cell,
         o,
@@ -272,11 +264,7 @@ unsafe fn popup_set_client_cb(mut ttyctx: *mut tty_ctx, mut c: *mut client) -> i
 }
 unsafe fn popup_init_ctx_cb(mut ctx: *mut ScreenWriter, mut ttyctx: *mut tty_ctx) {
     let mut pd: *mut popup_data = (*ctx).callback_data as *mut popup_data;
-    memcpy(
-        &raw mut (*ttyctx).defaults as *mut ::core::ffi::c_void,
-        &raw mut (*pd).defaults as *const ::core::ffi::c_void,
-        size_of::<Cell>(),
-    );
+    (*ttyctx).defaults = (*pd).defaults;
     (*ttyctx)
         .flags
         .remove(TtyContextFlags::WINDOW_BIGGER);
@@ -379,11 +367,7 @@ unsafe extern "C" fn popup_draw_cb(mut c: *mut client, pd: *mut popup_data) {
         screen_write_fast_copy(&raw mut ctx, &raw mut (*pd).s, 0, 0, inner_width, inner_height);
     }
     ctx.finish();
-    memcpy(
-        &raw mut defaults as *mut ::core::ffi::c_void,
-        &raw mut (*pd).defaults as *const ::core::ffi::c_void,
-        size_of::<Cell>(),
-    );
+    defaults = (*pd).defaults;
     if defaults.foreground == Colour::Default {
         defaults.foreground = (*pd)
             .palette
@@ -770,8 +754,7 @@ unsafe fn popup_job_complete_cb(
         server_client_clear_overlay((*pd).c);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn popup_present(mut c: *mut client) -> i32 {
+pub unsafe fn popup_present(mut c: *mut client) -> i32 {
     return ((*c)
         .overlay_draw
         .is_some_and(|draw| {
@@ -790,8 +773,7 @@ pub(crate) unsafe fn popup_input_ctx(c: *mut client) -> *mut InputParser {
     let popup = (*c).overlay_data;
     (*popup).ictx
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn popup_modify(
+pub unsafe fn popup_modify(
     mut c: *mut client,
     mut title: *const ::core::ffi::c_char,
     mut style: *const ::core::ffi::c_char,
@@ -888,8 +870,7 @@ pub unsafe extern "C" fn popup_modify(
     server_redraw_client(c);
     return 0;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn popup_display(
+pub unsafe fn popup_display(
     io: &mut crate::app::driver::IoContext<'_>,
     mut flags: i32,
     mut lines: box_lines,
@@ -929,9 +910,9 @@ pub unsafe extern "C" fn popup_display(
         o = window.options;
     }
     if lines.0 == box_lines::BOX_LINES_DEFAULT.0 {
-        lines = box_lines(
-            options_get_number(o, b"popup-border-lines\0".as_ptr() as *const ::core::ffi::c_char) as i32
-        );
+        // SAFETY: `o` is the selected live window option store.
+        let options = &mut *o;
+        lines = box_lines(options.number(b"popup-border-lines") as i32);
     }
     if lines.0 == box_lines::BOX_LINES_NONE.0 {
         if sx < 1 || sy < 1 {
@@ -1007,11 +988,7 @@ pub unsafe extern "C" fn popup_display(
     let popup = &*pd;
     let client = &mut *popup.c;
     client.references += 1;
-    memcpy(
-        &raw mut (*pd).border_cell as *mut ::core::ffi::c_void,
-        &raw const grid_default_cell as *const ::core::ffi::c_void,
-        size_of::<Cell>(),
-    );
+    (*pd).border_cell = grid_default_cell;
     style_apply(
         &raw mut (*pd).border_cell,
         o,
@@ -1041,11 +1018,7 @@ pub unsafe extern "C" fn popup_display(
     (*pd)
         .palette
         .update_from_options(global_w_options);
-    memcpy(
-        &raw mut (*pd).defaults as *mut ::core::ffi::c_void,
-        &raw const grid_default_cell as *const ::core::ffi::c_void,
-        size_of::<Cell>(),
-    );
+    (*pd).defaults = grid_default_cell;
     style_apply(
         &raw mut (*pd).defaults,
         o,

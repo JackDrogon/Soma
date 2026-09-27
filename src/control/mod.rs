@@ -11,7 +11,7 @@ use crate::command::cmd_queue::{
     QueueStateFlags, cmdq_append, cmdq_free_state, cmdq_get_client, cmdq_guard, cmdq_new_state,
 };
 use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
-use crate::platform::libc_bindings::{__errno_location, ENOMEM, free, memcpy, poll};
+use crate::platform::libc_bindings::{__errno_location, ENOMEM, free, poll};
 use crate::platform::opaque::OpaqueBox;
 use crate::platform::xmalloc::xstrdup;
 use std::collections::VecDeque;
@@ -21,9 +21,7 @@ use std::{mem, ptr};
 use crate::command::cmd::{CmdFlow, CmdResult};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::mux::PaneId;
-pub use crate::mux::session::session;
-
-pub use crate::mux::window::{window_pane, window_pane_offset, winlink};
+pub use crate::mux::window::{window_pane, window_pane_offset};
 use crate::mux::window::{
     window_pane_find_by_id, window_pane_get_new_data, window_pane_update_used_data, winlink_find_by_window,
 };
@@ -253,9 +251,8 @@ impl<T: ControlId> ControlRegistry<T> {
                     .try_reserve(1)
                     .is_err()
                 {
-                    // SAFETY: reporting the refusal only reaches the log and
-                    // exits; it never returns to this borrow.
-                    unsafe { control_out_of_memory(size_of::<T>()) };
+                    // Reporting the refusal exits and never returns to this borrow.
+                    control_out_of_memory(size_of::<T>());
                 }
                 self.entries
                     .insert(slot, value);
@@ -309,7 +306,7 @@ unsafe fn control_pane_at(cs: *mut control_state, index: usize) -> Option<*mut c
         .map(|cp| &raw mut **cp)
 }
 
-unsafe extern "C" fn control_free_block(mut cs: *mut control_state, mut cb: *mut control_block) {
+unsafe fn control_free_block(mut cs: *mut control_state, mut cb: *mut control_block) {
     let line = control_take_block_line(cb);
     // A block still holding an unwritten reply gives its charge back; a
     // partially written one already had `size` decremented to zero elsewhere,
@@ -351,7 +348,7 @@ unsafe extern "C" fn control_free_block(mut cs: *mut control_state, mut cb: *mut
         .tqe_next;
     drop(Box::from_raw(cb));
 }
-unsafe extern "C" fn control_get_pane(mut c: *mut client, mut wp: *mut window_pane) -> *mut control_pane {
+unsafe fn control_get_pane(mut c: *mut client, mut wp: *mut window_pane) -> *mut control_pane {
     return control_find_pane(
         (*c).control_state,
         (*wp)
@@ -359,7 +356,7 @@ unsafe extern "C" fn control_get_pane(mut c: *mut client, mut wp: *mut window_pa
             .get(),
     );
 }
-unsafe extern "C" fn control_add_pane(mut c: *mut client, mut wp: *mut window_pane) -> *mut control_pane {
+unsafe fn control_add_pane(mut c: *mut client, mut wp: *mut window_pane) -> *mut control_pane {
     let mut cs: *mut control_state = (*c).control_state;
     let mut cp: *mut control_pane = ptr::null_mut();
     cp = control_get_pane(c, wp);
@@ -395,7 +392,7 @@ unsafe extern "C" fn control_add_pane(mut c: *mut client, mut wp: *mut window_pa
         .panes
         .register(pane);
 }
-unsafe extern "C" fn control_get_window(mut c: *mut client, mut window: u32) -> *mut control_window {
+unsafe fn control_get_window(mut c: *mut client, mut window: u32) -> *mut control_window {
     let mut cs: *mut control_state = (*c).control_state;
     if cs.is_null() {
         return ptr::null_mut();
@@ -408,8 +405,7 @@ unsafe extern "C" fn control_get_window(mut c: *mut client, mut window: u32) -> 
         None => ptr::null_mut(),
     };
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_set_window_size(mut c: *mut client, mut window: u32, mut sx: u32, mut sy: u32) {
+pub unsafe fn control_set_window_size(mut c: *mut client, mut window: u32, mut sx: u32, mut sy: u32) {
     let mut cs: *mut control_state = (*c).control_state;
     let mut cw: *mut control_window = ptr::null_mut();
     if cs.is_null() {
@@ -428,8 +424,7 @@ pub unsafe extern "C" fn control_set_window_size(mut c: *mut client, mut window:
     (*cw).sx = sx;
     (*cw).sy = sy;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_get_window_size(
+pub unsafe fn control_get_window_size(
     mut c: *mut client,
     mut window: u32,
     mut sx: *mut u32,
@@ -444,8 +439,7 @@ pub unsafe extern "C" fn control_get_window_size(
     *sy = (*cw).sy;
     return 1 as i32;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_clear_window_size(mut c: *mut client, mut window: u32) {
+pub unsafe fn control_clear_window_size(mut c: *mut client, mut window: u32) {
     let mut cs: *mut control_state = (*c).control_state;
     if cs.is_null() {
         return;
@@ -454,7 +448,7 @@ pub unsafe extern "C" fn control_clear_window_size(mut c: *mut client, mut windo
         .windows
         .forget(window);
 }
-unsafe extern "C" fn control_discard_pane(mut c: *mut client, mut cp: *mut control_pane) {
+unsafe fn control_discard_pane(mut c: *mut client, mut cp: *mut control_pane) {
     let mut cs: *mut control_state = (*c).control_state;
     let mut cb: *mut control_block = ptr::null_mut();
     let mut cb1: *mut control_block = ptr::null_mut();
@@ -498,7 +492,7 @@ unsafe extern "C" fn control_discard_pane(mut c: *mut client, mut cp: *mut contr
         cb = cb1;
     }
 }
-unsafe extern "C" fn control_window_pane(mut c: *mut client, mut pane: u32) -> *mut window_pane {
+unsafe fn control_window_pane(mut c: *mut client, mut pane: u32) -> *mut window_pane {
     let mut wp: *mut window_pane = ptr::null_mut();
     if (*c)
         .session
@@ -516,8 +510,7 @@ unsafe extern "C" fn control_window_pane(mut c: *mut client, mut pane: u32) -> *
     }
     return wp;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_reset_offsets(mut c: *mut client) {
+pub unsafe fn control_reset_offsets(mut c: *mut client) {
     let mut cs: *mut control_state = (*c).control_state;
     // A pane's blocks are linked into the client's all-blocks list as well, and
     // they are headed inside the pane, so each pane's blocks are unlinked and
@@ -538,8 +531,7 @@ pub unsafe extern "C" fn control_reset_offsets(mut c: *mut client) {
         .tqh_first;
     (*cs).pending_count = 0 as u32;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_pane_offset(
+pub unsafe fn control_pane_offset(
     mut c: *mut client,
     mut wp: *mut window_pane,
     mut off: *mut i32,
@@ -612,57 +604,30 @@ pub unsafe extern "C" fn control_pane_offset(
     );
     return &raw mut (*cp).offset;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_set_pane_on(mut c: *mut client, mut wp: *mut window_pane) {
+pub unsafe fn control_set_pane_on(mut c: *mut client, mut wp: *mut window_pane) {
     let mut cp: *mut control_pane = ptr::null_mut();
     cp = control_get_pane(c, wp);
     if !cp.is_null() && (*cp).flags & CONTROL_PANE_OFF != 0 {
         (*cp).flags &= !CONTROL_PANE_OFF;
-        memcpy(
-            &raw mut (*cp).offset as *mut ::core::ffi::c_void,
-            &raw mut (*wp).offset as *const ::core::ffi::c_void,
-            size_of::<window_pane_offset>(),
-        );
-        memcpy(
-            &raw mut (*cp).queued as *mut ::core::ffi::c_void,
-            &raw mut (*wp).offset as *const ::core::ffi::c_void,
-            size_of::<window_pane_offset>(),
-        );
+        (*cp).offset = (*wp).offset;
+        (*cp).queued = (*wp).offset;
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_set_pane_off(mut c: *mut client, mut wp: *mut window_pane) {
+pub unsafe fn control_set_pane_off(mut c: *mut client, mut wp: *mut window_pane) {
     let mut cp: *mut control_pane = ptr::null_mut();
     cp = control_add_pane(c, wp);
     control_discard_pane(c, cp);
-    memcpy(
-        &raw mut (*cp).offset as *mut ::core::ffi::c_void,
-        &raw mut (*wp).offset as *const ::core::ffi::c_void,
-        size_of::<window_pane_offset>(),
-    );
-    memcpy(
-        &raw mut (*cp).queued as *mut ::core::ffi::c_void,
-        &raw mut (*wp).offset as *const ::core::ffi::c_void,
-        size_of::<window_pane_offset>(),
-    );
+    (*cp).offset = (*wp).offset;
+    (*cp).queued = (*wp).offset;
     (*cp).flags |= CONTROL_PANE_OFF;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_continue_pane(mut c: *mut client, mut wp: *mut window_pane) {
+pub unsafe fn control_continue_pane(mut c: *mut client, mut wp: *mut window_pane) {
     let mut cp: *mut control_pane = ptr::null_mut();
     cp = control_get_pane(c, wp);
     if !cp.is_null() && (*cp).flags & CONTROL_PANE_PAUSED != 0 {
         (*cp).flags &= !CONTROL_PANE_PAUSED;
-        memcpy(
-            &raw mut (*cp).offset as *mut ::core::ffi::c_void,
-            &raw mut (*wp).offset as *const ::core::ffi::c_void,
-            size_of::<window_pane_offset>(),
-        );
-        memcpy(
-            &raw mut (*cp).queued as *mut ::core::ffi::c_void,
-            &raw mut (*wp).offset as *const ::core::ffi::c_void,
-            size_of::<window_pane_offset>(),
-        );
+        (*cp).offset = (*wp).offset;
+        (*cp).queued = (*wp).offset;
         control_notify_fmt(c, |line| {
             write!(
                 line,
@@ -674,8 +639,7 @@ pub unsafe extern "C" fn control_continue_pane(mut c: *mut client, mut wp: *mut 
         });
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_pause_pane(mut c: *mut client, mut wp: *mut window_pane) {
+pub unsafe fn control_pause_pane(mut c: *mut client, mut wp: *mut window_pane) {
     let mut cp: *mut control_pane = ptr::null_mut();
     cp = control_add_pane(c, wp);
     if !(*cp).flags & CONTROL_PANE_PAUSED != 0 {
@@ -692,8 +656,7 @@ pub unsafe extern "C" fn control_pause_pane(mut c: *mut client, mut wp: *mut win
         });
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_reset_pane(mut c: *mut client, mut wp: *mut window_pane) {
+pub unsafe fn control_reset_pane(mut c: *mut client, mut wp: *mut window_pane) {
     let mut cp: *mut control_pane = ptr::null_mut();
     if (*c)
         .control_state
@@ -706,18 +669,10 @@ pub unsafe extern "C" fn control_reset_pane(mut c: *mut client, mut wp: *mut win
         return;
     }
     control_discard_pane(c, cp);
-    memcpy(
-        &raw mut (*cp).offset as *mut ::core::ffi::c_void,
-        &raw mut (*wp).offset as *const ::core::ffi::c_void,
-        size_of::<window_pane_offset>(),
-    );
-    memcpy(
-        &raw mut (*cp).queued as *mut ::core::ffi::c_void,
-        &raw mut (*wp).offset as *const ::core::ffi::c_void,
-        size_of::<window_pane_offset>(),
-    );
+    (*cp).offset = (*wp).offset;
+    (*cp).queued = (*wp).offset;
 }
-unsafe extern "C" fn control_check_reply_buffer(mut c: *mut client, mut added: usize) -> i32 {
+unsafe fn control_check_reply_buffer(mut c: *mut client, mut added: usize) -> i32 {
     let mut cs: *mut control_state = (*c).control_state;
     if (*c).flags & CLIENT_CONTROL_DISCARD != 0 {
         return 1;
@@ -766,14 +721,17 @@ unsafe fn control_take_block_line(cb: *mut control_block) -> Option<Vec<u8>> {
 /// logged the size it could not get and left with status 1. Rust's infallible
 /// allocators abort instead, so the control objects take the fallible form and
 /// end here, keeping the fixed C tmux's message and exit status.
-unsafe fn control_out_of_memory(bytes: usize) -> ! {
-    *__errno_location() = ENOMEM;
-    fatal(b"xcalloc: allocating %zu bytes\0".as_ptr() as *const ::core::ffi::c_char, bytes)
+fn control_out_of_memory(bytes: usize) -> ! {
+    // SAFETY: errno is thread-local, and fatal does not retain the format pointer.
+    unsafe {
+        *__errno_location() = ENOMEM;
+        fatal(b"xcalloc: allocating %zu bytes\0".as_ptr() as *const ::core::ffi::c_char, bytes)
+    }
 }
 
 /// One heap-owned control object, allocated under [`control_out_of_memory`]'s
 /// contract.
-unsafe fn control_alloc<T>(value: T) -> Box<T> {
+fn control_alloc<T>(value: T) -> Box<T> {
     Box::try_new(value).unwrap_or_else(|_| control_out_of_memory(size_of::<T>()))
 }
 
@@ -1007,8 +965,7 @@ pub(crate) unsafe fn control_write_fmt(c: *mut client, build: impl FnOnce(&mut B
 /// here; when the outermost block closes any deferred notifications are flushed
 /// after it. `guard` is always one of the fixed strings from `cmdq_guard`, never
 /// user text.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_write_guard(
+pub unsafe fn control_write_guard(
     c: *mut client,
     guard: *const ::core::ffi::c_char,
     t: i64,
@@ -1069,11 +1026,7 @@ pub(crate) unsafe fn control_notify_fmt(c: *mut client, build: impl FnOnce(&mut 
         .deferred
         .push_back(line);
 }
-unsafe extern "C" fn control_check_age(
-    mut c: *mut client,
-    mut wp: *mut window_pane,
-    mut cp: *mut control_pane,
-) -> i32 {
+unsafe fn control_check_age(mut c: *mut client, mut wp: *mut window_pane, mut cp: *mut control_pane) -> i32 {
     let mut cb: *mut control_block = ptr::null_mut();
     let mut t: u64 = 0;
     let mut age: u64 = 0;
@@ -1122,8 +1075,7 @@ unsafe extern "C" fn control_check_age(
     }
     return 1 as i32;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_write_output(mut c: *mut client, mut wp: *mut window_pane) {
+pub unsafe fn control_write_output(mut c: *mut client, mut wp: *mut window_pane) {
     let mut cs: *mut control_state = (*c).control_state;
     let mut cp: *mut control_pane = ptr::null_mut();
     let mut cb: *mut control_block = ptr::null_mut();
@@ -1227,7 +1179,7 @@ unsafe fn control_error(
     cmdq_guard(item, b"begin\0".as_ptr() as *const ::core::ffi::c_char, 1 as i32);
     control_write_fmt(c, |line| {
         line.bytes(b"parse error: ");
-        line.c_str(error.as_ptr());
+        line.bytes(error.to_bytes());
     });
     cmdq_guard(item, b"error\0".as_ptr() as *const ::core::ffi::c_char, 1 as i32);
     return Ok(CmdFlow::Normal);
@@ -1265,10 +1217,7 @@ unsafe fn control_queue_bytes(cs: *mut control_state, bytes: &[u8]) {
     }
 }
 
-unsafe fn control_create_write_target(
-    fd: OwnedFd,
-    model: ModelLink,
-) -> (EndpointHandle, *mut ::core::ffi::c_void) {
+fn control_create_write_target(fd: OwnedFd, model: ModelLink) -> (EndpointHandle, *mut ::core::ffi::c_void) {
     if matches!(classify(fd.as_raw_fd()), Ok(FdClass::Immediate(_))) {
         let output = Box::new(ImmediateControlOutput {
             file: Descriptor::owned(File::from(fd)),
@@ -1607,8 +1556,7 @@ unsafe fn control_read_lines(io: &mut IoContext<'_>, c: *mut client) {
         }
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_all_done(mut c: *mut client) -> i32 {
+pub unsafe fn control_all_done(mut c: *mut client) -> i32 {
     let mut cs: *mut control_state = (*c).control_state;
     if !(*cs)
         .all_blocks
@@ -1629,8 +1577,7 @@ fn control_wait_exit_line(buffer: &mut Buffer) -> Result<bool, std::collections:
     Ok(false)
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_wait_exit(mut fd: i32) {
+pub unsafe fn control_wait_exit(mut fd: i32) {
     let mut pfd: pollfd = pollfd {
         fd: 0,
         events: 0,
@@ -1673,7 +1620,7 @@ pub unsafe extern "C" fn control_wait_exit(mut fd: i32) {
         }
     }
 }
-unsafe extern "C" fn control_flush_all_blocks(mut c: *mut client) {
+unsafe fn control_flush_all_blocks(mut c: *mut client) {
     let mut cs: *mut control_state = (*c).control_state;
     let mut cb: *mut control_block = ptr::null_mut();
     let mut cb1: *mut control_block = ptr::null_mut();
@@ -1790,11 +1737,7 @@ unsafe fn control_write_data(mut c: *mut client, mut message: Vec<u8>) {
         control_write_queue(cs),
     );
 }
-unsafe extern "C" fn control_write_pending(
-    mut c: *mut client,
-    mut cp: *mut control_pane,
-    mut limit: usize,
-) -> i32 {
+unsafe fn control_write_pending(mut c: *mut client, mut cp: *mut control_pane, mut limit: usize) -> i32 {
     let mut cs: *mut control_state = (*c).control_state;
     let t = get_timer();
     let wp = control_window_pane(c, (*cp).pane);
@@ -1995,25 +1938,27 @@ unsafe fn control_encode(c: *mut client) {
         }
     }
 }
-unsafe fn control_sub_change(mut change: *mut monitor_change) {
-    let mut c: *mut client = (*change).c;
-    let mut s: *mut session = (*change).s;
-    let mut wl: *mut winlink = (*change).wl;
-    let mut wp: *mut window_pane = (*change).wp;
-    control_notify_fmt(c, |line| {
+unsafe fn control_sub_change(change_pointer: *mut monitor_change) {
+    // SAFETY: monitor callbacks receive this stack value only for the duration of the call.
+    let change = &*change_pointer;
+    let session = &*change.session();
+    let winlink_pointer = change.winlink();
+    let pane_pointer = change.pane();
+    control_notify_fmt(change.client, |line| {
         line.bytes(b"%subscription-changed ");
-        line.c_str((*change).name);
+        line.bytes(change.name());
         write!(
             line,
             " ${} ",
-            (*s).id
+            session
+                .id
                 .get()
         );
         // The target is reported as far as it is known; the unknown parts of a
         // window/pane triple are held open with "-".
-        if let Some(pane) = wp.as_ref() {
+        if let Some(pane) = pane_pointer.as_ref() {
             let window = &*pane.window();
-            let winlink = &*wl;
+            let winlink = &*winlink_pointer;
             write!(
                 line,
                 "@{} {} %{}",
@@ -2024,7 +1969,7 @@ unsafe fn control_sub_change(mut change: *mut monitor_change) {
                 pane.id
                     .get()
             );
-        } else if let Some(winlink) = wl.as_ref() {
+        } else if let Some(winlink) = winlink_pointer.as_ref() {
             let window = &*winlink.window();
             write!(
                 line,
@@ -2038,7 +1983,7 @@ unsafe fn control_sub_change(mut change: *mut monitor_change) {
             line.bytes(b"- - -");
         }
         line.bytes(b" : ");
-        line.c_str((*change).value);
+        line.bytes(change.value());
     });
 }
 /// The role that owns this control client's monitor set.
@@ -2057,7 +2002,7 @@ unsafe fn control_core(c: *mut client) -> CoreHandle {
 /// linked once the state has its final address. The pane and window registries
 /// start empty and own what they are given; everything else starts at the value
 /// upstream's `xcalloc` left behind.
-unsafe fn control_state_new() -> *mut control_state {
+fn control_state_new() -> *mut control_state {
     let deferred = OpaqueBox::try_new(DeferredLines::new())
         .unwrap_or_else(|_| control_out_of_memory(size_of::<DeferredLines>()));
     let panes = OpaqueBox::try_new(ControlPanes::new())
@@ -2089,21 +2034,24 @@ unsafe fn control_state_new() -> *mut control_state {
         guard_depth: 0,
         deferred,
     }));
-    (*cs)
-        .pending_list
-        .tqh_last = &raw mut (*cs)
-        .pending_list
-        .tqh_first;
-    (*cs)
-        .all_blocks
-        .tqh_last = &raw mut (*cs)
-        .all_blocks
-        .tqh_first;
+    // SAFETY: `cs` is the unique pointer to the new allocation; both links
+    // point into that allocation and are established before it is published.
+    unsafe {
+        (*cs)
+            .pending_list
+            .tqh_last = &raw mut (*cs)
+            .pending_list
+            .tqh_first;
+        (*cs)
+            .all_blocks
+            .tqh_last = &raw mut (*cs)
+            .all_blocks
+            .tqh_first;
+    }
     cs
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_start(mut c: *mut client) {
+pub unsafe fn control_start(mut c: *mut client) {
     let mut cs: *mut control_state = ptr::null_mut();
     let controlcontrol = (*c).flags & CLIENT_CONTROLCONTROL as u64 != 0;
     let identified = client_identified(c);
@@ -2149,8 +2097,7 @@ pub unsafe extern "C" fn control_start(mut c: *mut client) {
     (*cs).lifecycle = CONTROL_LIFECYCLE_OPEN_PENDING;
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_ready(mut c: *mut client) {
+pub unsafe fn control_ready(mut c: *mut client) {
     let cs = (*c).control_state;
     (*cs).read_ready = 1;
     let read = (*cs)
@@ -2160,8 +2107,7 @@ pub unsafe extern "C" fn control_ready(mut c: *mut client) {
         (*read).set_read_enabled(true);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_discard(mut c: *mut client) {
+pub unsafe fn control_discard(mut c: *mut client) {
     let mut cs: *mut control_state = (*c).control_state;
     // The panes stay registered; only the output they have queued goes.
     let mut index: usize = 0;
@@ -2176,8 +2122,7 @@ pub unsafe extern "C" fn control_discard(mut c: *mut client) {
         (*read).set_read_enabled(false);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_discard_all(mut c: *mut client) {
+pub unsafe fn control_discard_all(mut c: *mut client) {
     let mut cs: *mut control_state = (*c).control_state;
     let mut cb: *mut control_block = ptr::null_mut();
     let mut cb1: *mut control_block = ptr::null_mut();
@@ -2196,8 +2141,7 @@ pub unsafe extern "C" fn control_discard_all(mut c: *mut client) {
     }
     (*cs).queued_reply_bytes = 0 as usize;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_stop(mut c: *mut client) {
+pub unsafe fn control_stop(mut c: *mut client) {
     let cs: *mut control_state = (*c).control_state;
     if cs.is_null()
         || matches!(
@@ -2276,8 +2220,7 @@ unsafe fn control_finalize(c: *mut client, endpoints: Vec<*mut NativeEndpoint>) 
     server_client_control_closed(c);
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_add_sub(
+pub unsafe fn control_add_sub(
     mut c: *mut client,
     mut name: *const ::core::ffi::c_char,
     mut r#type: monitor_type,
@@ -2289,8 +2232,7 @@ pub unsafe extern "C" fn control_add_sub(
         monitor_add(control_core(c), key, name, r#type, id, format, MONITOR_NOTIFY_INITIAL);
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn control_remove_sub(mut c: *mut client, mut name: *const ::core::ffi::c_char) {
+pub unsafe fn control_remove_sub(mut c: *mut client, mut name: *const ::core::ffi::c_char) {
     let mut cs: *mut control_state = (*c).control_state;
     if let Some(key) = (*cs).subs {
         monitor_remove(control_core(c), key, name);
@@ -2314,7 +2256,7 @@ mod tests {
     /// the line was still stored afterwards and the queue length.
     fn encode_with_queued(queued: usize) -> (bool, usize) {
         let (stream, _peer) = UnixStream::pair().expect("failed to create control output");
-        let (endpoint, immediate) = unsafe { control_create_write_target(stream.into(), ModelLink::Role) };
+        let (endpoint, immediate) = control_create_write_target(stream.into(), ModelLink::Role);
         assert!(immediate.is_null(), "a socket must use the pollable endpoint");
         let state = OwnedControlState::new();
         unsafe {
@@ -2412,7 +2354,7 @@ mod tests {
                 .expect("failed to open /dev/null")
                 .into();
             let baseline = live_counts().descriptors;
-            let (endpoint, immediate) = unsafe { control_create_write_target(null, ModelLink::Role) };
+            let (endpoint, immediate) = control_create_write_target(null, ModelLink::Role);
             assert!(endpoint.is_null());
             assert!(!immediate.is_null());
             // No endpoint and no resource root holds this descriptor, so the immediate
@@ -2424,7 +2366,7 @@ mod tests {
             assert_eq!(live_counts().descriptors, baseline);
 
             let (stream, _peer) = UnixStream::pair().expect("failed to create pollable control output");
-            let (endpoint, immediate) = unsafe { control_create_write_target(stream.into(), ModelLink::Role) };
+            let (endpoint, immediate) = control_create_write_target(stream.into(), ModelLink::Role);
             assert!(!endpoint.is_null());
             assert!(immediate.is_null());
             unsafe {
@@ -2480,7 +2422,7 @@ mod tests {
                 .build()
                 .expect("control subscription runtime");
             let core = Box::new(CoreState::new());
-            let cs = unsafe { control_state_new() };
+            let cs = control_state_new();
             let mut storage = subscribing_client(&core, cs);
             let c = storage.as_mut_ptr();
             let key = unsafe { (*cs).subs }.expect("the client was given a subscription set");
@@ -2572,7 +2514,7 @@ mod tests {
 
         impl OwnedControlState {
             pub(super) fn new() -> Self {
-                Self(unsafe { control_state_new() })
+                Self(control_state_new())
             }
 
             /// Queues one reply block the way `control_write_line` does, charge included.
@@ -3256,12 +3198,12 @@ mod tests {
             match site {
                 Site::DeferredHolder | Site::State => {
                     arm_interposer();
-                    let cs = unsafe { control_state_new() };
+                    let cs = control_state_new();
                     assert!(!cs.is_null(), "control_state_new returned null");
                     mark_proceeded();
                 }
                 Site::LineHolder => {
-                    let cs = unsafe { control_state_new() };
+                    let cs = control_state_new();
                     let line = MARKER
                         .as_bytes()
                         .to_vec();
@@ -3279,7 +3221,7 @@ mod tests {
                     mark_proceeded();
                 }
                 Site::Block => {
-                    let cs = unsafe { control_state_new() };
+                    let cs = control_state_new();
                     arm_interposer();
                     let cb = unsafe { control_append_block(cs, 12 as usize, None) };
                     assert!(!cb.is_null(), "block was not linked");
@@ -3294,7 +3236,7 @@ mod tests {
                     mark_proceeded();
                 }
                 Site::Reserve => {
-                    let cs = unsafe { control_state_new() };
+                    let cs = control_state_new();
                     let c = notify_client(cs);
                     unsafe {
                         control_notify_fmt(c, |line| {
@@ -3316,7 +3258,7 @@ mod tests {
                 // so one child arm covers both: 64 bytes is the pane, the capacity is
                 // the registry.
                 Site::Pane | Site::PaneRegistry => {
-                    let cs = unsafe { control_state_new() };
+                    let cs = control_state_new();
                     let c = control_client(cs);
                     let wp = registration_pane(7);
                     arm_interposer();
@@ -3326,7 +3268,7 @@ mod tests {
                     mark_proceeded();
                 }
                 Site::WindowRegistry => {
-                    let cs = unsafe { control_state_new() };
+                    let cs = control_state_new();
                     let c = control_client(cs);
                     arm_interposer();
                     unsafe { control_set_window_size(c, 3, 80, 24) };

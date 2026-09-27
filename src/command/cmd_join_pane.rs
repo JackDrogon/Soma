@@ -5,7 +5,7 @@ use crate::app::server_fn::{
     server_kill_window, server_redraw_session, server_redraw_window, server_redraw_window_borders,
     server_status_session, server_unzoom_window,
 };
-use crate::command::arguments::args_percentage_and_expand;
+use crate::command::arguments::{args_percentage_and_expand, parse_number};
 use crate::command::cmd_find::cmd_find_from_session;
 pub use crate::command::cmd_find::cmd_find_state;
 use crate::events::events_fire_window;
@@ -19,13 +19,11 @@ use crate::mux::window::{
     window_count_panes, window_fire_pane_moved, window_lost_pane, window_pane_get_pane_lines,
     window_pane_is_floating, window_redraw_active_switch, window_set_active_pane,
 };
-use crate::platform::libc_bindings::strtonum;
 use crate::terminal::tty_keys::MouseEvent;
 use crate::ui::screen_redraw::redraw_invalidate_scene;
 use std::ptr;
 
 use crate::command::arguments::Args;
-use crate::command::arguments::{args_get, args_has};
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_mouse_pane};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{
@@ -39,8 +37,7 @@ pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
 pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
 
-pub use crate::platform::libc_bindings::{INT_MAX, INT_MIN, UINT_MAX};
-use crate::platform::libc_bindings::{free, strcmp};
+use crate::platform::libc_bindings::free;
 pub const WINDOW_ZOOMED: i32 = 0x8 as i32;
 pub const LAYOUT_CELL_FLOATING: i32 = 0x1 as i32;
 pub const SPAWN_BEFORE: i32 = 0x8 as i32;
@@ -97,7 +94,7 @@ unsafe fn cmd_join_pane_place(
     mut item: *mut cmdq_item,
     mut wl: *mut winlink,
     mut wp: *mut window_pane,
-    mut position: *const ::core::ffi::c_char,
+    position: &[u8],
 ) -> CmdResult {
     let mut w: *mut window = {
         let winlink = &*wl;
@@ -120,68 +117,50 @@ unsafe fn cmd_join_pane_place(
     if window_pane_get_pane_lines(wp).0 == pane_lines::PANE_LINES_NONE.0 {
         border = 0 as i32;
     }
-    if strcmp(position, b"top-left\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
+    if position == b"top-left" {
         xoff = border;
         yoff = border;
-    } else if strcmp(position, b"top-centre\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-        || strcmp(position, b"top-center\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-    {
+    } else if position == b"top-centre" || position == b"top-center" {
         xoff = (wx - px) / 2 as i32;
         yoff = border;
-    } else if strcmp(position, b"top-right\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
+    } else if position == b"top-right" {
         xoff = wx - px - border;
         yoff = border;
-    } else if strcmp(position, b"centre-left\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-        || strcmp(position, b"center-left\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-    {
+    } else if position == b"centre-left" || position == b"center-left" {
         xoff = border;
         yoff = (wy - py) / 2 as i32;
-    } else if strcmp(position, b"centre\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-        || strcmp(position, b"center\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-    {
+    } else if position == b"centre" || position == b"center" {
         xoff = (wx - px) / 2 as i32;
         yoff = (wy - py) / 2 as i32;
-    } else if strcmp(position, b"centre-right\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-        || strcmp(position, b"center-right\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-    {
+    } else if position == b"centre-right" || position == b"center-right" {
         xoff = wx - px - border;
         yoff = (wy - py) / 2 as i32;
-    } else if strcmp(position, b"bottom-left\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
+    } else if position == b"bottom-left" {
         xoff = border;
         yoff = wy - py - border;
-    } else if strcmp(position, b"bottom-centre\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-        || strcmp(position, b"bottom-center\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-    {
+    } else if position == b"bottom-centre" || position == b"bottom-center" {
         xoff = (wx - px) / 2 as i32;
         yoff = wy - py - border;
-    } else if strcmp(position, b"bottom-right\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
+    } else if position == b"bottom-right" {
         xoff = wx - px - border;
         yoff = wy - py - border;
-    } else if strcmp(position, b"top-left-centre\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-        || strcmp(position, b"top-left-center\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-    {
+    } else if position == b"top-left-centre" || position == b"top-left-center" {
         xoff = wx / 4 as i32 - px / 2 as i32;
         yoff = wy / 4 as i32 - py / 2 as i32;
-    } else if strcmp(position, b"top-right-centre\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-        || strcmp(position, b"top-right-center\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-    {
+    } else if position == b"top-right-centre" || position == b"top-right-center" {
         xoff = 3 as i32 * wx / 4 as i32 - px / 2 as i32;
         yoff = wy / 4 as i32 - py / 2 as i32;
-    } else if strcmp(position, b"bottom-left-centre\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-        || strcmp(position, b"bottom-left-center\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-    {
+    } else if position == b"bottom-left-centre" || position == b"bottom-left-center" {
         xoff = wx / 4 as i32 - px / 2 as i32;
         yoff = 3 as i32 * wy / 4 as i32 - py / 2 as i32;
-    } else if strcmp(position, b"bottom-right-centre\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-        || strcmp(position, b"bottom-right-center\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-    {
+    } else if position == b"bottom-right-centre" || position == b"bottom-right-center" {
         xoff = 3 as i32 * wx / 4 as i32 - px / 2 as i32;
         yoff = 3 as i32 * wy / 4 as i32 - py / 2 as i32;
-    } else if strcmp(position, b"front\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
+    } else if position == b"front" {
         crate::mux::window::window_pane_z_move(w, wp, 0);
-    } else if strcmp(position, b"back\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
+    } else if position == b"back" {
         crate::mux::window::window_pane_z_back(w, wp);
-    } else if strcmp(position, b"forward\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
+    } else if position == b"forward" {
         owp = crate::mux::window::window_pane_zprevious(w, wp);
         if !owp.is_null() {
             let key = (*owp).model_key();
@@ -192,7 +171,7 @@ unsafe fn cmd_join_pane_place(
                 .expect("previous pane missing");
             crate::mux::window::window_pane_z_move(w, wp, index);
         }
-    } else if strcmp(position, b"backward\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
+    } else if position == b"backward" {
         owp = crate::mux::window::window_pane_znext(w, wp);
         if !owp.is_null() && window_pane_is_floating(owp) != 0 {
             let key = (*owp).model_key();
@@ -203,7 +182,7 @@ unsafe fn cmd_join_pane_place(
                 .expect("next pane missing");
             crate::mux::window::window_pane_z_move(w, wp, index);
         }
-    } else if strcmp(position, b"forward-loop\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
+    } else if position == b"forward-loop" {
         owp = crate::mux::window::window_pane_zprevious(w, wp);
         if !owp.is_null() {
             let key = (*owp).model_key();
@@ -216,7 +195,7 @@ unsafe fn cmd_join_pane_place(
         } else {
             crate::mux::window::window_pane_z_back(w, wp);
         }
-    } else if strcmp(position, b"backward-loop\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
+    } else if position == b"backward-loop" {
         owp = crate::mux::window::window_pane_znext(w, wp);
         if !owp.is_null() && window_pane_is_floating(owp) != 0 {
             let key = (*owp).model_key();
@@ -232,7 +211,7 @@ unsafe fn cmd_join_pane_place(
     } else {
         cmdq_error_fmt(item, |message| {
             message.bytes(b"unknown position: ");
-            message.c_str(position);
+            message.bytes(position);
         });
         return Err(CmdError);
     }
@@ -255,6 +234,8 @@ unsafe fn cmd_join_pane_move(
     mut wl: *mut winlink,
     mut wp: *mut window_pane,
 ) -> CmdResult {
+    // SAFETY: command arguments outlive this handler and are only read here.
+    let arguments = &*args;
     let mut w: *mut window = {
         let winlink = &*wl;
         winlink.window()
@@ -262,8 +243,6 @@ unsafe fn cmd_join_pane_move(
     let cell = (*wp)
         .layout_cell()
         .expect("pane must have a layout cell");
-    let mut errstr: *const ::core::ffi::c_char = ptr::null();
-    let mut argval: *const ::core::ffi::c_char = ptr::null();
     let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
     let geometry = (*w)
         .layout
@@ -272,7 +251,7 @@ unsafe fn cmd_join_pane_move(
     let mut yoff: i32 = geometry.yoff;
     let mut adjust: i32 = 0;
     let mut lines: pane_lines = window_pane_get_pane_lines(wp);
-    if args_has(args, 'X' as u8) != 0 {
+    if arguments.flag_count(b'X') != 0 {
         xoff = args_percentage_and_expand(
             core,
             args,
@@ -295,7 +274,7 @@ unsafe fn cmd_join_pane_move(
             xoff += 1 as i32;
         }
     }
-    if args_has(args, b'Y') != 0 {
+    if arguments.flag_count(b'Y') != 0 {
         yoff = args_percentage_and_expand(
             core,
             args,
@@ -319,22 +298,22 @@ unsafe fn cmd_join_pane_move(
         }
     }
     for flag in [b'U', b'D', b'L', b'R'] {
-        if args_has(args, flag) == 0 {
+        if arguments.flag_count(flag) == 0 {
             continue;
         }
-        argval = args_get(args, flag);
-        if argval.is_null() {
-            argval = b"1\0".as_ptr() as *const ::core::ffi::c_char;
-        }
-        // The parser bounds the value to i32 before the cast.
-        adjust = strtonum(argval, i64::from(INT_MIN), i64::from(INT_MAX), &raw mut errstr) as i32;
-        if !errstr.is_null() {
-            cmdq_error_fmt(item, |message| {
-                message.bytes(b"offset ");
-                message.c_str(errstr);
-            });
-            return Err(CmdError);
-        }
+        let value = arguments
+            .get(flag)
+            .map_or(&b"1"[..], AsRef::as_ref);
+        adjust = match parse_number(value, i32::MIN.into(), i32::MAX.into()) {
+            Ok(adjustment) => adjustment as i32,
+            Err(error) => {
+                cmdq_error_fmt(item, |message| {
+                    message.bytes(b"offset ");
+                    message.bytes(error);
+                });
+                return Err(CmdError);
+            }
+        };
         if flag == b'U' {
             yoff -= adjust;
         } else if flag == b'D' {
@@ -439,24 +418,24 @@ unsafe fn cmd_join_pane_zindex(
     mut item: *mut cmdq_item,
     mut wl: *mut winlink,
     mut wp: *mut window_pane,
-    mut s: *const ::core::ffi::c_char,
+    value: &[u8],
 ) -> CmdResult {
     let mut w: *mut window = {
         let winlink = &*wl;
         winlink.window()
     };
     let mut owp: *mut window_pane = ptr::null_mut();
-    let mut errstr: *const ::core::ffi::c_char = ptr::null();
     let mut n: u32 = 0;
-    let mut z: u32 = 0;
-    z = strtonum(s, 0 as i64, UINT_MAX as i64, &raw mut errstr) as u32;
-    if !errstr.is_null() {
-        cmdq_error_fmt(item, |message| {
-            message.bytes(b"z-index ");
-            message.c_str(errstr);
-        });
-        return Err(CmdError);
-    }
+    let z = match parse_number(value, 0, u32::MAX.into()) {
+        Ok(index) => index as u32,
+        Err(error) => {
+            cmdq_error_fmt(item, |message| {
+                message.bytes(b"z-index ");
+                message.bytes(error);
+            });
+            return Err(CmdError);
+        }
+    };
     n = 0;
     owp = crate::mux::window::window_pane_zfirst(w);
     while !owp.is_null() && n < z {
@@ -507,7 +486,9 @@ unsafe fn cmd_join_pane_tile(
         .len()
         - 1;
     crate::mux::window::window_pane_z_move(w, wp, back);
-    if args_has(args, b'd') == 0 {
+    // SAFETY: command arguments outlive this handler and are only read here.
+    let arguments = &*args;
+    if arguments.flag_count(b'd') == 0 {
         window_set_active_pane(w, wp, 1 as i32);
     }
     layout_fix_offsets(&mut *w);
@@ -523,6 +504,8 @@ unsafe fn cmd_join_pane_exec(
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
     let args: *mut Args = crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
+    // SAFETY: command arguments outlive this handler and are only read here.
+    let arguments = &*args;
     let mut current: *mut cmd_find_state = cmdq_get_current(item);
     let target = cmdq_get_target(item);
     let source = cmdq_get_source(item);
@@ -533,7 +516,6 @@ unsafe fn cmd_join_pane_exec(
     let mut dst_w: *mut window = ptr::null_mut();
     let mut src_wp: *mut window_pane = ptr::null_mut();
     let mut dst_wp: *mut window_pane = ptr::null_mut();
-    let mut s: *const ::core::ffi::c_char = ptr::null();
     let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut flags: i32 = 0 as i32;
     let mut dst_idx: i32 = 0;
@@ -545,30 +527,28 @@ unsafe fn cmd_join_pane_exec(
     dst_w = destination_winlink.window();
     dst_idx = (*dst_wl).idx;
     if ptr::eq(command.entry(), &cmd_move_pane_entry) {
-        if args_has(args, 'M' as u8) != 0 {
+        if arguments.flag_count(b'M') != 0 {
             return cmd_join_pane_mouse_update(item);
         }
-        if args_has(args, 'P' as u8) != 0
-            || args_has(args, 'z' as u8) != 0
-            || args_has(args, 'X' as u8) != 0
-            || args_has(args, b'Y') != 0
-            || args_has(args, 'U' as u8) != 0
-            || args_has(args, 'D' as u8) != 0
-            || args_has(args, 'L' as u8) != 0
-            || args_has(args, 'R' as u8) != 0
+        if arguments.flag_count(b'P') != 0
+            || arguments.flag_count(b'z') != 0
+            || arguments.flag_count(b'X') != 0
+            || arguments.flag_count(b'Y') != 0
+            || arguments.flag_count(b'U') != 0
+            || arguments.flag_count(b'D') != 0
+            || arguments.flag_count(b'L') != 0
+            || arguments.flag_count(b'R') != 0
         {
             if window_pane_is_floating(dst_wp) == 0 {
                 cmdq_error_fmt(item, |message| message.bytes(b"pane is not floating"));
                 return Err(CmdError);
             }
             server_unzoom_window(dst_w);
-            s = args_get(args, 'P' as u8);
-            if !s.is_null() {
-                return cmd_join_pane_place(item, dst_wl, dst_wp, s);
+            if let Some(position) = arguments.get(b'P') {
+                return cmd_join_pane_place(item, dst_wl, dst_wp, position);
             }
-            s = args_get(args, 'z' as u8);
-            if !s.is_null() {
-                return cmd_join_pane_zindex(item, dst_wl, dst_wp, s);
+            if let Some(index) = arguments.get(b'z') {
+                return cmd_join_pane_zindex(item, dst_wl, dst_wp, index);
             }
             return cmd_join_pane_move(io.core_handle(), item, args, dst_wl, dst_wp);
         }
@@ -598,13 +578,13 @@ unsafe fn cmd_join_pane_exec(
         cmdq_error_fmt(item, |message| message.bytes(b"source and target panes must be different"));
         return Err(CmdError);
     }
-    if args_has(args, 'h' as u8) != 0 {
+    if arguments.flag_count(b'h') != 0 {
         flags |= SPAWN_HORIZONTAL;
     }
-    if args_has(args, 'b' as u8) != 0 {
+    if arguments.flag_count(b'b') != 0 {
         flags |= SPAWN_BEFORE;
     }
-    if args_has(args, 'f' as u8) != 0 {
+    if arguments.flag_count(b'f') != 0 {
         flags |= SPAWN_FULLSIZE;
     }
     layout_cell = layout_get_tiled_cell(item, args, dst_w, dst_wp, flags, &raw mut cause);
@@ -665,7 +645,7 @@ unsafe fn cmd_join_pane_exec(
     recalculate_sizes();
     server_redraw_window(src_w);
     server_redraw_window(dst_w);
-    if args_has(args, b'd') == 0 {
+    if arguments.flag_count(b'd') == 0 {
         window_set_active_pane(dst_w, src_wp, 1 as i32);
         session_select(dst_s, dst_idx);
         cmd_find_from_session(&mut *current, dst_s, FindFlags::empty());

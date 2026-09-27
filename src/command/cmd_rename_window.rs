@@ -1,15 +1,11 @@
 use crate::app::server_fn::{server_redraw_window_borders, server_status_window};
-use crate::app::tmux::check_name;
+use crate::app::tmux::check_name_bytes;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target};
-use crate::format::format_single_from_target;
-use crate::platform::libc_bindings::free;
-use std::ptr;
+use crate::format::format_single_from_target_bytes;
+use crate::platform::bytes::build_c_string_or_fatal;
 
-use crate::command::arguments::Args;
-use crate::command::arguments::args_string;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::command::cmd_queue::cmdq_item;
-use crate::config::options::options_set_number;
 use crate::mux::window::window_set_name;
 pub use crate::mux::window::winlink;
 
@@ -42,25 +38,31 @@ unsafe fn cmd_rename_window_exec(
     item: *mut cmdq_item,
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
+    // SAFETY: command arguments remain live for the command execution.
+    let arguments = &*crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
     let target = cmdq_get_target(item);
     let mut wl: *mut winlink = target.winlink();
-    let mut name: *mut ::core::ffi::c_char = ptr::null_mut();
-    name = format_single_from_target(io.core_handle(), item, args_string(args, 0 as u32));
-    if check_name(name) == 0 {
+    let name = format_single_from_target_bytes(
+        io.core_handle(),
+        item,
+        arguments
+            .string(0)
+            .expect("rename-window requires a name"),
+    );
+    if !check_name_bytes(&name) {
         cmdq_error_fmt(item, |message| {
             message.bytes(b"invalid window name: ");
-            message.c_str(name);
+            message.bytes(&name);
         });
-        free(name as *mut ::core::ffi::c_void);
         return Err(CmdError);
     }
     let winlink = &*wl;
     let window_pointer = winlink.window();
-    window_set_name(window_pointer, name, 0 as i32);
+    window_set_name(window_pointer, build_c_string_or_fatal(|output| output.bytes(&name)).as_ptr(), 0 as i32);
     let window = &*window_pointer;
-    options_set_number(window.options, b"automatic-rename\0".as_ptr() as *const ::core::ffi::c_char, 0 as i64);
-    free(name as *mut ::core::ffi::c_void);
+    // SAFETY: the window owns its options for the duration of this command.
+    let options = &mut *window.options;
+    options.set_number(b"automatic-rename", 0);
     server_redraw_window_borders(window_pointer);
     server_status_window(window_pointer);
     Ok(CmdFlow::Normal)

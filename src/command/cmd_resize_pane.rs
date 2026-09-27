@@ -1,12 +1,11 @@
 pub use crate::app::server_client::{client, key_event};
 use crate::app::server_fn::{server_redraw_window, server_redraw_window_borders, server_unzoom_window};
+use crate::command::arguments::parse_number;
 use crate::events::events_fire_window;
-use crate::platform::libc_bindings::{free, strtonum};
+use crate::platform::libc_bindings::free;
 use crate::terminal::tty_keys::MouseEvent;
 use std::ptr;
 
-use crate::command::arguments::Args;
-use crate::command::arguments::{args_count, args_get, args_has, args_percentage, args_string};
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_mouse_pane, cmd_mouse_window};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_get_event, cmdq_get_target};
@@ -61,7 +60,8 @@ unsafe fn cmd_resize_pane_exec(
     item: *mut cmdq_item,
     _io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let args: *mut Args = crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
+    // SAFETY: command arguments remain live for the command execution.
+    let arguments = &*crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
     let target = cmdq_get_target(item);
     let mut wp: *mut window_pane = target.pane();
     let mut wl: *mut winlink = target.winlink();
@@ -71,8 +71,6 @@ unsafe fn cmd_resize_pane_exec(
     };
     let mut layout_cell = (*wp).layout_cell();
     let mut r#type: layout_type = layout_type::LAYOUT_LEFTRIGHT;
-    let mut errstr: *const ::core::ffi::c_char = ptr::null();
-    let mut argval: *const ::core::ffi::c_char = ptr::null();
     let flags: [u8; 4] = [b'U', b'D', b'L', b'R'];
     let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut adjust: i32 = 0;
@@ -83,7 +81,7 @@ unsafe fn cmd_resize_pane_exec(
     let mut gd: *mut Grid = (*wp)
         .base
         .grid;
-    if args_has(args, 'T' as u8) != 0 {
+    if arguments.flag_count(b'T') != 0 {
         if !(*wp)
             .modes
             .is_empty()
@@ -107,10 +105,10 @@ unsafe fn cmd_resize_pane_exec(
             .insert(crate::mux::window::PaneFlags::REDRAW);
         return Ok(CmdFlow::Normal);
     }
-    if args_has(args, 'M' as u8) != 0 {
+    if arguments.flag_count(b'M') != 0 {
         return cmd_resize_pane_mouse_update(item);
     }
-    if args_has(args, 'Z' as u8) != 0 {
+    if arguments.flag_count(b'Z') != 0 {
         if (*w).flags & WINDOW_ZOOMED != 0 {
             window_unzoom(w, 1 as i32);
         } else {
@@ -121,17 +119,23 @@ unsafe fn cmd_resize_pane_exec(
     }
     server_unzoom_window(w);
     layout_cell = (*wp).layout_cell();
-    if args_has(args, 'x' as u8) != 0 {
-        x = args_percentage(args, 'x' as u8, 0 as i64, PANE_MAXIMUM as i64, (*w).sx as i64, &raw mut cause)
-            as i32;
-        if !cause.is_null() {
-            cmdq_error_fmt(item, |message| {
-                message.bytes(b"width ");
-                message.c_str(cause);
-            });
-            free(cause as *mut ::core::ffi::c_void);
-            return Err(CmdError);
-        }
+    if arguments.flag_count(b'x') != 0 {
+        x = match arguments.percentage(
+            b'x',
+            0,
+            PANE_MAXIMUM.into(),
+            (*w).sx
+                .into(),
+        ) {
+            Ok(value) => value as i32,
+            Err(error) => {
+                cmdq_error_fmt(item, |message| {
+                    message.bytes(b"width ");
+                    message.bytes(error);
+                });
+                return Err(CmdError);
+            }
+        };
         if window_pane_is_floating(wp) != 0 {
             if layout_resize_floating_pane_to(&*wp, layout_type::LAYOUT_LEFTRIGHT, x as u32, &raw mut cause)
                 != 0 as i32
@@ -147,17 +151,23 @@ unsafe fn cmd_resize_pane_exec(
             layout_resize_pane_to(&*wp, layout_type::LAYOUT_LEFTRIGHT, x as u32);
         }
     }
-    if args_has(args, 'y' as u8) != 0 {
-        y = args_percentage(args, 'y' as u8, 0 as i64, PANE_MAXIMUM as i64, (*w).sy as i64, &raw mut cause)
-            as i32;
-        if !cause.is_null() {
-            cmdq_error_fmt(item, |message| {
-                message.bytes(b"height ");
-                message.c_str(cause);
-            });
-            free(cause as *mut ::core::ffi::c_void);
-            return Err(CmdError);
-        }
+    if arguments.flag_count(b'y') != 0 {
+        y = match arguments.percentage(
+            b'y',
+            0,
+            PANE_MAXIMUM.into(),
+            (*w).sy
+                .into(),
+        ) {
+            Ok(value) => value as i32,
+            Err(error) => {
+                cmdq_error_fmt(item, |message| {
+                    message.bytes(b"height ");
+                    message.bytes(error);
+                });
+                return Err(CmdError);
+            }
+        };
         status = window_get_pane_status(w);
         match status {
             PANE_STATUS_TOP => {
@@ -188,26 +198,32 @@ unsafe fn cmd_resize_pane_exec(
         }
     }
     for flag in flags {
-        if args_has(args, flag) == 0 {
+        if arguments.flag_count(flag) == 0 {
             continue;
         }
-        argval = args_get(args, flag);
-        if argval.is_null() {
-            if args_count(args) == 0 {
-                argval = b"1\0".as_ptr() as *const ::core::ffi::c_char;
-            } else {
-                argval = args_string(args, 0);
+        let argument: &[u8] = match arguments.get(flag) {
+            Some(value) => value,
+            None => {
+                if arguments.count() == 0 {
+                    b"1".as_slice()
+                        .into()
+                } else {
+                    arguments
+                        .string(0)
+                        .expect("resize adjustment must be text")
+                }
             }
-        }
-        // strtonum is bounded by INT_MIN/INT_MAX; C then assigns that to int.
-        adjust = super::assign_i32(strtonum(argval, i64::from(INT_MIN), i64::from(INT_MAX), &raw mut errstr));
-        if !errstr.is_null() {
-            cmdq_error_fmt(item, |message| {
-                message.bytes(b"adjustment ");
-                message.c_str(errstr);
-            });
-            return Err(CmdError);
-        }
+        };
+        adjust = match parse_number(argument, INT_MIN.into(), INT_MAX.into()) {
+            Ok(value) => value as i32,
+            Err(error) => {
+                cmdq_error_fmt(item, |message| {
+                    message.bytes(b"adjustment ");
+                    message.bytes(error);
+                });
+                return Err(CmdError);
+            }
+        };
         r#type = layout_type::LAYOUT_TOPBOTTOM;
         if flag == b'L' || flag == b'R' {
             r#type = layout_type::LAYOUT_LEFTRIGHT;

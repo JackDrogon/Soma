@@ -40,23 +40,20 @@ pub const CLIENT_SUSPENDED: i32 = 0x40 as i32;
 pub const CLIENT_ATTACHED: i32 = 0x80 as i32;
 pub const CLIENT_DEAD: i32 = 0x200 as i32;
 pub const CLIENT_UNATTACHEDFLAGS: i32 = CLIENT_DEAD | CLIENT_SUSPENDED | CLIENT_EXIT;
-unsafe fn sort_qsort<T>(
-    list: *mut *mut T,
-    len: u32,
-    sort_crit: *mut sort_criteria,
-    compare: fn(&*mut T, &*mut T, &sort_criteria) -> Ordering,
+fn sort_qsort<T: Copy>(
+    entries: &mut [T],
+    criteria: &sort_criteria,
+    compare: fn(&T, &T, &sort_criteria) -> Ordering,
 ) {
-    if len < 2 || (*sort_crit).order == sort_order::SORT_END {
+    if entries.len() < 2 || criteria.order == sort_order::SORT_END {
         return;
     }
-    // SAFETY: each caller owns len initialized pointers in its list.
-    let entries = unsafe { std::slice::from_raw_parts_mut(list, len as usize) };
-    if (*sort_crit).order == sort_order::SORT_ORDER {
-        if (*sort_crit).reversed != 0 {
+    if criteria.order == sort_order::SORT_ORDER {
+        if criteria.reversed != 0 {
             entries.reverse();
         }
     } else {
-        glibc_merge_sort(entries, &mut |a, b| compare(a, b, unsafe { &*sort_crit }));
+        glibc_merge_sort(entries, &mut |a, b| compare(a, b, criteria));
     }
 }
 /// The order glibc's qsort gives (msort_with_tmp, glibc 2.39+): split at n / 2, sort both
@@ -335,8 +332,7 @@ fn sort_key_binding_cmp(a: &*mut KeyBinding, b: &*mut KeyBinding, criteria: &sor
         result.cmp(&0)
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sort_next_order(mut sort_crit: *mut sort_criteria) {
+pub unsafe fn sort_next_order(mut sort_crit: *mut sort_criteria) {
     let mut i: u32 = 0;
     // SAFETY: callers pass an initialized criteria object for the duration of this update.
     let criteria = &mut *sort_crit;
@@ -365,8 +361,7 @@ pub unsafe extern "C" fn sort_next_order(mut sort_crit: *mut sort_criteria) {
     }
     criteria.order = *order_sequence.offset(i as isize);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sort_order_from_string(mut order: *const ::core::ffi::c_char) -> sort_order {
+pub unsafe fn sort_order_from_string(mut order: *const ::core::ffi::c_char) -> sort_order {
     if !order.is_null() {
         if strcasecmp(order, b"activity\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
             return sort_order::SORT_ACTIVITY;
@@ -399,8 +394,7 @@ pub unsafe extern "C" fn sort_order_from_string(mut order: *const ::core::ffi::c
     }
     return sort_order::SORT_END;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sort_order_to_string(mut order: sort_order) -> *const ::core::ffi::c_char {
+pub fn sort_order_to_string(mut order: sort_order) -> *const ::core::ffi::c_char {
     if order.0 == sort_order::SORT_ACTIVITY.0 {
         return b"activity\0".as_ptr() as *const ::core::ffi::c_char;
     }
@@ -427,8 +421,7 @@ pub unsafe extern "C" fn sort_order_to_string(mut order: sort_order) -> *const :
     }
     return ptr::null();
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sort_would_window_tree_swap(
+pub unsafe fn sort_would_window_tree_swap(
     mut sort_crit: *mut sort_criteria,
     mut wla: *mut winlink,
     mut wlb: *mut winlink,
@@ -453,7 +446,7 @@ pub unsafe fn sort_get_buffers(sort_crit: *mut sort_criteria) -> Vec<*mut paste_
         }
         buffers.push(pb);
     }
-    sort_qsort(buffers.as_mut_ptr(), buffers.len() as u32, sort_crit, sort_buffer_cmp);
+    sort_qsort(&mut buffers, &*sort_crit, sort_buffer_cmp);
     buffers
 }
 /// Returns the attached clients in tmux's list order, owned by the caller.
@@ -468,7 +461,7 @@ pub unsafe fn sort_get_clients(sort_crit: *mut sort_criteria) -> Vec<*mut client
             .entry
             .tqe_next;
     }
-    sort_qsort(clients.as_mut_ptr(), clients.len() as u32, sort_crit, sort_client_cmp);
+    sort_qsort(&mut clients, &*sort_crit, sort_client_cmp);
     clients
 }
 /// Returns the sessions in tmux's list order, owned by the caller.
@@ -479,14 +472,10 @@ pub unsafe fn sort_get_sessions(sort_crit: *mut sort_criteria) -> Vec<*mut sessi
         sessions.push(s);
         s = sessions_next(s);
     }
-    sort_qsort(sessions.as_mut_ptr(), sessions.len() as u32, sort_crit, sort_session_cmp);
+    sort_qsort(&mut sessions, &*sort_crit, sort_session_cmp);
     sessions
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sort_get_panes(
-    mut n: *mut u32,
-    mut sort_crit: *mut sort_criteria,
-) -> *mut *mut window_pane {
+pub unsafe fn sort_get_panes(mut n: *mut u32, mut sort_crit: *mut sort_criteria) -> *mut *mut window_pane {
     let mut s: *mut session = ptr::null_mut();
     let mut wl: *mut winlink = ptr::null_mut();
     let mut w: *mut window = ptr::null_mut();
@@ -518,12 +507,11 @@ pub unsafe extern "C" fn sort_get_panes(
         }
         s = sessions_next(s);
     }
-    sort_qsort(l, i, sort_crit, sort_pane_cmp);
+    sort_qsort(std::slice::from_raw_parts_mut(l, i as usize), &*sort_crit, sort_pane_cmp);
     *n = i;
     return l;
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sort_get_panes_session(
+pub unsafe fn sort_get_panes_session(
     mut s: *mut session,
     mut n: *mut u32,
     mut sort_crit: *mut sort_criteria,
@@ -554,7 +542,7 @@ pub unsafe extern "C" fn sort_get_panes_session(
         }
         wl = winlinks_next(wl);
     }
-    sort_qsort(l, i, sort_crit, sort_pane_cmp);
+    sort_qsort(std::slice::from_raw_parts_mut(l, i as usize), &*sort_crit, sort_pane_cmp);
     *n = i;
     return l;
 }
@@ -566,7 +554,7 @@ pub unsafe fn sort_get_panes_window(w: *mut window, sort_crit: *mut sort_criteri
         panes.push(wp);
         wp = crate::mux::window::window_pane_next(w, wp);
     }
-    sort_qsort(panes.as_mut_ptr(), panes.len() as u32, sort_crit, sort_pane_cmp);
+    sort_qsort(&mut panes, &*sort_crit, sort_pane_cmp);
     panes
 }
 /// Returns all linked windows in tmux's list order, owned by the caller.
@@ -581,7 +569,7 @@ pub unsafe fn sort_get_winlinks(sort_crit: *mut sort_criteria) -> Vec<*mut winli
         }
         s = sessions_next(s);
     }
-    sort_qsort(winlinks.as_mut_ptr(), winlinks.len() as u32, sort_crit, sort_winlink_cmp);
+    sort_qsort(&mut winlinks, &*sort_crit, sort_winlink_cmp);
     winlinks
 }
 /// Returns one session's linked windows in tmux's list order, owned by the caller.
@@ -592,7 +580,7 @@ pub unsafe fn sort_get_winlinks_session(s: *mut session, sort_crit: *mut sort_cr
         winlinks.push(wl);
         wl = winlinks_next(wl);
     }
-    sort_qsort(winlinks.as_mut_ptr(), winlinks.len() as u32, sort_crit, sort_winlink_cmp);
+    sort_qsort(&mut winlinks, &*sort_crit, sort_winlink_cmp);
     winlinks
 }
 /// Returns the bindings in tmux's list order, owned by the caller until it finishes listing.
@@ -607,7 +595,7 @@ pub unsafe fn sort_get_key_bindings(sort_crit: *mut sort_criteria) -> Vec<*mut K
         }
         table = key_bindings_next_table(table);
     }
-    sort_qsort(bindings.as_mut_ptr(), bindings.len() as u32, sort_crit, sort_key_binding_cmp);
+    sort_qsort(&mut bindings, &*sort_crit, sort_key_binding_cmp);
     bindings
 }
 /// Returns one table's bindings in tmux's list order, owned by the caller.
@@ -621,7 +609,7 @@ pub unsafe fn sort_get_key_bindings_table(
         bindings.push(bd);
         bd = key_bindings_next(table, bd);
     }
-    sort_qsort(bindings.as_mut_ptr(), bindings.len() as u32, sort_crit, sort_key_binding_cmp);
+    sort_qsort(&mut bindings, &*sort_crit, sort_key_binding_cmp);
     bindings
 }
 
@@ -631,25 +619,18 @@ mod tests {
 
     #[test]
     fn equal_sort_keys_keep_input_order() {
-        let mut first = (2, 0);
-        let mut second = (1, 1);
-        let mut third = (2, 2);
-        let mut entries = [&raw mut first, &raw mut second, &raw mut third];
-        let mut criteria = sort_criteria {
+        let mut entries = [(2, 0), (1, 1), (2, 2)];
+        let criteria = sort_criteria {
             order: sort_order::SORT_NAME,
             reversed: 0,
             order_seq: ptr::null_mut(),
         };
-        unsafe {
-            sort_qsort(entries.as_mut_ptr(), 3, &raw mut criteria, |a, b, _| {
-                (**a)
-                    .0
-                    .cmp(&(**b).0)
-            });
-        }
+        sort_qsort(&mut entries, &criteria, |a, b, _| {
+            a.0.cmp(&b.0)
+        });
         let ids: Vec<_> = entries
             .iter()
-            .map(|entry| unsafe { (**entry).1 })
+            .map(|entry| entry.1)
             .collect();
         assert_eq!(ids, [1, 0, 2]);
     }

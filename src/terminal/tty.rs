@@ -25,7 +25,7 @@ use crate::app::server_client::{
     server_client_ensure_ranges, server_client_ranges_is_empty, server_client_update_theme_colours,
 };
 use crate::app::server_fn::server_redraw_client;
-use crate::config::options::{OptionStore, options_get_number, options_get_string};
+use crate::config::options::OptionStore;
 use crate::format::{format_create_no_jobs, format_defaults, format_free};
 
 pub use crate::mux::window::{visible_range, visible_ranges, window, window_pane};
@@ -47,8 +47,8 @@ use crate::terminal::tty_features::tty_apply_features;
 use crate::terminal::tty_keys::{tty_keys_build, tty_keys_next};
 use crate::terminal::tty_term::{
     TermCapValue, TermCaps, TermFlags, tty_term_apply_overrides, tty_term_create, tty_term_flag, tty_term_has,
-    tty_term_number, tty_term_string, tty_term_string_i, tty_term_string_ii, tty_term_string_iii,
-    tty_term_string_s, tty_term_string_ss,
+    tty_term_string, tty_term_string_i, tty_term_string_ii, tty_term_string_iii, tty_term_string_s,
+    tty_term_string_ss,
 };
 use crate::terminal::utf8::{Utf8Char, utf8_set};
 use crate::ui::status::status_line_size;
@@ -1454,7 +1454,7 @@ unsafe fn tty_start_tty_core(tty: *mut tty) {
     if nix_tcsetattr(fd, SetArg::TCSANOW, &tio).is_ok() {
         let _ = nix_tcflush(fd, FlushArg::TCOFLUSH);
     }
-    if options_get_number(global_options, c"clear-on-attach".as_ptr()) != 0 {
+    if (&mut *global_options).number(b"clear-on-attach") != 0 {
         tty_putcode(tty, tty_code_code::TTYC_SMCUP);
         tty_putcode(tty, tty_code_code::TTYC_CLEAR);
     } else {
@@ -1621,7 +1621,7 @@ unsafe fn tty_restore_plan(tty: *mut tty) -> Option<RestorePlan> {
     }
     push_control(&mut controls, tty_term_string(term, tty_code_code::TTYC_SGR0));
     push_control(&mut controls, tty_term_string(term, tty_code_code::TTYC_RMKX));
-    if options_get_number(global_options, c"clear-on-attach".as_ptr()) != 0 {
+    if (&mut *global_options).number(b"clear-on-attach") != 0 {
         push_control(&mut controls, tty_term_string(term, tty_code_code::TTYC_CLEAR));
     }
     if (*tty).cursor_style != CursorStyle::Default {
@@ -1656,7 +1656,7 @@ unsafe fn tty_restore_plan(tty: *mut tty) -> Option<RestorePlan> {
     {
         push_control(&mut controls, tty_term_string(term, tty_code_code::TTYC_DSMG));
     }
-    if options_get_number(global_options, c"clear-on-attach".as_ptr()) != 0 {
+    if (&mut *global_options).number(b"clear-on-attach") != 0 {
         push_control(&mut controls, tty_term_string(term, tty_code_code::TTYC_RMCUP));
     } else {
         push_control(&mut controls, tty_term_string(term, tty_code_code::TTYC_CLEAR));
@@ -1806,10 +1806,10 @@ pub unsafe fn tty_update_features(tty: *mut tty) {
     {
         tty_putcode(tty, tty_code_code::TTYC_ENMG);
     }
-    if options_get_number(global_options, c"extended-keys".as_ptr()) != 0 {
+    if (&mut *global_options).number(b"extended-keys") != 0 {
         tty_puts(tty, tty_term_string((*tty).term, tty_code_code::TTYC_ENEKS));
     }
-    if options_get_number(global_options, c"focus-events".as_ptr()) != 0 {
+    if (&mut *global_options).number(b"focus-events") != 0 {
         tty_puts(tty, tty_term_string((*tty).term, tty_code_code::TTYC_ENFCS));
     }
     let terminal = &*tty;
@@ -2074,8 +2074,7 @@ pub unsafe fn tty_putn(tty: *mut tty, buf: *const ::core::ffi::c_void, mut len: 
 /// Italics, or standout for `screen` terminals, whose `sitm` means standout.
 unsafe fn tty_set_italics(tty: *mut tty) {
     if tty_term_has((*tty).term, tty_code_code::TTYC_SITM) != 0 {
-        let default_terminal =
-            CStr::from_ptr(options_get_string(global_options, c"default-terminal".as_ptr())).to_bytes();
+        let default_terminal = (&mut *global_options).string(b"default-terminal");
         if default_terminal != b"screen" && !default_terminal.starts_with(b"screen-") {
             tty_putcode(tty, tty_code_code::TTYC_SITM);
             return;
@@ -2493,19 +2492,18 @@ unsafe fn tty_redraw_region(tty: *mut tty, ctx: *const tty_ctx) {
 
 /// Whether any of the `nx` by `ny` cells at `px`,`py` in the target region
 /// show on the terminal.
-unsafe fn tty_is_visible(ctx: *const tty_ctx, px: u32, py: u32, nx: u32, ny: u32) -> bool {
+fn tty_is_visible(ctx: &tty_ctx, px: u32, py: u32, nx: u32, ny: u32) -> bool {
     if nx == 0 || ny == 0 {
         return false;
     }
-    if !(*ctx)
+    if !ctx
         .flags
         .contains(TtyContextFlags::WINDOW_BIGGER)
     {
         return true;
     }
-    let x = (*ctx).window_offset_x + px as i32;
-    let y = (*ctx).window_offset_y + py as i32;
-    let ctx = &*ctx;
+    let x = ctx.window_offset_x + px as i32;
+    let y = ctx.window_offset_y + py as i32;
     if ctx.visible_width == 0 || ctx.visible_height == 0 || x < 0 || y < 0 {
         // C treats a negative origin as an unsigned coordinate beyond the view.
         return false;
@@ -2576,11 +2574,10 @@ fn clip_span(
 /// Clips `nx` cells at `px`,`py` of the target region to the part the
 /// terminal shows, returning the columns and the terminal row; `None` when
 /// none of them show.
-unsafe fn tty_clamp_line(ctx: *const tty_ctx, px: u32, py: u32, nx: u32) -> Option<(ClippedSpan, u32)> {
+fn tty_clamp_line(ctx: &tty_ctx, px: u32, py: u32, nx: u32) -> Option<(ClippedSpan, u32)> {
     if !tty_is_visible(ctx, px, py, nx, 1) {
         return None;
     }
-    let ctx = &*ctx;
     let window_x = ctx.window_offset_x + px as i32;
     let columns = clip_span(
         window_x >= ctx.visible_x as i32,
@@ -2654,7 +2651,7 @@ unsafe fn tty_clear_pane_line(tty: *mut tty, ctx: *const tty_ctx, py: u32, px: u
     let terminal = &*tty;
     let client = &*terminal.client;
     crate::log_debug!("tty_clear_pane_line: {}, {nx} at {px},{py}", LogBytes::c_str(client.name));
-    let Some((columns, row)) = tty_clamp_line(ctx, px, py, nx) else {
+    let Some((columns, row)) = tty_clamp_line(&*ctx, px, py, nx) else {
         return;
     };
     let ranges = tty_check_overlay_range(tty, columns.start, row, columns.length);
@@ -2665,17 +2662,10 @@ unsafe fn tty_clear_pane_line(tty: *mut tty, ctx: *const tty_ctx, py: u32, px: u
 
 /// Clips the `nx` by `ny` cells at `px`,`py` of the target region to the part
 /// the terminal shows; `None` when none of them show.
-unsafe fn tty_clamp_area(
-    ctx: *const tty_ctx,
-    px: u32,
-    py: u32,
-    nx: u32,
-    ny: u32,
-) -> Option<(ClippedSpan, ClippedSpan)> {
+fn tty_clamp_area(ctx: &tty_ctx, px: u32, py: u32, nx: u32, ny: u32) -> Option<(ClippedSpan, ClippedSpan)> {
     if !tty_is_visible(ctx, px, py, nx, ny) {
         return None;
     }
-    let ctx = &*ctx;
     let window_x = ctx.window_offset_x + px as i32;
     let window_y = ctx.window_offset_y + py as i32;
     let mut columns = clip_span(
@@ -2809,7 +2799,7 @@ unsafe fn tty_clear_pane_area(
     nx: u32,
     bg: Colour,
 ) {
-    if let Some((columns, rows)) = tty_clamp_area(ctx, px, py, nx, ny) {
+    if let Some((columns, rows)) = tty_clamp_area(&*ctx, px, py, nx, ny) {
         tty_clear_area(tty, ctx, rows.start, rows.length, columns.start, columns.length, bg);
     }
 }
@@ -2835,7 +2825,7 @@ unsafe fn tty_draw_pane(tty: *mut tty, ctx: *const tty_ctx, py: u32) {
         });
         return;
     }
-    let Some((columns, row)) = tty_clamp_line(ctx, 0, py, width) else {
+    let Some((columns, row)) = tty_clamp_line(&*ctx, 0, py, width) else {
         return;
     };
     let ranges = tty_check_overlay_range(tty, columns.start, row, columns.length);
@@ -2849,7 +2839,7 @@ unsafe fn tty_draw_pane(tty: *mut tty, ctx: *const tty_ctx, py: u32) {
 pub unsafe fn tty_cmd_redrawline(tty: *mut tty, ctx: *const tty_ctx) {
     let (cursor_x, cursor_y) = ((*ctx).cursor_x, (*ctx).cursor_y);
     let Some((columns, row)) = tty_clamp_line(
-        ctx,
+        &*ctx,
         cursor_x,
         cursor_y,
         (*ctx)
@@ -2971,28 +2961,28 @@ pub unsafe fn tty_sync_end(tty: *mut tty) {
 }
 
 /// Whether client `c` can be sent tty commands now.
-unsafe fn tty_client_ready(ctx: *const tty_ctx, c: *mut client) -> bool {
-    if (*c)
+fn tty_client_ready(ctx: &tty_ctx, client: &client) -> bool {
+    if client
         .session
         .is_null()
-        || (*c)
+        || client
             .tty
             .term
             .is_null()
     {
         return false;
     }
-    if (*c).flags & CLIENT_SUSPENDED as u64 != 0 {
+    if client.flags & CLIENT_SUSPENDED as u64 != 0 {
         return false;
     }
-    if (*ctx)
+    if ctx
         .flags
         .contains(TtyContextFlags::INVISIBLE_PANES)
     {
         return true;
     }
-    (*c).flags & CLIENT_REDRAWWINDOW as u64 == 0
-        && !(*c)
+    client.flags & CLIENT_REDRAWWINDOW as u64 == 0
+        && !client
             .tty
             .flags
             .contains(TtyFlags::FREEZE)
@@ -3006,7 +2996,7 @@ pub unsafe fn tty_write(command: TtyCommand, ctx: *mut tty_ctx) {
     };
     let mut c = server_clients.tqh_first;
     while !c.is_null() {
-        if tty_client_ready(ctx, c) {
+        if tty_client_ready(&*ctx, &*c) {
             match set_client(ctx, c) {
                 -1 => break,
                 0 => {}
@@ -3020,8 +3010,8 @@ pub unsafe fn tty_write(command: TtyCommand, ctx: *mut tty_ctx) {
 }
 /// Whether the target region spans the terminal's full width (tmux
 /// `tty_full_width`), so whole-line terminal operations only touch it.
-unsafe fn tty_full_width(tty: *const tty, ctx: *const tty_ctx) -> bool {
-    (*ctx).offset_x == 0 && (*ctx).width >= (*tty).width
+fn tty_full_width(tty: &tty, ctx: &tty_ctx) -> bool {
+    ctx.offset_x == 0 && ctx.width >= tty.width
 }
 
 /// Inserts (`ICH`) or deletes (`DCH`) the command's count of characters at
@@ -3032,7 +3022,7 @@ unsafe fn tty_edit_characters(tty: *mut tty, ctx: *const tty_ctx, code: tty_code
     if (*ctx)
         .flags
         .contains(TtyContextFlags::WINDOW_BIGGER)
-        || !tty_full_width(tty, ctx)
+        || !tty_full_width(&*tty, &*ctx)
         || tty_fake_bce(tty, &raw const (*ctx).defaults, (*ctx).background) != 0
         || tty_term_has((*tty).term, code) == 0 && tty_term_has((*tty).term, code1) == 0
         || client
@@ -3092,7 +3082,7 @@ unsafe fn tty_edit_lines(tty: *mut tty, ctx: *const tty_ctx, code: tty_code_code
     if (*ctx)
         .flags
         .contains(TtyContextFlags::WINDOW_BIGGER)
-        || !tty_full_width(tty, ctx)
+        || !tty_full_width(&*tty, &*ctx)
         || tty_fake_bce(tty, &raw const (*ctx).defaults, (*ctx).background) != 0
         || tty_term_has((*tty).term, tty_code_code::TTYC_CSR) == 0
         || tty_term_has((*tty).term, code1) == 0
@@ -3161,7 +3151,7 @@ unsafe fn tty_cannot_scroll(tty: *mut tty, ctx: *const tty_ctx) -> bool {
     (*ctx)
         .flags
         .contains(TtyContextFlags::WINDOW_BIGGER)
-        || !tty_full_width(tty, ctx)
+        || !tty_full_width(&*tty, &*ctx)
             && !term
                 .flags
                 .contains(TermFlags::DECSLRM)
@@ -3363,7 +3353,7 @@ pub unsafe fn tty_cmd_cell(tty: *mut tty, ctx: *const tty_ctx) {
     let cell = &*(*ctx).cell;
     let screen = (*ctx).screen;
     let (cursor_x, cursor_y) = ((*ctx).cursor_x, (*ctx).cursor_y);
-    if !tty_is_visible(ctx, cursor_x, cursor_y, 1, 1) {
+    if !tty_is_visible(&*ctx, cursor_x, cursor_y, 1, 1) {
         return;
     }
     let (Some(px), Some(py)) = ((*ctx).terminal_x(cursor_x), (*ctx).terminal_y(cursor_y)) else {
@@ -3393,7 +3383,7 @@ pub unsafe fn tty_cmd_cell(tty: *mut tty, ctx: *const tty_ctx) {
         .last_column()
         .is_some_and(|last| px > last)
         && cursor_y == (*ctx).scroll_lower
-        && tty_full_width(tty, ctx)
+        && tty_full_width(&*tty, &*ctx)
     {
         tty_region_pane(tty, ctx, (*ctx).scroll_upper, (*ctx).scroll_lower);
     }
@@ -3421,7 +3411,7 @@ pub unsafe fn tty_cmd_cells(tty: *mut tty, ctx: *const tty_ctx) {
     let (cursor_x, cursor_y) = ((*ctx).cursor_x, (*ctx).cursor_y);
     // screen_write_collect supplies at most one pane-width run of cells.
     let count = bytes.len() as u32;
-    if !tty_is_visible(ctx, cursor_x, cursor_y, count, 1) {
+    if !tty_is_visible(&*ctx, cursor_x, cursor_y, count, 1) {
         return;
     }
     let x = (*ctx).offset_x + cursor_x as i32;
@@ -3757,7 +3747,7 @@ unsafe fn tty_will_wrap(tty: *mut tty, ctx: *const tty_ctx, cx: u32, cy: u32) ->
     (*ctx)
         .flags
         .contains(TtyContextFlags::WRAPPED)
-        && tty_full_width(tty, ctx)
+        && tty_full_width(&*tty, &*ctx)
         && !term.flags.contains(TermFlags::NO_AM)
         && (*ctx).offset_x + cx as i32 == 0
         && i64::from((*ctx).offset_y + cy as i32)
@@ -4074,7 +4064,7 @@ pub unsafe fn tty_attributes(tty: *mut tty, gc: *const Cell, style_ctx: *const t
                 .insert(CellAttributes::REVERSE);
         }
     }
-    let capabilities = ColourCapabilities::of(tty);
+    let capabilities = ColourCapabilities::of(&*(*tty).term);
     let theme_colours = tty_theme_colours(tty);
     select_foreground(&mut gc2, palette.as_ref(), theme_colours, &capabilities);
     select_background(&mut gc2, palette.as_ref(), theme_colours, &capabilities);
@@ -4168,22 +4158,19 @@ struct ColourCapabilities {
 }
 
 impl ColourCapabilities {
-    /// # Safety
-    /// `tty` points at a live tty with a terminal description.
-    unsafe fn of(tty: *const tty) -> Self {
-        let term = (*tty).term;
-        let has = |code| tty_term_has(term, code) != 0;
-        let has_256_colours = (*term)
+    fn of(term: &TermCaps) -> Self {
+        let has = |code| term.has(code);
+        let has_256_colours = term
             .flags
             .contains(TermFlags::COLOURS_256);
         ColourCapabilities {
             count: if has_256_colours {
                 256
             } else {
-                tty_term_number(term, tty_code_code::TTYC_COLORS) as u32
+                term.number(tty_code_code::TTYC_COLORS) as u32
             },
             has_256_colours,
-            has_rgb_colours: (*term)
+            has_rgb_colours: term
                 .flags
                 .contains(TermFlags::RGB_COLOURS),
             bold_is_not_bright: has(tty_code_code::TTYC_NOBR),
@@ -4194,7 +4181,7 @@ impl ColourCapabilities {
             setulc1: has(tty_code_code::TTYC_SETULC1),
             setulc: has(tty_code_code::TTYC_SETULC),
             setal_rgb: has(tty_code_code::TTYC_SETAL) && has(tty_code_code::TTYC_RGB),
-            ax: tty_term_flag(term, tty_code_code::TTYC_AX) != 0,
+            ax: term.flag(tty_code_code::TTYC_AX),
         }
     }
 }
@@ -4613,12 +4600,12 @@ unsafe fn tty_map_theme_colour(tty: *mut tty, colour: Colour) -> Colour {
     resolve_theme_colour(colour, tty_theme_colours(tty))
 }
 /// The default cell with the pane palette's default colours.
-unsafe fn tty_window_default_style(wp: *mut window_pane) -> Cell {
+fn tty_window_default_style(pane: &window_pane) -> Cell {
     Cell {
-        foreground: (*wp)
+        foreground: pane
             .palette
             .foreground,
-        background: (*wp)
+        background: pane
             .palette
             .background,
         ..grid_default_cell
@@ -4647,10 +4634,10 @@ unsafe fn tty_style_changed(wp: *mut window_pane) {
         FORMAT_NOJOBS,
     );
     format_defaults(ft, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), wp);
-    (*wp).cached_active_gc = tty_window_default_style(wp);
+    (*wp).cached_active_gc = tty_window_default_style(&*wp);
     let active_style = style_add(&raw mut (*wp).cached_active_gc, options, c"window-active-style".as_ptr(), ft);
     (*wp).cached_active_dim = active_style.dim;
-    (*wp).cached_gc = tty_window_default_style(wp);
+    (*wp).cached_gc = tty_window_default_style(&*wp);
     let style = style_add(&raw mut (*wp).cached_gc, options, c"window-style".as_ptr(), ft);
     (*wp).cached_dim = style.dim;
     format_free(ft);
@@ -5056,7 +5043,7 @@ mod tests {
         }
 
         fn line(ctx: &tty_ctx, px: u32, py: u32, nx: u32) -> Option<[u32; 4]> {
-            unsafe { tty_clamp_line(ctx, px, py, nx) }
+            tty_clamp_line(ctx, px, py, nx)
                 .map(|(columns, row)| [columns.skip, columns.start, columns.length, row])
         }
 
@@ -5080,23 +5067,23 @@ mod tests {
             (floating.window_offset_x, floating.offset_x) = (-3, -3);
             (floating.visible_width, floating.visible_height) = (80, 24);
             assert_eq!(line(&floating, 0, 0, 10), Some([3, 0, 7, 0]));
-            let (columns, rows) = unsafe { tty_clamp_area(&floating, 0, 0, 10, 2) }.unwrap();
+            let (columns, rows) = tty_clamp_area(&floating, 0, 0, 10, 2).unwrap();
             assert_eq!((columns.start, columns.length), ((-3_i32) as u32, 10));
             assert_eq!((rows.skip, rows.start, rows.length), (0, 0, 2));
 
             floating.flags = TtyContextFlags::WINDOW_BIGGER;
             assert_eq!(line(&floating, 0, 0, 10), None, "C's unsigned visibility rejects a negative origin");
-            assert!(unsafe { tty_clamp_area(&floating, 0, 0, 10, 2) }.is_none());
+            assert!(tty_clamp_area(&floating, 0, 0, 10, 2).is_none());
         }
 
         #[test]
         fn empty_spans_and_views_draw_nothing() {
             let mut ctx = panned(10);
             assert_eq!(line(&ctx, 0, 0, 0), None);
-            assert!(unsafe { tty_clamp_area(&ctx, 0, 0, 10, 0) }.is_none());
+            assert!(tty_clamp_area(&ctx, 0, 0, 10, 0).is_none());
             ctx.visible_width = 0;
             assert_eq!(line(&ctx, 0, 0, 10), None);
-            assert!(unsafe { tty_clamp_area(&ctx, 0, 0, 10, 2) }.is_none());
+            assert!(tty_clamp_area(&ctx, 0, 0, 10, 2).is_none());
         }
 
         #[test]
@@ -5291,7 +5278,7 @@ mod tests {
         }
 
         fn default_cell() -> Cell {
-            unsafe { grid_default_cell }
+            grid_default_cell
         }
 
         fn cell(fg: Colour, bg: Colour, us: Colour) -> Cell {

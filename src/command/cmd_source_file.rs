@@ -3,20 +3,36 @@ use crate::app::file::file_read;
 use crate::app::log::LogBytes;
 pub use crate::app::server_client::client;
 use crate::app::server_client::{server_client_get_cwd, server_client_unref};
-use crate::command::arguments::Args;
-use crate::command::arguments::{args_count, args_has, args_string};
 use crate::command::cmd::{CmdError, Command, cmd_get_args, cmd_get_parse_flags};
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::command::cmd_queue::{
     cmdq_continue, cmdq_error_fmt, cmdq_get_callback1, cmdq_get_client, cmdq_get_target, cmdq_insert_after,
 };
 use crate::config::cfg::{ConfigLoadFailed, cfg_finished, cfg_print_causes, load_cfg_from_buffer};
-use crate::format::format_single_from_target;
+use crate::format::format_single_from_target_bytes;
+use crate::platform::bytes::build_c_string_or_fatal;
 pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
-use crate::platform::libc_bindings::{__ctype_b_loc, free, glob, globfree, strcmp, strerror, strlen};
+use crate::platform::libc_bindings::{__ctype_b_loc, free, glob, globfree, strerror, strlen};
 pub use crate::platform::libc_bindings::{__size_t, EINVAL, ENOENT, ENOMEM, GLOB_NOMATCH, GLOB_NOSPACE, glob_t};
-use crate::platform::xmalloc::{xasprintf, xcalloc, xmalloc, xreallocarray, xstrdup};
-use std::ptr;
+use crate::platform::xmalloc::{xasprintf, xcalloc, xmalloc, xreallocarray};
+use std::{ffi::CStr, ptr, slice};
+
+macro_rules! borrowed_c_string {
+    ($value:expr) => {{
+        let value = $value;
+        CStr::from_bytes_with_nul_unchecked(slice::from_raw_parts(value.cast(), strlen(value) + 1))
+    }};
+}
+
+macro_rules! duplicate_c_string {
+    ($value:expr) => {{
+        let value = $value;
+        let duplicate = xmalloc(value.len() + 1).cast::<::core::ffi::c_char>();
+        ptr::copy_nonoverlapping(value.as_ptr().cast(), duplicate, value.len());
+        *duplicate.add(value.len()) = 0;
+        duplicate
+    }};
+}
 
 pub use crate::command::arguments::args_parse;
 pub use crate::command::cmd::cmd_entry;
@@ -61,7 +77,7 @@ pub static cmd_source_file_entry: cmd_entry = cmd_entry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_source_file_exec,
 };
-unsafe extern "C" fn cmd_source_file_free_data(mut cdata: *mut cmd_source_file_data) {
+unsafe fn cmd_source_file_free_data(mut cdata: *mut cmd_source_file_data) {
     for index in 0..(*cdata).nfiles {
         free(
             *(*cdata)
@@ -96,7 +112,7 @@ unsafe fn cmd_source_file_complete_cb(
     cmd_source_file_free_data(cdata);
     return Ok(CmdFlow::Normal);
 }
-unsafe extern "C" fn cmd_source_file_complete(mut cdata: *mut cmd_source_file_data) {
+unsafe fn cmd_source_file_complete(mut cdata: *mut cmd_source_file_data) {
     let mut c: *mut client = (*cdata).client;
     let mut new_item: *mut cmdq_item = ptr::null_mut();
     if cfg_finished == 0 {
@@ -139,14 +155,7 @@ unsafe fn cmd_source_file_done(
             message.c_str(path);
         });
     } else if !buffer.is_empty() {
-        match load_cfg_from_buffer(
-            buffer,
-            ::core::ffi::CStr::from_ptr(path),
-            c,
-            (*cdata).after,
-            target,
-            (*cdata).flags,
-        ) {
+        match load_cfg_from_buffer(buffer, borrowed_c_string!(path), c, (*cdata).after, target, (*cdata).flags) {
             Err(ConfigLoadFailed) => (*cdata).failed = true,
             Ok(Some(last_queued)) => (*cdata).after = last_queued.as_ptr(),
             Ok(None) => {}
@@ -171,11 +180,8 @@ unsafe fn cmd_source_file_done(
     };
     0
 }
-unsafe extern "C" fn cmd_source_file_add(
-    mut cdata: *mut cmd_source_file_data,
-    mut path: *const ::core::ffi::c_char,
-) {
-    crate::log_debug!("cmd_source_file_add: {}", LogBytes::c_str(path));
+unsafe fn cmd_source_file_add(cdata: *mut cmd_source_file_data, path: &[u8]) {
+    crate::log_debug!("cmd_source_file_add: {}", LogBytes::new(path));
     (*cdata).files = xreallocarray(
         (*cdata).files as *mut ::core::ffi::c_void,
         ((*cdata).nfiles + 1) as usize,
@@ -185,12 +191,16 @@ unsafe extern "C" fn cmd_source_file_add(
     (*cdata).nfiles += 1;
     *(*cdata)
         .files
-        .offset(c2rust_fresh0 as isize) = xstrdup(path);
+        .offset(c2rust_fresh0 as isize) = duplicate_c_string!(path);
 }
-unsafe extern "C" fn cmd_source_file_quote_for_glob(
-    mut path: *const ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_char {
-    let mut quoted: *mut ::core::ffi::c_char = xmalloc(strlen(path) * 2 + 1) as *mut ::core::ffi::c_char;
+unsafe fn cmd_source_file_quote_for_glob(mut path: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
+    let mut quoted: *mut ::core::ffi::c_char = xmalloc(
+        borrowed_c_string!(path)
+            .to_bytes()
+            .len()
+            * 2
+            + 1,
+    ) as *mut ::core::ffi::c_char;
     let mut q: *mut ::core::ffi::c_char = quoted;
     let mut p: *const ::core::ffi::c_char = path;
     while *p as i32 != '\0' as i32 {
@@ -219,14 +229,13 @@ unsafe fn cmd_source_file_exec(
     io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
     let self_0 = (command as *const Command).cast_mut();
-    let args: *mut Args = cmd_get_args(self_0);
+    // SAFETY: command arguments remain live for the command execution.
+    let arguments = &*cmd_get_args(self_0);
     let mut cdata: *mut cmd_source_file_data = ptr::null_mut();
     let mut c: *mut client = cmdq_get_client(item);
     let mut retval: CmdResult = Ok(CmdFlow::Normal);
     let mut pattern: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut cwd: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut path: *const ::core::ffi::c_char = ptr::null();
     let mut error: *const ::core::ffi::c_char = ptr::null();
     let mut g: glob_t = glob_t {
         gl_pathc: 0,
@@ -241,7 +250,6 @@ unsafe fn cmd_source_file_exec(
     };
     let mut result: i32 = 0;
     let mut parse_flags: i32 = 0;
-    let mut i: u32 = 0;
     let mut j: u32 = 0;
     if c.is_null() {
         if cmd_source_file_depth >= CMD_SOURCE_FILE_DEPTH_LIMIT as u32 {
@@ -265,36 +273,44 @@ unsafe fn cmd_source_file_exec(
     if !c.is_null() {
         (*c).references += 1;
     }
-    if args_has(args, 'q' as u8) != 0 {
+    if arguments.flag_count(b'q') != 0 {
         (*cdata).flags |= CMD_PARSE_QUIET;
     }
-    if args_has(args, 'n' as u8) != 0 {
+    if arguments.flag_count(b'n') != 0 {
         (*cdata).flags |= CMD_PARSE_PARSEONLY;
     }
     if c.is_null() || !(*c).flags & CLIENT_CONTROL as u64 != 0 {
         parse_flags = cmd_get_parse_flags(self_0);
-        if args_has(args, 'v' as u8) != 0 || parse_flags & CMD_PARSE_VERBOSE != 0 {
+        if arguments.flag_count(b'v') != 0 || parse_flags & CMD_PARSE_VERBOSE != 0 {
             (*cdata).flags |= CMD_PARSE_VERBOSE;
         }
     }
     cwd = cmd_source_file_quote_for_glob(server_client_get_cwd(c, ptr::null_mut()));
-    i = 0 as u32;
-    while i < args_count(args) {
-        path = args_string(args, i);
-        if args_has(args, b'F') != 0 {
-            free(expanded as *mut ::core::ffi::c_void);
-            expanded = format_single_from_target(io.core_handle(), item, path);
-            path = expanded;
-        }
-        if strcmp(path, b"-\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
-            cmd_source_file_add(cdata, b"-\0".as_ptr() as *const ::core::ffi::c_char);
+    for index in 0..arguments.count() {
+        let original_path = arguments
+            .string(index)
+            .expect("source-file paths must be text");
+        let expanded;
+        let path = if arguments.flag_count(b'F') != 0 {
+            expanded = format_single_from_target_bytes(io.core_handle(), item, original_path);
+            expanded.as_slice()
         } else {
-            if *path as i32 == '/' as i32 {
-                pattern = xstrdup(path);
+            original_path.as_ref()
+        };
+        if path == b"-" {
+            cmd_source_file_add(cdata, b"-");
+        } else {
+            if path.first() == Some(&b'/') {
+                pattern = duplicate_c_string!(path);
             } else {
-                xasprintf(&raw mut pattern, b"%s/%s\0".as_ptr() as *const ::core::ffi::c_char, cwd, path);
+                xasprintf(
+                    &raw mut pattern,
+                    c"%s/%s".as_ptr(),
+                    cwd,
+                    build_c_string_or_fatal(|output| output.bytes(path)).as_ptr(),
+                );
             }
-            crate::log_debug!("cmd_source_file_exec: {}", LogBytes::c_str(pattern));
+            crate::log_debug!("cmd_source_file_exec: {}", LogBytes::new(borrowed_c_string!(pattern).to_bytes()));
             result = glob(pattern, 0 as i32, None, &raw mut g);
             if result != 0 as i32 {
                 if result != GLOB_NOMATCH || !(*cdata).flags & CMD_PARSE_QUIET != 0 {
@@ -308,7 +324,7 @@ unsafe fn cmd_source_file_exec(
                     cmdq_error_fmt(item, |message| {
                         message.c_str(error);
                         message.bytes(b": ");
-                        message.c_str(path);
+                        message.bytes(path);
                     });
                     retval = Err(CmdError);
                 }
@@ -318,19 +334,17 @@ unsafe fn cmd_source_file_exec(
                 free(pattern as *mut ::core::ffi::c_void);
                 j = 0 as u32;
                 while (j as __size_t) < g.gl_pathc {
-                    cmd_source_file_add(
-                        cdata,
+                    let matched_path = borrowed_c_string!(
                         *g.gl_pathv
-                            .offset(j as isize),
+                            .offset(j as isize)
                     );
+                    cmd_source_file_add(cdata, matched_path.to_bytes());
                     j += 1;
                 }
                 globfree(&raw mut g);
             }
         }
-        i += 1;
     }
-    free(expanded as *mut ::core::ffi::c_void);
     (*cdata).after = item;
     (*cdata).failed = retval.is_err();
     if (*cdata).nfiles != 0 as u32 {

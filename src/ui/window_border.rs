@@ -1,10 +1,9 @@
 pub use crate::app::server_client::client;
-use crate::config::options::options_get_string;
 use crate::format::draw::format_draw;
 pub use crate::format::format_tree;
 use crate::format::{
-    format_add, format_create, format_create_defaults, format_create_no_jobs, format_defaults, format_expand,
-    format_expand_time, format_free,
+    format_create, format_create_defaults, format_create_no_jobs, format_defaults, format_expand_time,
+    format_free,
 };
 pub use crate::mux::session::session;
 
@@ -24,6 +23,7 @@ use crate::terminal::utf8::{utf8_copy, utf8_set};
 use crate::ui::screen_redraw::{redraw_get_status_border_cell_type, redraw_span};
 use std::ptr;
 
+use crate::platform::bytes::build_c_string_or_fatal;
 use crate::platform::libc_bindings::{free, memcpy};
 
 pub const CELL_NONE: i32 = 12;
@@ -45,8 +45,6 @@ unsafe fn window_set_fill_cell(mut w: *mut window, mut inside: i32, mut gc: *mut
     let mut s: Screen = Screen::default();
     let mut ctx: ScreenWriter = ScreenWriter::default();
     let mut new_gc: Cell = Cell::default();
-    let mut value: *const ::core::ffi::c_char = ptr::null();
-    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
     memcpy(
         gc as *mut ::core::ffi::c_void,
         &raw const grid_default_cell as *const ::core::ffi::c_void,
@@ -68,18 +66,25 @@ unsafe fn window_set_fill_cell(mut w: *mut window, mut inside: i32, mut gc: *mut
     );
     let window = &*w;
     format_defaults(ft, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), window.active());
-    format_add(ft, b"is_inside\0".as_ptr() as *const ::core::ffi::c_char, |message| write!(message, "{inside}"));
-    format_add(ft, b"is_outside\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-        write!(message, "{}", i32::from(inside == 0))
-    });
-    value = options_get_string((*w).options, b"fill-character\0".as_ptr() as *const ::core::ffi::c_char);
-    expanded = format_expand(ft, value);
+    // SAFETY: the format tree is exclusively used by this draw.
+    let tree = &mut *ft;
+    tree.add(b"is_inside", |message| write!(message, "{inside}"));
+    tree.add(b"is_outside", |message| write!(message, "{}", i32::from(inside == 0)));
+    let options = &mut *window.options;
+    let value = options.string(b"fill-character");
+    let expanded = tree.expand(&value);
     format_free(ft);
     screen_init(&raw mut s, 1, 1, 0);
     ctx = ScreenWriter::start(&raw mut s);
-    format_draw(&raw mut ctx, &raw const grid_default_cell, 1, expanded, ptr::null_mut(), 0);
+    format_draw(
+        &raw mut ctx,
+        &raw const grid_default_cell,
+        1,
+        build_c_string_or_fatal(|text| text.bytes(&expanded)).as_ptr(),
+        ptr::null_mut(),
+        0,
+    );
     ctx.finish();
-    free(expanded as *mut ::core::ffi::c_void);
     grid_view_get_cell(s.grid, 0, 0, &raw mut new_gc);
     if new_gc
         .character
@@ -90,8 +95,7 @@ unsafe fn window_set_fill_cell(mut w: *mut window, mut inside: i32, mut gc: *mut
     }
     screen_free(&raw mut s);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_set_fill_cells(mut w: *mut window) {
+pub unsafe fn window_set_fill_cells(mut w: *mut window) {
     window_set_fill_cell(w, 1, &raw mut (*w).inside_cell);
     window_set_fill_cell(w, 0, &raw mut (*w).outside_cell);
 }
@@ -113,16 +117,14 @@ unsafe fn window_copy_fill_cell(mut gc: *mut Cell, mut fill: *const Cell) {
         (*gc).underline_colour = (*fill).underline_colour;
     }
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_get_fill_cell(mut w: *mut window, mut inside: i32, mut gc: *mut Cell) {
+pub unsafe fn window_get_fill_cell(mut w: *mut window, mut inside: i32, mut gc: *mut Cell) {
     if inside != 0 {
         window_copy_fill_cell(gc, &raw mut (*w).inside_cell);
     } else {
         window_copy_fill_cell(gc, &raw mut (*w).outside_cell);
     };
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_get_border_cell(
+pub unsafe fn window_get_border_cell(
     mut wp: *mut window_pane,
     mut pane_lines_0: pane_lines,
     mut cell_type: i32,
@@ -185,21 +187,11 @@ pub unsafe extern "C" fn window_get_border_cell(
         }
     };
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_get_border_cell(
-    mut wp: *mut window_pane,
-    mut cell_type: i32,
-    mut gc: *mut Cell,
-) {
+pub unsafe fn window_pane_get_border_cell(mut wp: *mut window_pane, mut cell_type: i32, mut gc: *mut Cell) {
     let pane_lines_0: pane_lines = window_pane_get_pane_lines(wp);
     window_get_border_cell(wp, pane_lines_0, cell_type, gc);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_pane_get_border_style(
-    mut wp: *mut window_pane,
-    mut c: *mut client,
-    mut gc: *mut Cell,
-) {
+pub unsafe fn window_pane_get_border_style(mut wp: *mut window_pane, mut c: *mut client, mut gc: *mut Cell) {
     let mut s: *mut session = (*c).session;
     let mut ft: *mut format_tree = ptr::null_mut();
     let mut option: *const ::core::ffi::c_char = ptr::null();
@@ -234,15 +226,13 @@ pub unsafe extern "C" fn window_pane_get_border_style(
     }
     ptr::copy_nonoverlapping(saved, gc, 1);
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn window_make_pane_status(
+pub unsafe fn window_make_pane_status(
     mut wp: *mut window_pane,
     mut c: *mut client,
     mut width: u32,
     mut span: *mut redraw_span,
 ) -> i32 {
     let mut gc: Cell = Cell::default();
-    let mut fmt: *const ::core::ffi::c_char = ptr::null();
     let mut ft: *mut format_tree = ptr::null_mut();
     let mut sle: *mut style_line_entry = &raw mut (*wp).border_status_line;
     let mut ctx: ScreenWriter = ScreenWriter::default();
@@ -270,8 +260,10 @@ pub unsafe extern "C" fn window_make_pane_status(
     let client = &*c;
     let session = &*client.session;
     format_defaults(ft, c, client.session, session.current(), wp);
-    fmt = options_get_string((*wp).options, b"pane-border-format\0".as_ptr() as *const ::core::ffi::c_char);
-    expanded = format_expand_time(ft, fmt);
+    // The expanded value remains in `style_line_entry` until the next redraw.
+    let options = &mut *(*wp).options;
+    let pane_border_format = options.string(b"pane-border-format");
+    expanded = format_expand_time(ft, build_c_string_or_fatal(|text| text.bytes(&pane_border_format)).as_ptr());
     // Moved out: `screen_init` below overwrites the status screen unread.
     old = ptr::read(&raw const (*wp).status_screen);
     screen_init(&raw mut (*wp).status_screen, width, 1, 0);

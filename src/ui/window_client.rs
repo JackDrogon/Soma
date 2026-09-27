@@ -3,14 +3,13 @@ use crate::app::server_client::{
     server_client_detach, server_client_how_many, server_client_suspend, server_client_unref,
 };
 use crate::command::arguments::Args;
-use crate::command::arguments::{args_count, args_get, args_has, args_string};
 pub use crate::command::cmd_find::cmd_find_state;
 pub use crate::command::cmd_queue::cmdq_item;
 use crate::format::draw::format_draw;
 pub use crate::format::format_tree;
 use crate::format::{
-    format_add, format_create, format_create_defaults, format_defaults, format_expand, format_free,
-    format_single, format_true,
+    format_create, format_create_defaults, format_defaults, format_free, format_single, format_single_bytes,
+    format_true,
 };
 pub use crate::mux::session::session;
 use crate::mux::window::{
@@ -30,33 +29,42 @@ use crate::terminal::tty_keys::MouseEvent;
 use crate::terminal::tty_term::TermFlags;
 pub use crate::ui::menu::{box_lines, menu_item};
 use crate::ui::mode_tree::{
-    TreeItem, TreeMode, mode_tree_add, mode_tree_build, mode_tree_down, mode_tree_draw, mode_tree_each_tagged,
-    mode_tree_free, mode_tree_get_current, mode_tree_key, mode_tree_resize, mode_tree_run_command,
-    mode_tree_start, mode_tree_view_name, mode_tree_zoom, unsafe_tree_callbacks,
+    ModePane, TreeItem, TreeMode, mode_tree_add, mode_tree_build, mode_tree_down, mode_tree_draw,
+    mode_tree_each_tagged, mode_tree_free, mode_tree_get_current, mode_tree_key, mode_tree_resize,
+    mode_tree_run_command, mode_tree_start, mode_tree_view_name, mode_tree_zoom, unsafe_tree_callbacks,
 };
 use crate::ui::sort::sort_get_clients;
 pub use crate::ui::sort::{sort_criteria, sort_order};
 use crate::ui::status::{status_at_line, status_line_size};
-use std::{mem, ptr};
+use bstr::BString;
+use std::{ffi::CStr, ptr};
 
 pub use crate::ui::mode_tree::mode_tree_data;
 
+use crate::platform::bytes::build_c_string_or_fatal;
 use crate::platform::xmalloc::{xcalloc, xreallocarray, xstrdup};
 
 pub use crate::config::key_string::Key;
-use crate::config::key_string::parse_key;
 use crate::platform::libc_bindings::{free, memcpy};
 pub struct window_client_modedata {
-    pub wp: *mut window_pane,
+    pub(crate) pane: ModePane,
     pub data: *mut mode_tree_data,
-    pub format: *mut ::core::ffi::c_char,
-    pub key_format: *mut ::core::ffi::c_char,
-    pub command: *mut ::core::ffi::c_char,
+    pub format: BString,
+    pub key_format: BString,
+    pub command: BString,
     pub hide_preview_this_pane: i32,
     pub preview_is_info: i32,
     pub item_list: *mut *mut window_client_itemdata,
     pub item_size: u32,
 }
+
+impl window_client_modedata {
+    fn pane(&self) -> *mut window_pane {
+        self.pane
+            .resolve()
+    }
+}
+
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct window_client_itemdata {
@@ -68,19 +76,12 @@ pub const CLIENT_SUSPENDED: i32 = 0x40 as i32;
 pub const CLIENT_DEAD: i32 = 0x200 as i32;
 pub const CLIENT_UNATTACHEDFLAGS: i32 = CLIENT_DEAD | CLIENT_SUSPENDED | CLIENT_EXIT;
 pub const FORMAT_NONE: i32 = 0 as i32;
-pub const WINDOW_CLIENT_DEFAULT_COMMAND: [::core::ffi::c_char; 22] =
-    unsafe { mem::transmute::<[u8; 22], [::core::ffi::c_char; 22]>(*b"detach-client -t '%%'\0") };
-pub const WINDOW_CLIENT_DEFAULT_FORMAT: [::core::ffi::c_char; 78] = unsafe {
-    mem::transmute::<[u8; 78], [::core::ffi::c_char; 78]>(
-        *b"#[fg=themelightgrey]#{t/p:client_activity}: session #[default]#{session_name}\0",
-    )
-};
-pub const WINDOW_CLIENT_DEFAULT_KEY_FORMAT: [::core::ffi::c_char; 83] = unsafe {
-    mem::transmute::<[u8; 83], [::core::ffi::c_char; 83]>(
-        *b"#{?#{e|<:#{line},10},#{line},#{e|<:#{line},36},M-#{a:#{e|+:97,#{e|-:#{line},10}}}}\0",
-    )
-};
-static mut window_client_info_lines: [*const ::core::ffi::c_char; 23] = [
+pub const WINDOW_CLIENT_DEFAULT_COMMAND: &CStr = c"detach-client -t '%%'";
+pub const WINDOW_CLIENT_DEFAULT_FORMAT: &CStr =
+    c"#[fg=themelightgrey]#{t/p:client_activity}: session #[default]#{session_name}";
+pub const WINDOW_CLIENT_DEFAULT_KEY_FORMAT: &CStr =
+    c"#{?#{e|<:#{line},10},#{line},#{e|<:#{line},36},M-#{a:#{e|+:97,#{e|-:#{line},10}}}}";
+const WINDOW_CLIENT_INFO_LINES: [*const ::core::ffi::c_char; 23] = [
     b"#[fg=themelightgrey]Client Name   #[#{E:tree-mode-border-style},acs]x#[default] #{client_name} #[fg=themelightgrey]#[fg=themelightgrey](PID #{client_pid})#[default]\0"
         .as_ptr() as *const ::core::ffi::c_char,
     b"#[fg=themelightgrey]Session       #[#{E:tree-mode-border-style},acs]x#[default] #{session_name}\0"
@@ -128,7 +129,7 @@ static mut window_client_info_lines: [*const ::core::ffi::c_char; 23] = [
     b"#[fg=themelightgrey]escape-time   #[#{E:tree-mode-border-style},acs]x#[default] #{escape-time} ms\0"
         .as_ptr() as *const ::core::ffi::c_char,
 ];
-static mut window_client_menu_items: [menu_item; 9] = [
+const WINDOW_CLIENT_MENU_ITEMS: [menu_item; 9] = [
     menu_item {
         name: b"Detach\0".as_ptr() as *const ::core::ffi::c_char,
         key: Key::from_char('d'),
@@ -181,16 +182,14 @@ pub static window_client_mode: WindowModeDescriptor = WindowModeDescriptor::nati
     0,
     window_client_init,
 );
-static mut window_client_order_seq: [sort_order; 5] = [
+static WINDOW_CLIENT_ORDER_SEQUENCE: [sort_order; 5] = [
     sort_order::SORT_NAME,
     sort_order::SORT_SIZE,
     sort_order::SORT_CREATION,
     sort_order::SORT_ACTIVITY,
     sort_order::SORT_END,
 ];
-unsafe extern "C" fn window_client_add_item(
-    mut data: *mut window_client_modedata,
-) -> *mut window_client_itemdata {
+unsafe fn window_client_add_item(mut data: *mut window_client_modedata) -> *mut window_client_itemdata {
     let mut item: *mut window_client_itemdata = ptr::null_mut();
     (*data).item_list = xreallocarray(
         (*data).item_list as *mut ::core::ffi::c_void,
@@ -206,7 +205,7 @@ unsafe extern "C" fn window_client_add_item(
     item = *c2rust_lvalue_ptr;
     return item;
 }
-unsafe extern "C" fn window_client_free_item(mut item: *mut window_client_itemdata) {
+unsafe fn window_client_free_item(mut item: *mut window_client_itemdata) {
     server_client_unref((*item).c);
     free((*item).ttyname as *mut ::core::ffi::c_void);
     free(item as *mut ::core::ffi::c_void);
@@ -220,8 +219,6 @@ unsafe fn window_client_build(
     let mut item: *mut window_client_itemdata = ptr::null_mut();
     let mut i: u32 = 0;
     let mut c: *mut client = ptr::null_mut();
-    let mut text: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut cp: *mut ::core::ffi::c_char = ptr::null_mut();
     i = 0 as u32;
     while i < (*data).item_size {
         window_client_free_item(
@@ -254,7 +251,7 @@ unsafe fn window_client_build(
         c = (*item).c;
         's_71: {
             if !filter.is_null() {
-                cp = format_single(
+                let expanded_filter = format_single(
                     (*c).core_handle
                         .expect("client missing core handle"),
                     ptr::null_mut(),
@@ -264,18 +261,17 @@ unsafe fn window_client_build(
                     ptr::null_mut(),
                     ptr::null_mut(),
                 );
-                if format_true(cp) == 0 {
-                    free(cp as *mut ::core::ffi::c_void);
+                if format_true(expanded_filter) == 0 {
+                    free(expanded_filter.cast());
                     break 's_71;
-                } else {
-                    free(cp as *mut ::core::ffi::c_void);
                 }
+                free(expanded_filter.cast());
             }
-            text = format_single(
+            let text = format_single_bytes(
                 (*c).core_handle
                     .expect("client missing core handle"),
                 ptr::null_mut(),
-                (*data).format,
+                &(*data).format,
                 c,
                 ptr::null_mut(),
                 ptr::null_mut(),
@@ -287,10 +283,9 @@ unsafe fn window_client_build(
                 TreeItem::Client(item),
                 c.expose_provenance() as u64,
                 (*c).name,
-                text,
+                build_c_string_or_fatal(|value| value.bytes(&text)).as_ptr(),
                 -1 as i32,
             );
-            free(text as *mut ::core::ffi::c_void);
         }
         i += 1;
     }
@@ -315,7 +310,6 @@ unsafe fn window_client_draw_info(
     let mut cy: u32 = (*s).cursor_y;
     let mut i: u32 = 0;
     let mut ft: *mut format_tree = ptr::null_mut();
-    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
     ft = format_create_defaults(
         (*c).core_handle
             .expect("client missing core handle"),
@@ -332,13 +326,9 @@ unsafe fn window_client_draw_info(
         .flags
         .contains(TermFlags::INVALID_MS)
     {
-        format_add(ft, b"clipboard_invalid\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(b"1")
-        });
+        (&mut *ft).add(b"clipboard_invalid", |message| message.bytes(b"1"));
     } else {
-        format_add(ft, b"clipboard_invalid\0".as_ptr() as *const ::core::ffi::c_char, |message| {
-            message.bytes(b"0")
-        });
+        (&mut *ft).add(b"clipboard_invalid", |message| message.bytes(b"0"));
     }
     screen_write_cursormove(ctx, Some(cx), Some(cy), false);
     i = 0 as u32;
@@ -347,10 +337,17 @@ unsafe fn window_client_draw_info(
         if i == sy {
             break;
         }
-        expanded = format_expand(ft, window_client_info_lines[i as usize]);
+        let format = CStr::from_ptr(WINDOW_CLIENT_INFO_LINES[i as usize]).to_bytes();
+        let expanded = (&mut *ft).expand(format);
         screen_write_cursormove(ctx, Some(cx), Some(cy + i), false);
-        format_draw(ctx, &raw const grid_default_cell, sx, expanded, ptr::null_mut(), 0 as i32);
-        free(expanded as *mut ::core::ffi::c_void);
+        format_draw(
+            ctx,
+            &raw const grid_default_cell,
+            sx,
+            build_c_string_or_fatal(|value| value.bytes(&expanded)).as_ptr(),
+            ptr::null_mut(),
+            0 as i32,
+        );
         i += 1;
     }
     if sx > 14 as u32 && i < sy {
@@ -399,7 +396,7 @@ unsafe fn window_client_draw(
     w = current_winlink.window();
     let window = &*w;
     wp = window.active();
-    if (*data).hide_preview_this_pane != 0 && wp == (*data).wp {
+    if (*data).hide_preview_this_pane != 0 && wp == (*data).pane() {
         wp = window_pane_last_first(w);
     }
     lines = status_line_size(c);
@@ -450,7 +447,7 @@ unsafe fn window_client_draw(
     );
 }
 unsafe fn window_client_menu(data: *mut window_client_modedata, mut c: *mut client, mut key: Key) {
-    let mut wp: *mut window_pane = (*data).wp;
+    let mut wp: *mut window_pane = (*data).pane();
     let mut wme: *mut window_mode_entry = ptr::null_mut();
     wme = (*wp).current_mode();
     if wme.is_null()
@@ -467,7 +464,6 @@ unsafe fn window_client_get_key(
     mut line: u32,
 ) -> Key {
     let mut ft: *mut format_tree = ptr::null_mut();
-    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut key = Key::default();
     let item = &*item;
     let client = &*item.c;
@@ -481,14 +477,14 @@ unsafe fn window_client_get_key(
         0 as i32,
     );
     format_defaults(ft, item.c, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
-    format_add(ft, b"line\0".as_ptr() as *const ::core::ffi::c_char, |message| write!(message, "{line}"));
-    expanded = format_expand(ft, (*data).key_format);
-    key = parse_key(::core::ffi::CStr::from_ptr(expanded).to_bytes()).unwrap_or(Key::UNKNOWN);
-    free(expanded as *mut ::core::ffi::c_void);
+    let tree = &mut *ft;
+    tree.add(b"line", |message| write!(message, "{line}"));
+    let expanded = tree.expand(&(*data).key_format);
+    key = Key::from_name(&expanded).unwrap_or(Key::UNKNOWN);
     format_free(ft);
     return key;
 }
-static mut window_client_help_lines: [*const ::core::ffi::c_char; 10] = [
+const WINDOW_CLIENT_HELP_LINES: [*const ::core::ffi::c_char; 10] = [
     b"#[fg=themelightgrey]          i #[#{E:tree-mode-border-style},acs]x#[default] Toggle info view\0".as_ptr()
         as *const ::core::ffi::c_char,
     b"#[fg=themelightgrey]      Enter #[#{E:tree-mode-border-style},acs]x#[default] Choose selected %1\0"
@@ -515,46 +511,55 @@ unsafe fn window_client_init(
     _fs: *const cmd_find_state,
     mut args: *mut Args,
 ) -> (Box<dyn WindowMode>, *mut Screen) {
-    let mut wp: *mut window_pane = (*wme).wp;
+    let mut wp: *mut window_pane = (*wme).pane();
     let mut s: *mut Screen = ptr::null_mut();
     let mut state = Box::new(window_client_modedata {
-        wp,
+        pane: ModePane::new(&*wp),
         data: ptr::null_mut(),
-        format: ptr::null_mut(),
-        key_format: ptr::null_mut(),
-        command: ptr::null_mut(),
+        format: BString::default(),
+        key_format: BString::default(),
+        command: BString::default(),
         hide_preview_this_pane: 0,
         preview_is_info: 0,
         item_list: ptr::null_mut(),
         item_size: 0,
     });
     let data = &raw mut *state;
-    (*data).hide_preview_this_pane = (!args.is_null() && args_has(args, 'h' as u8) != 0) as i32;
-    (*data).preview_is_info = (!args.is_null() && args_has(args, 'i' as u8) != 0) as i32;
-    if args.is_null() || args_has(args, 'F' as u8) == 0 {
-        (*data).format = xstrdup(WINDOW_CLIENT_DEFAULT_FORMAT.as_ptr());
-    } else {
-        (*data).format = xstrdup(args_get(args, 'F' as u8));
-    }
-    if args.is_null() || args_has(args, 'K' as u8) == 0 {
-        (*data).key_format = xstrdup(WINDOW_CLIENT_DEFAULT_KEY_FORMAT.as_ptr());
-    } else {
-        (*data).key_format = xstrdup(args_get(args, 'K' as u8));
-    }
-    if args.is_null() || args_count(args) == 0 as u32 {
-        (*data).command = xstrdup(WINDOW_CLIENT_DEFAULT_COMMAND.as_ptr());
-    } else {
-        (*data).command = xstrdup(args_string(args, 0 as u32));
-    }
+    // SAFETY: mode initialization only borrows its argument set for this call.
+    let arguments = args.as_ref();
+    (*data).hide_preview_this_pane = arguments.is_some_and(|arguments| arguments.flag_count(b'h') != 0) as i32;
+    (*data).preview_is_info = arguments.is_some_and(|arguments| arguments.flag_count(b'i') != 0) as i32;
+    (*data).format = match arguments {
+        Some(arguments) if arguments.flag_count(b'F') != 0 => BString::new(
+            arguments
+                .get(b'F')
+                .expect("-F has a value")
+                .to_vec(),
+        ),
+        _ => BString::from(WINDOW_CLIENT_DEFAULT_FORMAT.to_bytes()),
+    };
+    (*data).key_format = match arguments {
+        Some(arguments) if arguments.flag_count(b'K') != 0 => BString::new(
+            arguments
+                .get(b'K')
+                .expect("-K has a value")
+                .to_vec(),
+        ),
+        _ => BString::from(WINDOW_CLIENT_DEFAULT_KEY_FORMAT.to_bytes()),
+    };
+    (*data).command = match arguments {
+        Some(arguments) if arguments.count() != 0 => BString::new(
+            arguments
+                .string(0)
+                .expect("first argument exists")
+                .to_vec(),
+        ),
+        _ => BString::from(WINDOW_CLIENT_DEFAULT_COMMAND.to_bytes()),
+    };
     // Format expansion during the initial draw can dispatch into this mode.
     (*wme).state = Some(state);
-    (*data).data = mode_tree_start(
-        wp,
-        args,
-        data as *mut dyn TreeMode,
-        &raw const window_client_menu_items as *const menu_item,
-        &raw mut s,
-    );
+    (*data).data =
+        mode_tree_start(wp, args, data as *mut dyn TreeMode, WINDOW_CLIENT_MENU_ITEMS.as_ptr(), &raw mut s);
     mode_tree_zoom((*data).data, args);
     if (*data).preview_is_info != 0 {
         mode_tree_view_name((*data).data, b"info\0".as_ptr() as *const ::core::ffi::c_char);
@@ -593,7 +598,7 @@ unsafe_tree_callbacks! { window_client_modedata {
     }
 
     fn sort(&mut self, sort: *mut sort_criteria) {
-        (*sort).order_seq = &raw mut window_client_order_seq as *mut sort_order;
+        (*sort).order_seq = WINDOW_CLIENT_ORDER_SEQUENCE.as_ptr().cast_mut();
         if (*sort).order == sort_order::SORT_END {
             (*sort).order = *(*sort).order_seq;
         }
@@ -602,7 +607,7 @@ unsafe_tree_callbacks! { window_client_modedata {
     fn help(&mut self, width: *mut u32, item: *mut *const i8) -> Option<*mut *const i8> {
         *width = 0;
         *item = c"client".as_ptr();
-        Some((&raw mut window_client_help_lines).cast())
+        Some(WINDOW_CLIENT_HELP_LINES.as_ptr().cast_mut())
     }
 } }
 impl WindowMode for window_client_modedata {
@@ -623,18 +628,6 @@ impl WindowMode for window_client_modedata {
             self.item_list
                 .cast(),
         );
-        free(
-            self.format
-                .cast(),
-        );
-        free(
-            self.key_format
-                .cast(),
-        );
-        free(
-            self.command
-                .cast(),
-        );
     }
 
     unsafe fn resize(&mut self, _entry: *mut window_mode_entry, sx: u32, sy: u32) {
@@ -644,7 +637,7 @@ impl WindowMode for window_client_modedata {
     unsafe fn update(&mut self, _entry: *mut window_mode_entry) {
         mode_tree_build(self.data);
         mode_tree_draw(self.data);
-        (*self.wp)
+        (*self.pane())
             .flags
             .insert(crate::mux::window::PaneFlags::REDRAW);
     }
@@ -671,7 +664,7 @@ unsafe fn window_client_key(
     mut key: Key,
     m: *mut MouseEvent,
 ) {
-    let wp = (*wme).wp;
+    let wp = (*wme).pane();
     let mtd = (*data).data;
     let mut item: *mut window_client_itemdata = ptr::null_mut();
     let mut finished = mode_tree_key(mtd, c, &raw mut key, m, ptr::null_mut(), ptr::null_mut());
@@ -702,7 +695,12 @@ unsafe fn window_client_key(
         }
         13 => {
             item = mode_tree_get_current(mtd).client();
-            mode_tree_run_command(c, ptr::null_mut(), (*data).command, (*item).ttyname);
+            mode_tree_run_command(
+                c,
+                ptr::null_mut(),
+                build_c_string_or_fatal(|value| value.bytes(&(*data).command)).as_ptr(),
+                (*item).ttyname,
+            );
             finished = 1;
         }
         _ => {}

@@ -1,8 +1,8 @@
 use crate::app::core::CoreHandle;
 use crate::app::log::LogBytes;
 use crate::config::options::OptionStore;
-use crate::config::options::{options_get, options_get_string, options_string_to_style, options_table_entry};
-use crate::format::{FORMAT_NOJOBS, format_create_no_jobs, format_free, format_single};
+use crate::config::options::{options_string_to_style, options_table_entry};
+use crate::format::{FORMAT_NOJOBS, format_create_no_jobs, format_free, format_single_bytes};
 use crate::platform::compat::strtonum::strtonum_bytes;
 use crate::platform::libc_bindings::free;
 use crate::terminal::attributes::InvalidAttributes;
@@ -723,49 +723,44 @@ pub fn style_parse_colour(style: &mut Style, base: Cell, text: &[u8]) -> Result<
 /// # Safety
 /// `options` is a live options tree that has `pane-scrollbars-style`.
 pub(crate) unsafe fn pane_scrollbar_style(core: CoreHandle, options: *mut OptionStore) -> Style {
-    let option_name = c"pane-scrollbars-style".as_ptr();
+    let option_name = b"pane-scrollbars-style";
 
     // Step 1: the option's default, which must be a valid style.
-    let entry = options_get(options, option_name);
+    let entry = (&mut *options).get(option_name);
     if entry.is_null() {
         crate::fatalx!("missing pane-scrollbars-style");
     }
-    let default_text = format_single(
+    let default_text = format_single_bytes(
         core,
         ptr::null_mut(),
         (*options_table_entry(entry))
             .default_text()
-            .as_ptr(),
+            .to_bytes(),
         ptr::null_mut(),
         ptr::null_mut(),
         ptr::null_mut(),
         ptr::null_mut(),
     );
-    let default_style = CStr::from_ptr(default_text).to_bytes();
     let mut style = Style::from(grid_default_cell);
-    if style_parse(&mut style, grid_default_cell, default_style).is_err() {
+    if style_parse(&mut style, grid_default_cell, &default_text).is_err() {
         crate::fatalx!("bad pane-scrollbars-style default");
     }
 
     // Step 2: the option's value over it; tmux reapplies the default over a
     // value that does not parse, ignoring the result as that parse succeeded.
-    let value = options_get_string(options, option_name);
-    if !value.is_null() {
-        let expanded = format_single(
-            core,
-            ptr::null_mut(),
-            value,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-        );
-        if style_parse(&mut style, grid_default_cell, CStr::from_ptr(expanded).to_bytes()).is_err() {
-            let _ = style_parse(&mut style, grid_default_cell, default_style);
-        }
-        free(expanded as *mut ::core::ffi::c_void);
+    let value = (&mut *options).string(option_name);
+    let expanded = format_single_bytes(
+        core,
+        ptr::null_mut(),
+        &value,
+        ptr::null_mut(),
+        ptr::null_mut(),
+        ptr::null_mut(),
+        ptr::null_mut(),
+    );
+    if style_parse(&mut style, grid_default_cell, &expanded).is_err() {
+        let _ = style_parse(&mut style, grid_default_cell, &default_text);
     }
-    free(default_text as *mut ::core::ffi::c_void);
 
     // Step 3: what every scrollbar needs, whatever the option says.
     if style
