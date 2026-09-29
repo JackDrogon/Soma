@@ -18,6 +18,7 @@
 | `process_spawn.rs`、`e2e/process-spawn.sh`、`e2e/check-process-spawn.py` | Cargo 自动发现的隔离进程回归；编译 test-only C exec probe，核对 pane 的 argc 分支、raw argv/env、cwd/PWD 与真实 PTY，以及 job 环境和异步退出。每次先保存只读 binary 快照和哈希，Rust 外层 45 秒上限，清理失败也令测试失败。 |
 | `process_bootstrap.rs`、`e2e/bootstrap.sh`、`e2e/check-bootstrap.py` | 默认只验证当前 binary 的 self-exec raw bytes、14 项 signal 状态、`-D`/autostart 与 test-only daemon/exec 故障注入；不依赖 `_ref` 旧 binary。显式 `--baseline PATH` 才运行基线到当前的双边对照，指定无效基线直接失败。 |
 | `control_disconnect.rs`、`e2e/control-disconnect.sh`、`e2e/check-control-disconnect.py` | 当前 Cargo binary 的隔离 control-client 断连回归；只杀本次 client，核对原 server/session/window/pane/进程身份、后续 pane 命令与精确 control 响应。先冻结只读 binary；另以 chmod 故障验证快照失败必须在运行时检查前退出。未读 startup 输出不等于填满管道，不据此宣称饱和背压。 |
+| `control_notify.rs`、`e2e/control-notify-skip.sh`、`e2e/check-control-notify-skip.sh` | 隔离 control 通知回归：两个 session 各挂一个 `-C` client，先连接的 client 所在 session 不含目标 window；对另一 session `split-window` 后，后一个 client 必须收到 `%layout-change`，前一个不得收到（固定 C 对被跳过的 client 用 `continue`）。等待均为带截止时间的轮询；同一脚本可经 `--binary`、`--ld-library-path` 对固定 C 基准运行。 |
 | `control_backpressure.rs`、`e2e/control-backpressure.sh`、`e2e/check-control-backpressure.py` | 隔离 control 背压回归：慢 reader 触发 pause、恢复后继续推进，且不影响同 server 的其他 client；另有负向控制，验证 harness 会拒绝伪造的通过证据。只操作本次私有 socket。Cargo 用例连续独立运行 3 次，每次都须观察到自动 `%pause`：该时机曾取决于 server 何时补写 control 队列，单次运行可能侥幸通过。 |
 | `src/runtime/reactor_tests.rs`、`reactor_fd_tests.rs`、`reactor_signal_tests.rs` | 唯一产品后端 legacy resource host 的 lib 测试：async wait 与 bounded synchronous dispatch、取消不丢 queued activation/revision、热源公平性，以及真实 socket I/O 的 readiness、方向校验、部分写/反向读、EOF 与真实 errno；注册保留/租约共享/回滚与 FD generation 误分类；信号只唤醒不饥饿、角色派发顺序、SIGCHLD 单次不计数、溢出与 shutdown 注销。PTY 尾数据后的 EIO 及 FD/signal 场景在 bwrap 子进程中执行。 |
 | `src/runtime/backend_tests.rs`、`backend_owner_tests.rs` | backend facade 与真实 owner 回收：pane、job、transient peer、input、monitor 的生命周期后 registry 与 FD 计数回到 baseline；已移植的 `job_transfer` 单独验证替换 watcher 时不转移原 FD 所有权，原 FD 仍可 I/O。 |
@@ -183,6 +184,10 @@ RUSTFLAGS="--cfg soma_internal_resource_probe" cargo build --locked
 bash tests/e2e/resource-probe.sh --binary "$PWD/target/debug/tmux"
 ```
 
+`just resource-probe` 做同样两步，但把 probe 二进制构建到 `target/probe/`，不覆盖常规 `target/debug/tmux`；
+它还会用 probe cfg 跑全部 lib 测试。依赖 ledger 计数的测试在 `mod tests` 内以
+`#[cfg(soma_internal_resource_probe)]` 门控，只在这一步运行，普通 `just test-lib` 不含它们。
+
 这样运行得到的是**独立诊断**：报告不含身份，`identity`、`source_manifest`、`proofs` 均为 null。
 WP9 资源验收要求三步都做完，缺一不可：
 
@@ -191,7 +196,7 @@ WP9 资源验收要求三步都做完，缺一不可：
 python3 tests/e2e/freeze-resource-build.py \
   --source-root "$PWD" --output-root "$PWD/_ref/tmp/native-resource-build-$RUN_ID" \
   --source-identity "$CANDIDATE_SOURCE_IDENTITY" \
-  --toolchain nightly-2026-03-03 --profile debug \
+  --toolchain nightly-2026-09-24 --profile debug \
   --cfg soma_internal_resource_probe \
   --artifact probe=target/debug/tmux \
   --artifact lib=target/debug/deps/soma-<hash> \

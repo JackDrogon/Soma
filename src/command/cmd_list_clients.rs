@@ -1,33 +1,31 @@
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_get_target, cmdq_print_data};
-pub use crate::format::format_tree;
-use crate::format::{format_create, format_defaults, format_free, format_true_bytes};
-pub use crate::mux::session::session;
+pub use crate::format::FormatTree;
+use crate::format::format_true;
+pub use crate::mux::session::Session;
 use crate::platform::bytes::build_c_string_or_fatal;
-use crate::ui::sort::{sort_criteria, sort_get_clients, sort_order, sort_order_from_string};
+use crate::ui::sort::{SortCriteria, SortOrder, sort_get_clients, sort_order_from_string};
 use std::ptr;
 
-pub use crate::command::arguments::args_parse;
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+pub use crate::command::arguments::ArgumentParseSpec;
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
 pub const FORMAT_NONE: i32 = 0 as i32;
 pub const LIST_CLIENTS_TEMPLATE: &[u8] = b"#{client_name}: #{session_name} [#{client_width}x#{client_height} #{client_termname}] #{?#{!=:#{client_uid},#{uid}},[user #{?client_user,#{client_user},#{client_uid},}] ,}#{?client_flags,(,}#{client_flags}#{?client_flags,),}";
-pub static cmd_list_clients_entry: cmd_entry = cmd_entry {
+pub static cmd_list_clients_entry: CommandEntry = CommandEntry {
     name: c"list-clients",
     alias: Some(c"lsc"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"F:f:O:rt:",
         lower: 0,
         upper: 0,
         cb: None,
     },
     usage: c"[-F format] [-f filter] [-O order][-t target-session]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Session,
         flags: FindFlags::empty(),
@@ -37,16 +35,14 @@ pub static cmd_list_clients_entry: cmd_entry = cmd_entry {
 };
 unsafe fn cmd_list_clients_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     // SAFETY: command arguments remain alive and immutable for this synchronous handler.
     let arguments = &*cmd_get_args((command as *const Command).cast_mut());
-    let target = cmdq_get_target(item);
-    let mut s: *mut session = ptr::null_mut();
-    let mut ft: *mut format_tree = ptr::null_mut();
-    let mut sort_crit: sort_criteria = sort_criteria {
-        order: sort_order::SORT_ACTIVITY,
+    let target = ctx.target();
+    let mut s: *mut Session = ptr::null_mut();
+    let mut sort_crit: SortCriteria = SortCriteria {
+        order: SortOrder::SORT_ACTIVITY,
         reversed: 0,
         order_seq: ptr::null_mut(),
     };
@@ -67,10 +63,10 @@ unsafe fn cmd_list_clients_exec(
     if sort_crit
         .order
         .0
-        == sort_order::SORT_END.0
+        == SortOrder::SORT_END.0
         && arguments.flag_count(b'O') != 0
     {
-        cmdq_error_fmt(item, |message| message.bytes(b"invalid sort order"));
+        ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
         return Err(CmdError);
     }
     sort_crit.reversed = arguments.flag_count(b'r') as i32;
@@ -80,26 +76,23 @@ unsafe fn cmd_list_clients_exec(
         .enumerate()
     {
         if !((*client)
-            .session
+            .session()
             .is_null()
-            || !s.is_null() && s != (*client).session)
+            || !s.is_null() && s != (*client).session())
         {
-            ft = format_create(io.core_handle(), cmdq_get_client(item), item, FORMAT_NONE, 0 as i32);
-            // SAFETY: format_create returned an exclusively owned tree; this borrow ends before format_defaults.
-            (&mut *ft).add(b"line", |value| write!(value, "{i}"));
-            format_defaults(ft, client, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
-            // SAFETY: format_defaults has returned, so this is the only live tree reference.
-            let tree = &mut *ft;
+            let mut tree =
+                FormatTree::new(ctx.core_handle(), ctx.client(), ctx.item_id(), FORMAT_NONE, 0 as i32);
+            tree.add(b"line", |value| write!(value, "{i}"));
+            tree.defaults(client, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
             let visible = if let Some(filter) = filter {
-                format_true_bytes(&tree.expand(filter))
+                format_true(&tree.expand(filter))
             } else {
                 true
             };
             if visible {
                 let line = tree.expand(template);
-                cmdq_print_data(item, &line);
+                ctx.print_data(&line);
             }
-            format_free(ft);
         }
     }
     Ok(CmdFlow::Normal)

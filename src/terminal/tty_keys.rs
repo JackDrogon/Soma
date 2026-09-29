@@ -5,37 +5,28 @@ use core::ffi::{CStr, c_void};
 use std::ffi::CString;
 use std::ptr;
 
+use bstr::BString;
 use nix::sys::termios::Termios;
 
 use crate::app::log::LogBytes;
 use crate::app::paste::paste_add;
 use crate::app::server_client::{
-    CLIENT_FOCUSED, key_event, server_client_handle_key, server_client_update_theme_colours,
+    KeyEvent, TtyClientUpdate, server_client_handle_key, server_client_update_from_tty,
 };
-use crate::app::tmux::global_options;
-use crate::config::key_string::{KEYC_NUSER, Key, KeyModifiers, c0_control};
-use crate::events::events_fire_client;
-use crate::mux::session::session_theme_changed;
-use crate::mux::window::window_update_focus;
+use crate::config::key_string::{C0Control, KEYC_NUSER, Key, KeyModifiers};
 use crate::platform::base64::b64_pton;
 use crate::platform::is_c_space;
 use crate::platform::libc_bindings::{_POSIX_VDISABLE, VERASE, cc_t, free, wchar_t};
-use crate::platform::xmalloc::{xcalloc, xmalloc, xmemdup};
+use crate::platform::xmalloc::xmalloc;
 use crate::runtime::deadline::DeadlineKind;
 use crate::terminal::colour::Colour;
-use crate::terminal::grid::utf8_char;
-use crate::terminal::input::{
-    input_request_clipboard_data, input_request_palette_data, input_request_reply, input_request_type,
-};
+use crate::terminal::input::{InputClipboardReply, InputPaletteReply, InputRequestKind, input_request_reply};
 use crate::terminal::tty::{
-    TtyFlags, tty, tty_arm_deadline, tty_cancel_deadline, tty_code_code, tty_invalidate, tty_set_size,
+    Tty, TtyCode, TtyFlags, tty_arm_deadline, tty_cancel_deadline, tty_invalidate, tty_set_size,
     tty_update_features,
 };
 use crate::terminal::tty_features::{tty_default_features, tty_parse_client_features};
-use crate::terminal::tty_term::tty_term_string;
-use crate::terminal::utf8::{
-    Utf8Char, until_nul, utf8_append, utf8_from_data, utf8_fromwc, utf8_open, utf8_state,
-};
+use crate::terminal::utf8::{Utf8Char, Utf8DecodeStatus, until_nul, utf8_from_data};
 
 /// One mouse report from the client terminal, and where the server resolved it.
 ///
@@ -70,7 +61,7 @@ pub struct MouseEvent {
     pub offset_y: u32,
     // Object ids with -1 for "none". They stay signed rather than `Option`
     // because the zero-initialised event is id 0, not "none", and callers
-    // compare `pane_id` with the client's `click_wp`, which shares the
+    // compare `pane_id` with the client's click pane, which shares the
     // encoding.
     pub session_id: i32,
     pub window_id: i32,
@@ -215,7 +206,7 @@ struct XtermKeyTemplate {
 
 /// A key whose sequence comes from the terminal's terminfo entry.
 struct TerminfoKey {
-    code: tty_code_code,
+    code: TtyCode,
     key: Key,
 }
 /// What the legacy mouse encoding adds to the button, so that it is printable.
@@ -783,247 +774,247 @@ static XTERM_MODIFIERS: [KeyModifiers; 10] = [
 ];
 static TERMINFO_KEYS: [TerminfoKey; 136] = [
     TerminfoKey {
-        code: tty_code_code::TTYC_KF1,
+        code: TtyCode::TTYC_KF1,
         key: Key::F1,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF2,
+        code: TtyCode::TTYC_KF2,
         key: Key::F2,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF3,
+        code: TtyCode::TTYC_KF3,
         key: Key::F3,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF4,
+        code: TtyCode::TTYC_KF4,
         key: Key::F4,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF5,
+        code: TtyCode::TTYC_KF5,
         key: Key::F5,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF6,
+        code: TtyCode::TTYC_KF6,
         key: Key::F6,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF7,
+        code: TtyCode::TTYC_KF7,
         key: Key::F7,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF8,
+        code: TtyCode::TTYC_KF8,
         key: Key::F8,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF9,
+        code: TtyCode::TTYC_KF9,
         key: Key::F9,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF10,
+        code: TtyCode::TTYC_KF10,
         key: Key::F10,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF11,
+        code: TtyCode::TTYC_KF11,
         key: Key::F11,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF12,
+        code: TtyCode::TTYC_KF12,
         key: Key::F12,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF13,
+        code: TtyCode::TTYC_KF13,
         key: Key::F1.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF14,
+        code: TtyCode::TTYC_KF14,
         key: Key::F2.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF15,
+        code: TtyCode::TTYC_KF15,
         key: Key::F3.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF16,
+        code: TtyCode::TTYC_KF16,
         key: Key::F4.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF17,
+        code: TtyCode::TTYC_KF17,
         key: Key::F5.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF18,
+        code: TtyCode::TTYC_KF18,
         key: Key::F6.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF19,
+        code: TtyCode::TTYC_KF19,
         key: Key::F7.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF20,
+        code: TtyCode::TTYC_KF20,
         key: Key::F8.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF21,
+        code: TtyCode::TTYC_KF21,
         key: Key::F9.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF22,
+        code: TtyCode::TTYC_KF22,
         key: Key::F10.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF23,
+        code: TtyCode::TTYC_KF23,
         key: Key::F11.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF24,
+        code: TtyCode::TTYC_KF24,
         key: Key::F12.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF25,
+        code: TtyCode::TTYC_KF25,
         key: Key::F1.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF26,
+        code: TtyCode::TTYC_KF26,
         key: Key::F2.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF27,
+        code: TtyCode::TTYC_KF27,
         key: Key::F3.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF28,
+        code: TtyCode::TTYC_KF28,
         key: Key::F4.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF29,
+        code: TtyCode::TTYC_KF29,
         key: Key::F5.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF30,
+        code: TtyCode::TTYC_KF30,
         key: Key::F6.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF31,
+        code: TtyCode::TTYC_KF31,
         key: Key::F7.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF32,
+        code: TtyCode::TTYC_KF32,
         key: Key::F8.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF33,
+        code: TtyCode::TTYC_KF33,
         key: Key::F9.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF34,
+        code: TtyCode::TTYC_KF34,
         key: Key::F10.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF35,
+        code: TtyCode::TTYC_KF35,
         key: Key::F11.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF36,
+        code: TtyCode::TTYC_KF36,
         key: Key::F12.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF37,
+        code: TtyCode::TTYC_KF37,
         key: Key::F1.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF38,
+        code: TtyCode::TTYC_KF38,
         key: Key::F2.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF39,
+        code: TtyCode::TTYC_KF39,
         key: Key::F3.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF40,
+        code: TtyCode::TTYC_KF40,
         key: Key::F4.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF41,
+        code: TtyCode::TTYC_KF41,
         key: Key::F5.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF42,
+        code: TtyCode::TTYC_KF42,
         key: Key::F6.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF43,
+        code: TtyCode::TTYC_KF43,
         key: Key::F7.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF44,
+        code: TtyCode::TTYC_KF44,
         key: Key::F8.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF45,
+        code: TtyCode::TTYC_KF45,
         key: Key::F9.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF46,
+        code: TtyCode::TTYC_KF46,
         key: Key::F10.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF47,
+        code: TtyCode::TTYC_KF47,
         key: Key::F11.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF48,
+        code: TtyCode::TTYC_KF48,
         key: Key::F12.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF49,
+        code: TtyCode::TTYC_KF49,
         key: Key::F1.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF50,
+        code: TtyCode::TTYC_KF50,
         key: Key::F2.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF51,
+        code: TtyCode::TTYC_KF51,
         key: Key::F3.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF52,
+        code: TtyCode::TTYC_KF52,
         key: Key::F4.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF53,
+        code: TtyCode::TTYC_KF53,
         key: Key::F5.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF54,
+        code: TtyCode::TTYC_KF54,
         key: Key::F6.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF55,
+        code: TtyCode::TTYC_KF55,
         key: Key::F7.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF56,
+        code: TtyCode::TTYC_KF56,
         key: Key::F8.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF57,
+        code: TtyCode::TTYC_KF57,
         key: Key::F9.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF58,
+        code: TtyCode::TTYC_KF58,
         key: Key::F10.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF59,
+        code: TtyCode::TTYC_KF59,
         key: Key::F11.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF60,
+        code: TtyCode::TTYC_KF60,
         key: Key::F12.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF61,
+        code: TtyCode::TTYC_KF61,
         key: Key::F1.with_modifiers(
             KeyModifiers::META
                 .union(KeyModifiers::IMPLIED_META)
@@ -1031,7 +1022,7 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF62,
+        code: TtyCode::TTYC_KF62,
         key: Key::F2.with_modifiers(
             KeyModifiers::META
                 .union(KeyModifiers::IMPLIED_META)
@@ -1039,7 +1030,7 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KF63,
+        code: TtyCode::TTYC_KF63,
         key: Key::F3.with_modifiers(
             KeyModifiers::META
                 .union(KeyModifiers::IMPLIED_META)
@@ -1047,59 +1038,59 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KICH1,
+        code: TtyCode::TTYC_KICH1,
         key: Key::IC,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KDCH1,
+        code: TtyCode::TTYC_KDCH1,
         key: Key::DC,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KHOME,
+        code: TtyCode::TTYC_KHOME,
         key: Key::HOME,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KEND,
+        code: TtyCode::TTYC_KEND,
         key: Key::END,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KNP,
+        code: TtyCode::TTYC_KNP,
         key: Key::NPAGE,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KPP,
+        code: TtyCode::TTYC_KPP,
         key: Key::PPAGE,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KCBT,
+        code: TtyCode::TTYC_KCBT,
         key: Key::BTAB,
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KCUU1,
+        code: TtyCode::TTYC_KCUU1,
         key: Key::UP.with_modifiers(KeyModifiers::CURSOR),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KCUD1,
+        code: TtyCode::TTYC_KCUD1,
         key: Key::DOWN.with_modifiers(KeyModifiers::CURSOR),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KCUB1,
+        code: TtyCode::TTYC_KCUB1,
         key: Key::LEFT.with_modifiers(KeyModifiers::CURSOR),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KCUF1,
+        code: TtyCode::TTYC_KCUF1,
         key: Key::RIGHT.with_modifiers(KeyModifiers::CURSOR),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KDC2,
+        code: TtyCode::TTYC_KDC2,
         key: Key::DC.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KDC3,
+        code: TtyCode::TTYC_KDC3,
         key: Key::DC.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KDC4,
+        code: TtyCode::TTYC_KDC4,
         key: Key::DC.with_modifiers(
             KeyModifiers::SHIFT
                 .union(KeyModifiers::META)
@@ -1107,15 +1098,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KDC5,
+        code: TtyCode::TTYC_KDC5,
         key: Key::DC.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KDC6,
+        code: TtyCode::TTYC_KDC6,
         key: Key::DC.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KDC7,
+        code: TtyCode::TTYC_KDC7,
         key: Key::DC.with_modifiers(
             KeyModifiers::META
                 .union(KeyModifiers::IMPLIED_META)
@@ -1123,19 +1114,19 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KIND,
+        code: TtyCode::TTYC_KIND,
         key: Key::DOWN.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KDN2,
+        code: TtyCode::TTYC_KDN2,
         key: Key::DOWN.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KDN3,
+        code: TtyCode::TTYC_KDN3,
         key: Key::DOWN.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KDN4,
+        code: TtyCode::TTYC_KDN4,
         key: Key::DOWN.with_modifiers(
             KeyModifiers::SHIFT
                 .union(KeyModifiers::META)
@@ -1143,15 +1134,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KDN5,
+        code: TtyCode::TTYC_KDN5,
         key: Key::DOWN.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KDN6,
+        code: TtyCode::TTYC_KDN6,
         key: Key::DOWN.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KDN7,
+        code: TtyCode::TTYC_KDN7,
         key: Key::DOWN.with_modifiers(
             KeyModifiers::META
                 .union(KeyModifiers::IMPLIED_META)
@@ -1159,15 +1150,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KEND2,
+        code: TtyCode::TTYC_KEND2,
         key: Key::END.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KEND3,
+        code: TtyCode::TTYC_KEND3,
         key: Key::END.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KEND4,
+        code: TtyCode::TTYC_KEND4,
         key: Key::END.with_modifiers(
             KeyModifiers::SHIFT
                 .union(KeyModifiers::META)
@@ -1175,15 +1166,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KEND5,
+        code: TtyCode::TTYC_KEND5,
         key: Key::END.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KEND6,
+        code: TtyCode::TTYC_KEND6,
         key: Key::END.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KEND7,
+        code: TtyCode::TTYC_KEND7,
         key: Key::END.with_modifiers(
             KeyModifiers::META
                 .union(KeyModifiers::IMPLIED_META)
@@ -1191,15 +1182,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KHOM2,
+        code: TtyCode::TTYC_KHOM2,
         key: Key::HOME.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KHOM3,
+        code: TtyCode::TTYC_KHOM3,
         key: Key::HOME.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KHOM4,
+        code: TtyCode::TTYC_KHOM4,
         key: Key::HOME.with_modifiers(
             KeyModifiers::SHIFT
                 .union(KeyModifiers::META)
@@ -1207,15 +1198,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KHOM5,
+        code: TtyCode::TTYC_KHOM5,
         key: Key::HOME.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KHOM6,
+        code: TtyCode::TTYC_KHOM6,
         key: Key::HOME.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KHOM7,
+        code: TtyCode::TTYC_KHOM7,
         key: Key::HOME.with_modifiers(
             KeyModifiers::META
                 .union(KeyModifiers::IMPLIED_META)
@@ -1223,15 +1214,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KIC2,
+        code: TtyCode::TTYC_KIC2,
         key: Key::IC.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KIC3,
+        code: TtyCode::TTYC_KIC3,
         key: Key::IC.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KIC4,
+        code: TtyCode::TTYC_KIC4,
         key: Key::IC.with_modifiers(
             KeyModifiers::SHIFT
                 .union(KeyModifiers::META)
@@ -1239,15 +1230,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KIC5,
+        code: TtyCode::TTYC_KIC5,
         key: Key::IC.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KIC6,
+        code: TtyCode::TTYC_KIC6,
         key: Key::IC.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KIC7,
+        code: TtyCode::TTYC_KIC7,
         key: Key::IC.with_modifiers(
             KeyModifiers::META
                 .union(KeyModifiers::IMPLIED_META)
@@ -1255,15 +1246,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KLFT2,
+        code: TtyCode::TTYC_KLFT2,
         key: Key::LEFT.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KLFT3,
+        code: TtyCode::TTYC_KLFT3,
         key: Key::LEFT.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KLFT4,
+        code: TtyCode::TTYC_KLFT4,
         key: Key::LEFT.with_modifiers(
             KeyModifiers::SHIFT
                 .union(KeyModifiers::META)
@@ -1271,15 +1262,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KLFT5,
+        code: TtyCode::TTYC_KLFT5,
         key: Key::LEFT.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KLFT6,
+        code: TtyCode::TTYC_KLFT6,
         key: Key::LEFT.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KLFT7,
+        code: TtyCode::TTYC_KLFT7,
         key: Key::LEFT.with_modifiers(
             KeyModifiers::META
                 .union(KeyModifiers::IMPLIED_META)
@@ -1287,15 +1278,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KNXT2,
+        code: TtyCode::TTYC_KNXT2,
         key: Key::NPAGE.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KNXT3,
+        code: TtyCode::TTYC_KNXT3,
         key: Key::NPAGE.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KNXT4,
+        code: TtyCode::TTYC_KNXT4,
         key: Key::NPAGE.with_modifiers(
             KeyModifiers::SHIFT
                 .union(KeyModifiers::META)
@@ -1303,15 +1294,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KNXT5,
+        code: TtyCode::TTYC_KNXT5,
         key: Key::NPAGE.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KNXT6,
+        code: TtyCode::TTYC_KNXT6,
         key: Key::NPAGE.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KNXT7,
+        code: TtyCode::TTYC_KNXT7,
         key: Key::NPAGE.with_modifiers(
             KeyModifiers::META
                 .union(KeyModifiers::IMPLIED_META)
@@ -1319,15 +1310,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KPRV2,
+        code: TtyCode::TTYC_KPRV2,
         key: Key::PPAGE.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KPRV3,
+        code: TtyCode::TTYC_KPRV3,
         key: Key::PPAGE.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KPRV4,
+        code: TtyCode::TTYC_KPRV4,
         key: Key::PPAGE.with_modifiers(
             KeyModifiers::SHIFT
                 .union(KeyModifiers::META)
@@ -1335,15 +1326,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KPRV5,
+        code: TtyCode::TTYC_KPRV5,
         key: Key::PPAGE.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KPRV6,
+        code: TtyCode::TTYC_KPRV6,
         key: Key::PPAGE.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KPRV7,
+        code: TtyCode::TTYC_KPRV7,
         key: Key::PPAGE.with_modifiers(
             KeyModifiers::META
                 .union(KeyModifiers::IMPLIED_META)
@@ -1351,15 +1342,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KRIT2,
+        code: TtyCode::TTYC_KRIT2,
         key: Key::RIGHT.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KRIT3,
+        code: TtyCode::TTYC_KRIT3,
         key: Key::RIGHT.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KRIT4,
+        code: TtyCode::TTYC_KRIT4,
         key: Key::RIGHT.with_modifiers(
             KeyModifiers::SHIFT
                 .union(KeyModifiers::META)
@@ -1367,15 +1358,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KRIT5,
+        code: TtyCode::TTYC_KRIT5,
         key: Key::RIGHT.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KRIT6,
+        code: TtyCode::TTYC_KRIT6,
         key: Key::RIGHT.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KRIT7,
+        code: TtyCode::TTYC_KRIT7,
         key: Key::RIGHT.with_modifiers(
             KeyModifiers::META
                 .union(KeyModifiers::IMPLIED_META)
@@ -1383,19 +1374,19 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KRI,
+        code: TtyCode::TTYC_KRI,
         key: Key::UP.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KUP2,
+        code: TtyCode::TTYC_KUP2,
         key: Key::UP.with_modifiers(KeyModifiers::SHIFT),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KUP3,
+        code: TtyCode::TTYC_KUP3,
         key: Key::UP.with_modifiers(KeyModifiers::META.union(KeyModifiers::IMPLIED_META)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KUP4,
+        code: TtyCode::TTYC_KUP4,
         key: Key::UP.with_modifiers(
             KeyModifiers::SHIFT
                 .union(KeyModifiers::META)
@@ -1403,15 +1394,15 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
         ),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KUP5,
+        code: TtyCode::TTYC_KUP5,
         key: Key::UP.with_modifiers(KeyModifiers::CTRL),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KUP6,
+        code: TtyCode::TTYC_KUP6,
         key: Key::UP.with_modifiers(KeyModifiers::SHIFT.union(KeyModifiers::CTRL)),
     },
     TerminfoKey {
-        code: tty_code_code::TTYC_KUP7,
+        code: TtyCode::TTYC_KUP7,
         key: Key::UP.with_modifiers(
             KeyModifiers::META
                 .union(KeyModifiers::IMPLIED_META)
@@ -1422,7 +1413,7 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
 /// Rebuilds the tty's key table: the xterm modifier variants, the raw
 /// sequences, the terminfo keys and then `user-keys`, each later sequence
 /// replacing an earlier key it collides with.
-pub unsafe fn tty_keys_build(tty: *mut tty) {
+pub unsafe fn tty_keys_build(tty: *mut Tty) {
     let mut keys = KeyTrie::default();
     for template in &XTERM_KEY_TEMPLATES {
         for (parameter, modifiers) in XTERM_MODIFIERS
@@ -1443,17 +1434,23 @@ pub unsafe fn tty_keys_build(tty: *mut tty) {
         keys.add(raw.sequence, raw.key);
     }
     for terminfo in &TERMINFO_KEYS {
-        let sequence = CStr::from_ptr(tty_term_string((*tty).term, terminfo.code));
+        let sequence = (*tty)
+            .term()
+            .string(terminfo.code);
         keys.add(sequence.to_bytes(), terminfo.key);
     }
-    let user_keys = (&mut *global_options).get(b"user-keys");
-    if !user_keys.is_null() {
-        for index in 0..=KEYC_NUSER {
-            let item = (&mut *user_keys).array_item_at(index);
-            if !item.is_null() {
-                let sequence = (&*item).string();
-                keys.add(&sequence, Key::from(u64::from(Key::USER) + u64::from(index)));
-            }
+    let core = (&*tty).core();
+    let user_keys = core
+        .state()
+        .global_options()
+        .borrow()
+        .array_items(b"user-keys");
+    for (key, sequence) in user_keys {
+        let crate::config::options::ArrayKey::Index(index) = key else {
+            continue;
+        };
+        if index <= KEYC_NUSER {
+            keys.add(&sequence, Key::from(u64::from(Key::USER) + u64::from(index)));
         }
     }
     *(*tty).key_trie = keys;
@@ -1609,10 +1606,10 @@ fn erase_character(termios: Option<&Termios>) -> Option<cc_t> {
 
 /// A key from the tty's key table, or else a UTF-8 character. Without
 /// `expired`, a key that a longer sequence continues from waits for more.
-unsafe fn tty_keys_lookup(tty: *mut tty, input: &[u8], expired: bool) -> ParseResult<Key> {
+unsafe fn tty_keys_lookup(tty: *mut Tty, input: &[u8], expired: bool) -> ParseResult<Key> {
     let terminal = &*tty;
-    let client = &*terminal.client;
-    let name = LogBytes::c_str(client.name);
+    let client_name = terminal.client_name();
+    let name = LogBytes(&client_name);
     crate::log_debug!(
         "{name}: next key is {} ({}) (expired={})",
         input.len(),
@@ -1651,18 +1648,22 @@ unsafe fn tty_keys_lookup(tty: *mut tty, input: &[u8], expired: bool) -> ParseRe
     }
 
     let mut character = Utf8Char::EMPTY;
-    if utf8_open(&mut character, input[0]) != utf8_state::UTF8_MORE {
+    if character.open(input[0]) != Utf8DecodeStatus::UTF8_MORE {
         return Err(Unparsed::NoMatch);
     }
     let Some(bytes) = input.get(..character.len()) else {
         return Err(if expired { Unparsed::NoMatch } else { Unparsed::Partial });
     };
-    let mut state = utf8_state::UTF8_MORE;
+    let mut state = Utf8DecodeStatus::UTF8_MORE;
     for &byte in &bytes[1..] {
-        state = utf8_append(&mut character, byte);
+        state = character.append(byte);
     }
-    let mut packed: utf8_char = 0;
-    if state != utf8_state::UTF8_DONE || utf8_from_data(&character, &mut packed) != utf8_state::UTF8_DONE {
+    // Only a complete character may be packed: an invalid one has no usable width.
+    if state != Utf8DecodeStatus::UTF8_DONE {
+        return Err(Unparsed::NoMatch);
+    }
+    let (packed_state, packed) = utf8_from_data(&character);
+    if packed_state != Utf8DecodeStatus::UTF8_DONE {
         return Err(Unparsed::NoMatch);
     }
     let key = Key::from(u64::from(packed));
@@ -1703,7 +1704,7 @@ fn parse_window_size(parameters: &[u8]) -> Option<WindowSizeReport> {
 
 /// Applies a window size report. Like C, a character size is taken as it is,
 /// even 0 or one tmux cannot draw.
-unsafe fn tty_keys_winsz(tty: *mut tty, input: &[u8]) -> ParseResult<()> {
+unsafe fn tty_keys_winsz(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
     if !(*tty)
         .flags
         .contains(TtyFlags::WINSIZE_QUERY)
@@ -1722,7 +1723,8 @@ unsafe fn tty_keys_winsz(tty: *mut tty, input: &[u8]) -> ParseResult<()> {
             columns,
             rows,
         }) => {
-            tty_set_size(tty, columns, rows, (*tty).xpixel, (*tty).ypixel);
+            let (xpixel, ypixel) = ((*tty).xpixel, (*tty).ypixel);
+            tty_set_size(&mut *tty, columns, rows, xpixel, ypixel);
         }
         Some(WindowSizeReport::Pixels {
             width,
@@ -1738,16 +1740,16 @@ unsafe fn tty_keys_winsz(tty: *mut tty, input: &[u8]) -> ParseResult<()> {
             } else {
                 0
             };
-            tty_set_size(tty, (*tty).width, (*tty).height, cell_width, cell_height);
+            let (columns, rows) = ((*tty).width, (*tty).height);
+            tty_set_size(&mut *tty, columns, rows, cell_width, cell_height);
             tty_invalidate(tty);
             (*tty).flags &= !TtyFlags::WINSIZE_QUERY;
         }
         None => {
-            let terminal = &*tty;
-            let client = &*terminal.client;
+            let client_name = (&*tty).client_name();
             crate::log_debug!(
                 "{}: unrecognized window size sequence: {}",
-                LogBytes::c_str(client.name),
+                LogBytes(&client_name),
                 LogBytes(parameters),
             );
             return Err(Unparsed::NoMatch);
@@ -1761,7 +1763,7 @@ unsafe fn tty_keys_winsz(tty: *mut tty, input: &[u8]) -> ParseResult<()> {
 
 /// Extended key input: `CSI 27;modifiers;key ~` or `CSI key;modifiers u`,
 /// with the key as a number.
-unsafe fn tty_keys_extended_key(tty: *mut tty, input: &[u8]) -> ParseResult<Key> {
+unsafe fn tty_keys_extended_key(tty: *mut Tty, input: &[u8]) -> ParseResult<Key> {
     let Parsed {
         size,
         value: (parameters, final_byte),
@@ -1778,11 +1780,10 @@ unsafe fn tty_keys_extended_key(tty: *mut tty, input: &[u8]) -> ParseResult<Key>
             .as_ref(),
     );
     let key = extended_key(number, modifiers, erase).ok_or(Unparsed::NoMatch)?;
-    let terminal = &*tty;
-    let client = &*terminal.client;
+    let client_name = (&*tty).client_name();
     crate::log_debug!(
         "{}: extended key {} is {:x} ({})",
-        LogBytes::c_str(client.name),
+        LogBytes(&client_name),
         LogBytes(until_nul(&input[..size])),
         u64::from(key),
         LogBytes(&key.name(true)),
@@ -1804,17 +1805,9 @@ fn extended_key(number: u32, modifiers: u32, erase: Option<cc_t>) -> Option<Key>
     };
     // A code point past ASCII becomes the packed character Unicode keys hold.
     if key != Key::BSPACE && u64::from(key) & !0x7f != 0 {
-        let mut character = Utf8Char::EMPTY;
-        let mut packed: utf8_char = 0;
-        // SAFETY: both are live locals the calls write. C passed the number as
-        // a wchar_t.
-        let converted = unsafe {
-            utf8_fromwc(number as wchar_t, &mut character) == utf8_state::UTF8_DONE
-                && utf8_from_data(&character, &mut packed) == utf8_state::UTF8_DONE
-        };
-        if !converted {
-            return None;
-        }
+        let character = Utf8Char::from_wide(number as wchar_t)?;
+        let (state, packed) = utf8_from_data(&character);
+        (state == Utf8DecodeStatus::UTF8_DONE).then_some(())?;
         key = Key::from(u64::from(packed));
     }
     if let Some(bits) = modifiers.checked_sub(1) {
@@ -1940,17 +1933,16 @@ fn sgr_mouse_number(input: &[u8], position: &mut usize, terminators: &[u8]) -> R
 
 /// A mouse report as the event it becomes, `None` for one to drop. The tty
 /// remembers the event's position and button for the next report.
-unsafe fn tty_keys_mouse(tty: *mut tty, input: &[u8]) -> ParseResult<Option<MouseEvent>> {
+unsafe fn tty_keys_mouse(tty: *mut Tty, input: &[u8]) -> ParseResult<Option<MouseEvent>> {
     let Parsed {
         size,
         value,
     } = parse_mouse(input)?;
     let encoding = if input[2] == b'<' { " (SGR)" } else { "" };
-    let terminal = &*tty;
-    let client = &*terminal.client;
+    let client_name = (&*tty).client_name();
     crate::log_debug!(
         "{}: mouse input{encoding}: {}",
-        LogBytes::c_str(client.name),
+        LogBytes(&client_name),
         LogBytes(until_nul(&input[..size])),
     );
     let MouseReport::Event {
@@ -2029,7 +2021,7 @@ fn parse_clipboard(input: &[u8]) -> ParseResult<Option<ClipboardReply<'_>>> {
 
 /// A clipboard reply: answers the pane that asked, and becomes a paste buffer
 /// when tmux itself asked.
-unsafe fn tty_keys_clipboard(tty: *mut tty, input: &[u8]) -> ParseResult<()> {
+unsafe fn tty_keys_clipboard(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
     let Parsed {
         size,
         value: reply,
@@ -2057,21 +2049,24 @@ unsafe fn tty_keys_clipboard(tty: *mut tty, input: &[u8]) -> ParseResult<()> {
         return complete;
     };
     crate::log_debug!("tty_keys_clipboard: {}", LogBytes(until_nul(&target[..length])));
-    let mut data = input_request_clipboard_data {
+    let mut data = InputClipboardReply {
         buf: decoded,
         len: length,
         clip: reply.selection,
     };
+    let core = (&*tty).core();
+    let client = (&*tty).client_key();
     input_request_reply(
-        (*tty).client,
-        input_request_type::INPUT_REQUEST_CLIPBOARD,
+        core.state(),
+        client,
+        InputRequestKind::INPUT_REQUEST_CLIPBOARD,
         (&raw mut data).cast::<c_void>(),
     );
     if (*tty)
         .flags
         .contains(TtyFlags::OSC52_QUERY)
     {
-        paste_add(ptr::null(), decoded.cast(), length);
+        paste_add(core.state(), ptr::null(), decoded.cast(), length);
         tty_cancel_deadline(tty, DeadlineKind::TtyClipboard);
         (*tty).flags &= !TtyFlags::OSC52_QUERY;
     } else {
@@ -2145,14 +2140,19 @@ fn strtoul_whole(field: &[u8]) -> Option<u64> {
 
 /// A primary device attributes reply `CSI ? … c`: the conformance level
 /// (61 to 65) and the features it lists.
-unsafe fn tty_keys_device_attributes(tty: *mut tty, input: &[u8]) -> ParseResult<()> {
+unsafe fn tty_keys_device_attributes(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
     if (*tty)
         .flags
         .contains(TtyFlags::HAVE_DA)
     {
         return Err(Unparsed::NoMatch);
     }
-    let client = (*tty).client;
+    let client = (&*tty).client_access();
+    let client_name = client.read(|client| {
+        client
+            .name()
+            .to_vec()
+    });
     let Parsed {
         size,
         value: parameters,
@@ -2160,7 +2160,7 @@ unsafe fn tty_keys_device_attributes(tty: *mut tty, input: &[u8]) -> ParseResult
     let numbers = device_attribute_numbers(parameters);
     if (61..=65).contains(&numbers[0]) {
         for &number in &numbers[1..] {
-            crate::log_debug!("{}: DA feature: {number}", LogBytes::c_str((*client).name));
+            crate::log_debug!("{}: DA feature: {number}", LogBytes(&client_name));
             let feature = match number {
                 4 => c"sixel",
                 21 => c"margins",
@@ -2168,14 +2168,12 @@ unsafe fn tty_keys_device_attributes(tty: *mut tty, input: &[u8]) -> ParseResult
                 52 => c"clipboard",
                 _ => continue,
             };
-            tty_parse_client_features(client, feature.as_ptr(), c",".as_ptr());
+            client.update(|client| {
+                tty_parse_client_features(ptr::from_mut(client), feature.as_ptr(), c",".as_ptr())
+            });
         }
     }
-    crate::log_debug!(
-        "{}: received primary DA {}",
-        LogBytes::c_str((*client).name),
-        LogBytes(until_nul(&input[..size])),
-    );
+    crate::log_debug!("{}: received primary DA {}", LogBytes(&client_name), LogBytes(until_nul(&input[..size])),);
     tty_update_features(tty);
     (*tty).flags |= TtyFlags::HAVE_DA;
     Ok(Parsed {
@@ -2186,14 +2184,19 @@ unsafe fn tty_keys_device_attributes(tty: *mut tty, input: &[u8]) -> ParseResult
 
 /// A secondary device attributes reply `CSI > … c`, whose first number
 /// names a few terminals.
-unsafe fn tty_keys_device_attributes2(tty: *mut tty, input: &[u8]) -> ParseResult<()> {
+unsafe fn tty_keys_device_attributes2(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
     if (*tty)
         .flags
         .contains(TtyFlags::HAVE_DA2)
     {
         return Err(Unparsed::NoMatch);
     }
-    let client = (*tty).client;
+    let client = (&*tty).client_access();
+    let client_name = client.read(|client| {
+        client
+            .name()
+            .to_vec()
+    });
     let Parsed {
         size,
         value: parameters,
@@ -2205,11 +2208,11 @@ unsafe fn tty_keys_device_attributes2(tty: *mut tty, input: &[u8]) -> ParseResul
         _ => None,
     };
     if let Some(terminal) = terminal {
-        tty_default_features(client, terminal.as_ptr(), 0);
+        client.update(|client| tty_default_features(ptr::from_mut(client), terminal.as_ptr(), 0));
     }
     crate::log_debug!(
         "{}: received secondary DA {}",
-        LogBytes::c_str((*client).name),
+        LogBytes(&client_name),
         LogBytes(until_nul(&input[..size])),
     );
     tty_update_features(tty);
@@ -2236,14 +2239,19 @@ const EXTENDED_DEVICE_ATTRIBUTE_TERMINALS: [(&[u8], &CStr); 8] = [
 
 /// An extended device attributes reply `DCS > | version ST`: the terminal's
 /// name and version, which also becomes the client's terminal type.
-unsafe fn tty_keys_extended_device_attributes(tty: *mut tty, input: &[u8]) -> ParseResult<()> {
+unsafe fn tty_keys_extended_device_attributes(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
     if (*tty)
         .flags
         .contains(TtyFlags::HAVE_XDA)
     {
         return Err(Unparsed::NoMatch);
     }
-    let client = (*tty).client;
+    let client = (&*tty).client_access();
+    let client_name = client.read(|client| {
+        client
+            .name()
+            .to_vec()
+    });
     let Parsed {
         size,
         value: string,
@@ -2253,24 +2261,14 @@ unsafe fn tty_keys_extended_device_attributes(tty: *mut tty, input: &[u8]) -> Pa
         .iter()
         .find(|(prefix, _)| version.starts_with(prefix));
     if let Some((_, terminal)) = terminal {
-        tty_default_features(client, terminal.as_ptr(), 0);
+        client.update(|client| tty_default_features(ptr::from_mut(client), terminal.as_ptr(), 0));
     }
     crate::log_debug!(
         "{}: received extended DA {}",
-        LogBytes::c_str((*client).name),
+        LogBytes(&client_name),
         LogBytes(until_nul(&input[..size])),
     );
-    free(
-        (*client)
-            .term_type
-            .cast(),
-    );
-    (*client).term_type = xmemdup(
-        version
-            .as_ptr()
-            .cast(),
-        version.len(),
-    );
+    client.update(|client| client.term_type = Some(BString::from(version)));
     tty_update_features(tty);
     (*tty).flags |= TtyFlags::HAVE_XDA;
     Ok(Parsed {
@@ -2283,12 +2281,12 @@ unsafe fn tty_keys_extended_device_attributes(tty: *mut tty, input: &[u8]) -> Pa
 /// stored in `foreground` or `background`. refresh-client passes the
 /// colours of a pane; `tty` is the client's either way.
 pub(crate) unsafe fn tty_keys_colours(
-    tty: *mut tty,
+    tty: *mut Tty,
     input: &[u8],
     foreground: &mut Option<Colour>,
     background: &mut Option<Colour>,
 ) -> ParseResult<()> {
-    let client = (*tty).client;
+    let client = (&*tty).client_handle();
     // refresh-client may pass an empty reply; C read its NUL, which matches nothing.
     if input.is_empty() {
         return Err(Unparsed::NoMatch);
@@ -2308,10 +2306,15 @@ pub(crate) unsafe fn tty_keys_colours(
     };
     let which = if is_foreground { "fg" } else { "bg" };
     let name = CString::from(colour);
-    if client.is_null() {
-        crate::log_debug!("{which} is {}", LogBytes(name.to_bytes()));
+    if let Some(client) = client {
+        let client_name = client.read(|client| {
+            client
+                .name()
+                .to_vec()
+        });
+        crate::log_debug!("{} {which} is {}", LogBytes(&client_name), LogBytes(name.to_bytes()),);
     } else {
-        crate::log_debug!("{} {which} is {}", LogBytes::c_str((*client).name), LogBytes(name.to_bytes()),);
+        crate::log_debug!("{which} is {}", LogBytes(name.to_bytes()));
     }
     if is_foreground {
         *foreground = Some(colour);
@@ -2367,7 +2370,7 @@ fn strtol_prefix(text: &[u8]) -> (i64, &[u8]) {
 
 /// A palette colour reply `OSC 4 ; index ; colour`, answering the pane that
 /// asked.
-unsafe fn tty_keys_palette(tty: *mut tty, input: &[u8]) -> ParseResult<()> {
+unsafe fn tty_keys_palette(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
     let Parsed {
         size,
         value: string,
@@ -2384,13 +2387,16 @@ unsafe fn tty_keys_palette(tty: *mut tty, input: &[u8]) -> ParseResult<()> {
     let Ok(colour) = Colour::parse_x11(colour) else {
         return complete;
     };
-    let mut data = input_request_palette_data {
+    let mut data = InputPaletteReply {
         idx: index,
         c: i32::from(colour),
     };
+    let core = (&*tty).core();
+    let client = (&*tty).client_key();
     input_request_reply(
-        (*tty).client,
-        input_request_type::INPUT_REQUEST_PALETTE,
+        core.state(),
+        client,
+        InputRequestKind::INPUT_REQUEST_PALETTE,
         (&raw mut data).cast::<c_void>(),
     );
     complete
@@ -2414,27 +2420,29 @@ fn parse_sync_mode(input: &[u8]) -> ParseResult<u8> {
 
 /// A synchronized output mode report: a set or reset mode (1 to 3) means the
 /// terminal has the feature.
-unsafe fn tty_keys_sync(tty: *mut tty, input: &[u8]) -> ParseResult<()> {
+unsafe fn tty_keys_sync(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
     if (*tty)
         .flags
         .contains(TtyFlags::HAVE_SYNC)
     {
         return Err(Unparsed::NoMatch);
     }
-    let client = (*tty).client;
+    let client = (&*tty).client_access();
+    let client_name = client.read(|client| {
+        client
+            .name()
+            .to_vec()
+    });
     let Parsed {
         size,
         value: status,
     } = parse_sync_mode(input)?;
     if (1..=3).contains(&status) {
-        tty_parse_client_features(client, c"sync".as_ptr(), c",".as_ptr());
+        client
+            .update(|client| tty_parse_client_features(ptr::from_mut(client), c"sync".as_ptr(), c",".as_ptr()));
         tty_update_features(tty);
     }
-    crate::log_debug!(
-        "{}: received DECRPM {}",
-        LogBytes::c_str((*client).name),
-        LogBytes(until_nul(&input[..size])),
-    );
+    crate::log_debug!("{}: received DECRPM {}", LogBytes(&client_name), LogBytes(until_nul(&input[..size])),);
     (*tty).flags |= TtyFlags::HAVE_SYNC;
     Ok(Parsed {
         size,
@@ -2484,8 +2492,7 @@ impl NextKey {
 
 /// The replies to tmux's queries and the sequences carrying values, tried in
 /// C's order; `None` when the input starts with none of them.
-unsafe fn tty_keys_special(tty: *mut tty, input: &[u8]) -> Option<NextKey> {
-    let client = (*tty).client;
+unsafe fn tty_keys_special(tty: *mut Tty, input: &[u8]) -> Option<NextKey> {
     let query_reply = NextKey::from_reply(tty_keys_clipboard(tty, input))
         .or_else(|| NextKey::from_reply(tty_keys_sync(tty, input)))
         .or_else(|| NextKey::from_reply(tty_keys_device_attributes(tty, input)))
@@ -2501,10 +2508,12 @@ unsafe fn tty_keys_special(tty: *mut tty, input: &[u8]) -> Option<NextKey> {
     ((*tty).fg, (*tty).bg) = (foreground, background);
     if let Some(next) = NextKey::from_reply(colours) {
         // C did this for a partial reply too.
+        let core = (&*tty).core();
+        let client = (&*tty).client_key();
         if (*tty).bg != previous_background {
-            server_client_update_theme_colours(client);
+            server_client_update_from_tty(core.state(), client, TtyClientUpdate::ThemeColours);
         }
-        session_theme_changed((*client).session);
+        server_client_update_from_tty(core.state(), client, TtyClientUpdate::SessionTheme);
         return Some(next);
     }
     if let Some(next) = NextKey::from_reply(tty_keys_palette(tty, input)) {
@@ -2546,7 +2555,7 @@ unsafe fn tty_keys_special(tty: *mut tty, input: &[u8]) -> Option<NextKey> {
 
 /// The first key of `input` when it is no reply: a key from the table, such
 /// a key after an ESC (Meta), or else the first byte or two as they are.
-unsafe fn tty_keys_plain(tty: *mut tty, input: &[u8], expired: bool) -> NextKey {
+unsafe fn tty_keys_plain(tty: *mut Tty, input: &[u8], expired: bool) -> NextKey {
     match tty_keys_lookup(tty, input, expired) {
         Ok(Parsed {
             size,
@@ -2582,15 +2591,13 @@ unsafe fn tty_keys_plain(tty: *mut tty, input: &[u8], expired: bool) -> NextKey 
     } else {
         (1, Key::from(u64::from(input[0])))
     };
-    let terminal = &*tty;
-    let client = &*terminal.client;
-    let client_name = CStr::from_ptr(client.name).to_bytes();
+    let client_name = (&*tty).client_name();
     let erase = erase_character(
         (*tty)
             .tio
             .as_ref(),
     );
-    NextKey::key(size, byte_key(key, erase, client_name))
+    NextKey::key(size, byte_key(key, erase, &client_name))
 }
 
 /// A byte key as tmux names it: NUL is C-Space, the `erase` character is
@@ -2599,7 +2606,7 @@ unsafe fn tty_keys_plain(tty: *mut tty, input: &[u8], expired: bool) -> NextKey 
 fn byte_key(key: Key, erase: Option<cc_t>, client_name: &[u8]) -> Key {
     let mut key = key;
     let meta = key.modifiers() & KeyModifiers::META;
-    if key.base() == c0_control::C0_NUL.key() {
+    if key.base() == C0Control::C0_NUL.key() {
         key = Key::from_char(' ') | KeyModifiers::CTRL | meta;
     }
     if let Some(erase) = erase {
@@ -2615,7 +2622,7 @@ fn byte_key(key: Key, erase: Option<cc_t>, client_name: &[u8]) -> Key {
         }
     }
     let only_key = u64::from(key.base());
-    let own_key = [c0_control::C0_HT, c0_control::C0_CR, c0_control::C0_ESC]
+    let own_key = [C0Control::C0_HT, C0Control::C0_CR, C0Control::C0_ESC]
         .iter()
         .any(|control| only_key == u64::from(control.key()));
     if only_key < 0x20 && !own_key {
@@ -2631,7 +2638,7 @@ fn byte_key(key: Key, erase: Option<cc_t>, client_name: &[u8]) -> Key {
 /// Whether the key timer of a partial key has expired. A timer not yet
 /// running starts: `escape-time` (at least 1ms), or at least 500ms while a
 /// paste end may be arriving or a query is outstanding.
-unsafe fn tty_keys_timer_expired(tty: *mut tty, input: &[u8]) -> bool {
+unsafe fn tty_keys_timer_expired(tty: *mut Tty, input: &[u8]) -> bool {
     if (*tty)
         .flags
         .contains(TtyFlags::KEY_TIMER)
@@ -2641,10 +2648,24 @@ unsafe fn tty_keys_timer_expired(tty: *mut tty, input: &[u8]) -> bool {
             .native
             .key_expired;
     }
-    let client = (*tty).client;
-    let name = LogBytes::c_str((*client).name);
+    let client = (&*tty).client_access();
+    let (client_name, input_requests_pending) = client.read(|client| {
+        (
+            client
+                .name()
+                .to_vec(),
+            !client
+                .input_requests
+                .is_empty(),
+        )
+    });
+    let name = LogBytes(&client_name);
     // C keeps escape-time in an int: the low 32 bits of the option number.
-    let mut delay = (&mut *global_options).number(b"escape-time") as i32;
+    let core = (&*tty).core();
+    let mut delay = core
+        .state()
+        .options(crate::config::options::OptionOwner::Global)
+        .number(b"escape-time") as i32;
     if delay == 0 {
         delay = 1;
     }
@@ -2665,10 +2686,7 @@ unsafe fn tty_keys_timer_expired(tty: *mut tty, input: &[u8]) -> bool {
         || !(*tty)
             .flags
             .contains(TtyFlags::ALL_REQUESTS)
-        || !(*client)
-            .input_requests
-            .tqh_first
-            .is_null();
+        || input_requests_pending;
     if waiting {
         crate::log_debug!("{name}: increasing delay (active query)");
         delay = delay.max(500);
@@ -2680,62 +2698,46 @@ unsafe fn tty_keys_timer_expired(tty: *mut tty, input: &[u8]) -> bool {
 
 /// Handles `key`, read from `sequence`: focus changes update the client, and
 /// any key but a handled reply goes to it.
-unsafe fn tty_keys_dispatch(tty: *mut tty, sequence: &[u8], key: Key, mouse: MouseEvent) {
-    let client = (*tty).client;
+unsafe fn tty_keys_dispatch(tty: *mut Tty, sequence: &[u8], key: Key, mouse: MouseEvent) {
+    let client = (&*tty).client_access();
+    let client_name = client.read(|client| {
+        client
+            .name()
+            .to_vec()
+    });
     crate::log_debug!(
         "{}: complete key {} {:#x}",
-        LogBytes::c_str((*client).name),
+        LogBytes(&client_name),
         LogBytes(until_nul(sequence)),
         u64::from(key),
     );
     tty_cancel_deadline(tty, DeadlineKind::TtyKey);
     (*tty).flags &= !TtyFlags::KEY_TIMER;
     if key == Key::FOCUS_OUT {
-        (*client).flags &= !(CLIENT_FOCUSED as u64);
-        let client_ref = &*client;
-        let session = &*client_ref.session;
-        let current = &*session.current();
-        window_update_focus(current.window());
-        events_fire_client(c"client-focus-out".as_ptr(), client);
+        let core = (&*tty).core();
+        server_client_update_from_tty(core.state(), (&*tty).client_key(), TtyClientUpdate::FocusOut);
     } else if key == Key::FOCUS_IN {
-        (*client).flags |= CLIENT_FOCUSED as u64;
-        events_fire_client(c"client-focus-in".as_ptr(), client);
-        let client_ref = &*client;
-        let session = &*client_ref.session;
-        let current = &*session.current();
-        window_update_focus(current.window());
+        let core = (&*tty).core();
+        server_client_update_from_tty(core.state(), (&*tty).client_key(), TtyClientUpdate::FocusIn);
     }
     if key == Key::UNKNOWN {
         return;
     }
-    // The event and its copy of the bytes are malloc'd: the client keeps and
-    // frees them when it takes the key.
-    let event = xcalloc(1, size_of::<key_event>()).cast::<key_event>();
-    (*event).key = key;
-    (*event).m = mouse;
-    (*event).buf = xmalloc(sequence.len()).cast();
-    (*event).len = sequence.len();
-    ptr::copy_nonoverlapping(
-        sequence.as_ptr(),
-        (*event)
-            .buf
-            .cast(),
-        sequence.len(),
-    );
-    if server_client_handle_key(client, event) == 0 {
-        free(
-            (*event)
-                .buf
-                .cast(),
-        );
-        free(event.cast());
-    }
+    let event = KeyEvent {
+        key,
+        m: mouse,
+        bytes: sequence.into(),
+        ..KeyEvent::default()
+    };
+    let core = (&*tty).core();
+    let client_key = (&*tty).client_key();
+    let _ = server_client_handle_key(core.state(), client_key, event, None);
 }
 
 /// Appends `bytes` from the client terminal and handles every key they
 /// complete. A refused allocation leaves the input as it was.
 pub(crate) unsafe fn tty_keys_feed(
-    tty: *mut tty,
+    tty: *mut Tty,
     bytes: &[u8],
 ) -> Result<(), std::collections::TryReserveError> {
     let terminal = &mut *tty;
@@ -2752,16 +2754,16 @@ pub(crate) unsafe fn tty_keys_feed(
 /// Takes the first key or reply off the tty's input and handles it. Returns
 /// whether something was taken: `false` once the input is empty or must wait
 /// for more.
-pub unsafe fn tty_keys_next(tty: *mut tty) -> bool {
+pub unsafe fn tty_keys_next(tty: *mut Tty) -> bool {
     // Nothing below touches the input buffer until its bytes are drained.
+    let client_name = (&*tty).client_name();
     let terminal = &*tty;
     let input_buffer = &*terminal.input;
     let input = core::slice::from_raw_parts(input_buffer.as_ptr(), input_buffer.len());
     if input.is_empty() {
         return false;
     }
-    let client = &*terminal.client;
-    let name = LogBytes::c_str(client.name);
+    let name = LogBytes(&client_name);
     crate::log_debug!("{name}: keys are {} ({})", input.len(), LogBytes(until_nul(input)));
 
     // Step 1: replies and value-carrying sequences, else plain keys.
@@ -2810,21 +2812,57 @@ pub unsafe fn tty_keys_next(tty: *mut tty) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::server_client::client;
+    use crate::app::server_client::Client;
     use std::mem::MaybeUninit;
+
+    #[test]
+    fn key_event_keeps_its_own_terminal_bytes() {
+        let mut terminal_input = vec![0x1b, b'[', b'A'];
+        let event = KeyEvent {
+            bytes: terminal_input
+                .as_slice()
+                .into(),
+            ..KeyEvent::default()
+        };
+
+        terminal_input.fill(0);
+
+        assert_eq!(
+            event
+                .bytes
+                .as_ref(),
+            b"\x1b[A"
+        );
+    }
+
+    /// DIFF.md: an empty `user-keys` entry adds nothing, where C read past its
+    /// terminator.
+    #[test]
+    fn an_empty_key_sequence_is_not_stored() {
+        let mut keys = KeyTrie::default();
+        keys.add(b"", Key::USER);
+        assert!(
+            keys.roots
+                .is_empty()
+        );
+        keys.add(b"zz", Key::USER);
+        assert_eq!(
+            keys.roots
+                .len(),
+            1
+        );
+    }
 
     /// Run `tty_keys_mouse` on `bytes` for a terminal whose previous report was
     /// button 1 pressed at (4,7).
     fn parse_mouse_event(bytes: &[u8]) -> ParseResult<Option<MouseEvent>> {
         // The parser only reads the client's name, for its log line.
-        let mut client_storage = Box::new(MaybeUninit::<client>::zeroed());
-        let client = client_storage.as_mut_ptr();
-        let mut terminal = tty::new();
+        let core = crate::app::core::test_core();
+        let mut client = Box::new(Client::empty());
+        client.name = Some(BString::from(b"mouse-test"));
+        let mut terminal = Tty::new();
         unsafe {
-            (*client).name = c"mouse-test"
-                .as_ptr()
-                .cast_mut();
-            terminal.client = client;
+            register_test_client(&mut terminal, core.handle(), client);
             terminal.mouse_last_x = 4;
             terminal.mouse_last_y = 7;
             terminal.mouse_last_b = 0;
@@ -2842,6 +2880,13 @@ mod tests {
             }
             result
         }
+    }
+
+    /// Registers `client` in `core` and makes it the one `terminal` belongs to.
+    unsafe fn register_test_client(terminal: &mut Tty, core: crate::app::core::CoreHandle, client: Box<Client>) {
+        let key = unsafe { core.with_registry(|registry| registry.try_insert_client(client)) }
+            .unwrap_or_else(|_| panic!("test client registry is full"));
+        terminal.set_client_identity(core, key);
     }
 
     #[test]
@@ -2906,8 +2951,7 @@ mod tests {
         //! recorded, and on hostile input.
 
         use super::super::*;
-        use crate::app::server_client::client;
-        use std::mem::MaybeUninit;
+        use crate::app::server_client::Client;
 
         /// Every truncation of each prefix, and each prefix followed by every
         /// string of up to `tail` bytes of `alphabet`.
@@ -2993,11 +3037,12 @@ mod tests {
             assert_eq!(extended_key(65, 2, None), Some(Key::from_char('A')));
             assert_eq!(extended_key(0x7f, 1, Some(0x7f)), Some(Key::BSPACE));
             assert_eq!(extended_key(0x11_0000, 1, None), None);
-            let mut client = Box::new(MaybeUninit::<client>::zeroed());
-            let mut terminal = tty::new();
+            let core = crate::app::core::test_core();
+            let mut client = Box::new(Client::empty());
+            client.name = Some(BString::from(b"extended"));
+            let mut terminal = Tty::new();
             unsafe {
-                (*client.as_mut_ptr()).name = c"extended".as_ptr();
-                terminal.client = client.as_mut_ptr();
+                super::register_test_client(&mut terminal, core.handle(), client);
                 // The key number keeps its low 32 bits: 2^32 + 97 is `a`.
                 assert_eq!(
                     tty_keys_extended_key(&raw mut terminal, b"\x1b[27;5;4294967393~"),
@@ -3165,17 +3210,13 @@ mod tests {
         //! before its representation changed.
 
         use std::collections::BTreeSet;
-        use std::ffi::{CStr, CString, c_char};
+        use std::ffi::{CStr, CString};
         use std::fmt::Write as _;
-        use std::mem::MaybeUninit;
 
         use crate::app::server::tests::message::global_options_guard;
-        use crate::app::server_client::client;
-        use crate::config::options::{
-            options_array_set, options_create, options_default, options_free, options_search,
-        };
-        use crate::environment::{environ_create, environ_free};
-        use crate::terminal::tty_term::{TermCaps, tty_term_create};
+        use crate::app::server_client::Client;
+        use crate::config::options::OptionDef;
+        use crate::terminal::tty_term::tty_term_create;
 
         use super::super::*;
 
@@ -3276,74 +3317,51 @@ mod tests {
         }
 
         struct Terminal {
-            client: Box<MaybeUninit<client>>,
-            tty: Box<tty>,
-            term: *mut TermCaps,
+            tty: Box<Tty>,
         }
 
         impl Terminal {
             /// A client terminal with the description `name` has, and its keys built.
-            unsafe fn open(name: &CStr, keys: &[&[u8]]) -> Self {
-                let mut client_storage = Box::new(MaybeUninit::<client>::zeroed());
-                let client = client_storage.as_mut_ptr();
-                let mut tty = Box::new(tty::new());
-                let capabilities: Vec<CString> = [b"clear=\x1b[H\x1b[2J".as_slice(), b"cup=\x1b[%i%p1%d;%p2%dH"]
+            unsafe fn open(core: &crate::app::core::CoreState, name: &CStr, keys: &[&[u8]]) -> Self {
+                let core_handle = core.handle();
+                let mut client = Box::new(Client::empty());
+                client.name = Some(BString::from(b"keys"));
+                client.core_handle = Some(core_handle);
+                let mut tty = Box::new(Tty::new());
+                let capabilities: Vec<BString> = [b"clear=\x1b[H\x1b[2J".as_slice(), b"cup=\x1b[%i%p1%d;%p2%dH"]
                     .iter()
                     .chain(keys)
-                    .map(|value| CString::new(*value).unwrap())
-                    .collect();
-                let mut pointers: Vec<*mut c_char> = capabilities
-                    .iter()
-                    .map(|value| {
-                        value
-                            .as_ptr()
-                            .cast_mut()
-                    })
+                    .map(|value| BString::from(*value))
                     .collect();
                 unsafe {
-                    (*client).name = c"keys".as_ptr();
-                    (*client).environ = environ_create();
-                    tty.client = client;
-                    let term = tty_term_create(
-                        &raw mut *tty,
-                        name.as_ptr()
-                            .cast_mut(),
-                        pointers.as_mut_ptr(),
-                        pointers.len() as u32,
-                    )
-                    .expect("the corpus terminal supports clear and cup");
-                    tty.term = term;
+                    super::register_test_client(&mut tty, core_handle, client);
+                    let term = tty_term_create(core, &raw mut *tty, name.to_bytes(), &capabilities)
+                        .expect("the corpus terminal supports clear and cup");
+                    tty.term = Some(term);
                     tty_keys_build(&raw mut *tty);
                     Self {
-                        client: client_storage,
                         tty,
-                        term,
                     }
                 }
             }
 
-            fn tty(&mut self) -> *mut tty {
+            fn tty(&mut self) -> *mut Tty {
                 &raw mut *self.tty
             }
         }
 
         impl Drop for Terminal {
             fn drop(&mut self) {
-                unsafe {
-                    // SAFETY: `tty_term_create` made the description with `Box::into_raw`.
-                    drop(Box::from_raw(self.term));
-                    environ_free(
-                        (*self
-                            .client
-                            .as_mut_ptr())
-                        .environ,
-                    );
-                }
+                drop(
+                    self.tty
+                        .term
+                        .take(),
+                );
             }
         }
 
         /// Every sequence the table stores a key for, in byte order.
-        unsafe fn stored_keys(tty: *mut tty) -> Vec<(Vec<u8>, Key)> {
+        unsafe fn stored_keys(tty: *mut Tty) -> Vec<(Vec<u8>, Key)> {
             fn walk(nodes: &[KeyTrieNode], prefix: &mut Vec<u8>, out: &mut Vec<(Vec<u8>, Key)>) {
                 for node in nodes {
                     prefix.push(node.byte);
@@ -3374,7 +3392,7 @@ mod tests {
         /// The table lookup `tty_keys_lookup` starts from: the bytes matched,
         /// whether longer sequences continue, and the keys its "keys in list"
         /// log line walks.
-        unsafe fn describe_find(tty: *mut tty, bytes: &[u8]) -> String {
+        unsafe fn describe_find(tty: *mut Tty, bytes: &[u8]) -> String {
             // SAFETY: callers keep the terminal and its key trie alive for this lookup.
             let terminal = unsafe { &*tty };
             let Some((node, size)) = terminal
@@ -3407,7 +3425,7 @@ mod tests {
         }
 
         /// One `tty_keys_lookup` call, starting with bracketed paste `pasting`.
-        unsafe fn describe_next(tty: *mut tty, bytes: &[u8], expired: bool, pasting: bool) -> String {
+        unsafe fn describe_next(tty: *mut Tty, bytes: &[u8], expired: bool, pasting: bool) -> String {
             unsafe {
                 if pasting {
                     (*tty).flags |= TtyFlags::BRACKET_PASTE;
@@ -3479,12 +3497,20 @@ mod tests {
         #[test]
         fn lookup_transcript_matches_the_c_shaped_tree() {
             let _guard = global_options_guard();
+            let core = crate::app::core::test_core();
             let mut transcript = String::new();
             unsafe {
-                assert!(global_options.is_null(), "another test left server options behind");
-                global_options = options_create(None);
-                for name in [c"terminal-overrides", c"terminal-features"] {
-                    assert!(!options_default(global_options, options_search(name.as_ptr())).is_null());
+                {
+                    let mut global_options = core
+                        .handle()
+                        .state()
+                        .global_options()
+                        .borrow_mut();
+                    for name in [c"terminal-overrides", c"terminal-features"] {
+                        let definition =
+                            OptionDef::find(name.to_bytes()).expect("terminal option is in the schema");
+                        global_options.set_default(definition);
+                    }
                 }
 
                 let cases: [(&CStr, &[&[u8]]); 3] = [
@@ -3494,7 +3520,7 @@ mod tests {
                 ];
                 let mut terminals = Vec::new();
                 for (name, keys) in cases {
-                    let mut terminal = Terminal::open(name, keys);
+                    let mut terminal = Terminal::open(&core, name, keys);
                     render(
                         &mut transcript,
                         name.to_str()
@@ -3506,13 +3532,23 @@ mod tests {
                 }
 
                 // `user-keys` changes rebuild the table of an open terminal.
-                let user_keys = options_default(global_options, options_search(c"user-keys".as_ptr()));
-                for (index, value) in USER_KEYS
-                    .iter()
-                    .enumerate()
                 {
-                    let index = CString::new(index.to_string()).unwrap();
-                    options_array_set(user_keys, &index, value, false).unwrap();
+                    let mut global_options = core
+                        .handle()
+                        .state()
+                        .global_options()
+                        .borrow_mut();
+                    let definition = OptionDef::find(b"user-keys").expect("user-keys is in the schema");
+                    let user_keys = global_options.set_default(definition);
+                    for (index, value) in USER_KEYS
+                        .iter()
+                        .enumerate()
+                    {
+                        let index = CString::new(index.to_string()).unwrap();
+                        user_keys
+                            .array_set(index.as_bytes(), value.to_bytes(), false)
+                            .unwrap();
+                    }
                 }
                 let user_probes: Vec<&[u8]> = USER_KEYS
                     .iter()
@@ -3523,8 +3559,6 @@ mod tests {
                 render(&mut transcript, "xterm-256color with user-keys", terminal, &user_probes);
 
                 drop(terminals);
-                options_free(global_options);
-                global_options = ptr::null_mut();
             }
 
             if let Some(path) = std::env::var_os(TRANSCRIPT_ENV) {

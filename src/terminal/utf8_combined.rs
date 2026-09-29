@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+
 //! Which characters join the one before them into a single cell: zero width joiners,
 //! variation selectors, emoji modifiers, regional indicator pairs and Hangul Jamo.
 
@@ -6,8 +8,8 @@ use crate::terminal::utf8::{Utf8Char, character_to_wide};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct hanguljamo_state(pub u32);
-impl hanguljamo_state {
+pub struct HangulJamoState(pub u32);
+impl HangulJamoState {
     pub const HANGULJAMO_STATE_NOT_HANGULJAMO: Self = Self(0);
     pub const HANGULJAMO_STATE_CHOSEONG: Self = Self(1);
     pub const HANGULJAMO_STATE_COMPOSABLE: Self = Self(2);
@@ -21,33 +23,26 @@ const EMOJI_VARIATION_SELECTOR: &[u8] = "\u{fe0f}".as_bytes();
 /// U+3164 HANGUL FILLER.
 const HANGUL_FILLER: &[u8] = "\u{3164}".as_bytes();
 
-/// Whether `*ud` ends with a zero width joiner.
-///
-/// # Safety
-/// `ud` must be valid to read.
-pub unsafe fn utf8_has_zwj(ud: *const Utf8Char) -> i32 {
-    (*ud)
+/// Whether `character` ends with a zero width joiner.
+pub fn utf8_has_zwj(character: &Utf8Char) -> bool {
+    character
         .as_bytes()
         .ends_with(ZERO_WIDTH_JOINER)
-        .into()
 }
 
-/// # Safety
-/// `ud` must be valid to read.
-pub unsafe fn utf8_is_zwj(ud: *const Utf8Char) -> i32 {
-    ((*ud).as_bytes() == ZERO_WIDTH_JOINER).into()
+/// Whether `character` is exactly a zero width joiner.
+pub fn utf8_is_zwj(character: &Utf8Char) -> bool {
+    character.as_bytes() == ZERO_WIDTH_JOINER
 }
 
-/// # Safety
-/// `ud` must be valid to read.
-pub unsafe fn utf8_is_vs(ud: *const Utf8Char) -> i32 {
-    ((*ud).as_bytes() == EMOJI_VARIATION_SELECTOR).into()
+/// Whether `character` is the emoji variation selector.
+pub fn utf8_is_vs(character: &Utf8Char) -> bool {
+    character.as_bytes() == EMOJI_VARIATION_SELECTOR
 }
 
-/// # Safety
-/// `ud` must be valid to read.
-pub unsafe fn utf8_is_hangul_filler(ud: *const Utf8Char) -> i32 {
-    ((*ud).as_bytes() == HANGUL_FILLER).into()
+/// Whether `character` is the Hangul filler.
+pub fn utf8_is_hangul_filler(character: &Utf8Char) -> bool {
+    character.as_bytes() == HANGUL_FILLER
 }
 
 /// U+1F1E6 to U+1F1FF, the letters flags are spelled with.
@@ -108,10 +103,9 @@ fn should_combine(with: &Utf8Char, add: &Utf8Char) -> bool {
     takes_skin_tone && (0x1f3fb..=0x1f3ff).contains(&with_codepoint)
 }
 
-/// # Safety
-/// `with` and `add` must be valid to read.
-pub unsafe fn utf8_should_combine(with: *const Utf8Char, add: *const Utf8Char) -> i32 {
-    should_combine(&*with, &*add).into()
+/// Whether `with` and `add` form a regional-indicator pair or an emoji skin-tone sequence.
+pub fn utf8_should_combine(with: &Utf8Char, add: &Utf8Char) -> bool {
+    should_combine(with, add)
 }
 
 /// The Hangul Jamo blocks (U+1100-U+11FF, U+A960-U+A97F, U+D7B0-U+D7FF) split by the
@@ -189,13 +183,13 @@ fn jamo_class(bytes: [u8; 3]) -> JamoClass {
 
 /// How `character` relates to `previous`: an initial consonant starts a syllable, and a
 /// vowel after an initial consonant or a final consonant after a vowel continues one.
-fn jamo_state(previous: &Utf8Char, character: &Utf8Char) -> hanguljamo_state {
+fn jamo_state(previous: &Utf8Char, character: &Utf8Char) -> HangulJamoState {
     let Ok(bytes) = <[u8; 3]>::try_from(character.as_bytes()) else {
-        return hanguljamo_state::HANGULJAMO_STATE_NOT_HANGULJAMO;
+        return HangulJamoState::HANGULJAMO_STATE_NOT_HANGULJAMO;
     };
     let class_before = match jamo_class(bytes) {
-        JamoClass::NotJamo => return hanguljamo_state::HANGULJAMO_STATE_NOT_HANGULJAMO,
-        JamoClass::Choseong => return hanguljamo_state::HANGULJAMO_STATE_CHOSEONG,
+        JamoClass::NotJamo => return HangulJamoState::HANGULJAMO_STATE_NOT_HANGULJAMO,
+        JamoClass::Choseong => return HangulJamoState::HANGULJAMO_STATE_CHOSEONG,
         JamoClass::Jungseong => JamoClass::Choseong,
         JamoClass::Jongseong => JamoClass::Jungseong,
     };
@@ -204,15 +198,14 @@ fn jamo_state(previous: &Utf8Char, character: &Utf8Char) -> hanguljamo_state {
         .as_bytes()
         .last_chunk::<3>()
     {
-        Some(&last) if jamo_class(last) == class_before => hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE,
-        _ => hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE,
+        Some(&last) if jamo_class(last) == class_before => HangulJamoState::HANGULJAMO_STATE_COMPOSABLE,
+        _ => HangulJamoState::HANGULJAMO_STATE_NOT_COMPOSABLE,
     }
 }
 
-/// # Safety
-/// `p_ud` and `ud` must be valid to read.
-pub unsafe fn hanguljamo_check_state(p_ud: *const Utf8Char, ud: *const Utf8Char) -> hanguljamo_state {
-    jamo_state(&*p_ud, &*ud)
+/// How `character` extends the Hangul Jamo sequence ending in `previous`.
+pub fn hanguljamo_check_state(previous: &Utf8Char, character: &Utf8Char) -> HangulJamoState {
+    jamo_state(previous, character)
 }
 
 // Checked against the C2Rust translation with the differential run described in
@@ -230,15 +223,13 @@ mod tests {
     #[test]
     fn joiner_selector_and_filler_match_whole_characters() {
         let joined = character("\u{1f468}\u{200d}");
-        unsafe {
-            assert_eq!(utf8_has_zwj(&joined), 1);
-            assert_eq!(utf8_is_zwj(&joined), 0);
-            assert_eq!(utf8_is_zwj(&character("\u{200d}")), 1);
-            assert_eq!(utf8_has_zwj(&character("a")), 0);
-            assert_eq!(utf8_is_vs(&character("\u{fe0f}")), 1);
-            assert_eq!(utf8_is_vs(&character("\u{fe0e}")), 0);
-            assert_eq!(utf8_is_hangul_filler(&character("\u{3164}")), 1);
-        }
+        assert!(utf8_has_zwj(&joined));
+        assert!(!utf8_is_zwj(&joined));
+        assert!(utf8_is_zwj(&character("\u{200d}")));
+        assert!(!utf8_has_zwj(&character("a")));
+        assert!(utf8_is_vs(&character("\u{fe0f}")));
+        assert!(!utf8_is_vs(&character("\u{fe0e}")));
+        assert!(utf8_is_hangul_filler(&character("\u{3164}")));
     }
 
     #[test]
@@ -264,20 +255,20 @@ mod tests {
         let vowel = character("\u{1161}");
         let last = character("\u{11a8}");
         let state = |previous: &Utf8Char, next: &Utf8Char| jamo_state(previous, next);
-        assert!(state(&Utf8Char::EMPTY, &initial) == hanguljamo_state::HANGULJAMO_STATE_CHOSEONG);
-        assert!(state(&initial, &vowel) == hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE);
-        assert!(state(&character("\u{1100}\u{1161}"), &last) == hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE);
-        assert!(state(&initial, &last) == hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE);
-        assert!(state(&character("a"), &vowel) == hanguljamo_state::HANGULJAMO_STATE_NOT_COMPOSABLE);
-        assert!(state(&initial, &character("a")) == hanguljamo_state::HANGULJAMO_STATE_NOT_HANGULJAMO);
+        assert!(state(&Utf8Char::EMPTY, &initial) == HangulJamoState::HANGULJAMO_STATE_CHOSEONG);
+        assert!(state(&initial, &vowel) == HangulJamoState::HANGULJAMO_STATE_COMPOSABLE);
+        assert!(state(&character("\u{1100}\u{1161}"), &last) == HangulJamoState::HANGULJAMO_STATE_COMPOSABLE);
+        assert!(state(&initial, &last) == HangulJamoState::HANGULJAMO_STATE_NOT_COMPOSABLE);
+        assert!(state(&character("a"), &vowel) == HangulJamoState::HANGULJAMO_STATE_NOT_COMPOSABLE);
+        assert!(state(&initial, &character("a")) == HangulJamoState::HANGULJAMO_STATE_NOT_HANGULJAMO);
         // Extended blocks and fillers classify like their base letters.
         assert!(
             state(&character("\u{a960}"), &character("\u{d7b0}"))
-                == hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE
+                == HangulJamoState::HANGULJAMO_STATE_COMPOSABLE
         );
         assert!(
             state(&character("\u{115f}"), &character("\u{1160}"))
-                == hanguljamo_state::HANGULJAMO_STATE_COMPOSABLE
+                == HangulJamoState::HANGULJAMO_STATE_COMPOSABLE
         );
     }
 }

@@ -1,43 +1,41 @@
-pub use crate::app::server_client::client;
+pub use crate::app::server_client::Client;
 use crate::app::server_fn::{server_lock, server_lock_client, server_lock_session};
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{cmdq_get_target, cmdq_get_target_client};
 use crate::mux::resize::recalculate_sizes;
 use std::ptr;
 
-pub use crate::command::arguments::args_parse;
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+pub use crate::command::arguments::ArgumentParseSpec;
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::{CMD_TARGET_CLIENT_USAGE, CMD_TARGET_SESSION_USAGE, CmdEntryFlags};
-pub static cmd_lock_server_entry: cmd_entry = cmd_entry {
+pub static cmd_lock_server_entry: CommandEntry = CommandEntry {
     name: c"lock-server",
     alias: Some(c"lock"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"",
         lower: 0,
         upper: 0,
         cb: None,
     },
     usage: c"",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag::NONE,
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec::NONE,
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_lock_server_exec,
 };
-pub static cmd_lock_session_entry: cmd_entry = cmd_entry {
+pub static cmd_lock_session_entry: CommandEntry = CommandEntry {
     name: c"lock-session",
     alias: Some(c"locks"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"t:",
         lower: 0,
         upper: 0,
         cb: None,
     },
     usage: CMD_TARGET_SESSION_USAGE,
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Session,
         flags: FindFlags::empty(),
@@ -45,28 +43,27 @@ pub static cmd_lock_session_entry: cmd_entry = cmd_entry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_lock_server_exec,
 };
-pub static cmd_lock_client_entry: cmd_entry = cmd_entry {
+pub static cmd_lock_client_entry: CommandEntry = CommandEntry {
     name: c"lock-client",
     alias: Some(c"lockc"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"t:",
         lower: 0,
         upper: 0,
         cb: None,
     },
     usage: CMD_TARGET_CLIENT_USAGE,
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag::NONE,
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec::NONE,
     flags: CmdEntryFlags::AFTER_HOOK.union(CmdEntryFlags::CLIENT_T_FLAG),
     exec: cmd_lock_server_exec,
 };
 unsafe fn cmd_lock_server_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    _io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
-    let target = cmdq_get_target(item);
-    let mut tc: *mut client = cmdq_get_target_client(item);
+    let target = ctx.target();
+    let mut tc: *mut Client = ctx.target_client();
     if ptr::eq(command.entry(), &cmd_lock_server_entry) {
         server_lock();
     } else if ptr::eq(command.entry(), &cmd_lock_session_entry) {

@@ -1,55 +1,46 @@
-pub use crate::app::server_client::client;
-pub use crate::command::cmd_find::cmd_find_state;
-use crate::environment::{environ_create, environ_free};
+pub use crate::app::server_client::Client;
+pub use crate::command::cmd_find::FindState;
 use crate::platform::libc_bindings::free;
 use std::ffi::CStr;
 use std::ptr;
 
 use crate::command::arguments::Args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{cmdq_get_client, cmdq_get_target_client};
-use crate::format::format_single_bytes;
-pub use crate::mux::session::session;
+use crate::format::format_single;
+pub use crate::mux::session::Session;
 
-pub use crate::mux::window::winlink;
+pub use crate::mux::window::WinLink;
 
-pub use crate::command::arguments::args_parse;
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+pub use crate::command::arguments::ArgumentParseSpec;
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::app::server_fn::{server_redraw_session, server_redraw_session_group, server_status_session_group};
-use crate::app::tmux::{check_name_bytes, clean_name, clean_name_bytes};
-use crate::command::arguments::{args_get, args_to_vector};
-use crate::command::cmd::cmd_free_argv;
+use crate::app::tmux::{check_name, clean_name};
 use crate::command::cmd_find::cmd_find_from_winlink;
-use crate::command::cmd_queue::{
-    cmdq_error_fmt, cmdq_get_current, cmdq_get_target, cmdq_insert_hook, cmdq_print_data,
-};
 use crate::mux::resize::recalculate_sizes;
 use crate::mux::session::session_set_current;
-use crate::mux::spawn::spawn_context;
+use crate::mux::spawn::SpawnContext;
 use crate::mux::spawn::spawn_window;
 use crate::mux::window::{winlink_find_by_index, winlink_shuffle_up, winlinks_first, winlinks_next};
-use crate::platform::bytes::build_c_string_or_fatal;
 use bstr::BString;
 pub const SPAWN_KILL: i32 = 0x1 as i32;
 pub const SPAWN_DETACHED: i32 = 0x2 as i32;
 pub const SPAWN_EMPTY: i32 = 0x40 as i32;
 pub const NEW_WINDOW_TEMPLATE: &CStr = c"#{session_name}:#{window_index}.#{pane_index}";
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_new_window_entry: cmd_entry = cmd_entry {
+pub static cmd_new_window_entry: CommandEntry = CommandEntry {
     name: c"new-window",
     alias: Some(c"neww"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"abc:de:EF:kn:PSt:",
         lower: 0,
         upper: -1,
         cb: None,
     },
     usage: c"[-abdEkPS] [-c start-directory] [-e environment] [-F format] [-n window-name] [-t target-window] [shell-command [argument ...]]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Window,
         flags: FindFlags::WINDOW_INDEX,
@@ -59,64 +50,67 @@ pub static cmd_new_window_entry: cmd_entry = cmd_entry {
 };
 unsafe fn cmd_new_window_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     let args: *mut Args = crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
     // SAFETY: command arguments outlive this handler and are only read here.
     let arguments = &*args;
-    let mut c: *mut client = cmdq_get_client(item);
-    let mut current: *mut cmd_find_state = cmdq_get_current(item);
-    let target = cmdq_get_target(item);
-    let mut sc = spawn_context::default();
-    let mut tc: *mut client = cmdq_get_target_client(item);
-    let mut s: *mut session = target.session();
-    let mut wl: *mut winlink = target.winlink();
-    let mut new_wl: *mut winlink = ptr::null_mut();
+    let mut c: *mut Client = ctx.client();
+    let mut current: *mut FindState = ctx.current();
+    let target = ctx.target();
+    let mut sc = SpawnContext::default();
+    let mut tc: *mut Client = ctx.target_client();
+    let mut s: *mut Session = target.session();
+    let mut wl: *mut WinLink = target.winlink();
+    let mut new_wl: *mut WinLink = ptr::null_mut();
     let mut idx: i32 = target.index;
     let mut before: i32 = 0;
     let count = arguments.count();
     let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut wname: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut window_name: Option<BString> = None;
-    let mut new_target = cmd_find_state::default();
+    let mut new_target = FindState::default();
     let has_empty_command = matches!(arguments.string(0), Some(value) if value.is_empty());
     if arguments.flag_count(b'E') != 0 && count != 0 && (count != 1 || !has_empty_command) {
-        cmdq_error_fmt(item, |message| message.bytes(b"command cannot be given for empty pane"));
+        ctx.error_fmt(|message| message.bytes(b"command cannot be given for empty pane"));
         return Err(CmdError);
     }
     if let Some(name_format) = arguments.get(b'n') {
         let expanded =
-            format_single_bytes(io.core_handle(), item, name_format, c, s, ptr::null_mut(), ptr::null_mut());
-        if !check_name_bytes(&expanded) {
-            cmdq_error_fmt(item, |message| {
+            format_single(ctx.core_handle(), ctx.item_id(), name_format, c, s, ptr::null_mut(), ptr::null_mut());
+        if !check_name(&expanded) {
+            ctx.error_fmt(|message| {
                 message.bytes(b"invalid window name: ");
                 message.bytes(&expanded);
             });
             return Err(CmdError);
         }
-        window_name = clean_name_bytes(&expanded, false);
-        wname = clean_name(build_c_string_or_fatal(|value| value.bytes(&expanded)).as_ptr(), 0 as i32);
+        window_name = clean_name(&expanded, false);
     }
     if arguments.flag_count(b'S') != 0 {
         if idx != -1 as i32 {
             new_wl = winlink_find_by_index(&raw mut (*s).windows, idx);
         } else if let Some(window_name) = &window_name {
-            let expanded =
-                format_single_bytes(io.core_handle(), item, window_name, c, s, ptr::null_mut(), ptr::null_mut());
+            let expanded = format_single(
+                ctx.core_handle(),
+                ctx.item_id(),
+                window_name,
+                c,
+                s,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
             wl = winlinks_first(&raw mut (*s).windows);
             while !wl.is_null() {
                 let winlink = &*wl;
                 let window = &*winlink.window();
-                if CStr::from_ptr(window.name).to_bytes() == expanded {
+                if window.name == expanded {
                     if new_wl.is_null() {
                         new_wl = wl;
                     } else {
-                        cmdq_error_fmt(item, |message| {
+                        ctx.error_fmt(|message| {
                             message.bytes(b"multiple windows named ");
                             message.bytes(window_name);
                         });
-                        free(wname as *mut ::core::ffi::c_void);
                         return Err(CmdError);
                     }
                 }
@@ -125,7 +119,6 @@ unsafe fn cmd_new_window_exec(
         }
     }
     if !new_wl.is_null() {
-        free(wname as *mut ::core::ffi::c_void);
         if arguments.flag_count(b'd') != 0 {
             return Ok(CmdFlow::Normal);
         }
@@ -134,13 +127,13 @@ unsafe fn cmd_new_window_exec(
         }
         if !c.is_null()
             && !(*c)
-                .session
+                .session()
                 .is_null()
         {
             let session = &*s;
             let current_winlink = &*session.current();
             let window = &mut *current_winlink.window();
-            window.latest = c.cast();
+            window.latest = (*c).model_key;
         }
         recalculate_sizes();
         return Ok(CmdFlow::Normal);
@@ -152,22 +145,20 @@ unsafe fn cmd_new_window_exec(
             idx = target.index;
         }
     }
-    sc.item = item;
     sc.set_session(s.as_ref());
-    sc.client = tc;
-    sc.name = wname;
-    args_to_vector(args, &raw mut sc.argc, &raw mut sc.argv);
-    sc.environ = environ_create();
-    // SAFETY: this newly created environment is uniquely owned by the spawn context.
-    let environment = &mut *sc.environ;
+    sc.name = window_name;
+    sc.set_arguments(arguments);
+    let environment = &mut sc.environment;
     for value in arguments.flag_values(b'e') {
         let variable = value
             .string()
             .expect("environment flag must be a string");
-        environment.put_bytes(variable, false);
+        environment.put(variable, false);
     }
     sc.index = idx;
-    sc.cwd = args_get(args, 'c' as u8);
+    sc.cwd = arguments
+        .get(b'c')
+        .map(BString::from);
     sc.flags = 0 as i32;
     if arguments.flag_count(b'E') != 0 || count == 1 && has_empty_command {
         sc.flags |= SPAWN_EMPTY;
@@ -178,21 +169,13 @@ unsafe fn cmd_new_window_exec(
     if arguments.flag_count(b'k') != 0 {
         sc.flags |= SPAWN_KILL;
     }
-    new_wl = spawn_window(&raw mut sc, &raw mut cause);
+    new_wl = spawn_window(&raw mut sc, &raw mut cause, Some(ctx.item_id()), tc);
     if new_wl.is_null() {
-        cmdq_error_fmt(item, |message| {
+        ctx.error_fmt(|message| {
             message.bytes(b"create window failed: ");
             message.c_str(cause);
         });
         free(cause as *mut ::core::ffi::c_void);
-        if !sc
-            .argv
-            .is_null()
-        {
-            cmd_free_argv(sc.argc, sc.argv);
-        }
-        environ_free(sc.environ);
-        free(wname as *mut ::core::ffi::c_void);
         return Err(CmdError);
     } else {
         let session = &*s;
@@ -208,19 +191,12 @@ unsafe fn cmd_new_window_exec(
                 .map_or(NEW_WINDOW_TEMPLATE.to_bytes(), AsRef::as_ref);
             let new_winlink = &*new_wl;
             let window = &*new_winlink.window();
-            let expanded = format_single_bytes(io.core_handle(), item, template, tc, s, new_wl, window.active());
-            cmdq_print_data(item, &expanded);
+            let expanded =
+                format_single(ctx.core_handle(), ctx.item_id(), template, tc, s, new_wl, window.active());
+            ctx.print_data(&expanded);
         }
         cmd_find_from_winlink(&mut new_target, new_wl, FindFlags::empty());
-        cmdq_insert_hook(s, item, Some(&new_target), |name| name.bytes(b"after-new-window"));
-        if !sc
-            .argv
-            .is_null()
-        {
-            cmd_free_argv(sc.argc, sc.argv);
-        }
-        environ_free(sc.environ);
-        free(wname as *mut ::core::ffi::c_void);
+        ctx.insert_hook(Some(&new_target), |name| name.bytes(b"after-new-window"));
         return Ok(CmdFlow::Normal);
     };
 }

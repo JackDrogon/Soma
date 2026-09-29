@@ -2,12 +2,10 @@ use crate::app::server_client::server_client_remove_pane;
 use crate::app::server_fn::server_redraw_window;
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_source, cmdq_get_target};
-use crate::events::events_fire_window;
+use crate::events::{Notification, NotificationData, events_fire};
 use crate::mux::layout::layout_fix_panes;
 
-pub use crate::mux::window::{window, window_pane};
+pub use crate::mux::window::{Pane, Window};
 use crate::mux::window::{
     window_fire_pane_moved, window_pane_is_floating, window_pane_resize, window_pane_stack_remove,
     window_pop_zoom, window_push_zoom, window_set_active_pane,
@@ -15,27 +13,27 @@ use crate::mux::window::{
 use crate::ui::screen_redraw::redraw_invalidate_scene;
 use std::ptr;
 
-pub use crate::command::arguments::args_parse;
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+pub use crate::command::arguments::ArgumentParseSpec;
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_swap_pane_entry: cmd_entry = cmd_entry {
+pub static cmd_swap_pane_entry: CommandEntry = CommandEntry {
     name: c"swap-pane",
     alias: Some(c"swapp"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"dDs:t:UZ",
         lower: 0,
         upper: 0,
         cb: None,
     },
     usage: c"[-dDUZ] [-s src-pane] [-t dst-pane]",
-    source: cmd_entry_flag {
+    source: CommandTargetSpec {
         flag: Some(b's'),
         r#type: TargetKind::Pane,
         flags: FindFlags::DEFAULT_MARKED,
     },
-    target: cmd_entry_flag {
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Pane,
         flags: FindFlags::empty(),
@@ -43,7 +41,7 @@ pub static cmd_swap_pane_entry: cmd_entry = cmd_entry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_swap_pane_exec,
 };
-unsafe fn cmd_swap_pane_next_tiled_pane(w: *mut window, mut wp: *mut window_pane) -> *mut window_pane {
+unsafe fn cmd_swap_pane_next_tiled_pane(w: *mut Window, mut wp: *mut Pane) -> *mut Pane {
     while !wp.is_null() {
         let pane = &*wp;
         let window = &*pane.window();
@@ -60,7 +58,7 @@ unsafe fn cmd_swap_pane_next_tiled_pane(w: *mut window, mut wp: *mut window_pane
     }
     return wp;
 }
-unsafe fn cmd_swap_pane_prev_tiled_pane(w: *mut window, mut wp: *mut window_pane) -> *mut window_pane {
+unsafe fn cmd_swap_pane_prev_tiled_pane(w: *mut Window, mut wp: *mut Pane) -> *mut Pane {
     while !wp.is_null() {
         let pane = &*wp;
         let window = &*pane.window();
@@ -79,18 +77,17 @@ unsafe fn cmd_swap_pane_prev_tiled_pane(w: *mut window, mut wp: *mut window_pane
 }
 unsafe fn cmd_swap_pane_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    _io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     // SAFETY: command arguments remain live for the command execution.
     let arguments = &*cmd_get_args((&raw const *command).cast_mut());
-    let source = cmdq_get_source(item);
-    let target = cmdq_get_target(item);
-    let mut src_w: *mut window = ptr::null_mut();
-    let mut dst_w: *mut window = ptr::null_mut();
-    let mut tmp_wp: *mut window_pane = ptr::null_mut();
-    let mut src_wp: *mut window_pane = ptr::null_mut();
-    let mut dst_wp: *mut window_pane = ptr::null_mut();
+    let source = ctx.source();
+    let target = ctx.target();
+    let mut src_w: *mut Window = ptr::null_mut();
+    let mut dst_w: *mut Window = ptr::null_mut();
+    let mut tmp_wp: *mut Pane = ptr::null_mut();
+    let mut src_wp: *mut Pane = ptr::null_mut();
+    let mut dst_wp: *mut Pane = ptr::null_mut();
     let mut source_cell = None;
     let mut destination_cell = None;
     let mut sx: u32 = 0;
@@ -118,7 +115,7 @@ unsafe fn cmd_swap_pane_exec(
         destination_window.modal()
     };
     if src_wp == source_modal || dst_wp == destination_modal {
-        cmdq_error_fmt(item, |message| message.bytes(b"pane is modal"));
+        ctx.error_fmt(|message| message.bytes(b"pane is modal"));
         return Err(CmdError);
     }
     if window_push_zoom(dst_w, 0 as i32, i32::from(arguments.flag_count(b'Z') != 0)) != 0 {
@@ -126,7 +123,7 @@ unsafe fn cmd_swap_pane_exec(
     }
     if arguments.flag_count(b'D') != 0 {
         if window_pane_is_floating(dst_wp) != 0 {
-            cmdq_error_fmt(item, |message| message.bytes(b"cannot swap down on floating pane"));
+            ctx.error_fmt(|message| message.bytes(b"cannot swap down on floating pane"));
             return Err(CmdError);
         }
         src_w = dst_w;
@@ -138,7 +135,7 @@ unsafe fn cmd_swap_pane_exec(
         }
     } else if arguments.flag_count(b'U') != 0 {
         if window_pane_is_floating(dst_wp) != 0 {
-            cmdq_error_fmt(item, |message| message.bytes(b"cannot swap up on floating pane"));
+            ctx.error_fmt(|message| message.bytes(b"cannot swap up on floating pane"));
             return Err(CmdError);
         }
         src_w = dst_w;
@@ -254,10 +251,16 @@ unsafe fn cmd_swap_pane_exec(
             window_pane_stack_remove(&raw mut (*dst_w).last_panes, dst_wp);
             (*src_wp)
                 .palette
-                .update_from_options((*src_wp).options);
+                .update_from_options(
+                    ctx.core(),
+                    crate::config::options::OptionOwner::Pane((*src_wp).model_key()),
+                );
             (*dst_wp)
                 .palette
-                .update_from_options((*dst_wp).options);
+                .update_from_options(
+                    ctx.core(),
+                    crate::config::options::OptionOwner::Pane((*dst_wp).model_key()),
+                );
             layout_fix_panes(&mut *src_w, None);
             redraw_invalidate_scene(src_w);
             server_redraw_window(src_w);
@@ -269,9 +272,9 @@ unsafe fn cmd_swap_pane_exec(
             window_fire_pane_moved(src_wp, src_w, src_idx, dst_w, dst_idx);
             window_fire_pane_moved(dst_wp, dst_w, dst_idx, src_w, src_idx);
         }
-        events_fire_window(b"window-layout-changed\0".as_ptr() as *const ::core::ffi::c_char, src_w);
+        events_fire(Notification::WindowLayoutChanged(NotificationData::for_window(&mut *src_w)));
         if src_w != dst_w {
-            events_fire_window(b"window-layout-changed\0".as_ptr() as *const ::core::ffi::c_char, dst_w);
+            events_fire(Notification::WindowLayoutChanged(NotificationData::for_window(&mut *dst_w)));
         }
     }
     if window_pop_zoom(src_w) != 0 {

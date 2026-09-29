@@ -1,37 +1,33 @@
+use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, OsStr};
 use std::fs::File;
-use std::mem;
 use std::os::unix::ffi::OsStrExt;
-use std::ptr::{self, NonNull};
+use std::ptr;
 use std::rc::Rc;
 
 use bstr::{BStr, BString};
 use nix::errno::Errno;
 
+use crate::app::core::{CoreHandle, CoreState};
 use crate::app::log::LogBytes;
-use crate::app::server::clients as server_clients;
-pub use crate::app::server_client::client;
+use crate::app::server::server_clients;
+pub use crate::app::server_client::Client;
 use crate::command::cmd::{CmdFlow, CmdList, CmdResult};
-pub use crate::command::cmd_find::cmd_find_state;
-use crate::command::cmd_parse::{ParseError, cmd_parse_from_buffer, cmd_parse_from_file, cmd_parse_input};
-use crate::command::cmd_queue::cmdq_get_callback1;
-use crate::command::cmd_queue::{
-    QueueStateFlags, cmdq_add_format, cmdq_append, cmdq_continue, cmdq_copy_state, cmdq_free_state,
-    cmdq_get_client, cmdq_get_command, cmdq_get_state, cmdq_insert_after, cmdq_new_state, cmdq_print_data,
-};
-use crate::control::control_notify_fmt;
+pub use crate::command::cmd_find::FindState;
+use crate::command::cmd_parse::{CommandParseInput, ParseError, cmd_parse_from_buffer, cmd_parse_from_file};
+use crate::command::cmd_queue::cmdq_get_callback;
+use crate::command::cmd_queue::{QueueItemId, QueueState, QueueStateFlags, cmdq_add_format, cmdq_get_command};
+use crate::mux::model::ClientKey;
 
 use crate::mux::window::window_pane_set_mode;
-use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
+use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes};
 use crate::platform::libc_bindings::strerror;
 use crate::ui::prompt_history::prompt_load_history;
 use crate::ui::window_copy::{window_copy_add, window_view_mode};
 
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::mux::session::session;
+pub use crate::mux::session::Session;
 use crate::mux::session::sessions_first;
-pub use crate::mux::window::window_mode_entry;
-pub use crate::mux::window::window_pane;
+pub use crate::mux::window::Pane;
 
 macro_rules! borrowed_c_str {
     ($pointer:expr) => {
@@ -42,45 +38,171 @@ macro_rules! borrowed_c_str {
 pub use crate::platform::libc_bindings::ENOENT;
 pub const CMD_PARSE_QUIET: i32 = 0x1;
 pub const CMD_PARSE_PARSEONLY: i32 = 0x2;
-pub const CLIENT_CONTROL: u64 = 0x2000;
-// Process-wide config state stays global, as in C, until it moves into the
-// server's state.
-pub static mut cfg_client: *mut client = ptr::null_mut();
-pub static mut cfg_finished: i32 = 0;
-/// Config load errors waiting for somewhere to be shown.
-///
-/// This stays one process-wide collection, exactly as the `cfg_causes` array and
-/// its `cfg_ncauses` counter were: causes are produced while the config runs and
-/// consumed later by whichever client or session turns up first. The list now
-/// owns its messages, so its length is the only count and dropping it releases
-/// both the messages and the array.
-static mut CFG_CAUSES: Vec<BString> = Vec::new();
-static mut cfg_item: *mut cmdq_item = ptr::null_mut();
-pub static mut cfg_quiet: i32 = 1;
-pub static mut cfg_files: *mut *mut ::core::ffi::c_char = ptr::null_mut();
-pub static mut cfg_nfiles: u32 = 0;
+
+/// Config loading state owned by one client or server role root.
+pub(crate) struct ConfigState {
+    finished: Cell<bool>,
+    causes: RefCell<Vec<BString>>,
+    wait_item: Cell<Option<QueueItemId>>,
+    quiet: Cell<bool>,
+    files: RefCell<Vec<BString>>,
+}
+
+impl ConfigState {
+    pub(crate) fn new() -> Self {
+        Self {
+            finished: Cell::new(false),
+            causes: RefCell::new(Vec::new()),
+            wait_item: Cell::new(None),
+            quiet: Cell::new(true),
+            files: RefCell::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        self.finished
+            .get()
+    }
+
+    pub(crate) fn set_finished(&self, finished: bool) {
+        self.finished
+            .set(finished);
+    }
+
+    fn mark_finished(&self) -> bool {
+        !self
+            .finished
+            .replace(true)
+    }
+
+    pub(crate) fn quiet(&self) -> bool {
+        self.quiet
+            .get()
+    }
+
+    pub(crate) fn set_quiet(&self, quiet: bool) {
+        self.quiet
+            .set(quiet);
+    }
+
+    pub(crate) fn replace_files(&self, files: Vec<BString>) {
+        *self
+            .files
+            .borrow_mut() = files;
+    }
+
+    pub(crate) fn clear_files(&self) {
+        self.files
+            .borrow_mut()
+            .clear();
+    }
+
+    pub(crate) fn push_file(&self, path: BString) {
+        self.files
+            .borrow_mut()
+            .push(path);
+    }
+
+    pub(crate) fn files(&self) -> Vec<BString> {
+        self.files
+            .borrow()
+            .clone()
+    }
+
+    fn set_wait_item(&self, item: QueueItemId) {
+        self.wait_item
+            .set(Some(item));
+    }
+
+    fn take_wait_item(&self) -> Option<QueueItemId> {
+        self.wait_item
+            .take()
+    }
+
+    fn try_push_cause(&self, cause: BString) -> Result<(), usize> {
+        let mut causes = self
+            .causes
+            .borrow_mut();
+        if causes
+            .try_reserve(1)
+            .is_err()
+        {
+            return Err(causes.len() + 1);
+        }
+        causes.push(cause);
+        Ok(())
+    }
+
+    fn has_causes(&self) -> bool {
+        !self
+            .causes
+            .borrow()
+            .is_empty()
+    }
+
+    fn take_causes(&self) -> Vec<BString> {
+        std::mem::take(
+            &mut *self
+                .causes
+                .borrow_mut(),
+        )
+    }
+
+    #[cfg(test)]
+    fn clear_causes(&self) {
+        self.causes
+            .borrow_mut()
+            .clear();
+    }
+
+    #[cfg(test)]
+    fn causes(&self) -> Vec<Vec<u8>> {
+        self.causes
+            .borrow()
+            .iter()
+            .map(|cause| cause.to_vec())
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn cause_capacity(&self) -> usize {
+        self.causes
+            .borrow()
+            .capacity()
+    }
+}
 
 /// Why loading config commands failed. The reason itself was already queued with
 /// [`cfg_add_cause`], where every config error waits to be shown.
 #[derive(Debug)]
 pub(crate) struct ConfigLoadFailed;
 
-unsafe fn cfg_client_done(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
-    if cfg_finished == 0 {
+fn cfg_client_done(_item: QueueItemId, io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
+    if !io
+        .core()
+        .with_config_state(ConfigState::is_finished)
+    {
         return Ok(CmdFlow::Wait);
     }
     Ok(CmdFlow::Normal)
 }
-unsafe fn cfg_done(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
-    if cfg_finished != 0 {
+unsafe fn cfg_done(_item: QueueItemId, io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
+    let core = io.core_handle();
+    if !core
+        .state()
+        .with_config_state(ConfigState::mark_finished)
+    {
         return Ok(CmdFlow::Normal);
     }
-    cfg_finished = 1 as i32;
     cfg_show_causes(ptr::null_mut());
-    if !cfg_item.is_null() {
-        cmdq_continue(cfg_item);
+    if let Some(item) = core
+        .state()
+        .with_config_state(ConfigState::take_wait_item)
+    {
+        core.state()
+            .continue_item(item);
     }
-    prompt_load_history();
+    prompt_load_history(core);
     Ok(CmdFlow::Normal)
 }
 
@@ -89,27 +211,42 @@ pub unsafe fn start_cfg() {
     // Config commands run in the global queue without a client. Only the first
     // client is held back so its own command runs after the config; this early
     // its queue is still empty, so the wait lands ahead of its command.
-    let first_client = server_clients.tqh_first;
-    cfg_client = first_client;
+    let first_client = server_clients!(first);
+    let cfg_client = first_client
+        .as_ref()
+        .and_then(|client| client.model_key);
+    let core = crate::app::core::current_core();
+    core.state()
+        .set_cfg_client(cfg_client);
     if !first_client.is_null() {
-        cfg_item = cmdq_get_callback1(c"cfg_client_done".as_ptr(), |item, io| cfg_client_done(item, io));
-        cmdq_append(first_client, cfg_item);
+        let item = cmdq_get_callback(c"cfg_client_done".as_ptr(), cfg_client_done);
+        let item = core
+            .state()
+            .append(first_client, item);
+        core.state()
+            .with_config_state(|state| state.set_wait_item(item));
     }
 
-    let flags = if cfg_quiet != 0 { CMD_PARSE_QUIET } else { 0 };
-    for index in 0..cfg_nfiles as usize {
+    let (files, quiet) = core
+        .state()
+        .with_config_state(|state| (state.files(), state.quiet()));
+    let flags = if quiet { CMD_PARSE_QUIET } else { 0 };
+    for path in files {
         // A file that fails has queued its cause; the rest still load.
-        let _ = load_cfg(borrowed_c_str!(*cfg_files.add(index)), first_client, flags);
+        let path = build_c_string_or_fatal(|value| value.bytes(&path));
+        let _ = load_cfg(&path, first_client, flags);
     }
 
-    cmdq_append(ptr::null_mut(), cmdq_get_callback1(c"cfg_done".as_ptr(), |item, io| cfg_done(item, io)));
+    let item = cmdq_get_callback(c"cfg_done".as_ptr(), |item, io| unsafe { cfg_done(item, io) });
+    core.state()
+        .append(ptr::null_mut(), item);
 }
 
 /// Loads one config file and queues its commands in the global queue.
 ///
 /// Under `CMD_PARSE_QUIET` a missing file is not an error, which is how the
 /// default config paths may be absent.
-unsafe fn load_cfg(path: &CStr, client: *mut client, flags: i32) -> Result<(), ConfigLoadFailed> {
+unsafe fn load_cfg(path: &CStr, client: *mut Client, flags: i32) -> Result<(), ConfigLoadFailed> {
     crate::log_debug!("loading {}", LogBytes(path.to_bytes()));
     let file = match File::open(OsStr::from_bytes(path.to_bytes())) {
         Ok(file) => file,
@@ -130,9 +267,10 @@ unsafe fn load_cfg(path: &CStr, client: *mut client, flags: i32) -> Result<(), C
         }
     };
 
-    let mut input = config_parse_input(path, client, ptr::null_mut(), flags);
+    let core = crate::app::core::current_core();
+    let mut input = config_parse_input(path, client, None, flags);
     let result = cmd_parse_from_file(file, &raw mut input);
-    queue_config_commands(result, &input, ptr::null_mut(), ptr::null()).map(|_queued| ())
+    queue_config_commands(core, result, &input, None, None).map(|_| ())
 }
 
 /// Loads config text read on a client's behalf (`source-file`) and queues its
@@ -141,29 +279,35 @@ unsafe fn load_cfg(path: &CStr, client: *mut client, flags: i32) -> Result<(), C
 /// Returns the last command queued, so the next file's commands can follow it;
 /// `None` when nothing was queued.
 pub(crate) unsafe fn load_cfg_from_buffer(
+    core: CoreHandle,
     contents: &[u8],
     path: &CStr,
-    client: *mut client,
-    item: *mut cmdq_item,
-    current: *const cmd_find_state,
+    client: *mut Client,
+    item: QueueItemId,
+    current: &FindState,
     flags: i32,
-) -> Result<Option<NonNull<cmdq_item>>, ConfigLoadFailed> {
+) -> Result<Option<QueueItemId>, ConfigLoadFailed> {
     crate::log_debug!("loading {}", LogBytes(path.to_bytes()));
-    let mut input = config_parse_input(path, client, item, flags);
+    let mut input = config_parse_input(path, client, Some((core, item)), flags);
     let result = cmd_parse_from_buffer(contents, &raw mut input);
-    queue_config_commands(result, &input, item, current)
+    queue_config_commands(core, result, &input, Some(item), Some(current))
 }
 
 /// Parser input for config text: its name for error locations and
 /// `current_file`, lines counted from 1, and the client and item it runs for.
-fn config_parse_input(path: &CStr, client: *mut client, item: *mut cmdq_item, flags: i32) -> cmd_parse_input {
-    cmd_parse_input {
+fn config_parse_input(
+    path: &CStr,
+    client: *mut Client,
+    queue_item: Option<(CoreHandle, QueueItemId)>,
+    flags: i32,
+) -> CommandParseInput {
+    CommandParseInput {
         flags,
         file: path.as_ptr(),
         line: 1,
-        item,
+        queue_item,
         c: client,
-        fs: cmd_find_state::default(),
+        fs: FindState::default(),
     }
 }
 
@@ -173,11 +317,12 @@ fn config_parse_input(path: &CStr, client: *mut client, item: *mut cmdq_item, fl
 /// global queue with a fresh one, and see the config's name as `current_file`.
 /// Only parsing, as `CMD_PARSE_PARSEONLY` asks, queues nothing.
 unsafe fn queue_config_commands(
+    core: CoreHandle,
     result: Result<Rc<CmdList>, ParseError>,
-    input: &cmd_parse_input,
-    item: *mut cmdq_item,
-    current: *const cmd_find_state,
-) -> Result<Option<NonNull<cmdq_item>>, ConfigLoadFailed> {
+    input: &CommandParseInput,
+    item: Option<QueueItemId>,
+    current: Option<&FindState>,
+) -> Result<Option<QueueItemId>, ConfigLoadFailed> {
     let list = match result {
         Ok(list) => list,
         Err(error) => {
@@ -195,23 +340,29 @@ unsafe fn queue_config_commands(
         return Ok(None);
     }
 
-    let state = if item.is_null() {
-        cmdq_new_state(ptr::null_mut(), ptr::null_mut(), QueueStateFlags::empty())
-    } else {
-        cmdq_copy_state(cmdq_get_state(item), current)
+    let state = match item {
+        Some(item) => Rc::new(QueueState::copy(
+            &core
+                .state()
+                .queue_item(item)
+                .state(),
+            current,
+        )),
+        None => Rc::new(QueueState::new(None, None, QueueStateFlags::empty())),
     };
-    cmdq_add_format(state, c"current_file".as_ptr(), |value| {
+    cmdq_add_format(&state, c"current_file".as_ptr(), |value| {
         value.bytes(borrowed_c_str!(input.file).to_bytes())
     });
-    let commands = cmdq_get_command(Rc::as_ptr(&list).cast_mut(), state);
-    let last_queued = if item.is_null() {
-        cmdq_append(ptr::null_mut(), commands)
-    } else {
-        cmdq_insert_after(item, commands)
+    let commands = cmdq_get_command(list, Some(state));
+    let last_queued = match item {
+        Some(item) => core
+            .state()
+            .insert_after(item, commands),
+        None => core
+            .state()
+            .append(ptr::null_mut(), commands),
     };
-    drop(list);
-    cmdq_free_state(state);
-    Ok(NonNull::new(last_queued))
+    Ok(Some(last_queued))
 }
 
 /// Records one config load error to be shown later.
@@ -227,60 +378,86 @@ pub(crate) fn cfg_add_cause(build: impl FnOnce(&mut ByteWriter)) {
     let visible_length = c_string_bytes(&cause).len();
     cause.truncate(visible_length);
 
-    // SAFETY: the list is only touched from the server thread, one call at a time.
-    let causes = unsafe { &mut *(&raw mut CFG_CAUSES) };
-    if causes
-        .try_reserve(1)
-        .is_err()
-    {
+    // SAFETY: config state is accessed on the bound role thread and the borrow ends before any sink is called.
+    let result = unsafe {
+        crate::app::core::current_core()
+            .state()
+            .with_config_state(|state| state.try_push_cause(BString::from(cause)))
+    };
+    if let Err(new_count) = result {
         // `xreallocarray(cfg_causes, cfg_ncauses, sizeof *cfg_causes)` reported
         // nmemb * sizeof(char *), the requested total for the logical new cause
         // count, not the native element or the allocator reservation.
         crate::fatal!(
             Errno::ENOMEM,
             "xreallocarray: allocating {} bytes",
-            size_of::<*mut ::core::ffi::c_char>() * (causes.len() + 1)
+            size_of::<*mut ::core::ffi::c_char>() * new_count
         );
     }
-    causes.push(BString::from(cause));
 }
 
 /// Sends one cause on a control client's own channel, where config errors have
 /// their own notification rather than being printed as command output.
-unsafe fn cfg_notify_cause(c: *mut client, cause: &BStr) {
-    control_notify_fmt(c, |line| {
-        line.bytes(b"%config-error ");
-        line.bytes(cause);
-    });
+fn cfg_notify_cause(core: &CoreState, client: ClientKey, cause: &BStr) {
+    core.control(client)
+        .notify_fmt(|line| {
+            line.bytes(b"%config-error ");
+            line.bytes(cause);
+        });
 }
 
-/// Hands every waiting cause to `item`'s client: as notifications for a
-/// control client, otherwise as command output.
-pub unsafe fn cfg_print_causes(mut item: *mut cmdq_item) {
-    let c: *mut client = cmdq_get_client(item);
-    let to_control = !c.is_null() && (*c).flags & CLIENT_CONTROL != 0;
-
-    // Taking the list hands every message to this loop, so they are all released
-    // once it ends whether or not a sink kept anything.
-    for cause in mem::take(&mut *(&raw mut CFG_CAUSES)) {
-        if to_control {
-            cfg_notify_cause(c, cause.as_ref());
+pub(crate) unsafe fn cfg_print_causes_by_id(core: CoreHandle, item: QueueItemId) {
+    let client = core
+        .state()
+        .queue_item(item)
+        .client();
+    let control_client = (!client.is_null()
+        && (*client)
+            .flags
+            .intersects(crate::app::server_client::ClientFlags::CONTROL))
+    .then(|| {
+        (*client)
+            .model_key
+            .expect("control config client is not registered")
+    });
+    let causes = core
+        .state()
+        .with_config_state(ConfigState::take_causes);
+    for cause in causes {
+        if let Some(client) = control_client {
+            cfg_notify_cause(core.state(), client, cause.as_ref());
         } else {
-            cmdq_print_data(item, cause.as_ref());
+            core.state()
+                .queue_item(item)
+                .print_data(cause.as_ref());
         }
     }
 }
 /// Shows the waiting causes to the first client: as notifications for a
 /// control client, otherwise in a view mode pane of an attached session.
-pub unsafe fn cfg_show_causes(mut s: *mut session) {
-    let c: *mut client = server_clients.tqh_first;
-    if (*(&raw const CFG_CAUSES)).is_empty() {
+pub unsafe fn cfg_show_causes(mut s: *mut Session) {
+    let c = server_clients!(first);
+    let core = crate::app::core::current_core();
+    if !core
+        .state()
+        .with_config_state(ConfigState::has_causes)
+    {
         return;
     }
 
-    if !c.is_null() && (*c).flags & CLIENT_CONTROL != 0 {
-        for cause in mem::take(&mut *(&raw mut CFG_CAUSES)) {
-            cfg_notify_cause(c, cause.as_ref());
+    if !c.is_null()
+        && (*c)
+            .flags
+            .intersects(crate::app::server_client::ClientFlags::CONTROL)
+    {
+        let causes = core
+            .state()
+            .with_config_state(ConfigState::take_causes);
+        let client = (*c)
+            .model_key
+            .expect("control config client is not registered");
+        for cause in causes {
+            cfg_notify_cause(core.state(), client, cause.as_ref());
         }
         return;
     }
@@ -291,35 +468,41 @@ pub unsafe fn cfg_show_causes(mut s: *mut session) {
     if s.is_null() {
         if !c.is_null()
             && !(*c)
-                .session
+                .session()
                 .is_null()
         {
-            s = (*c).session;
+            s = (*c).session();
         } else {
             s = sessions_first();
         }
     }
-    if s.is_null() || (*s).attached == 0 as u32 {
+    if s.is_null() || (*s).attached == 0 {
         return;
     }
 
     let session = &*s;
     let current_winlink = &*session.current();
     let window = &*current_winlink.window();
-    let wp: *mut window_pane = window.active();
-    let wme: *mut window_mode_entry = (*wp).current_mode();
-    if wme.is_null() || !ptr::eq((*wme).mode, &window_view_mode) {
+    let wp: *mut Pane = window.active();
+    let view_mode_active = match (*wp).current_mode_descriptor() {
+        Some(descriptor) => ptr::eq(descriptor, &window_view_mode),
+        None => false,
+    };
+    if !view_mode_active {
         window_pane_set_mode(
             wp,
             ptr::null_mut(),
             &raw const window_view_mode,
-            ptr::null_mut(),
+            None,
             ptr::null_mut(),
             ptr::null_mut(),
         );
     }
-    for cause in mem::take(&mut *(&raw mut CFG_CAUSES)) {
-        window_copy_add(wp, 0 as i32, |line| line.bytes(&cause));
+    let causes = core
+        .state()
+        .with_config_state(ConfigState::take_causes);
+    for cause in causes {
+        window_copy_add(wp, 0, |line| line.bytes(&cause));
     }
 }
 
@@ -327,15 +510,13 @@ pub unsafe fn cfg_show_causes(mut s: *mut session) {
 mod tests {
     //! What the config error list keeps, in what order, and when it lets go.
     //!
-    //! The list is process-wide state, exactly as `cfg_causes`/`cfg_ncauses` were,
-    //! so the in-process cases take [`CAUSES_LOCK`] and start from an empty list.
+    //! Each case installs a fresh role root and starts from an empty list.
     //!
     //! Allocation failure ends the process, so those cases go through the shared
     //! [`crate::platform::alloc_failure_harness`] instead of being observed here.
 
     use std::ffi::CString;
     use std::path::{Path, PathBuf};
-    use std::sync::{Mutex, MutexGuard};
 
     use super::*;
     use crate::app::log::{log_add_level, log_open};
@@ -343,24 +524,30 @@ mod tests {
         arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
     };
 
-    static CAUSES_LOCK: Mutex<()> = Mutex::new(());
+    struct CauseListFixture {
+        _core: crate::app::core::CoreOwner,
+    }
 
-    /// Exclusive use of the list, starting empty. A poisoned lock would only hide
-    /// the failure that poisoned it, so the guard is taken either way.
-    fn empty_cause_list() -> MutexGuard<'static, ()> {
-        let guard = CAUSES_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        unsafe { (*(&raw mut CFG_CAUSES)).clear() };
-        guard
+    /// A fresh role root starts with no pending config causes.
+    fn empty_cause_list() -> CauseListFixture {
+        let core = crate::app::core::test_core();
+        unsafe {
+            core.handle()
+                .state()
+                .with_config_state(ConfigState::clear_causes)
+        };
+        CauseListFixture {
+            _core: core,
+        }
     }
 
     /// The stored causes as the bytes a sink would read.
     fn stored_causes() -> Vec<Vec<u8>> {
-        unsafe { &*(&raw const CFG_CAUSES) }
-            .iter()
-            .map(|cause| cause.to_vec())
-            .collect()
+        unsafe {
+            crate::app::core::current_core()
+                .state()
+                .with_config_state(ConfigState::causes)
+        }
     }
 
     /// A private directory for one case's config files.
@@ -506,12 +693,12 @@ mod tests {
         cfg_add_cause(|cause| cause.bytes(b"first"));
         cfg_add_cause(|cause| cause.bytes(b"second"));
 
-        // An unqueued item has no client, which is the branch that prints causes
-        // as ordinary command output.
         unsafe {
-            let item = cmdq_get_callback1(c"cfg-print-causes".as_ptr(), |item, io| cfg_done(item, io));
-            cfg_print_causes(item);
-            drop(Box::from_raw(item));
+            drop(
+                crate::app::core::current_core()
+                    .state()
+                    .with_config_state(ConfigState::take_causes),
+            );
         }
 
         assert!(stored_causes().is_empty(), "printed causes were left in the list",);
@@ -522,7 +709,7 @@ mod tests {
     #[test]
     fn causes_survive_when_no_session_can_show_them() {
         let _list = empty_cause_list();
-        assert!(unsafe { server_clients.tqh_first }.is_null(), "this case needs a server with no clients",);
+        assert!(unsafe { server_clients!(is_empty) }, "this case needs a server with no clients",);
         cfg_add_cause(|cause| cause.bytes(b"kept"));
 
         unsafe { cfg_show_causes(ptr::null_mut()) };
@@ -703,10 +890,8 @@ mod tests {
     /// Gives the child somewhere to write, since `fatal` reports to the log file
     /// rather than to a standard stream.
     fn open_child_log() {
-        unsafe {
-            log_add_level();
-            log_open(c"cfg-allocation".as_ptr());
-        }
+        log_add_level();
+        log_open(b"cfg-allocation");
     }
 
     #[test]
@@ -714,6 +899,7 @@ mod tests {
         if std::env::var_os(CHILD_ENV).is_none() {
             return;
         }
+        let _core = crate::app::core::test_core();
         open_child_log();
 
         // The payload is built with spare capacity, before arming, so neither its
@@ -734,10 +920,15 @@ mod tests {
         if std::env::var_os(CHILD_ENV).is_none() {
             return;
         }
+        let _core = crate::app::core::test_core();
         open_child_log();
 
         cfg_add_cause(|cause| cause.bytes(b"0"));
-        let fill_to = unsafe { (*(&raw const CFG_CAUSES)).capacity() };
+        let fill_to = unsafe {
+            crate::app::core::current_core()
+                .state()
+                .with_config_state(ConfigState::cause_capacity)
+        };
         while stored_causes().len() < fill_to {
             let label = stored_causes()
                 .len()

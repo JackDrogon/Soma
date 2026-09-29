@@ -266,21 +266,20 @@ pub(crate) struct NativeEndpoint {
     pub(crate) terminal: Option<JobTerminalCause>,
 }
 
-/// Opaque handle stored in the `#[repr(C)]` owners; see `JobHandle`.
+/// Typed handle stored in the transitional owners.
 #[repr(transparent)]
 #[derive(Clone, Copy)]
-pub struct EndpointHandle(*mut core::ffi::c_void);
+pub struct EndpointHandle(*mut NativeEndpoint);
 
 impl EndpointHandle {
     pub const NULL: Self = Self(ptr::null_mut());
 
     pub(crate) fn new(endpoint: *mut NativeEndpoint) -> Self {
-        Self(endpoint.cast())
+        Self(endpoint)
     }
 
     pub(crate) fn get(self) -> *mut NativeEndpoint {
         self.0
-            .cast()
     }
 
     pub fn is_null(self) -> bool {
@@ -473,7 +472,6 @@ impl NativeEndpoint {
     /// Report what this endpoint owns: the output the descriptor has not taken,
     /// the ingress its owner has not consumed, and -- before it opens -- the
     /// descriptor it was created with, which carries its own witness.
-    #[cfg(any(test, soma_internal_resource_probe))]
     pub(crate) fn census(&self, census: &mut crate::runtime::census::ResourceCensus) {
         census.add_payload(
             self.outgoing
@@ -878,11 +876,10 @@ pub(crate) unsafe fn visit_owned_endpoints(
         }
     }
     for client in clients {
-        let control = (*client).control_state;
-        if control.is_null() {
+        let Some(control) = (*client).control_state() else {
             continue;
-        }
-        for handle in [(*control).read_endpoint, (*control).write_endpoint] {
+        };
+        for handle in control.endpoint_handles() {
             if !handle.is_null() && visit(handle.get()) {
                 return;
             }
@@ -1125,7 +1122,7 @@ mod tests {
         }
 
         run_role(|| async {
-            let mut driver = RoleDriver::start()?;
+            let mut driver = RoleDriver::start(crate::app::core::test_core())?;
             let baseline = descriptor_counts(live_counts());
             let mut byte = [0; 1];
 
@@ -1308,7 +1305,7 @@ mod tests {
         const RETRY_PROBE: &[u8] = b"native endpoint retry";
 
         run_role(|| async {
-            let mut driver = RoleDriver::start()?;
+            let mut driver = RoleDriver::start(crate::app::core::test_core())?;
             let baseline = descriptor_counts(live_counts());
             let mut byte = [0; 1];
 
@@ -1373,7 +1370,7 @@ mod tests {
         }
 
         run_role(|| async {
-            let mut driver = RoleDriver::start()?;
+            let mut driver = RoleDriver::start(crate::app::core::test_core())?;
             let baseline = descriptor_counts(live_counts());
             a_read_waits_for_its_owner_and_eof_follows_the_tail(&mut driver).await?;
             a_turn_reads_at_most_one_quantum(&mut driver).await?;

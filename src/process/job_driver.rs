@@ -973,6 +973,7 @@ mod tests {
     /// Output a job queued has left the job: a job owner only reports the input
     /// it has read back. So while the task is stuck writing the chunk out,
     /// nothing but the chunk itself can answer for those bytes.
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn a_blocked_job_write_stays_counted_until_the_task_is_closed() {
         let runtime = build_current_thread().expect("failed to build JobTransport test runtime");

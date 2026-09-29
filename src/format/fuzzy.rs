@@ -1,12 +1,9 @@
-use crate::format::format_skip;
-pub use crate::platform::libc_bindings::bitstr_t;
-pub use crate::platform::libc_bindings::u_int;
-use crate::platform::libc_bindings::{calloc, tolower};
+use crate::format::format_skip_bytes;
+use crate::platform::bytes::c_string_bytes;
 use crate::terminal::grid::grid_default_cell;
-use crate::terminal::style::{Align, Style, style_parse};
-use crate::terminal::utf8::{Utf8Char, utf8_append, utf8_open, utf8_state};
-use std::ffi::CStr;
-use std::ptr;
+use crate::terminal::style::{Align, Style, StyleHyperlinkStore};
+use crate::terminal::utf8::{Utf8Char, Utf8DecodeStatus};
+use bstr::BString;
 
 #[derive(Copy, Clone)]
 struct FuzzyCharacter {
@@ -50,10 +47,9 @@ fn fuzzy_char_equal(first: &Utf8Char, second: &Utf8Char, fold: bool) -> bool {
             .first_byte()
             .is_ascii()
     {
-        // SAFETY: `tolower` accepts every value representable as `u8`.
-        let (first, second) =
-            unsafe { (tolower(i32::from(first.first_byte())), tolower(i32::from(second.first_byte()))) };
-        return first == second;
+        return first
+            .first_byte()
+            .eq_ignore_ascii_case(&second.first_byte());
     }
     first.as_bytes() == second.as_bytes()
 }
@@ -75,18 +71,16 @@ fn fuzzy_add(characters: &mut Vec<FuzzyCharacter>, align: Align, character: Utf8
 }
 fn fuzzy_decode_one(bytes: &[u8], start: usize, end: usize, character: &mut Utf8Char) -> usize {
     let mut index = start;
-    // SAFETY: `character` is a live mutable reference.
-    let mut more = unsafe { utf8_open(character, bytes[index]) };
-    if more.0 == utf8_state::UTF8_MORE.0 {
+    let mut more = character.open(bytes[index]);
+    if more.0 == Utf8DecodeStatus::UTF8_MORE.0 {
         loop {
             index += 1;
-            if index == end || more.0 != utf8_state::UTF8_MORE.0 {
+            if index == end || more.0 != Utf8DecodeStatus::UTF8_MORE.0 {
                 break;
             }
-            // SAFETY: `character` holds the sequence started above.
-            more = unsafe { utf8_append(character, bytes[index]) };
+            more = character.append(bytes[index]);
         }
-        if more.0 == utf8_state::UTF8_DONE.0 {
+        if more.0 == Utf8DecodeStatus::UTF8_DONE.0 {
             return index;
         }
         index = start;
@@ -94,8 +88,11 @@ fn fuzzy_decode_one(bytes: &[u8], start: usize, end: usize, character: &mut Utf8
     *character = Utf8Char::from_byte(bytes[index]);
     index + 1
 }
-fn fuzzy_scan(text: &CStr) -> (Vec<FuzzyCharacter>, [u32; 5]) {
-    let bytes = text.to_bytes();
+fn fuzzy_scan(
+    text: &[u8],
+    mut apply_style: impl FnMut(&mut Style, crate::terminal::grid::Cell, &[u8]) -> bool,
+) -> (Vec<FuzzyCharacter>, [u32; 5]) {
+    let bytes = c_string_bytes(text);
     let mut characters = Vec::new();
     let mut widths = [0; 5];
     let mut current = Align::Left;
@@ -125,21 +122,10 @@ fn fuzzy_scan(text: &CStr) -> (Vec<FuzzyCharacter>, [u32; 5]) {
                     index += count + 1;
                 } else {
                     let style_start = index + count + 1;
-                    // SAFETY: both pointers refer to NUL-terminated strings, and `style_start` is within `text`.
-                    let style_end = unsafe {
-                        format_skip(
-                            text.as_ptr()
-                                .add(style_start),
-                            c"]".as_ptr(),
-                        )
-                    };
-                    if style_end.is_null() {
+                    let Some(style_end) = format_skip_bytes(None, bytes, style_start, b"]") else {
                         break;
-                    }
-                    // SAFETY: `format_skip` returns a pointer into the same `text` string.
-                    let style_end = unsafe { style_end.offset_from(text.as_ptr()) as usize };
-                    // SAFETY: the style bytes are a bounded slice from the live input string.
-                    if unsafe { style_parse(&mut style, default_cell, &bytes[style_start..style_end]) }.is_ok() {
+                    };
+                    if apply_style(&mut style, default_cell, &bytes[style_start..style_end]) {
                         current = fuzzy_align(style.align);
                     }
                     index = style_end + 1;
@@ -212,7 +198,7 @@ fn fuzzy_match_fuzzy(
     characters: &[FuzzyCharacter],
     fold: bool,
     score: &mut i32,
-    matched: &mut [::core::ffi::c_char],
+    matched: &mut [u8],
 ) -> bool {
     if token.is_empty() || characters.is_empty() {
         return false;
@@ -303,7 +289,7 @@ fn fuzzy_match_exact(
     prefix: bool,
     suffix: bool,
     score: &mut i32,
-    matched: Option<&mut [::core::ffi::c_char]>,
+    matched: Option<&mut [u8]>,
 ) -> bool {
     if token.is_empty() || token.len() > characters.len() {
         return false;
@@ -394,7 +380,7 @@ fn fuzzy_match_term(
     characters: &[FuzzyCharacter],
     fold: bool,
     score: &mut i32,
-    matched: &mut [::core::ffi::c_char],
+    matched: &mut [u8],
 ) -> bool {
     let token = fuzzy_decode(term.text);
     let mut value = 0;
@@ -419,7 +405,7 @@ fn fuzzy_match_group(
     characters: &[FuzzyCharacter],
     fold: bool,
     score: &mut i32,
-    matched: &mut [::core::ffi::c_char],
+    matched: &mut [u8],
 ) -> bool {
     let mut index = 0;
     let mut any = false;
@@ -446,32 +432,37 @@ fn fuzzy_match_group(
     any
 }
 /// Return the highlighted columns for the best matching query group, if any.
-pub unsafe fn fuzzy_match(
-    pattern: *const ::core::ffi::c_char,
-    text: *const ::core::ffi::c_char,
-    width: u_int,
-    score: *mut u_int,
-) -> *mut bitstr_t {
+/// Style directives in `text` register their hyperlinks in `links`, as tmux does while scanning.
+pub(crate) fn fuzzy_match(
+    links: &StyleHyperlinkStore,
+    pattern: &[u8],
+    text: &[u8],
+    width: u32,
+    mut score: Option<&mut u32>,
+) -> Option<BString> {
     if width == 0 {
-        return ptr::null_mut();
+        return None;
     }
 
-    let pattern = CStr::from_ptr(pattern);
-    let pattern_bytes = pattern.to_bytes();
+    let pattern_bytes = c_string_bytes(pattern);
     if pattern_bytes
         .iter()
         .all(|byte| *byte == b' ' || *byte == b'|')
     {
-        if !score.is_null() {
+        if let Some(score) = score.as_deref_mut() {
             *score = 0;
         }
-        return calloc(((width + 7) >> 3) as usize, size_of::<bitstr_t>()) as *mut bitstr_t;
+        return Some(BString::from(vec![0; ((width + 7) >> 3) as usize]));
     }
 
     let fold = !pattern_bytes
         .iter()
         .any(u8::is_ascii_uppercase);
-    let (characters, widths) = fuzzy_scan(CStr::from_ptr(text));
+    let (characters, widths) = fuzzy_scan(text, |style, base, text| {
+        style
+            .parse(links, base, text)
+            .is_ok()
+    });
     let mut matched = vec![
         0;
         characters
@@ -502,7 +493,7 @@ pub unsafe fn fuzzy_match(
         }
     }
     let Some(best_score) = best_score else {
-        return ptr::null_mut();
+        return None;
     };
 
     let mut width_left = widths[Align::Left as usize];
@@ -535,7 +526,7 @@ pub unsafe fn fuzzy_match(
     start[Align::AbsoluteCentre as usize] = (width - width_absolute_centre) / 2;
     visible[Align::AbsoluteCentre as usize] = width_absolute_centre;
 
-    let mask = calloc(((width + 7) >> 3) as usize, size_of::<bitstr_t>()) as *mut bitstr_t;
+    let mut mask = vec![0; ((width + 7) >> 3) as usize];
     for (index, character) in characters
         .iter()
         .enumerate()
@@ -549,15 +540,14 @@ pub unsafe fn fuzzy_match(
                 if bit >= width {
                     break;
                 }
-                let byte = mask.add((bit >> 3) as usize);
-                *byte |= 1 << (bit & 0x7);
+                mask[(bit >> 3) as usize] |= 1 << (bit & 0x7);
             }
         }
     }
-    if !score.is_null() {
+    if let Some(score) = score {
         *score = best_score.max(0) as u32;
     }
-    mask
+    Some(BString::from(mask))
 }
 
 #[cfg(test)]
@@ -575,5 +565,15 @@ mod tests {
         let bytes = [b'x'; Utf8Char::CAPACITY];
         let character = Utf8Char::from_parts(&bytes, 1);
         assert!(fuzzy_char_equal(&character, &character, false));
+    }
+
+    #[test]
+    fn returns_owned_highlight_columns_and_score() {
+        let links = StyleHyperlinkStore::new();
+        let mut score = 0;
+        let mask = fuzzy_match(&links, b"ac", b"abc", 3, Some(&mut score)).unwrap();
+        assert_eq!(mask, [0b0000_0101]);
+        assert!(score > 0);
+        assert!(fuzzy_match(&links, b"z", b"abc", 3, None).is_none());
     }
 }

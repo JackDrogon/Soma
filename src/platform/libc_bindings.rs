@@ -3,6 +3,8 @@
 //! modules. Functions are provided by the system libc or the translated
 //! compatibility modules as identified below.
 
+#![allow(non_camel_case_types)]
+
 use ::c2rust_bitfields;
 use std::ptr;
 
@@ -1079,7 +1081,6 @@ pub const PR_SET_NAME: ::core::ffi::c_int = 15 as ::core::ffi::c_int;
 
 pub const GLOB_NOSPACE: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const GLOB_NOMATCH: ::core::ffi::c_int = 3 as ::core::ffi::c_int;
-pub const FNM_CASEFOLD: ::core::ffi::c_int = (1 as ::core::ffi::c_int) << 4 as ::core::ffi::c_int;
 pub const REG_EXTENDED: ::core::ffi::c_int = 1 as ::core::ffi::c_int;
 pub const REG_ICASE: ::core::ffi::c_int = (1 as ::core::ffi::c_int) << 1 as ::core::ffi::c_int;
 pub const REG_NOSUB: ::core::ffi::c_int = (1 as ::core::ffi::c_int) << 3 as ::core::ffi::c_int;
@@ -1218,14 +1219,8 @@ pub const VIS_GLOB: ::core::ffi::c_int = 0x100 as ::core::ffi::c_int;
 // Transitional re-exports: compat functions now implemented as Rust over byte
 // slices, with C-signature adapters until their callers are migrated.
 pub(crate) use crate::platform::compat::getprogname::getprogname;
-pub(crate) use crate::platform::compat::recallocarray::recallocarray;
 
 unsafe extern "C" {
-    pub(crate) static mut environ: *mut *mut ::core::ffi::c_char;
-    pub(crate) static mut stdout: *mut FILE;
-    pub(crate) static mut stderr: *mut FILE;
-    pub(crate) static mut program_invocation_short_name: *mut ::core::ffi::c_char;
-
     // BSD libc-compatible APIs supplied by translated modules in `src/platform/compat`.
     pub(crate) fn setproctitle(_: *const ::core::ffi::c_char, ...);
 
@@ -1275,8 +1270,6 @@ unsafe extern "C" {
     pub(crate) fn dirname(__path: *mut ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
     pub(crate) fn dup(__fd: ::core::ffi::c_int) -> ::core::ffi::c_int;
     pub(crate) fn dup2(__fd: ::core::ffi::c_int, __fd2: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    pub(crate) fn err(_: ::core::ffi::c_int, _: *const ::core::ffi::c_char, ...);
-    pub(crate) fn errx(_: ::core::ffi::c_int, _: *const ::core::ffi::c_char, ...);
     pub(crate) fn execl(
         __path: *const ::core::ffi::c_char,
         __arg: *const ::core::ffi::c_char,
@@ -1292,14 +1285,8 @@ unsafe extern "C" {
     pub(crate) fn fcntl(__fd: ::core::ffi::c_int, __cmd: ::core::ffi::c_int, ...) -> ::core::ffi::c_int;
     pub(crate) fn fdopen(__fd: ::core::ffi::c_int, __modes: *const ::core::ffi::c_char) -> *mut FILE;
     pub(crate) fn ferror(__stream: *mut FILE) -> ::core::ffi::c_int;
-    pub(crate) fn fflush(__stream: *mut FILE) -> ::core::ffi::c_int;
     pub(crate) fn fgetc(__stream: *mut FILE) -> ::core::ffi::c_int;
     pub(crate) fn flock(__fd: ::core::ffi::c_int, __operation: ::core::ffi::c_int) -> ::core::ffi::c_int;
-    pub(crate) fn fnmatch(
-        __pattern: *const ::core::ffi::c_char,
-        __name: *const ::core::ffi::c_char,
-        __flags: ::core::ffi::c_int,
-    ) -> ::core::ffi::c_int;
     pub(crate) fn fopen(
         __filename: *const ::core::ffi::c_char,
         __modes: *const ::core::ffi::c_char,
@@ -1311,7 +1298,6 @@ unsafe extern "C" {
         __termp: *const termios,
         __winp: *const winsize,
     ) -> ::core::ffi::c_int;
-    pub(crate) fn fprintf(__stream: *mut FILE, __format: *const ::core::ffi::c_char, ...) -> ::core::ffi::c_int;
     pub(crate) fn fputc(__c: ::core::ffi::c_int, __stream: *mut FILE) -> ::core::ffi::c_int;
     pub(crate) fn fputs(__s: *const ::core::ffi::c_char, __stream: *mut FILE) -> ::core::ffi::c_int;
     pub(crate) fn fread(
@@ -1427,7 +1413,6 @@ unsafe extern "C" {
         __size: size_t,
     ) -> ::core::ffi::c_int;
     pub(crate) fn prctl(__option: ::core::ffi::c_int, ...) -> ::core::ffi::c_int;
-    pub(crate) fn printf(__format: *const ::core::ffi::c_char, ...) -> ::core::ffi::c_int;
     pub(crate) fn readlink(
         __path: *const ::core::ffi::c_char,
         __buf: *mut ::core::ffi::c_char,
@@ -1628,18 +1613,12 @@ unsafe extern "C" {
     pub(crate) fn unlink(__name: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
     pub(crate) fn unsetenv(__name: *const ::core::ffi::c_char) -> ::core::ffi::c_int;
     pub(crate) fn usleep(__useconds: __useconds_t) -> ::core::ffi::c_int;
-    pub(crate) fn vasprintf(
-        __ptr: *mut *mut ::core::ffi::c_char,
-        __f: *const ::core::ffi::c_char,
-        __arg: ::core::ffi::VaList,
-    ) -> ::core::ffi::c_int;
     pub(crate) fn vsnprintf(
         __s: *mut ::core::ffi::c_char,
         __maxlen: size_t,
         __format: *const ::core::ffi::c_char,
         __arg: ::core::ffi::VaList,
     ) -> ::core::ffi::c_int;
-    pub(crate) fn warnx(_: *const ::core::ffi::c_char, ...);
     pub(crate) fn waitpid(
         __pid: __pid_t,
         __stat_loc: *mut ::core::ffi::c_int,
@@ -1941,5 +1920,31 @@ mod tests {
 
         let c_abi = String::from_utf8(probe_output.stdout).expect("C ABI probe output was not UTF-8");
         assert_eq!(c_abi, rust_abi());
+    }
+
+    /// The option table spells out this platform's `_PATH_BSHELL` and `_PATH_VI` as
+    /// the `default-shell` and `editor` defaults; they must stay equal.
+    #[test]
+    fn shell_and_editor_option_defaults_are_the_platform_paths() {
+        use crate::config::options::OptionDef;
+        use crate::platform::libc_bindings::{_PATH_BSHELL, _PATH_VI};
+
+        let path_bytes = |path: &[core::ffi::c_char]| {
+            let bytes: Vec<u8> = path
+                .iter()
+                .map(|&byte| byte as u8)
+                .collect();
+            bytes[..bytes.len() - 1].to_vec()
+        };
+        let default_of = |name: &[u8]| {
+            let Some(definition) = OptionDef::find(name) else {
+                panic!("{:?} is not in the option table", String::from_utf8_lossy(name));
+            };
+            definition
+                .default_string
+                .expect("a string option has a default")
+        };
+        assert_eq!(default_of(b"default-shell").as_bytes(), path_bytes(&_PATH_BSHELL));
+        assert_eq!(default_of(b"editor").as_bytes(), path_bytes(&_PATH_VI));
     }
 }

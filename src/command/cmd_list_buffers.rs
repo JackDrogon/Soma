@@ -1,38 +1,35 @@
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_print_data};
-use crate::format::{format_create, format_defaults_paste_buffer, format_free, format_true_bytes};
+use crate::format::{FormatTree, format_true};
 use crate::platform::bytes::build_c_string_or_fatal;
-use crate::ui::sort::{sort_criteria, sort_get_buffers, sort_order, sort_order_from_string};
+use crate::ui::sort::{SortCriteria, SortOrder, sort_get_buffers, sort_order_from_string};
 use std::ptr;
 
-pub use crate::command::arguments::args_parse;
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::cmd_entry_flag;
+pub use crate::command::arguments::ArgumentParseSpec;
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::CommandTargetSpec;
 
 use crate::command::cmd::CmdEntryFlags;
 pub const FORMAT_NONE: i32 = 0 as i32;
 pub const LIST_BUFFERS_TEMPLATE: &[u8] = b"#{buffer_name}: #{buffer_size} bytes: \"#{buffer_sample}\"";
-pub static cmd_list_buffers_entry: cmd_entry = cmd_entry {
+pub static cmd_list_buffers_entry: CommandEntry = CommandEntry {
     name: c"list-buffers",
     alias: Some(c"lsb"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"F:f:O:r",
         lower: 0,
         upper: 0,
         cb: None,
     },
     usage: c"[-F format] [-f filter] [-O order]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag::NONE,
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec::NONE,
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_list_buffers_exec,
 };
 unsafe fn cmd_list_buffers_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     // SAFETY: command arguments remain alive and immutable for this synchronous handler.
     let arguments = &*cmd_get_args((command as *const Command).cast_mut());
@@ -41,8 +38,8 @@ unsafe fn cmd_list_buffers_exec(
         None => LIST_BUFFERS_TEMPLATE,
     };
     let filter = arguments.get(b'f');
-    let mut sort_crit: sort_criteria = sort_criteria {
-        order: sort_order::SORT_ACTIVITY,
+    let mut sort_crit: SortCriteria = SortCriteria {
+        order: SortOrder::SORT_ACTIVITY,
         reversed: 0,
         order_seq: ptr::null_mut(),
     };
@@ -53,29 +50,26 @@ unsafe fn cmd_list_buffers_exec(
     if sort_crit
         .order
         .0
-        == sort_order::SORT_END.0
+        == SortOrder::SORT_END.0
         && arguments.flag_count(b'O') != 0
     {
-        cmdq_error_fmt(item, |message| message.bytes(b"invalid sort order"));
+        ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
         return Err(CmdError);
     }
     sort_crit.reversed = arguments.flag_count(b'r') as i32;
-    let buffers = sort_get_buffers(&raw mut sort_crit);
+    let buffers = sort_get_buffers(ctx.core(), &raw mut sort_crit);
     for buffer in buffers {
-        let ft = format_create(io.core_handle(), cmdq_get_client(item), item, FORMAT_NONE, 0);
-        format_defaults_paste_buffer(ft, buffer);
-        // SAFETY: format_create returned an exclusively owned tree, freed below after this borrow ends.
-        let tree = &mut *ft;
+        let mut tree = FormatTree::new(ctx.core_handle(), ctx.client(), ctx.item_id(), FORMAT_NONE, 0);
+        tree.defaults_paste_buffer(&buffer);
         let visible = if let Some(filter) = filter {
-            format_true_bytes(&tree.expand(filter))
+            format_true(&tree.expand(filter))
         } else {
             true
         };
         if visible {
             let line = tree.expand(template);
-            cmdq_print_data(item, &line);
+            ctx.print_data(&line);
         }
-        format_free(ft);
     }
     Ok(CmdFlow::Normal)
 }

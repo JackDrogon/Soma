@@ -1,46 +1,33 @@
+pub use crate::app::server_client::Client;
 use crate::app::server_client::server_client_remove_pane;
-pub use crate::app::server_client::{client, key_event};
 use crate::app::server_fn::{server_redraw_session, server_redraw_window, server_redraw_window_borders};
-pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::command::cmd_find::FindState;
 use crate::command::cmd_find::{cmd_find_from_pane, cmd_find_from_winlink_pane};
-use crate::environment::{environ_create, environ_free};
-use crate::platform::bytes::build_c_string_or_fatal;
 use crate::platform::libc_bindings::free;
-use crate::terminal::screen::screen_set_title;
 use crate::terminal::tty_keys::MouseEvent;
 use std::ffi::CStr;
 use std::ptr;
 
 use crate::command::arguments::Args;
-use crate::command::arguments::{args_get, args_to_vector};
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_free_argv, cmd_get_args};
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{
-    cmdq_error_fmt, cmdq_get_current, cmdq_get_event, cmdq_get_target, cmdq_get_target_client, cmdq_insert_hook,
-    cmdq_print_data,
-};
-use crate::config::options::{options_find_choice, options_search};
-use crate::config::options_table::OptionDef;
-use crate::format::{format_single_bytes, format_single_from_target_bytes};
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_get_args};
+use crate::config::options::OptionDef;
+use crate::format::{format_single, format_single_from_target};
 use crate::mux::PaneId;
 use crate::mux::layout::{layout_close_pane, layout_fix_panes, layout_get_floating_cell, layout_get_tiled_cell};
-pub use crate::mux::session::session;
-use crate::mux::spawn::{spawn_context, spawn_pane};
-
+pub use crate::mux::session::Session;
+use crate::mux::spawn::{SpawnContext, spawn_pane};
 use crate::mux::window::window_pane_find_by_id;
 pub use crate::mux::window::{
-    pane_lines, window, window_active_pane_is_over_zoom, window_get_pane_lines, window_pane,
+    Pane, PaneBorderLines, WinLink, Window, window_active_pane_is_over_zoom, window_get_pane_lines,
     window_pane_get_pane_lines, window_pane_is_floating, window_pane_is_visible, window_pane_start_input,
-    window_pop_zoom, window_remove_pane, window_unzoom, winlink,
+    window_pop_zoom, window_remove_pane, window_unzoom,
 };
 
-use crate::events::events_fire;
-pub use crate::events::payload::event_payload;
-use crate::events::payload::{event_payload_create, event_payload_set_target};
+use crate::events::{Notification, NotificationData, events_fire};
 
-pub use crate::command::arguments::args_parse;
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+pub use crate::command::arguments::ArgumentParseSpec;
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 pub const PANE_MINIMUM: i32 = 1 as i32;
 pub const WINDOW_ZOOMED: i32 = 0x8 as i32;
@@ -56,18 +43,18 @@ pub const SPAWN_MODAL: i32 = 0x800 as i32;
 pub const SPAWN_FLOATOVERZOOM: i32 = 0x1000 as i32;
 pub const SPLIT_WINDOW_TEMPLATE: &CStr = c"#{session_name}:#{window_index}.#{pane_index}";
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_new_pane_entry: cmd_entry = cmd_entry {
+pub static cmd_new_pane_entry: CommandEntry = CommandEntry {
     name: c"new-pane",
     alias: Some(c"newp"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"AbB:Cc:Dde:EfF:hIkl:KLMm:Op:PR:s:S:t:T:vWx:X:y:Y:Z",
         lower: 0,
         upper: -1,
         cb: None,
     },
     usage: c"[-AbCDefhIkKLMOPvWZ] [-B border-lines] [-c start-directory] [-e environment] [-F format] [-l size] [-m message] [-p percentage] [-s style] [-S active-border-style] [-R inactive-border-style] [-T title] [-x width] [-y height] [-X x-position] [-Y y-position] [-t target-pane] [shell-command [argument ...]]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Pane,
         flags: FindFlags::empty(),
@@ -75,18 +62,18 @@ pub static cmd_new_pane_entry: cmd_entry = cmd_entry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_split_window_exec,
 };
-pub static cmd_split_window_entry: cmd_entry = cmd_entry {
+pub static cmd_split_window_entry: CommandEntry = CommandEntry {
     name: c"split-window",
     alias: Some(c"splitw"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"bB:c:de:EfF:hIkl:m:p:PR:s:S:t:T:vWZ",
         lower: 0,
         upper: -1,
         cb: None,
     },
     usage: c"[-bdefhIklPvWZ] [-B border-lines] [-c start-directory] [-e environment] [-F format] [-l size] [-m message] [-p percentage] [-s style] [-S active-border-style] [-R inactive-border-style] [-T title] [-t target-pane] [shell-command [argument ...]]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Pane,
         flags: FindFlags::empty(),
@@ -96,36 +83,33 @@ pub static cmd_split_window_entry: cmd_entry = cmd_entry {
 };
 unsafe fn cmd_split_window_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     let args: *mut Args = cmd_get_args((&raw const *command).cast_mut());
     // SAFETY: command arguments outlive this handler and are only read here.
     let arguments = &*args;
-    let mut current: *mut cmd_find_state = cmdq_get_current(item);
-    let target = cmdq_get_target(item);
-    let mut sc = spawn_context::default();
-    let mut tc: *mut client = cmdq_get_target_client(item);
-    let mut s: *mut session = target.session();
-    let mut wl: *mut winlink = target.winlink();
-    let mut w: *mut window = {
+    let mut current: *mut FindState = ctx.current();
+    let target = ctx.target();
+    let mut sc = SpawnContext::default();
+    let mut tc: *mut Client = ctx.target_client();
+    let mut s: *mut Session = target.session();
+    let mut wl: *mut WinLink = target.winlink();
+    let mut w: *mut Window = {
         let winlink = &*wl;
         winlink.window()
     };
-    let mut wp: *mut window_pane = target.pane();
-    let mut new_wp: *mut window_pane = ptr::null_mut();
+    let mut wp: *mut Pane = target.pane();
+    let mut new_wp: *mut Pane = ptr::null_mut();
     let mut layout_cell = None;
-    let mut ep: *mut event_payload = ptr::null_mut();
-    let mut new_target = cmd_find_state::default();
-    let mut event: *mut key_event = cmdq_get_event(item);
+    let mut new_target = FindState::default();
+    let event = &mut *ctx.event();
     let mut input: i32 = 0;
     let mut empty: i32 = 0;
     let mut is_floating: i32 = 0;
     let mut flags: i32 = 0 as i32;
     let mut restore_zoom: i32 = 0 as i32;
     let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut oe: *const OptionDef = ptr::null();
-    let mut lines: pane_lines = pane_lines::PANE_LINES_SINGLE;
+    let mut lines: PaneBorderLines = PaneBorderLines::PANE_LINES_SINGLE;
     let count = arguments.count();
     if window_active_pane_is_over_zoom(w) != 0 {
         restore_zoom = 1 as i32;
@@ -144,22 +128,21 @@ unsafe fn cmd_split_window_exec(
     }
     if arguments.flag_count(b'O') != 0 {
         if is_floating == 0 {
-            cmdq_error_fmt(item, |message| message.bytes(b"modal pane must be floating"));
+            ctx.error_fmt(|message| message.bytes(b"modal pane must be floating"));
             return Err(CmdError);
         }
         if !(*w)
             .modal()
             .is_null()
         {
-            cmdq_error_fmt(item, |message| message.bytes(b"window already has a modal pane"));
+            ctx.error_fmt(|message| message.bytes(b"window already has a modal pane"));
             return Err(CmdError);
         }
     }
     if arguments.flag_count(b'M') != 0 && is_floating != 0 {
-        if event.is_null()
-            || !(*event)
-                .m
-                .valid
+        if !event
+            .m
+            .valid
             || tc.is_null()
         {
             return Ok(CmdFlow::Normal);
@@ -200,7 +183,7 @@ unsafe fn cmd_split_window_exec(
         empty = arguments.flag_count(b'E') as i32;
     }
     if empty != 0 && count != 0 && (count != 1 || !has_empty_command) {
-        cmdq_error_fmt(item, |message| message.bytes(b"command cannot be given for empty pane"));
+        ctx.error_fmt(|message| message.bytes(b"command cannot be given for empty pane"));
         return Err(CmdError);
     }
     if empty != 0 {
@@ -210,16 +193,16 @@ unsafe fn cmd_split_window_exec(
     if border_lines.is_none() {
         lines = window_get_pane_lines(w);
     } else {
-        oe = options_search(b"pane-border-lines\0".as_ptr() as *const ::core::ffi::c_char);
-        match options_find_choice(&*oe, border_lines.expect("checked border lines")) {
-            Ok(choice) => lines = pane_lines(choice as u32),
+        let definition = OptionDef::find(b"pane-border-lines").expect("pane-border-lines is in the schema");
+        match definition.choice_index(border_lines.expect("checked border lines")) {
+            Ok(choice) => lines = PaneBorderLines(choice as u32),
             Err(error) => {
-                cmdq_error_fmt(item, |message| {
+                ctx.error_fmt(|message| {
                     message.bytes(b"pane-border-lines ");
                     message.bytes(
                         error
                             .message()
-                            .to_bytes(),
+                            .as_ref(),
                     );
                 });
                 return Err(CmdError);
@@ -227,29 +210,26 @@ unsafe fn cmd_split_window_exec(
         }
     }
     if flags & SPAWN_FLOATING != 0 {
-        layout_cell = layout_get_floating_cell(item, args, lines, w, wp, flags, &raw mut cause);
+        layout_cell = layout_get_floating_cell(ctx.item_id(), args, lines, w, wp, flags, &raw mut cause);
     } else {
-        layout_cell = layout_get_tiled_cell(item, args, w, wp, flags, &raw mut cause);
+        layout_cell = layout_get_tiled_cell(ctx.item_id(), args, w, wp, flags, &raw mut cause);
     }
     if !cause.is_null() {
-        cmdq_error_fmt(item, |message| message.c_str(cause));
+        ctx.error_fmt(|message| message.c_str(cause));
         free(cause as *mut ::core::ffi::c_void);
         if restore_zoom != 0 {
             window_pop_zoom(w);
         }
         return Err(CmdError);
     }
-    sc.item = item;
     sc.set_session(s.as_ref());
     sc.set_winlink(wl.as_ref());
     sc.set_pane(wp.as_ref());
     sc.layout_cell = layout_cell;
-    args_to_vector(args, &raw mut sc.argc, &raw mut sc.argv);
-    sc.environ = environ_create();
-    // SAFETY: this newly created environment is uniquely owned by the spawn context.
-    let environment = &mut *sc.environ;
+    sc.set_arguments(arguments);
+    let environment = &mut sc.environment;
     for value in arguments.flag_values(b'e') {
-        environment.put_bytes(
+        environment.put(
             value
                 .string()
                 .expect("environment flag must be a string"),
@@ -257,13 +237,14 @@ unsafe fn cmd_split_window_exec(
         );
     }
     sc.index = -1 as i32;
-    // `spawn_context` still stores a borrowed C pointer, so this call remains until that field becomes byte-native.
-    sc.cwd = args_get(args, 'c' as u8);
+    sc.cwd = arguments
+        .get(b'c')
+        .map(|cwd| cwd.to_owned());
     sc.flags = flags;
     '_fail: {
-        new_wp = spawn_pane(&raw mut sc, &raw mut cause);
+        new_wp = spawn_pane(&raw mut sc, &raw mut cause, Some(ctx.item_id()), tc);
         if new_wp.is_null() {
-            cmdq_error_fmt(item, |message| {
+            ctx.error_fmt(|message| {
                 message.bytes(b"create pane failed: ");
                 message.c_str(cause);
             });
@@ -286,92 +267,62 @@ unsafe fn cmd_split_window_exec(
             }
             if let Some(style) = arguments.get(b's') {
                 // SAFETY: the new pane owns this live option store and no other reference is held here.
-                let options = &mut *(*new_wp).options;
-                if options
-                    .set_string(b"window-style", style, false)
-                    .is_null()
-                {
-                    cmdq_error_fmt(item, |message| {
-                        message.bytes(b"bad style: ");
-                        message.bytes(style);
-                    });
-                    break '_fail;
-                } else {
-                    options.set_string(b"window-active-style", style, false);
-                    (*new_wp)
-                        .flags
-                        .insert(
-                            crate::mux::window::PaneFlags::REDRAW
-                                | crate::mux::window::PaneFlags::STYLECHANGED
-                                | crate::mux::window::PaneFlags::THEMECHANGED,
-                        );
-                }
+                let options = &mut *(*new_wp).options();
+                options.set_string(b"window-style", style, false);
+                options.set_string(b"window-active-style", style, false);
+                (*new_wp)
+                    .flags
+                    .insert(
+                        crate::mux::window::PaneFlags::REDRAW
+                            | crate::mux::window::PaneFlags::STYLECHANGED
+                            | crate::mux::window::PaneFlags::THEMECHANGED,
+                    );
             }
             if let Some(style) = arguments.get(b'S') {
                 // SAFETY: the new pane owns this live option store and no other reference is held here.
-                let options = &mut *(*new_wp).options;
-                if options
-                    .set_string(b"pane-active-border-style", style, false)
-                    .is_null()
-                {
-                    cmdq_error_fmt(item, |message| {
-                        message.bytes(b"bad active border style: ");
-                        message.bytes(style);
-                    });
-                    break '_fail;
-                }
+                let options = &mut *(*new_wp).options();
+                options.set_string(b"pane-active-border-style", style, false);
             }
             if let Some(style) = arguments.get(b'R') {
                 // SAFETY: the new pane owns this live option store and no other reference is held here.
-                let options = &mut *(*new_wp).options;
-                if options
-                    .set_string(b"pane-border-style", style, false)
-                    .is_null()
-                {
-                    cmdq_error_fmt(item, |message| {
-                        message.bytes(b"bad inactive border style: ");
-                        message.bytes(style);
-                    });
-                    break '_fail;
-                }
+                let options = &mut *(*new_wp).options();
+                options.set_string(b"pane-border-style", style, false);
             }
             if arguments.flag_count(b'B') != 0 {
                 // SAFETY: the new pane owns this live option store and no other reference is held here.
-                let options = &mut *(*new_wp).options;
+                let options = &mut *(*new_wp).options();
                 options.set_number(b"pane-border-lines", lines.0 as i64);
             }
             if arguments.flag_count(b'k') != 0 || arguments.flag_count(b'm') != 0 {
                 // SAFETY: the new pane owns this live option store and no other reference is held here.
-                let options = &mut *(*new_wp).options;
+                let options = &mut *(*new_wp).options();
                 options.set_number(b"remain-on-exit", 3);
                 if let Some(format) = arguments.get(b'm') {
                     options.set_string(b"remain-on-exit-format", format, false);
                 }
             }
             if let Some(title_format) = arguments.get(b'T') {
-                let title = format_single_from_target_bytes(io.core_handle(), item, title_format);
-                screen_set_title(
-                    &raw mut (*new_wp).base,
-                    build_c_string_or_fatal(|value| value.bytes(&title)).as_ptr(),
-                    false,
-                );
-                ep = event_payload_create();
+                let title = format_single_from_target(ctx.core_handle(), ctx.item_id(), title_format);
+                (*new_wp)
+                    .base
+                    .set_title(&title, false);
+                let mut event = NotificationData::new();
                 cmd_find_from_pane(&mut new_target, new_wp, FindFlags::empty());
-                event_payload_set_target(ep, &new_target);
+                event.set_target(&new_target);
                 // SAFETY: the payload remains live through `events_fire` and is uniquely updated here.
-                let payload = &mut *ep;
+                let payload = &mut *event;
                 payload.set_pane(b"pane", &mut *new_wp);
                 payload.set_window(b"window", {
                     let new_pane = &*new_wp;
                     &*new_pane.window()
                 });
                 payload.set(b"new_title", &title);
-                events_fire(b"pane-title-changed\0".as_ptr() as *const ::core::ffi::c_char, ep);
+                events_fire(Notification::PaneTitleChanged(event));
             }
             if input != 0 {
-                match window_pane_start_input(new_wp, item, &raw mut cause) {
+                match window_pane_start_input(new_wp, ctx.item_id(), &raw mut cause) {
                     -1 => {
-                        cmdq_error_fmt(item, |message| message.c_str(cause));
+                        ctx.error_fmt(|message| message.c_str(cause));
                         free(cause as *mut ::core::ffi::c_void);
                         break '_fail;
                     }
@@ -405,29 +356,22 @@ unsafe fn cmd_split_window_exec(
                 (*tc)
                     .tty
                     .mouse_drag_update = Some(cmd_split_window_mouse_resize);
-                cmd_split_window_mouse_resize(tc, &raw mut (*event).m);
+                cmd_split_window_mouse_resize(tc, &raw mut event.m);
             }
             if arguments.flag_count(b'P') != 0 {
                 let template = arguments
                     .get(b'F')
                     .map_or(SPLIT_WINDOW_TEMPLATE.to_bytes(), AsRef::as_ref);
-                let expanded = format_single_bytes(io.core_handle(), item, template, tc, s, wl, new_wp);
-                cmdq_print_data(item, &expanded);
+                let expanded = format_single(ctx.core_handle(), ctx.item_id(), template, tc, s, wl, new_wp);
+                ctx.print_data(&expanded);
             }
             cmd_find_from_winlink_pane(&mut new_target, wl, new_wp, FindFlags::empty());
-            cmdq_insert_hook(s, item, Some(&new_target), |name| name.bytes(b"after-split-window"));
-            if !sc
-                .argv
-                .is_null()
-            {
-                cmd_free_argv(sc.argc, sc.argv);
-            }
-            environ_free(sc.environ);
+            ctx.insert_hook(Some(&new_target), |name| name.bytes(b"after-split-window"));
             if input != 0 {
                 return Ok(CmdFlow::Wait);
             }
             if arguments.flag_count(b'W') != 0 {
-                (*new_wp).wait_item = item;
+                (*new_wp).wait_item = Some(ctx.item_id());
                 return Ok(CmdFlow::Wait);
             }
             return Ok(CmdFlow::Normal);
@@ -445,20 +389,13 @@ unsafe fn cmd_split_window_exec(
         let pane = &*wp;
         window_pop_zoom(pane.window());
     }
-    if !sc
-        .argv
-        .is_null()
-    {
-        cmd_free_argv(sc.argc, sc.argv);
-    }
-    environ_free(sc.environ);
     Err(CmdError)
 }
-unsafe fn cmd_split_window_mouse_resize(mut c: *mut client, mut m: *mut MouseEvent) {
-    let mut wp: *mut window_pane = ptr::null_mut();
-    let mut w: *mut window = ptr::null_mut();
+unsafe fn cmd_split_window_mouse_resize(mut c: *mut Client, mut m: *mut MouseEvent) {
+    let mut wp: *mut Pane = ptr::null_mut();
+    let mut w: *mut Window = ptr::null_mut();
     let mut layout_cell = None;
-    let mut lines: pane_lines = pane_lines::PANE_LINES_SINGLE;
+    let mut lines: PaneBorderLines = PaneBorderLines::PANE_LINES_SINGLE;
     let mut sx: u32 = 0;
     let mut sy: u32 = 0;
     let mut x: i32 = 0;
@@ -473,10 +410,14 @@ unsafe fn cmd_split_window_mouse_resize(mut c: *mut client, mut m: *mut MouseEve
     {
         return;
     }
-    wp = window_pane_find_by_id(PaneId::new(
-        (*c).tty
-            .mouse_last_pane as u32,
-    ));
+    let (core, _) = (*c).registry_identity();
+    wp = window_pane_find_by_id(
+        core.state(),
+        PaneId::new(
+            (*c).tty
+                .mouse_last_pane as u32,
+        ),
+    );
     if wp.is_null() || window_pane_is_floating(wp) == 0 {
         (*c).tty
             .mouse_drag_update = None;
@@ -498,7 +439,7 @@ unsafe fn cmd_split_window_mouse_resize(mut c: *mut client, mut m: *mut MouseEve
         y = (*m).status_at - 1 as i32;
     }
     lines = window_pane_get_pane_lines(wp);
-    border = (lines.0 != pane_lines::PANE_LINES_NONE.0) as i32;
+    border = (lines.0 != PaneBorderLines::PANE_LINES_NONE.0) as i32;
     let mouse_tty = &(*c).tty;
     let drag_x = mouse_tty.mouse_drag_x;
     let drag_y = mouse_tty.mouse_drag_y;

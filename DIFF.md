@@ -89,3 +89,56 @@ C2Rust 首次翻译以 wrapping 运算复现了这一死循环。
 `codepoint_width_entries_parse_like_tmux` 及 B1.F1 的新旧实现差分测试覆盖，差分语料为避开 C
 的死循环使用 `U+7FFFFFFE` 作为终点，证据见
 `_ref/progress/rust-idiom-migration/evidence/B1.F1/20260926-utf8/README.md`。
+
+## C 未定义行为与调试日志的四处确定化
+
+**授权日期：2026-09-27。状态：已实现；定向单元测试已添加，结果见“验证”。** 用户确认四处一并登记，视为
+对固定基线的修正。以下行号均指固定基线源码。
+
+### 空的 `user-keys` 序列
+
+原行为：`tty_keys_build` 把 `user-keys` 的每一项交给 `tty_keys_add1`（`tty-keys.c:453`）。值为空串时
+（如 `set -g user-keys[0] ""`），函数把结尾的 `\0` 当作第一个字符存入节点后执行 `s++`，读取字符串结尾之后的
+字节，属越界读；按键树里可能多出取决于内存内容的节点。
+
+新行为：空序列不加入按键表；其余项照常加入，后加入的序列仍替换冲突的早先按键。
+
+### terminfo 能力项缺少 `=`
+
+原行为：`tty_term_create`（`tty-term.c:574`）以 `strcspn(caps[i], "=")` 求名字长度后取
+`value = caps[i] + namelen + 1`；项内没有 `=` 时该指针越过字符串结尾，随后按能力类型读取，属越界读。
+正常 tmux client 发送的能力快照总是 `名字=值`，只有自行实现私有协议的异常 client 能发出这种项。
+
+新行为：没有 `=` 的项不设置任何能力（与名字为空的项同样跳过）；其余项照常解析。
+
+### 已清除的 `COLORTERM`
+
+原行为：`tty-term.c:632` 在 client 环境中找到 `COLORTERM` 条目后直接 `strcasecmp(envent->value, ...)`；
+条目处于已清除状态（`value == NULL`）时是对空指针调用。固定基线里 client 环境只经 `environ_put` 填入、总带值
+（`environ.c:153`），该路径实际不可达。
+
+新行为：已清除视为未设置，不据此启用 `RGB` 或 `256` 特性。
+
+### `-v` 调试日志中的命令队列名
+
+原行为：`cmdq_name`（`cmd-queue.c:96`）把 `<client 名>` 格式化进同一块 `static char s[256]` 并返回其指针；
+`cmdq_next` 开头保存该指针（第 706 行）后执行命令，若命令向另一个 client 的队列追加命令，`cmdq_append` 再次
+调用 `cmdq_name`（第 323 行）覆盖缓冲区，`cmdq_next` 之后的日志行显示成另一个 client 的名字。
+
+新行为：每次调用返回独立的字节串，日志始终显示当前队列所属的 client。只影响 `-v` 写出的
+`tmux-server-*.log`，不影响任何命令输出。名字超过缓冲区时终止 server 的行为（`xsnprintf` 溢出）保持不变。
+
+### 授权范围
+
+仅覆盖上述四处由越界读、空指针或共享静态缓冲区造成的结果；`user-keys`、能力快照、`COLORTERM` 与日志的其余
+语义不变。
+
+### 验证
+
+- `src/terminal/tty_keys.rs` 的 `an_empty_key_sequence_is_not_stored`：空序列不产生节点，后续非空序列正常加入。
+- `src/terminal/tty_term.rs` 的 `entries_without_equals_and_a_cleared_colorterm_are_ignored`：能力项 `colors`
+  （无 `=`）不设置 `colors`、同批的 `clear=x` 正常设置；`COLORTERM` 已清除与未设置得到相同的 client 特性。
+- `src/command/cmd_queue.rs` 的 `queue_names_are_independent_values`：两次调用各自得到 `<first>`、`<second>`，
+  空 client 为 `<global>`。
+- 2026-09-28 运行结果：三项定向测试 3/3 通过（`just test -E` 按名字过滤）；同日 `just verify --full`
+  （含全部单元测试与固定上游 151 项）PASS。

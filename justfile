@@ -32,6 +32,11 @@ default:
 build:
     cargo build
 
+# Build the binary in release mode
+[group('build')]
+build-release:
+    cargo build --release
+
 # Build and run the application
 [group('build')]
 run:
@@ -63,8 +68,51 @@ fmt-check:
 
 # Type-check every target (lib, bin, tests) without producing binaries
 [group('quality')]
-typecheck:
-    cargo check --workspace --locked --all-targets
+typecheck *args:
+    cargo check --workspace --locked --all-targets {{ args }}
+
+# Type-check only the library: the fast loop while editing, one line per diagnostic
+[group('quality')]
+check-lib *args:
+    cargo check --workspace --locked --lib --message-format short {{ args }}
+
+# Type-check every target with the internal resource-probe cfg
+[group('quality')]
+typecheck-probe:
+    RUSTFLAGS="--cfg soma_internal_resource_probe" cargo check --workspace --locked --all-targets
+
+# Build the internal resource-probe binary into target/probe (never over target/debug), run every
+# lib test with the probe cfg (the ledger-counting tests only exist there), and run the standalone
+# diagnostic end to end
+[group('quality')]
+resource-probe:
+    RUSTFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo nextest run --locked --lib
+    RUSTFLAGS="--cfg soma_internal_resource_probe" CARGO_TARGET_DIR=target/probe cargo build --locked
+    bash tests/e2e/resource-probe.sh --binary "{{ justfile_directory() }}/target/probe/debug/tmux"
+
+# Create a concurrent sub-agent's private target directory, seeded from target/debug by
+# copy-on-write, and print its path (use it as CARGO_TARGET_DIR; the main thread never does)
+[group('agent')]
+agent-target slice:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{ slice }}" in ""|*/*|.*) echo "invalid slice name: {{ slice }}" >&2; exit 2;; esac
+    root="{{ justfile_directory() }}"
+    dir="$root/_ref/tmp/target/{{ slice }}"
+    if [ ! -d "$dir/debug" ]; then
+        mkdir -p "$dir"
+        cp -a --reflink=auto "$root/target/debug" "$dir/"
+        if [ -f "$root/target/.rustc_info.json" ]; then cp -a "$root/target/.rustc_info.json" "$dir/"; fi
+    fi
+    echo "$dir"
+
+# Remove a sub-agent's private target directory; run once when its task ends
+[group('agent')]
+agent-target-clean slice:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{ slice }}" in ""|*/*|.*) echo "invalid slice name: {{ slice }}" >&2; exit 2;; esac
+    rm -rf "{{ justfile_directory() }}/_ref/tmp/target/{{ slice }}"
 
 # Apply the compiler's machine-applicable fixes (e.g. unused imports) to every target
 [group('quality')]
@@ -95,6 +143,16 @@ spellcheck:
 test *args:
     cargo nextest run --workspace --locked --all-targets --all-features {{ args }}
     cargo test --workspace --locked --doc --all-features
+
+# Run the nextest suite only, skipping the rustdoc pass over the crate (sub-agent targeted runs)
+[group('test')]
+test-quick *args:
+    cargo nextest run --workspace --locked --all-targets --all-features {{ args }}
+
+# Unit tests of the library only, in the default feature set (the sub-agent end gate)
+[group('test')]
+test-lib *args:
+    cargo nextest run --workspace --locked --lib {{ args }}
 
 # Run the tests with the plain libtest harness (fallback when nextest is missing)
 [group('test')]

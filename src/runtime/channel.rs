@@ -33,12 +33,8 @@
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::{SendError, TryRecvError, TrySendError};
 
-#[cfg(any(test, soma_internal_resource_probe))]
-use std::cell::RefCell;
-#[cfg(any(test, soma_internal_resource_probe))]
-use std::sync::atomic::{AtomicUsize, Ordering};
-#[cfg(any(test, soma_internal_resource_probe))]
-use std::sync::{Arc, Weak};
+pub(crate) use ledger::census;
+use ledger::{Reservation, Slot};
 
 /// What a message adds to the payload census while it waits in a channel.
 ///
@@ -63,31 +59,19 @@ impl Queued for Vec<u8> {
 pub(crate) fn bounded<T: Queued>(capacity: usize) -> (Sender<T>, Receiver<T>) {
     assert!(capacity > 0, "an owner channel must have a message slot");
     let (sender, receiver) = mpsc::channel(capacity);
-    #[cfg(any(test, soma_internal_resource_probe))]
-    let ledger = register(capacity);
+    let ledger = ledger::register(capacity);
     (
         Sender {
             inner: sender,
-            #[cfg(any(test, soma_internal_resource_probe))]
-            ledger: Arc::clone(&ledger),
+            ledger: ledger.clone(),
         },
         Receiver {
             inner: receiver,
             // The receiving half keeps the ledger reachable, so a channel an
             // owner has let go of still reports what its task is holding.
-            #[cfg(any(test, soma_internal_resource_probe))]
             _ledger: ledger,
         },
     )
-}
-
-/// Report every owner channel this role thread still has.
-#[cfg(any(test, soma_internal_resource_probe))]
-pub(crate) fn census(census: &mut super::census::ResourceCensus) {
-    for ledger in live_ledgers() {
-        ledger.report(census);
-    }
-    census.cover(super::census::OwnerFamily::OwnerChannels);
 }
 
 // ---------------------------------------------------------------------------
@@ -96,8 +80,7 @@ pub(crate) fn census(census: &mut super::census::ResourceCensus) {
 
 pub(crate) struct Sender<T: Queued> {
     inner: mpsc::Sender<Carried<T>>,
-    #[cfg(any(test, soma_internal_resource_probe))]
-    ledger: Arc<Ledger>,
+    ledger: ledger::Handle,
 }
 
 impl<T: Queued> Clone for Sender<T> {
@@ -106,8 +89,9 @@ impl<T: Queued> Clone for Sender<T> {
             inner: self
                 .inner
                 .clone(),
-            #[cfg(any(test, soma_internal_resource_probe))]
-            ledger: Arc::clone(&self.ledger),
+            ledger: self
+                .ledger
+                .clone(),
         }
     }
 }
@@ -147,8 +131,7 @@ impl<T: Queued> Sender<T> {
             .try_reserve()?;
         Ok(Permit {
             inner,
-            #[cfg(any(test, soma_internal_resource_probe))]
-            reservation: Reservation::hold(Arc::clone(&self.ledger)),
+            reservation: Reservation::hold(&self.ledger),
         })
     }
 
@@ -156,16 +139,16 @@ impl<T: Queued> Sender<T> {
     /// spoken for until the permit is used or dropped, which is what makes a
     /// task parked on a reservation visible.
     pub(crate) async fn reserve_owned(self) -> Result<OwnedPermit<T>, SendError<()>> {
-        #[cfg(any(test, soma_internal_resource_probe))]
-        let ledger = Arc::clone(&self.ledger);
-        let inner = self
-            .inner
+        let Self {
+            inner,
+            ledger,
+        } = self;
+        let inner = inner
             .reserve_owned()
             .await?;
         Ok(OwnedPermit {
             inner,
-            #[cfg(any(test, soma_internal_resource_probe))]
-            reservation: Reservation::hold(ledger),
+            reservation: Reservation::hold(&ledger),
         })
     }
 
@@ -176,24 +159,15 @@ impl<T: Queued> Sender<T> {
 
     fn carry(&self, message: T) -> Carried<T> {
         Carried {
-            #[cfg(any(test, soma_internal_resource_probe))]
-            slot: Slot::occupy(Arc::clone(&self.ledger), &message),
+            slot: Slot::occupy(&self.ledger, &message),
             message,
         }
-    }
-
-    /// The ledger's own numbers, for the tests that have to see a slot move.
-    #[cfg(test)]
-    pub(crate) fn accounting(&self) -> ChannelAccounting {
-        self.ledger
-            .accounting()
     }
 }
 
 pub(crate) struct Receiver<T: Queued> {
     inner: mpsc::Receiver<Carried<T>>,
-    #[cfg(any(test, soma_internal_resource_probe))]
-    _ledger: Arc<Ledger>,
+    _ledger: ledger::Handle,
 }
 
 impl<T: Queued> Receiver<T> {
@@ -237,7 +211,6 @@ impl<T: Queued> Receiver<T> {
 /// sender that claimed it.
 pub(crate) struct Permit<'a, T: Queued> {
     inner: mpsc::Permit<'a, Carried<T>>,
-    #[cfg(any(test, soma_internal_resource_probe))]
     reservation: Reservation,
 }
 
@@ -245,18 +218,13 @@ impl<T: Queued> Permit<'_, T> {
     pub(crate) fn send(self, message: T) {
         // The message takes over the slot the reservation was holding; the
         // reservation itself is released when it drops at the end of the call.
-        #[cfg(any(test, soma_internal_resource_probe))]
         let slot = Slot::occupy(
-            Arc::clone(
-                &self
-                    .reservation
-                    .ledger,
-            ),
+            self.reservation
+                .ledger(),
             &message,
         );
         self.inner
             .send(Carried {
-                #[cfg(any(test, soma_internal_resource_probe))]
                 slot,
                 message,
             });
@@ -266,7 +234,6 @@ impl<T: Queued> Permit<'_, T> {
 /// A slot reserved ahead of the message that will fill it.
 pub(crate) struct OwnedPermit<T: Queued> {
     inner: mpsc::OwnedPermit<Carried<T>>,
-    #[cfg(any(test, soma_internal_resource_probe))]
     reservation: Reservation,
 }
 
@@ -276,19 +243,14 @@ impl<T: Queued> OwnedPermit<T> {
     pub(crate) fn send(self, message: T) {
         // The message takes over the slot the reservation was holding; the
         // reservation itself is released when it drops at the end of the call.
-        #[cfg(any(test, soma_internal_resource_probe))]
         let slot = Slot::occupy(
-            Arc::clone(
-                &self
-                    .reservation
-                    .ledger,
-            ),
+            self.reservation
+                .ledger(),
             &message,
         );
         let _sender = self
             .inner
             .send(Carried {
-                #[cfg(any(test, soma_internal_resource_probe))]
                 slot,
                 message,
             });
@@ -298,7 +260,6 @@ impl<T: Queued> OwnedPermit<T> {
 /// A message together with the channel slot it occupies.
 struct Carried<T> {
     message: T,
-    #[cfg(any(test, soma_internal_resource_probe))]
     #[expect(dead_code, reason = "the slot is the point; it is never read")]
     slot: Slot,
 }
@@ -311,218 +272,240 @@ impl<T> Carried<T> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The ledger, and the registry the census walks.
-// ---------------------------------------------------------------------------
+/// The ledgers and the registry the census walks, compiled into the internal
+/// resource probe.
+#[cfg(soma_internal_resource_probe)]
+mod ledger {
+    use std::cell::RefCell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Weak};
 
-/// What one channel currently holds.
-#[cfg(any(test, soma_internal_resource_probe))]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ChannelAccounting {
-    pub(crate) capacity: usize,
-    pub(crate) queued: usize,
-    pub(crate) reserved: usize,
-    pub(crate) bytes: usize,
-    pub(crate) storage: usize,
-}
+    use super::Queued;
+    use crate::runtime::census::{OwnerFamily, ResourceCensus};
 
-#[cfg(any(test, soma_internal_resource_probe))]
-struct Ledger {
-    capacity: usize,
-    queued: AtomicUsize,
-    reserved: AtomicUsize,
-    bytes: AtomicUsize,
-    storage: AtomicUsize,
-}
+    pub(super) type Handle = Arc<Ledger>;
 
-#[cfg(any(test, soma_internal_resource_probe))]
-impl Ledger {
-    fn new(capacity: usize) -> Self {
-        Self {
-            capacity,
-            queued: AtomicUsize::new(0),
-            reserved: AtomicUsize::new(0),
-            bytes: AtomicUsize::new(0),
-            storage: AtomicUsize::new(0),
+    /// Report every owner channel this role thread still has.
+    pub(crate) fn census(census: &mut ResourceCensus) {
+        for ledger in live_ledgers() {
+            ledger.report(census);
         }
+        census.cover(OwnerFamily::OwnerChannels);
     }
 
-    fn accounting(&self) -> ChannelAccounting {
-        ChannelAccounting {
-            capacity: self.capacity,
-            queued: self
-                .queued
-                .load(Ordering::SeqCst),
-            reserved: self
-                .reserved
-                .load(Ordering::SeqCst),
-            bytes: self
-                .bytes
-                .load(Ordering::SeqCst),
-            storage: self
-                .storage
-                .load(Ordering::SeqCst),
+    /// What one channel currently holds.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(crate) struct ChannelAccounting {
+        pub(crate) capacity: usize,
+        pub(crate) queued: usize,
+        pub(crate) reserved: usize,
+        pub(crate) bytes: usize,
+        pub(crate) storage: usize,
+    }
+
+    pub(super) struct Ledger {
+        capacity: usize,
+        queued: AtomicUsize,
+        reserved: AtomicUsize,
+        bytes: AtomicUsize,
+        storage: AtomicUsize,
+    }
+
+    impl Ledger {
+        fn new(capacity: usize) -> Self {
+            Self {
+                capacity,
+                queued: AtomicUsize::new(0),
+                reserved: AtomicUsize::new(0),
+                bytes: AtomicUsize::new(0),
+                storage: AtomicUsize::new(0),
+            }
         }
-    }
 
-    /// Available is what is left once the queue and the outstanding permits
-    /// have taken their slots. A negative remainder would mean the ledger and
-    /// the channel disagree, so it is recorded as a fault rather than clamped.
-    fn report(&self, census: &mut super::census::ResourceCensus) {
-        let held = self.accounting();
-        let available = census.checked_difference(
-            held.capacity,
-            held.queued
-                .saturating_add(held.reserved),
-            "owner channel slots exceed the channel capacity",
-        );
-        census.add_message_slots(held.capacity, available, held.queued);
-        census.add_payload(held.bytes, held.storage);
-    }
-}
-
-/// One occupied message slot, released by its own destructor so that a message
-/// the channel discards on its own -- with a dropped receiver, or a send that
-/// was refused -- cannot stay counted.
-#[cfg(any(test, soma_internal_resource_probe))]
-struct Slot {
-    ledger: Arc<Ledger>,
-    bytes: usize,
-    storage: usize,
-}
-
-#[cfg(any(test, soma_internal_resource_probe))]
-impl Slot {
-    fn occupy<T: Queued>(ledger: Arc<Ledger>, message: &T) -> Self {
-        let (bytes, storage) = message.queued_payload();
-        ledger
-            .queued
-            .fetch_add(1, Ordering::SeqCst);
-        ledger
-            .bytes
-            .fetch_add(bytes, Ordering::SeqCst);
-        ledger
-            .storage
-            .fetch_add(storage, Ordering::SeqCst);
-        Self {
-            ledger,
-            bytes,
-            storage,
-        }
-    }
-}
-
-#[cfg(any(test, soma_internal_resource_probe))]
-impl Drop for Slot {
-    fn drop(&mut self) {
-        // Every subtraction undoes an addition this same slot made, so none of
-        // them can go below zero.
-        self.ledger
-            .queued
-            .fetch_sub(1, Ordering::SeqCst);
-        self.ledger
-            .bytes
-            .fetch_sub(self.bytes, Ordering::SeqCst);
-        self.ledger
-            .storage
-            .fetch_sub(self.storage, Ordering::SeqCst);
-    }
-}
-
-/// An empty slot a producer is holding open.
-#[cfg(any(test, soma_internal_resource_probe))]
-struct Reservation {
-    ledger: Arc<Ledger>,
-}
-
-#[cfg(any(test, soma_internal_resource_probe))]
-impl Reservation {
-    fn hold(ledger: Arc<Ledger>) -> Self {
-        ledger
-            .reserved
-            .fetch_add(1, Ordering::SeqCst);
-        Self {
-            ledger,
-        }
-    }
-}
-
-#[cfg(any(test, soma_internal_resource_probe))]
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        self.ledger
-            .reserved
-            .fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-#[cfg(any(test, soma_internal_resource_probe))]
-thread_local! {
-    /// Weak on purpose: the registry is an observer, so a channel both of whose
-    /// halves are gone must disappear from the census rather than be kept alive
-    /// by having been looked at.
-    static CHANNELS: RefCell<Vec<Weak<Ledger>>> = const { RefCell::new(Vec::new()) };
-}
-
-#[cfg(any(test, soma_internal_resource_probe))]
-fn register(capacity: usize) -> Arc<Ledger> {
-    let ledger = Arc::new(Ledger::new(capacity));
-    CHANNELS.with(|channels| {
-        let mut channels = channels.borrow_mut();
-        channels.retain(|entry| entry.strong_count() != 0);
-        channels.push(Arc::downgrade(&ledger));
-    });
-    ledger
-}
-
-#[cfg(any(test, soma_internal_resource_probe))]
-fn live_ledgers() -> Vec<Arc<Ledger>> {
-    CHANNELS.with(|channels| {
-        let mut channels = channels.borrow_mut();
-        channels.retain(|entry| entry.strong_count() != 0);
-        channels
-            .iter()
-            .filter_map(Weak::upgrade)
-            .collect()
-    })
-}
-
-/// Everything the role's owner channels hold together, which is what the
-/// census adds up. Tests read it here so that they can compare exact totals
-/// without a census of their own.
-#[cfg(test)]
-pub(crate) fn totals() -> ChannelAccounting {
-    live_ledgers()
-        .into_iter()
-        .fold(
+        pub(super) fn accounting(&self) -> ChannelAccounting {
             ChannelAccounting {
-                capacity: 0,
-                queued: 0,
-                reserved: 0,
-                bytes: 0,
-                storage: 0,
-            },
-            |mut total, ledger| {
-                let held = ledger.accounting();
-                total.capacity += held.capacity;
-                total.queued += held.queued;
-                total.reserved += held.reserved;
-                total.bytes += held.bytes;
-                total.storage += held.storage;
-                total
-            },
-        )
+                capacity: self.capacity,
+                queued: self
+                    .queued
+                    .load(Ordering::SeqCst),
+                reserved: self
+                    .reserved
+                    .load(Ordering::SeqCst),
+                bytes: self
+                    .bytes
+                    .load(Ordering::SeqCst),
+                storage: self
+                    .storage
+                    .load(Ordering::SeqCst),
+            }
+        }
+
+        /// Available is what is left once the queue and the outstanding permits
+        /// have taken their slots. A negative remainder would mean the ledger and
+        /// the channel disagree, so it is recorded as a fault rather than clamped.
+        fn report(&self, census: &mut ResourceCensus) {
+            let held = self.accounting();
+            let available = census.checked_difference(
+                held.capacity,
+                held.queued
+                    .saturating_add(held.reserved),
+                "owner channel slots exceed the channel capacity",
+            );
+            census.add_message_slots(held.capacity, available, held.queued);
+            census.add_payload(held.bytes, held.storage);
+        }
+    }
+
+    /// One occupied message slot, released by its own destructor so that a message
+    /// the channel discards on its own -- with a dropped receiver, or a send that
+    /// was refused -- cannot stay counted.
+    pub(super) struct Slot {
+        ledger: Handle,
+        bytes: usize,
+        storage: usize,
+    }
+
+    impl Slot {
+        pub(super) fn occupy<T: Queued>(ledger: &Handle, message: &T) -> Self {
+            let ledger = Arc::clone(ledger);
+            let (bytes, storage) = message.queued_payload();
+            ledger
+                .queued
+                .fetch_add(1, Ordering::SeqCst);
+            ledger
+                .bytes
+                .fetch_add(bytes, Ordering::SeqCst);
+            ledger
+                .storage
+                .fetch_add(storage, Ordering::SeqCst);
+            Self {
+                ledger,
+                bytes,
+                storage,
+            }
+        }
+    }
+
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            // Every subtraction undoes an addition this same slot made, so none of
+            // them can go below zero.
+            self.ledger
+                .queued
+                .fetch_sub(1, Ordering::SeqCst);
+            self.ledger
+                .bytes
+                .fetch_sub(self.bytes, Ordering::SeqCst);
+            self.ledger
+                .storage
+                .fetch_sub(self.storage, Ordering::SeqCst);
+        }
+    }
+
+    /// An empty slot a producer is holding open.
+    pub(super) struct Reservation {
+        ledger: Handle,
+    }
+
+    impl Reservation {
+        pub(super) fn hold(ledger: &Handle) -> Self {
+            ledger
+                .reserved
+                .fetch_add(1, Ordering::SeqCst);
+            Self {
+                ledger: Arc::clone(ledger),
+            }
+        }
+
+        pub(super) fn ledger(&self) -> &Handle {
+            &self.ledger
+        }
+    }
+
+    impl Drop for Reservation {
+        fn drop(&mut self) {
+            self.ledger
+                .reserved
+                .fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    thread_local! {
+        /// Weak on purpose: the registry is an observer, so a channel both of whose
+        /// halves are gone must disappear from the census rather than be kept alive
+        /// by having been looked at.
+        static CHANNELS: RefCell<Vec<Weak<Ledger>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn register(capacity: usize) -> Handle {
+        let ledger = Arc::new(Ledger::new(capacity));
+        CHANNELS.with(|channels| {
+            let mut channels = channels.borrow_mut();
+            channels.retain(|entry| entry.strong_count() != 0);
+            channels.push(Arc::downgrade(&ledger));
+        });
+        ledger
+    }
+
+    pub(super) fn live_ledgers() -> Vec<Arc<Ledger>> {
+        CHANNELS.with(|channels| {
+            let mut channels = channels.borrow_mut();
+            channels.retain(|entry| entry.strong_count() != 0);
+            channels
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect()
+        })
+    }
 }
 
-/// What an ordinary build owes the census: nothing. No test can run in that
-/// configuration, so the compiler checks the claim instead of prose.
-#[cfg(not(any(test, soma_internal_resource_probe)))]
-const _: () = {
-    assert!(size_of::<Carried<Vec<u8>>>() == size_of::<Vec<u8>>());
-    assert!(size_of::<Sender<Vec<u8>>>() == size_of::<mpsc::Sender<Vec<u8>>>());
-};
+/// Builds without the probe keep no ledger and no registry: every handle is
+/// zero-sized and a carried message is laid out exactly like the message.
+#[cfg(not(soma_internal_resource_probe))]
+mod ledger {
+    use super::Queued;
+    use crate::runtime::census::ResourceCensus;
 
-#[cfg(test)]
+    /// There is no registry, so there is nothing to report.
+    pub(crate) fn census(_census: &mut ResourceCensus) {}
+
+    #[derive(Clone)]
+    pub(super) struct Handle;
+
+    pub(super) fn register(_capacity: usize) -> Handle {
+        Handle
+    }
+
+    pub(super) struct Slot;
+
+    impl Slot {
+        pub(super) fn occupy<T: Queued>(_ledger: &Handle, _message: &T) -> Self {
+            Self
+        }
+    }
+
+    pub(super) struct Reservation;
+
+    impl Reservation {
+        pub(super) fn hold(_ledger: &Handle) -> Self {
+            Self
+        }
+
+        pub(super) fn ledger(&self) -> &Handle {
+            &Handle
+        }
+    }
+
+    /// No test can run in this configuration, so the compiler checks the claim
+    /// instead of prose.
+    const _: () = {
+        use tokio::sync::mpsc;
+        assert!(size_of::<super::Carried<Vec<u8>>>() == size_of::<Vec<u8>>());
+        assert!(size_of::<super::Sender<Vec<u8>>>() == size_of::<mpsc::Sender<Vec<u8>>>());
+    };
+}
+
+#[cfg(all(test, soma_internal_resource_probe))]
 mod tests {
     //! Negative controls for owner-channel accounting.
     //!
@@ -541,11 +524,45 @@ mod tests {
 
     use tokio::task::LocalSet;
 
+    use super::ledger::{ChannelAccounting, live_ledgers};
     use super::*;
     use crate::runtime::build_current_thread;
     use crate::runtime::census::{collect_after_owners, emit_native_resource_proof};
 
     const CAPACITY: usize = 4;
+
+    impl<T: Queued> Sender<T> {
+        /// The ledger's own numbers, for the tests that have to see a slot move.
+        fn accounting(&self) -> ChannelAccounting {
+            self.ledger
+                .accounting()
+        }
+    }
+
+    /// Everything the role's owner channels hold together, which is what the
+    /// census adds up, so a test can compare exact totals without a census.
+    fn totals() -> ChannelAccounting {
+        live_ledgers()
+            .into_iter()
+            .fold(
+                ChannelAccounting {
+                    capacity: 0,
+                    queued: 0,
+                    reserved: 0,
+                    bytes: 0,
+                    storage: 0,
+                },
+                |mut total, ledger| {
+                    let held = ledger.accounting();
+                    total.capacity += held.capacity;
+                    total.queued += held.queued;
+                    total.reserved += held.reserved;
+                    total.bytes += held.bytes;
+                    total.storage += held.storage;
+                    total
+                },
+            )
+    }
 
     /// A chunk whose bytes and storage are deliberately different, so a report
     /// that confuses one for the other cannot pass.

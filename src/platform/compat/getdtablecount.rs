@@ -1,4 +1,3 @@
-use crate::app::log::fatal;
 pub use crate::platform::libc_bindings::glob_t;
 use crate::platform::libc_bindings::{getpid, glob, globfree, snprintf};
 use std::ptr;
@@ -23,7 +22,7 @@ pub unsafe fn getdtablecount() -> ::core::ffi::c_int {
         getpid() as ::core::ffi::c_long,
     ) < 0
     {
-        fatal(b"snprintf overflow\0".as_ptr() as *const ::core::ffi::c_char);
+        crate::fatal!(nix::errno::Errno::last(), "snprintf overflow");
     }
     if glob(&raw mut path as *mut ::core::ffi::c_char, 0, None, &raw mut g) == 0 {
         // glob's path count is a size; the C return is a c_int.

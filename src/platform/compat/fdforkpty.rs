@@ -1,8 +1,5 @@
 use crate::platform::libc_bindings::forkpty;
 pub use crate::platform::libc_bindings::{INT_MAX, pid_t, termios, winsize};
-pub const fn getptmfd() -> ::core::ffi::c_int {
-    INT_MAX
-}
 
 /// Forks a child attached to a pseudoterminal while accepting the legacy
 /// unused master descriptor argument.

@@ -1,38 +1,36 @@
-use crate::app::core::CoreHandle;
-use crate::app::log::{fatalx, log_debug, log_get_level};
+use crate::app::core::{CoreHandle, CoreState};
+use crate::app::log::{LogBytes, log_get_level};
 use crate::app::server::{marked_pane_state, server_is_marked};
-pub use crate::app::server_client::client;
-use crate::config::options::OptionStore;
-pub use crate::format::format_tree;
-use crate::format::{format_create_defaults, format_free};
-use crate::mux::model::{PaneKey, WindowKey};
-pub use crate::mux::session::session;
+pub use crate::app::server_client::Client;
+use crate::app::server_client::server_client_draw_overlay;
+use crate::config::options::number as option_number;
+pub use crate::format::FormatTree;
+use crate::mux::model::{ClientKey, PaneKey, WindowKey};
+pub use crate::mux::session::Session;
 
-pub use crate::mux::window::{layout_type, pane_lines, visible_range, visible_ranges, window, window_pane};
+pub use crate::mux::window::{LayoutCellKind, Pane, PaneBorderLines, Window};
 use crate::mux::window::{
     window_pane_get_pane_lines, window_pane_get_pane_status, window_pane_is_floating, window_pane_is_visible,
     window_pane_mode, window_pane_scrollbar_overlay, window_pane_scrollbar_visible, windows_first, windows_next,
 };
-use crate::platform::xmalloc::xcalloc;
 use crate::terminal::grid::{Cell, CellAttributes, grid_default_cell};
 pub use crate::terminal::screen::Screen;
-use crate::terminal::screen::{ScreenMode, screen_free, screen_init};
+use crate::terminal::screen::ScreenMode;
 pub use crate::terminal::screen_write::ScreenWriter;
 use crate::terminal::screen_write::{screen_write_clear_dirty, screen_write_stop_sync};
 use crate::terminal::style::{Style, style_add};
-pub use crate::terminal::tty::{tty, tty_style_ctx};
+pub use crate::terminal::tty::{Tty, TtyStyleContext};
 use crate::terminal::tty::{
     tty_cell, tty_check_overlay_range, tty_cursor, tty_default_colours, tty_puts, tty_reset, tty_sync_start,
     tty_update_mode, tty_window_offset,
 };
 use crate::terminal::tty_draw::tty_draw_line;
-use crate::terminal::tty_term::tty_term_has;
-use crate::terminal::utf8::utf8_set;
-pub use crate::ui::menu::menu_data;
+use crate::terminal::utf8::Utf8Char;
+pub use crate::ui::menu::MenuState;
 use crate::ui::menu::{menu_height, menu_screen, menu_update, menu_width, menu_x, menu_y};
+pub use crate::ui::prompt::PromptDrawContext;
 use crate::ui::prompt::prompt_draw;
-pub use crate::ui::prompt::prompt_draw_data;
-use crate::ui::status::{status_line_size, status_message_redraw, status_prompt_redraw, status_redraw};
+use crate::ui::status::{status_line_size, status_message_redraw, status_redraw};
 use crate::ui::window_border::{
     window_get_border_cell, window_get_fill_cell, window_make_pane_status, window_pane_get_border_cell,
     window_pane_get_border_style,
@@ -40,49 +38,31 @@ use crate::ui::window_border::{
 use crate::ui::window_copy::window_copy_get_current_offset;
 use std::ptr;
 
-use crate::platform::libc_bindings::{free, memcpy, strlcat, strlen};
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct redraw_scene {
-    pub c: *mut client,
+pub struct RedrawScene {
+    pub c: *mut Client,
     model: Option<CoreHandle>,
     window: Option<WindowKey>,
-    pub lines: *mut redraw_line,
+    lines: Vec<RedrawLine>,
     pub generation: u64,
     pub sx: u32,
     pub sy: u32,
     pub ox: u32,
     pub oy: u32,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct redraw_line {
-    pub spans: [redraw_spans; 7],
+#[derive(Default)]
+pub struct RedrawLine {
+    spans: [Vec<RedrawSpan>; REDRAW_SPAN_TYPES],
 }
 #[derive(Copy, Clone)]
-#[repr(C)]
-pub struct redraw_spans {
-    pub tqh_first: *mut redraw_span,
-    pub tqh_last: *mut *mut redraw_span,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct redraw_span {
+pub struct RedrawSpan {
     pub x: u32,
     pub width: u32,
-    pub data: redraw_span_data,
-    pub entry: C2Rust_Unnamed_34,
+    pub data: RedrawSpanContent,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct C2Rust_Unnamed_34 {
-    pub tqe_next: *mut redraw_span,
-    pub tqe_prev: *mut *mut redraw_span,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct redraw_span_data {
-    pub r#type: redraw_span_type,
+pub struct RedrawSpanContent {
+    pub r#type: RedrawSpanKind,
     pub details: RedrawSpanDetails,
 }
 #[derive(Copy, Clone)]
@@ -97,7 +77,7 @@ pub union RedrawSpanDetails {
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct RedrawMenuCell {
-    pub md: *mut menu_data,
+    pub md: *mut MenuState,
     pub px: u32,
     pub py: u32,
 }
@@ -126,10 +106,10 @@ pub struct RedrawBorderCell {
     pub style_pane: Option<PaneKey>,
     pub cell_type: i32,
     pub cell_mask: i32,
-    pub top_lines: pane_lines,
-    pub bottom_lines: pane_lines,
-    pub left_lines: pane_lines,
-    pub right_lines: pane_lines,
+    pub top_lines: PaneBorderLines,
+    pub bottom_lines: PaneBorderLines,
+    pub left_lines: PaneBorderLines,
+    pub right_lines: PaneBorderLines,
     pub flags: i32,
 }
 #[derive(Copy, Clone)]
@@ -141,8 +121,8 @@ pub struct RedrawPaneCell {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct redraw_span_type(pub u32);
-impl redraw_span_type {
+pub struct RedrawSpanKind(pub u32);
+impl RedrawSpanKind {
     pub const REDRAW_SPAN_PANE: Self = Self(0);
     pub const REDRAW_SPAN_OUTSIDE: Self = Self(1);
     pub const REDRAW_SPAN_EMPTY: Self = Self(2);
@@ -154,25 +134,25 @@ impl redraw_span_type {
 
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct redraw_draw_ctx {
-    pub scene: *mut redraw_scene,
+pub struct RedrawContext {
+    pub scene: *mut RedrawScene,
     model: Option<CoreHandle>,
     active_pane: Option<PaneKey>,
     marked_pane: Option<PaneKey>,
     pub status_lines: u32,
-    pub pane_lines: pane_lines,
+    pub pane_lines: PaneBorderLines,
     pub default_gc: Cell,
     pub flags: i32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct redraw_build_cell {
-    pub data: redraw_span_data,
+pub struct RedrawBuildCell {
+    pub data: RedrawSpanContent,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct redraw_build_ctx {
-    pub c: *mut client,
+pub struct RedrawBuildContext {
+    pub c: *mut Client,
     model: Option<CoreHandle>,
     window: Option<WindowKey>,
     pub ox: u32,
@@ -180,10 +160,10 @@ pub struct redraw_build_ctx {
     pub sx: u32,
     pub sy: u32,
     pub ind: i32,
-    pub cells: *mut redraw_build_cell,
+    pub cells: *mut RedrawBuildCell,
 }
 
-fn redraw_window(model: Option<CoreHandle>, key: Option<WindowKey>) -> *mut window {
+fn redraw_window(model: Option<CoreHandle>, key: Option<WindowKey>) -> *mut Window {
     let (Some(model), Some(key)) = (model, key) else {
         return ptr::null_mut();
     };
@@ -198,7 +178,7 @@ fn redraw_window(model: Option<CoreHandle>, key: Option<WindowKey>) -> *mut wind
     }
 }
 
-fn redraw_lookup_pane(model: Option<CoreHandle>, key: Option<PaneKey>) -> *mut window_pane {
+fn redraw_lookup_pane(model: Option<CoreHandle>, key: Option<PaneKey>) -> *mut Pane {
     let (Some(model), Some(key)) = (model, key) else {
         return ptr::null_mut();
     };
@@ -213,32 +193,32 @@ fn redraw_lookup_pane(model: Option<CoreHandle>, key: Option<PaneKey>) -> *mut w
     }
 }
 
-impl redraw_scene {
-    fn window(&self) -> *mut window {
+impl RedrawScene {
+    fn window(&self) -> *mut Window {
         redraw_window(self.model, self.window)
     }
 
-    fn pane(&self, key: Option<PaneKey>) -> *mut window_pane {
+    fn pane(&self, key: Option<PaneKey>) -> *mut Pane {
         redraw_lookup_pane(self.model, key)
     }
 }
 
-impl redraw_build_ctx {
-    fn window(&self) -> *mut window {
+impl RedrawBuildContext {
+    fn window(&self) -> *mut Window {
         redraw_window(self.model, self.window)
     }
 }
 
-impl redraw_draw_ctx {
-    fn pane(&self, key: Option<PaneKey>) -> *mut window_pane {
+impl RedrawContext {
+    fn pane(&self, key: Option<PaneKey>) -> *mut Pane {
         redraw_lookup_pane(self.model, key)
     }
 
-    fn active_pane(&self) -> *mut window_pane {
+    fn active_pane(&self) -> *mut Pane {
         self.pane(self.active_pane)
     }
 
-    fn marked_pane(&self) -> *mut window_pane {
+    fn marked_pane(&self) -> *mut Pane {
         self.pane(self.marked_pane)
     }
 }
@@ -262,14 +242,8 @@ pub const PANE_STATUS_OFF: i32 = 0;
 pub const PANE_STATUS_TOP: i32 = 1;
 pub const PANE_STATUS_BOTTOM: i32 = 2;
 pub const PANE_SCROLLBARS_LEFT: i32 = 1;
-pub const CLIENT_REDRAWWINDOW: i32 = 0x8;
-pub const CLIENT_REDRAWSTATUS: i32 = 0x10;
-pub const CLIENT_SUSPENDED: i32 = 0x40;
-pub const CLIENT_REDRAWBORDERS: i32 = 0x400;
-pub const CLIENT_UTF8: i32 = 0x10000;
-pub const CLIENT_REDRAWOVERLAY: i32 = 0x2000000;
-pub const CLIENT_REDRAWMENU: i32 = 0x20000000;
-pub const REDRAW_SPAN_TYPES: i32 = 7;
+
+pub const REDRAW_SPAN_TYPES: usize = 7;
 pub const REDRAW_BORDER_L: i32 = 1;
 pub const REDRAW_BORDER_R: i32 = 2;
 pub const REDRAW_BORDER_U: i32 = 4;
@@ -293,71 +267,46 @@ pub const REDRAW_END_ISOLATE: [::core::ffi::c_char; 4] = [0xe2_u8 as i8, 0x81_u8
 pub const REDRAW_ISOLATES: i32 = 1;
 pub const REDRAW_DEFAULT_SET: i32 = 2;
 pub const REDRAW_STATUS_TOP: i32 = 4;
-unsafe fn redraw_flags_to_string(flags: i32) -> [::core::ffi::c_char; 128] {
-    let mut s = [0; 128];
+fn redraw_flags_to_string(flags: i32) -> Vec<u8> {
+    let mut labels: Vec<&[u8]> = Vec::new();
     if flags & REDRAW_STATUS != 0 {
-        strlcat(
-            s.as_mut_ptr(),
-            b"status \0".as_ptr() as *const ::core::ffi::c_char,
-            size_of::<[::core::ffi::c_char; 128]>(),
-        );
+        labels.push(b"status");
     }
     if flags & REDRAW_PANE != 0 {
-        strlcat(
-            s.as_mut_ptr(),
-            b"pane \0".as_ptr() as *const ::core::ffi::c_char,
-            size_of::<[::core::ffi::c_char; 128]>(),
-        );
+        labels.push(b"pane");
     }
     if flags & REDRAW_PANE_BORDER != 0 {
-        strlcat(
-            s.as_mut_ptr(),
-            b"border \0".as_ptr() as *const ::core::ffi::c_char,
-            size_of::<[::core::ffi::c_char; 128]>(),
-        );
+        labels.push(b"border");
     }
     if flags & REDRAW_PANE_STATUS != 0 {
-        strlcat(
-            s.as_mut_ptr(),
-            b"pane-status \0".as_ptr() as *const ::core::ffi::c_char,
-            size_of::<[::core::ffi::c_char; 128]>(),
-        );
+        labels.push(b"pane-status");
     }
     if flags & REDRAW_PANE_SCROLLBAR != 0 {
-        strlcat(
-            s.as_mut_ptr(),
-            b"scrollbar \0".as_ptr() as *const ::core::ffi::c_char,
-            size_of::<[::core::ffi::c_char; 128]>(),
-        );
+        labels.push(b"scrollbar");
     }
     if flags & REDRAW_MENU != 0 {
-        strlcat(
-            s.as_mut_ptr(),
-            b"menu \0".as_ptr() as *const ::core::ffi::c_char,
-            size_of::<[::core::ffi::c_char; 128]>(),
-        );
+        labels.push(b"menu");
     }
     if flags & REDRAW_OVERLAY != 0 {
-        strlcat(
-            s.as_mut_ptr(),
-            b"overlay \0".as_ptr() as *const ::core::ffi::c_char,
-            size_of::<[::core::ffi::c_char; 128]>(),
-        );
+        labels.push(b"overlay");
     }
     if flags == REDRAW_ALL {
-        strlcat(
-            s.as_mut_ptr(),
-            b"all \0".as_ptr() as *const ::core::ffi::c_char,
-            size_of::<[::core::ffi::c_char; 128]>(),
-        );
+        labels.push(b"all");
     }
-    if s[0] != 0 {
-        s[strlen(s.as_ptr()) - 1] = 0;
+    let mut message = Vec::new();
+    for (index, label) in labels
+        .iter()
+        .enumerate()
+    {
+        if index != 0 {
+            message.push(b' ');
+        }
+        message.extend_from_slice(label);
     }
-    s
+    message
 }
 unsafe fn redraw_get_window_offset(
-    mut c: *mut client,
+    mut c: *mut Client,
     mut ox: *mut u32,
     mut oy: *mut u32,
     mut sx: *mut u32,
@@ -381,15 +330,15 @@ unsafe fn redraw_get_window_offset(
         *sy = tty_sy;
     }
 }
-unsafe fn redraw_set_context(c: *mut client, context: &mut redraw_build_ctx) {
+unsafe fn redraw_set_context(c: *mut Client, context: &mut RedrawBuildContext) {
     let client = &*c;
-    let session = &*client.session;
+    let session = &*client.session();
     let winlink = &*session.current();
-    let window_pointer = winlink.window();
+    let window = &*winlink.window();
     ptr::write_bytes(context, 0, 1);
     context.c = c;
-    context.model = (*window_pointer).model;
-    context.window = (*window_pointer).key;
+    context.model = window.model;
+    context.window = window.key;
     redraw_get_window_offset(
         c,
         &raw mut context.ox,
@@ -397,31 +346,30 @@ unsafe fn redraw_set_context(c: *mut client, context: &mut redraw_build_ctx) {
         &raw mut context.sx,
         &raw mut context.sy,
     );
-    // SAFETY: the redraw window owns its option store for this synchronous lookup.
-    let options = &mut *(*window_pointer).options;
-    context.ind = options.number(b"pane-border-indicators") as i32;
+    let core = window.model();
+    context.ind = option_number(core.state(), window.option_owner(), b"pane-border-indicators") as i32;
 }
 unsafe fn redraw_get_build_cell(
-    mut bctx: *mut redraw_build_ctx,
+    mut bctx: *mut RedrawBuildContext,
     mut x: u32,
     mut y: u32,
-) -> *mut redraw_build_cell {
+) -> *mut RedrawBuildCell {
     return (*bctx)
         .cells
         .offset((y as usize * (*bctx).sx as usize + x as usize) as isize);
 }
-unsafe fn redraw_reset_cell(mut bctx: *mut redraw_build_ctx, mut x: u32, mut y: u32) {
-    let mut bc: *mut redraw_build_cell = redraw_get_build_cell(bctx, x, y);
-    let mut w: *mut window = (*bctx).window();
+unsafe fn redraw_reset_cell(mut bctx: *mut RedrawBuildContext, mut x: u32, mut y: u32) {
+    let mut bc: *mut RedrawBuildCell = redraw_get_build_cell(bctx, x, y);
+    let mut w: *mut Window = (*bctx).window();
     ptr::write_bytes(bc, 0, 1);
     if (*bctx).ox + x < (*w).sx && (*bctx).oy + y < (*w).sy {
         (*bc)
             .data
-            .r#type = redraw_span_type::REDRAW_SPAN_EMPTY;
+            .r#type = RedrawSpanKind::REDRAW_SPAN_EMPTY;
     } else {
         (*bc)
             .data
-            .r#type = redraw_span_type::REDRAW_SPAN_OUTSIDE;
+            .r#type = RedrawSpanKind::REDRAW_SPAN_OUTSIDE;
     };
 }
 fn redraw_visible_axis(window_position: i32, window_size: u32, view_offset: u32, view_size: u32) -> Option<u32> {
@@ -437,7 +385,7 @@ fn redraw_visible_axis(window_position: i32, window_size: u32, view_offset: u32,
 }
 
 unsafe fn redraw_window_to_scene(
-    mut bctx: *mut redraw_build_ctx,
+    mut bctx: *mut RedrawBuildContext,
     mut wx: i32,
     mut wy: i32,
     mut x: *mut u32,
@@ -456,8 +404,8 @@ unsafe fn redraw_window_to_scene(
     1
 }
 unsafe fn redraw_pane_to_scene(
-    mut bctx: *mut redraw_build_ctx,
-    mut wp: *mut window_pane,
+    mut bctx: *mut RedrawBuildContext,
+    mut wp: *mut Pane,
     mut px: i32,
     mut py: i32,
     mut x: *mut u32,
@@ -508,8 +456,8 @@ fn redraw_get_cell_type(mut mask: i32) -> i32 {
     }
     return CELL_NONE;
 }
-unsafe fn redraw_check_two_pane_colours(mut w: *mut window, mut r#type: *mut layout_type) -> i32 {
-    let mut wp: *mut window_pane = ptr::null_mut();
+unsafe fn redraw_check_two_pane_colours(mut w: *mut Window, mut r#type: *mut LayoutCellKind) -> i32 {
+    let mut wp: *mut Pane = ptr::null_mut();
     let mut count: u32 = 0;
     wp = crate::mux::window::window_pane_first(w);
     while !wp.is_null() {
@@ -532,9 +480,9 @@ unsafe fn redraw_check_two_pane_colours(mut w: *mut window, mut r#type: *mut lay
     }
     return (count == 2) as i32;
 }
-unsafe fn redraw_mark_pane_inside(mut bctx: *mut redraw_build_ctx, mut wp: *mut window_pane) {
+unsafe fn redraw_mark_pane_inside(mut bctx: *mut RedrawBuildContext, mut wp: *mut Pane) {
     let pane_key = Some((&*wp).model_key());
-    let mut bc: *mut redraw_build_cell = ptr::null_mut();
+    let mut bc: *mut RedrawBuildCell = ptr::null_mut();
     let mut px: u32 = 0;
     let mut py: u32 = 0;
     let mut x: u32 = 0;
@@ -548,7 +496,7 @@ unsafe fn redraw_mark_pane_inside(mut bctx: *mut redraw_build_ctx, mut wp: *mut 
                 ptr::write_bytes(bc, 0, 1);
                 (*bc)
                     .data
-                    .r#type = redraw_span_type::REDRAW_SPAN_PANE;
+                    .r#type = RedrawSpanKind::REDRAW_SPAN_PANE;
                 (*bc)
                     .data
                     .details
@@ -571,14 +519,14 @@ unsafe fn redraw_mark_pane_inside(mut bctx: *mut redraw_build_ctx, mut wp: *mut 
     }
 }
 unsafe fn redraw_mark_pane_scrollbar(
-    mut bctx: *mut redraw_build_ctx,
-    mut wp: *mut window_pane,
+    mut bctx: *mut RedrawBuildContext,
+    mut wp: *mut Pane,
     mut sb_w: i32,
     mut sb_left: i32,
     mut overlay: i32,
 ) {
     let pane_key = Some((&*wp).model_key());
-    let mut bc: *mut redraw_build_cell = ptr::null_mut();
+    let mut bc: *mut RedrawBuildCell = ptr::null_mut();
     let mut x: u32 = 0;
     let mut y: u32 = 0;
     let mut wx: i32 = 0;
@@ -612,7 +560,7 @@ unsafe fn redraw_mark_pane_scrollbar(
                 ptr::write_bytes(bc, 0, 1);
                 (*bc)
                     .data
-                    .r#type = redraw_span_type::REDRAW_SPAN_SCROLLBAR;
+                    .r#type = RedrawSpanKind::REDRAW_SPAN_SCROLLBAR;
                 (*bc)
                     .data
                     .details
@@ -654,55 +602,29 @@ unsafe fn redraw_mark_pane_scrollbar(
         sy += 1;
     }
 }
-unsafe fn redraw_data_has_pane(mut data: *mut redraw_span_data, mut wp: *mut window_pane) -> i32 {
-    let pane_key = Some((&*wp).model_key());
-    if (*data)
+unsafe fn redraw_data_has_pane(data: &RedrawSpanContent, pane: &Pane) -> bool {
+    let pane_key = Some(pane.model_key());
+    let border = data
         .details
-        .border
-        .top_pane
-        == pane_key
-    {
-        return 1;
-    }
-    if (*data)
-        .details
-        .border
-        .bottom_pane
-        == pane_key
-    {
-        return 1;
-    }
-    if (*data)
-        .details
-        .border
-        .left_pane
-        == pane_key
-    {
-        return 1;
-    }
-    if (*data)
-        .details
-        .border
-        .right_pane
-        == pane_key
-    {
-        return 1;
-    }
-    return 0;
+        .border;
+    border.top_pane == pane_key
+        || border.bottom_pane == pane_key
+        || border.left_pane == pane_key
+        || border.right_pane == pane_key
 }
 unsafe fn redraw_mark_border_cell(
-    mut bctx: *mut redraw_build_ctx,
+    mut bctx: *mut RedrawBuildContext,
     mut wx: i32,
     mut wy: i32,
-    mut wp: *mut window_pane,
+    mut wp: *mut Pane,
     mut top_owner: i32,
     mut bottom_owner: i32,
     mut mask: i32,
-    mut pane_lines_0: pane_lines,
+    mut pane_lines_0: PaneBorderLines,
     mut floating: i32,
 ) {
     let pane_key = Some((&*wp).model_key());
-    let mut bc: *mut redraw_build_cell = ptr::null_mut();
+    let mut bc: *mut RedrawBuildCell = ptr::null_mut();
     let mut x: u32 = 0;
     let mut y: u32 = 0;
     let mut reset: i32 = 0;
@@ -715,19 +637,19 @@ unsafe fn redraw_mark_border_cell(
             .data
             .r#type
             .0
-            == redraw_span_type::REDRAW_SPAN_EMPTY.0
+            == RedrawSpanKind::REDRAW_SPAN_EMPTY.0
             || (*bc)
                 .data
                 .r#type
                 .0
-                == redraw_span_type::REDRAW_SPAN_OUTSIDE.0
+                == RedrawSpanKind::REDRAW_SPAN_OUTSIDE.0
         {
             reset = 1;
         } else if (*bc)
             .data
             .r#type
             .0
-            != redraw_span_type::REDRAW_SPAN_BORDER.0
+            != RedrawSpanKind::REDRAW_SPAN_BORDER.0
         {
             return;
         }
@@ -735,8 +657,8 @@ unsafe fn redraw_mark_border_cell(
         .data
         .r#type
         .0
-        != redraw_span_type::REDRAW_SPAN_BORDER.0
-        || redraw_data_has_pane(&raw mut (*bc).data, wp) == 0
+        != RedrawSpanKind::REDRAW_SPAN_BORDER.0
+        || !redraw_data_has_pane(&(*bc).data, &*wp)
     {
         reset = 1;
     }
@@ -744,7 +666,7 @@ unsafe fn redraw_mark_border_cell(
         ptr::write_bytes(bc, 0, 1);
         (*bc)
             .data
-            .r#type = redraw_span_type::REDRAW_SPAN_BORDER;
+            .r#type = RedrawSpanKind::REDRAW_SPAN_BORDER;
     }
     if top_owner != 0 {
         (*bc)
@@ -812,15 +734,15 @@ unsafe fn redraw_mark_border_cell(
         .cell_type = redraw_get_cell_type(mask);
 }
 unsafe fn redraw_mark_border_status(
-    mut bctx: *mut redraw_build_ctx,
-    mut wp: *mut window_pane,
+    mut bctx: *mut RedrawBuildContext,
+    mut wp: *mut Pane,
     _left: i32,
     mut right: i32,
     mut top: i32,
     mut bottom: i32,
 ) {
     let pane_key = Some((&*wp).model_key());
-    let mut bc: *mut redraw_build_cell = ptr::null_mut();
+    let mut bc: *mut RedrawBuildCell = ptr::null_mut();
     let mut x: u32 = 0;
     let mut y: u32 = 0;
     let mut off: u32 = 0;
@@ -852,7 +774,7 @@ unsafe fn redraw_mark_border_status(
                 .data
                 .r#type
                 .0
-                == redraw_span_type::REDRAW_SPAN_BORDER.0
+                == RedrawSpanKind::REDRAW_SPAN_BORDER.0
             {
                 cell_type = (*bc)
                     .data
@@ -861,7 +783,7 @@ unsafe fn redraw_mark_border_status(
                     .cell_type;
                 (*bc)
                     .data
-                    .r#type = redraw_span_type::REDRAW_SPAN_STATUS;
+                    .r#type = RedrawSpanKind::REDRAW_SPAN_STATUS;
                 (*bc)
                     .data
                     .details
@@ -884,14 +806,14 @@ unsafe fn redraw_mark_border_status(
     }
 }
 unsafe fn redraw_mark_border_arrows(
-    mut bctx: *mut redraw_build_ctx,
-    mut wp: *mut window_pane,
+    mut bctx: *mut RedrawBuildContext,
+    mut wp: *mut Pane,
     mut left: i32,
     mut right: i32,
     mut top: i32,
     mut bottom: i32,
 ) {
-    let mut bc: *mut redraw_build_cell = ptr::null_mut();
+    let mut bc: *mut RedrawBuildCell = ptr::null_mut();
     let mut x: u32 = 0;
     let mut y: u32 = 0;
     let mut wx: i32 = 0;
@@ -908,7 +830,7 @@ unsafe fn redraw_mark_border_arrows(
                 .data
                 .r#type
                 .0
-                == redraw_span_type::REDRAW_SPAN_BORDER.0
+                == RedrawSpanKind::REDRAW_SPAN_BORDER.0
             {
                 (*bc)
                     .data
@@ -924,7 +846,7 @@ unsafe fn redraw_mark_border_arrows(
                 .data
                 .r#type
                 .0
-                == redraw_span_type::REDRAW_SPAN_BORDER.0
+                == RedrawSpanKind::REDRAW_SPAN_BORDER.0
             {
                 (*bc)
                     .data
@@ -943,7 +865,7 @@ unsafe fn redraw_mark_border_arrows(
                 .data
                 .r#type
                 .0
-                == redraw_span_type::REDRAW_SPAN_BORDER.0
+                == RedrawSpanKind::REDRAW_SPAN_BORDER.0
             {
                 (*bc)
                     .data
@@ -959,7 +881,7 @@ unsafe fn redraw_mark_border_arrows(
                 .data
                 .r#type
                 .0
-                == redraw_span_type::REDRAW_SPAN_BORDER.0
+                == RedrawSpanKind::REDRAW_SPAN_BORDER.0
             {
                 (*bc)
                     .data
@@ -971,12 +893,12 @@ unsafe fn redraw_mark_border_arrows(
     }
 }
 unsafe fn redraw_mark_pane_borders(
-    mut bctx: *mut redraw_build_ctx,
-    mut wp: *mut window_pane,
+    mut bctx: *mut RedrawBuildContext,
+    mut wp: *mut Pane,
     mut sb_w: i32,
     mut sb_left: i32,
 ) {
-    let mut pane_lines_0: pane_lines = window_pane_get_pane_lines(wp);
+    let mut pane_lines_0: PaneBorderLines = window_pane_get_pane_lines(wp);
     let mut pane_status: i32 = 0;
     let mut left: i32 = 0;
     let mut right: i32 = 0;
@@ -992,7 +914,7 @@ unsafe fn redraw_mark_pane_borders(
     let mut floating: i32 = window_pane_is_floating(wp);
     let context = &*bctx;
     let window = &*context.window();
-    if floating != 0 && pane_lines_0.0 == pane_lines::PANE_LINES_NONE.0 {
+    if floating != 0 && pane_lines_0.0 == PaneBorderLines::PANE_LINES_NONE.0 {
         return;
     }
     pane_status = window_pane_get_pane_status(wp);
@@ -1092,7 +1014,7 @@ unsafe fn redraw_mark_pane_borders(
     redraw_mark_border_status(bctx, wp, left, right, top, bottom);
     redraw_mark_border_arrows(bctx, wp, left, right, top, bottom);
 }
-unsafe fn redraw_mark_pane(mut bctx: *mut redraw_build_ctx, mut wp: *mut window_pane) {
+unsafe fn redraw_mark_pane(mut bctx: *mut RedrawBuildContext, mut wp: *mut Pane) {
     let mut sb_w: i32 = 0;
     let mut sb_left: i32 = 0;
     let mut overlay: i32 = 0;
@@ -1134,10 +1056,10 @@ unsafe fn redraw_mark_pane(mut bctx: *mut redraw_build_ctx, mut wp: *mut window_
     redraw_mark_pane_borders(bctx, wp, if overlay != 0 { 0 } else { sb_w }, sb_left);
     redraw_mark_pane_scrollbar(bctx, wp, sb_w, sb_left, overlay);
 }
-unsafe fn redraw_mark_two_pane_colours(mut bctx: *mut redraw_build_ctx) {
-    let mut bc: *mut redraw_build_cell = ptr::null_mut();
-    let mut sd: *mut redraw_span_data = ptr::null_mut();
-    let mut r#type: layout_type = layout_type::LAYOUT_LEFTRIGHT;
+unsafe fn redraw_mark_two_pane_colours(mut bctx: *mut RedrawBuildContext) {
+    let mut bc: *mut RedrawBuildCell = ptr::null_mut();
+    let mut sd: *mut RedrawSpanContent = ptr::null_mut();
+    let mut r#type: LayoutCellKind = LayoutCellKind::LAYOUT_LEFTRIGHT;
     let mut x: u32 = 0;
     let mut y: u32 = 0;
     let mut wx: u32 = 0;
@@ -1159,12 +1081,12 @@ unsafe fn redraw_mark_two_pane_colours(mut bctx: *mut redraw_build_ctx) {
                 .data
                 .r#type
                 .0
-                == redraw_span_type::REDRAW_SPAN_BORDER.0
+                == RedrawSpanKind::REDRAW_SPAN_BORDER.0
             {
                 sd = &raw mut (*bc).data;
                 wx = (*bctx).ox + x;
                 wy = (*bctx).oy + y;
-                if r#type.0 == layout_type::LAYOUT_LEFTRIGHT.0
+                if r#type.0 == LayoutCellKind::LAYOUT_LEFTRIGHT.0
                     && (*sd)
                         .details
                         .border
@@ -1193,7 +1115,7 @@ unsafe fn redraw_mark_two_pane_colours(mut bctx: *mut redraw_build_ctx) {
                             .border
                             .right_pane;
                     }
-                } else if r#type.0 == layout_type::LAYOUT_TOPBOTTOM.0
+                } else if r#type.0 == LayoutCellKind::LAYOUT_TOPBOTTOM.0
                     && (*sd)
                         .details
                         .border
@@ -1229,20 +1151,23 @@ unsafe fn redraw_mark_two_pane_colours(mut bctx: *mut redraw_build_ctx) {
         y += 1;
     }
 }
-unsafe fn redraw_mark_menu(mut bctx: *mut redraw_build_ctx) {
+unsafe fn redraw_mark_menu(mut bctx: *mut RedrawBuildContext) {
     let context = &*bctx;
     let window = &*context.window();
-    let mut md: *mut menu_data = window.menu;
-    let mut bc: *mut redraw_build_cell = ptr::null_mut();
+    let Some(menu) = window
+        .menu
+        .as_deref()
+    else {
+        return;
+    };
+    let md = ptr::from_ref(menu).cast_mut();
+    let mut bc: *mut RedrawBuildCell = ptr::null_mut();
     let mut px: u32 = 0;
     let mut py: u32 = 0;
     let mut x: u32 = 0;
     let mut y: u32 = 0;
     let mut sx: u32 = 0;
     let mut sy: u32 = 0;
-    if md.is_null() {
-        return;
-    }
     sx = menu_width(md);
     sy = menu_height(md);
     py = 0;
@@ -1261,7 +1186,7 @@ unsafe fn redraw_mark_menu(mut bctx: *mut redraw_build_ctx) {
                 ptr::write_bytes(bc, 0, 1);
                 (*bc)
                     .data
-                    .r#type = redraw_span_type::REDRAW_SPAN_MENU;
+                    .r#type = RedrawSpanKind::REDRAW_SPAN_MENU;
                 (*bc)
                     .data
                     .details
@@ -1283,289 +1208,140 @@ unsafe fn redraw_mark_menu(mut bctx: *mut redraw_build_ctx) {
         py += 1;
     }
 }
-unsafe fn redraw_compare_data(mut a: *mut redraw_build_cell, mut b: *mut redraw_build_cell) -> i32 {
-    let mut ad: *mut redraw_span_data = &raw mut (*a).data;
-    let mut bd: *mut redraw_span_data = &raw mut (*b).data;
-    if (*ad)
+unsafe fn redraw_compare_data(a: &RedrawBuildCell, b: &RedrawBuildCell) -> i32 {
+    if a.data
         .r#type
         .0
-        != (*bd)
+        != b.data
             .r#type
             .0
     {
         return 0;
     }
-    match (*ad).r#type {
-        redraw_span_type::REDRAW_SPAN_PANE => {
-            if (*ad)
+    match a
+        .data
+        .r#type
+    {
+        RedrawSpanKind::REDRAW_SPAN_PANE => {
+            let left = a
+                .data
                 .details
-                .pane
-                .pane
-                != (*bd)
-                    .details
-                    .pane
-                    .pane
-                || (*ad)
-                    .details
-                    .pane
-                    .py
-                    != (*bd)
-                        .details
-                        .pane
-                        .py
-                || (*ad)
-                    .details
-                    .pane
-                    .px
-                    + 1
-                    != (*bd)
-                        .details
-                        .pane
-                        .px
-            {
+                .pane;
+            let right = b
+                .data
+                .details
+                .pane;
+            if left.pane != right.pane || left.py != right.py || left.px + 1 != right.px {
                 return 0;
             }
-            return 1;
+            1
         }
-        redraw_span_type::REDRAW_SPAN_BORDER => {
-            if (*ad)
+        RedrawSpanKind::REDRAW_SPAN_BORDER => {
+            let left = a
+                .data
                 .details
-                .border
-                .top_pane
-                != (*bd)
-                    .details
-                    .border
-                    .top_pane
-                || (*ad)
-                    .details
-                    .border
-                    .bottom_pane
-                    != (*bd)
-                        .details
-                        .border
-                        .bottom_pane
-                || (*ad)
-                    .details
-                    .border
-                    .left_pane
-                    != (*bd)
-                        .details
-                        .border
-                        .left_pane
-                || (*ad)
-                    .details
-                    .border
-                    .right_pane
-                    != (*bd)
-                        .details
-                        .border
-                        .right_pane
-                || (*ad)
-                    .details
-                    .border
-                    .style_pane
-                    != (*bd)
-                        .details
-                        .border
-                        .style_pane
-                || (*ad)
-                    .details
-                    .border
+                .border;
+            let right = b
+                .data
+                .details
+                .border;
+            if left.top_pane != right.top_pane
+                || left.bottom_pane != right.bottom_pane
+                || left.left_pane != right.left_pane
+                || left.right_pane != right.right_pane
+                || left.style_pane != right.style_pane
+                || left
                     .top_lines
                     .0
-                    != (*bd)
-                        .details
-                        .border
+                    != right
                         .top_lines
                         .0
-                || (*ad)
-                    .details
-                    .border
+                || left
                     .bottom_lines
                     .0
-                    != (*bd)
-                        .details
-                        .border
+                    != right
                         .bottom_lines
                         .0
-                || (*ad)
-                    .details
-                    .border
+                || left
                     .left_lines
                     .0
-                    != (*bd)
-                        .details
-                        .border
+                    != right
                         .left_lines
                         .0
-                || (*ad)
-                    .details
-                    .border
+                || left
                     .right_lines
                     .0
-                    != (*bd)
-                        .details
-                        .border
+                    != right
                         .right_lines
                         .0
-                || (*ad)
-                    .details
-                    .border
-                    .cell_type
-                    != (*bd)
-                        .details
-                        .border
-                        .cell_type
-                || (*ad)
-                    .details
-                    .border
-                    .cell_mask
-                    != (*bd)
-                        .details
-                        .border
-                        .cell_mask
-                || (*ad)
-                    .details
-                    .border
-                    .flags
-                    != (*bd)
-                        .details
-                        .border
-                        .flags
+                || left.cell_type != right.cell_type
+                || left.cell_mask != right.cell_mask
+                || left.flags != right.flags
+                || left.flags & REDRAW_BORDER_IS_ARROW != 0
             {
                 return 0;
             }
-            if (*ad)
+            1
+        }
+        RedrawSpanKind::REDRAW_SPAN_STATUS => {
+            let left = a
+                .data
                 .details
-                .border
-                .flags
-                & REDRAW_BORDER_IS_ARROW
-                != 0
-            {
-                return 0;
-            }
-            return 1;
-        }
-        redraw_span_type::REDRAW_SPAN_STATUS => {
-            if (*ad)
+                .status;
+            let right = b
+                .data
                 .details
-                .status
-                .pane
-                != (*bd)
-                    .details
-                    .status
-                    .pane
-                || (*ad)
-                    .details
-                    .status
-                    .offset
-                    + 1
-                    != (*bd)
-                        .details
-                        .status
-                        .offset
-                || (*ad)
-                    .details
-                    .status
-                    .cell_type
-                    != (*bd)
-                        .details
-                        .status
-                        .cell_type
-            {
+                .status;
+            if left.pane != right.pane || left.offset + 1 != right.offset || left.cell_type != right.cell_type {
                 return 0;
             }
-            return 1;
+            1
         }
-        redraw_span_type::REDRAW_SPAN_SCROLLBAR => {
-            if (*ad)
+        RedrawSpanKind::REDRAW_SPAN_SCROLLBAR => {
+            let left = a
+                .data
                 .details
-                .scrollbar
-                .pane
-                != (*bd)
-                    .details
-                    .scrollbar
-                    .pane
-                || (*ad)
-                    .details
-                    .scrollbar
-                    .y
-                    != (*bd)
-                        .details
-                        .scrollbar
-                        .y
-                || (*ad)
-                    .details
-                    .scrollbar
-                    .height
-                    != (*bd)
-                        .details
-                        .scrollbar
-                        .height
-                || (*ad)
-                    .details
-                    .scrollbar
-                    .flags
-                    != (*bd)
-                        .details
-                        .scrollbar
-                        .flags
-            {
-                return 0;
-            }
-            return 1;
-        }
-        redraw_span_type::REDRAW_SPAN_MENU => {
-            if !ptr::addr_eq(
-                (*ad)
-                    .details
-                    .menu
-                    .md,
-                (*bd)
-                    .details
-                    .menu
-                    .md,
-            ) || (*ad)
+                .scrollbar;
+            let right = b
+                .data
                 .details
-                .menu
-                .py
-                != (*bd)
-                    .details
-                    .menu
-                    .py
-                || (*ad)
-                    .details
-                    .menu
-                    .px
-                    + 1
-                    != (*bd)
-                        .details
-                        .menu
-                        .px
+                .scrollbar;
+            if left.pane != right.pane
+                || left.y != right.y
+                || left.height != right.height
+                || left.flags != right.flags
             {
                 return 0;
             }
-            return 1;
+            1
         }
-        redraw_span_type::REDRAW_SPAN_OUTSIDE | redraw_span_type::REDRAW_SPAN_EMPTY => {
-            return 1;
+        RedrawSpanKind::REDRAW_SPAN_MENU => {
+            let left = a
+                .data
+                .details
+                .menu;
+            let right = b
+                .data
+                .details
+                .menu;
+            if !ptr::addr_eq(left.md, right.md) || left.py != right.py || left.px + 1 != right.px {
+                return 0;
+            }
+            1
         }
-        _ => {}
+        RedrawSpanKind::REDRAW_SPAN_OUTSIDE | RedrawSpanKind::REDRAW_SPAN_EMPTY => 1,
+        _ => 0,
     }
-    return 0;
 }
-unsafe fn redraw_build_cells(bctx: *mut redraw_build_ctx) -> Vec<redraw_build_cell> {
-    let mut w: *mut window = (*bctx).window();
-    let mut wp: *mut window_pane = ptr::null_mut();
+unsafe fn redraw_build_cells(bctx: *mut RedrawBuildContext) -> Vec<RedrawBuildCell> {
+    let mut w: *mut Window = (*bctx).window();
+    let mut wp: *mut Pane = ptr::null_mut();
     let mut x: u32 = 0;
     let mut y: u32 = 0;
     let Some(cell_count) = ((*bctx).sx as usize).checked_mul((*bctx).sy as usize) else {
-        fatalx(
-            b"%s: too many cells\0".as_ptr() as *const ::core::ffi::c_char,
-            b"redraw_build_cells\0".as_ptr() as *const ::core::ffi::c_char,
-        );
+        crate::fatalx!("redraw_build_cells: too many cells");
     };
-    let mut cells = vec![std::mem::zeroed::<redraw_build_cell>(); cell_count];
+    let mut cells = vec![std::mem::zeroed::<RedrawBuildCell>(); cell_count];
     (*bctx).cells = cells.as_mut_ptr();
     y = 0;
     while y < (*bctx).sy {
@@ -1585,12 +1361,12 @@ unsafe fn redraw_build_cells(bctx: *mut redraw_build_ctx) -> Vec<redraw_build_ce
     redraw_mark_menu(bctx);
     cells
 }
-unsafe fn redraw_make_scene(mut c: *mut client) -> *mut redraw_scene {
+unsafe fn redraw_make_scene(mut c: *mut Client) -> Option<Box<RedrawScene>> {
     let client = &*c;
-    let session = &*client.session;
+    let session = &*client.session();
     let winlink = &*session.current();
     let window_pointer = winlink.window();
-    let mut bctx: redraw_build_ctx = redraw_build_ctx {
+    let mut bctx: RedrawBuildContext = RedrawBuildContext {
         c: ptr::null_mut(),
         model: None,
         window: None,
@@ -1601,22 +1377,22 @@ unsafe fn redraw_make_scene(mut c: *mut client) -> *mut redraw_scene {
         ind: 0,
         cells: ptr::null_mut(),
     };
-    let mut scene: *mut redraw_scene = ptr::null_mut();
-    let mut bc: *mut redraw_build_cell = ptr::null_mut();
-    let mut last: *mut redraw_build_cell = ptr::null_mut();
-    let mut line: *mut redraw_line = ptr::null_mut();
-    let mut span: *mut redraw_span = ptr::null_mut();
-    let mut r#type: redraw_span_type = redraw_span_type::REDRAW_SPAN_PANE;
+    let mut bc: *mut RedrawBuildCell = ptr::null_mut();
+    let mut last: *mut RedrawBuildCell = ptr::null_mut();
+    let mut r#type: RedrawSpanKind = RedrawSpanKind::REDRAW_SPAN_PANE;
     let mut x: u32 = 0;
     let mut y: u32 = 0;
     let mut x0: u32 = 0;
-    if (*c).flags & CLIENT_SUSPENDED as u64 != 0 {
-        return ptr::null_mut();
+    if (*c)
+        .flags
+        .intersects(crate::app::server_client::ClientFlags::SUSPENDED)
+    {
+        return None;
     }
     redraw_set_context(c, &mut bctx);
-    log_debug(
-        b"%s: building @%u scene (%ux%u %u,%u; generation %llu)\0".as_ptr() as *const ::core::ffi::c_char,
-        (*c).name,
+    crate::log_debug!(
+        "{}: building @{} scene ({}x{} {},{}; generation {})",
+        LogBytes((*c).name()),
         (*window_pointer)
             .id
             .get(),
@@ -1624,31 +1400,23 @@ unsafe fn redraw_make_scene(mut c: *mut client) -> *mut redraw_scene {
         bctx.sy,
         bctx.ox,
         bctx.oy,
-        (*window_pointer).redraw_scene_generation as u64,
+        (*window_pointer).redraw_scene_generation,
     );
     let _build_cells = redraw_build_cells(&raw mut bctx);
-    scene = xcalloc(1, size_of::<redraw_scene>()) as *mut redraw_scene;
-    (*scene).c = c;
-    (*scene).model = (*window_pointer).model;
-    (*scene).window = (*window_pointer).key;
-    (*scene).lines = xcalloc(bctx.sy as usize, size_of::<redraw_line>()) as *mut redraw_line;
-    (*scene).generation = (*window_pointer).redraw_scene_generation;
-    (*scene).sx = bctx.sx;
-    (*scene).sy = bctx.sy;
-    (*scene).ox = bctx.ox;
-    (*scene).oy = bctx.oy;
+    let mut scene = Box::new(RedrawScene {
+        c,
+        model: (*window_pointer).model,
+        window: (*window_pointer).key,
+        lines: Vec::with_capacity(bctx.sy as usize),
+        generation: (*window_pointer).redraw_scene_generation,
+        sx: bctx.sx,
+        sy: bctx.sy,
+        ox: bctx.ox,
+        oy: bctx.oy,
+    });
     y = 0;
     while y < bctx.sy {
-        line = (*scene)
-            .lines
-            .offset(y as isize);
-        r#type = redraw_span_type(0);
-        while r#type.0 < REDRAW_SPAN_TYPES as u32 {
-            (*line).spans[r#type.0 as usize].tqh_first = ptr::null_mut();
-            (*line).spans[r#type.0 as usize].tqh_last =
-                &raw mut (*(&raw mut (*line).spans as *mut redraw_spans).offset(r#type.0 as isize)).tqh_first;
-            r#type = redraw_span_type(r#type.0 + 1);
-        }
+        let mut line = RedrawLine::default();
         x = 0;
         while x < bctx.sx {
             x0 = x;
@@ -1656,7 +1424,7 @@ unsafe fn redraw_make_scene(mut c: *mut client) -> *mut redraw_scene {
             x += 1;
             while x < bctx.sx {
                 bc = redraw_get_build_cell(&raw mut bctx, x, y);
-                if redraw_compare_data(last, bc) == 0 {
+                if redraw_compare_data(&*last, &*bc) == 0 {
                     break;
                 }
                 last = bc;
@@ -1666,156 +1434,134 @@ unsafe fn redraw_make_scene(mut c: *mut client) -> *mut redraw_scene {
             r#type = (*bc)
                 .data
                 .r#type;
-            span = xcalloc(1, size_of::<redraw_span>()) as *mut redraw_span;
-            (*span).x = x0;
-            (*span).width = x - x0;
-            (*span).data = (*bc).data;
-            let span_entry = &mut (*span).entry;
-            let line_spans = &mut (*line).spans[r#type.0 as usize];
-            span_entry.tqe_next = ptr::null_mut();
-            span_entry.tqe_prev = line_spans.tqh_last;
-            *line_spans.tqh_last = span;
-            line_spans.tqh_last = &raw mut span_entry.tqe_next;
+            line.spans[r#type.0 as usize].push(RedrawSpan {
+                x: x0,
+                width: x - x0,
+                data: (*bc).data,
+            });
         }
+        scene
+            .lines
+            .push(line);
         y += 1;
     }
-    log_debug(
-        b"%s: finished building @%u scene\0".as_ptr() as *const ::core::ffi::c_char,
-        (*c).name,
+    crate::log_debug!(
+        "{}: finished building @{} scene",
+        LogBytes((*c).name()),
         (*window_pointer)
             .id
-            .get(),
+            .get()
     );
-    return scene;
+    Some(scene)
 }
-pub unsafe fn redraw_free_scene(mut scene: *mut redraw_scene) {
-    let mut spans: *mut redraw_spans = ptr::null_mut();
-    let mut span: *mut redraw_span = ptr::null_mut();
-    let mut span1: *mut redraw_span = ptr::null_mut();
-    let mut y: u32 = 0;
-    let mut r#type: u32 = 0;
-    if scene.is_null() {
-        return;
-    }
-    y = 0;
-    while y < (*scene).sy {
-        r#type = 0;
-        while r#type < REDRAW_SPAN_TYPES as u32 {
-            let lines = (*scene).lines;
-            let line = &mut *lines.offset(y as isize);
-            spans = (&raw mut line.spans as *mut redraw_spans).offset(r#type as isize);
-            span = (*spans).tqh_first;
-            while !span.is_null() && {
-                span1 = (*span)
-                    .entry
-                    .tqe_next;
-                true
-            } {
-                let span_entry = &mut (*span).entry;
-                let next_span_pointer = span_entry.tqe_next;
-                let previous_span_pointer = span_entry.tqe_prev;
-                if !next_span_pointer.is_null() {
-                    let next_span = &mut *next_span_pointer;
-                    next_span
-                        .entry
-                        .tqe_prev = previous_span_pointer;
-                } else {
-                    (*spans).tqh_last = previous_span_pointer;
-                }
-                *previous_span_pointer = next_span_pointer;
-                free(span as *mut ::core::ffi::c_void);
-                span = span1;
-            }
-            r#type += 1;
-        }
-        y += 1;
-    }
-    free((*scene).lines as *mut ::core::ffi::c_void);
-    free(scene as *mut ::core::ffi::c_void);
-}
-pub unsafe fn redraw_invalidate_scene(mut w: *mut window) {
+pub unsafe fn redraw_invalidate_scene(mut w: *mut Window) {
     // Wraps like C: this generation is a modular invalidation token, not a size.
     (*w).redraw_scene_generation = (*w)
         .redraw_scene_generation
         .wrapping_add(1);
 }
 pub unsafe fn redraw_invalidate_all_scenes() {
-    let mut w: *mut window = ptr::null_mut();
+    let mut w: *mut Window = ptr::null_mut();
     w = windows_first();
     while !w.is_null() {
         redraw_invalidate_scene(w);
         w = windows_next(w);
     }
 }
-unsafe fn redraw_get_scene(mut c: *mut client) -> *mut redraw_scene {
-    let mut scene: *mut redraw_scene = (*c).redraw_scene;
-    let client = &*c;
-    let session = &*client.session;
-    let winlink = &*session.current();
-    let window_pointer = winlink.window();
-    let mut reason: *const ::core::ffi::c_char = ptr::null();
-    let mut ox: u32 = 0;
-    let mut oy: u32 = 0;
-    let mut sx: u32 = 0;
-    let mut sy: u32 = 0;
-    redraw_get_window_offset(c, &raw mut ox, &raw mut oy, &raw mut sx, &raw mut sy);
-    if scene.is_null() {
-        reason = b"missing\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if (*scene).window != (*window_pointer).key {
-        reason = b"window changed\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if (*scene).generation != (*window_pointer).redraw_scene_generation {
-        reason = b"generation changed\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if (*scene).ox != ox || (*scene).oy != oy {
-        reason = b"offset changed\0".as_ptr() as *const ::core::ffi::c_char;
-    } else if (*scene).sx != sx || (*scene).sy != sy {
-        reason = b"size changed\0".as_ptr() as *const ::core::ffi::c_char;
+impl CoreState {
+    unsafe fn take_client_redraw_scene(&self, client_key: ClientKey) -> Option<Box<RedrawScene>> {
+        let core = self;
+        let (c, mut scene) = core.with_registry_mut(|registry| {
+            let client = registry.client_mut(client_key)?;
+            Some((
+                ptr::from_mut(&mut *client),
+                client
+                    .redraw_scene
+                    .take(),
+            ))
+        })?;
+        let client = &*c;
+        let session = &*client.session();
+        let winlink = &*session.current();
+        let window_pointer = winlink.window();
+        let mut ox: u32 = 0;
+        let mut oy: u32 = 0;
+        let mut sx: u32 = 0;
+        let mut sy: u32 = 0;
+        redraw_get_window_offset(c, &raw mut ox, &raw mut oy, &raw mut sx, &raw mut sy);
+        let reason = match scene.as_deref() {
+            None => c"missing".as_ptr(),
+            Some(scene) if scene.window != (*window_pointer).key => c"window changed".as_ptr(),
+            Some(scene) if scene.generation != (*window_pointer).redraw_scene_generation => {
+                c"generation changed".as_ptr()
+            }
+            Some(scene) if scene.ox != ox || scene.oy != oy => c"offset changed".as_ptr(),
+            Some(scene) if scene.sx != sx || scene.sy != sy => c"size changed".as_ptr(),
+            Some(_) => ptr::null(),
+        };
+        if !reason.is_null() {
+            crate::log_debug!(
+                "{}: @{} scene invalid: {}",
+                LogBytes((*c).name()),
+                (*window_pointer)
+                    .id
+                    .get(),
+                LogBytes::c_str(reason),
+            );
+            scene = redraw_make_scene(c);
+        }
+        scene
     }
-    if !reason.is_null() {
-        log_debug(
-            b"%s: @%u scene invalid: %s\0".as_ptr() as *const ::core::ffi::c_char,
-            (*c).name,
-            (*window_pointer)
-                .id
-                .get(),
-            reason,
-        );
-        redraw_free_scene(scene);
-        scene = redraw_make_scene(c);
-        (*c).redraw_scene = scene as *mut redraw_scene;
+
+    fn restore_client_redraw_scene(&self, client_key: ClientKey, scene: Box<RedrawScene>) {
+        let mut scene = Some(scene);
+        self.with_registry_mut(|registry| {
+            let Some(client) = registry.client_mut(client_key) else {
+                return;
+            };
+            if client
+                .redraw_scene()
+                .is_none()
+            {
+                client.redraw_scene = scene.take();
+            }
+        });
     }
-    return scene;
 }
 unsafe fn redraw_draw_pane_span(
-    mut dctx: *mut redraw_draw_ctx,
-    mut span: *mut redraw_span,
+    mut dctx: *mut RedrawContext,
+    mut span: *mut RedrawSpan,
     mut x: u32,
     mut y: u32,
     mut n: u32,
 ) {
-    let mut scene: *mut redraw_scene = (*dctx).scene;
-    let mut c: *mut client = (*scene).c;
-    let mut tty: *mut tty = &raw mut (*c).tty;
-    let mut wp: *mut window_pane = (*scene).pane(
+    let mut scene: *mut RedrawScene = (*dctx).scene;
+    let mut c: *mut Client = (*scene).c;
+    let mut tty: *mut Tty = &raw mut (*c).tty;
+    let mut wp: *mut Pane = (*scene).pane(
         (*span)
             .data
             .details
             .pane
             .pane,
     );
-    let mut s: *mut Screen = (*wp).screen;
+    let mut s: *mut Screen = (&*wp).screen();
     let mut defaults: Cell = Cell::default();
-    let mut style_ctx: tty_style_ctx = tty_style_ctx {
+    let mut style_ctx: TtyStyleContext = TtyStyleContext {
         defaults: ptr::null(),
         palette: ptr::null_mut(),
         dim: 0,
-        hyperlinks: ptr::null_mut(),
+        hyperlinks: ptr::null(),
     };
     let mut px: u32 = 0;
     let mut py: u32 = 0;
     tty_default_colours(&raw mut defaults, wp, &raw mut style_ctx.dim);
     style_ctx.defaults = &raw mut defaults;
     style_ctx.palette = &raw mut (*wp).palette;
-    style_ctx.hyperlinks = (*s).hyperlinks_ptr();
+    style_ctx.hyperlinks = (*s)
+        .hyperlinks
+        .as_ref()
+        .map_or(ptr::null(), ptr::from_ref);
     px = (*span)
         .data
         .details
@@ -1830,54 +1576,55 @@ unsafe fn redraw_draw_pane_span(
     tty_draw_line(tty, s, px, py, n, x, y, &raw const style_ctx);
 }
 unsafe fn redraw_get_default_border_style(
-    mut dctx: *mut redraw_draw_ctx,
+    mut dctx: *mut RedrawContext,
     mut gc: *mut Cell,
-    mut pane_lines_0: *mut pane_lines,
+    mut pane_lines_0: *mut PaneBorderLines,
 ) {
-    let mut scene: *mut redraw_scene = (*dctx).scene;
-    let mut c: *mut client = (*scene).c;
-    let mut s: *mut session = (*c).session;
+    let mut scene: *mut RedrawScene = (*dctx).scene;
+    let mut c: *mut Client = (*scene).c;
+    let mut s: *mut Session = (*c).session();
     let scene_state = &*scene;
     let window = &*scene_state.window();
-    let mut oo: *mut OptionStore = window.options;
-    let mut ft: *mut format_tree = ptr::null_mut();
     let mut dgc: *mut Cell = &raw mut (*dctx).default_gc;
     if !(*dctx).flags & REDRAW_DEFAULT_SET != 0 {
         let session = &*s;
-        ft = format_create_defaults(
+        let mut ft = FormatTree::new_with_defaults(
             (*c).core_handle
                 .expect("client missing core handle"),
-            ptr::null_mut(),
+            None,
             c,
             s,
             session.current(),
             ptr::null_mut(),
         );
-        memcpy(
-            dgc as *mut ::core::ffi::c_void,
-            &raw const grid_default_cell as *const ::core::ffi::c_void,
-            size_of::<Cell>(),
+        ptr::copy_nonoverlapping(&raw const grid_default_cell, dgc, 1);
+        style_add(
+            &mut *dgc,
+            window
+                .model()
+                .state()
+                .options(window.option_owner()),
+            b"pane-border-style\0".as_ptr() as *const ::core::ffi::c_char,
+            ptr::from_mut(&mut *ft),
         );
-        style_add(dgc, oo, b"pane-border-style\0".as_ptr() as *const ::core::ffi::c_char, ft);
-        format_free(ft);
-        // SAFETY: the redraw window owns its option store for this synchronous lookup.
-        let options = &mut *oo;
-        (*dctx).pane_lines = pane_lines(options.number(b"pane-border-lines") as u32);
+        let core = window.model();
+        (*dctx).pane_lines =
+            PaneBorderLines(option_number(core.state(), window.option_owner(), b"pane-border-lines") as u32);
         (*dctx).flags |= REDRAW_DEFAULT_SET;
     }
     ptr::copy_nonoverlapping(dgc, gc, 1);
     *pane_lines_0 = (*dctx).pane_lines;
 }
 unsafe fn redraw_get_pane_for_border_style(
-    mut dctx: *mut redraw_draw_ctx,
-    mut span: *mut redraw_span,
-) -> *mut window_pane {
-    let mut active: *mut window_pane = (*dctx).active_pane();
+    mut dctx: *mut RedrawContext,
+    mut span: *mut RedrawSpan,
+) -> *mut Pane {
+    let mut active: *mut Pane = (*dctx).active_pane();
     if (*span)
         .data
         .r#type
         .0
-        != redraw_span_type::REDRAW_SPAN_BORDER.0
+        != RedrawSpanKind::REDRAW_SPAN_BORDER.0
     {
         return ptr::null_mut();
     }
@@ -1891,7 +1638,7 @@ unsafe fn redraw_get_pane_for_border_style(
     {
         return (*dctx).pane(border.style_pane);
     }
-    if !active.is_null() && redraw_data_has_pane(&raw mut (*span).data, active) != 0 {
+    if !active.is_null() && redraw_data_has_pane(&(*span).data, &*active) {
         return active;
     }
     if border
@@ -1920,18 +1667,14 @@ unsafe fn redraw_get_pane_for_border_style(
     }
     return ptr::null_mut();
 }
-unsafe fn redraw_draw_border_arrow(
-    mut dctx: *mut redraw_draw_ctx,
-    mut span: *mut redraw_span,
-    mut gc: *mut Cell,
-) {
-    let mut active: *mut window_pane = (*dctx).active_pane();
+unsafe fn redraw_draw_border_arrow(mut dctx: *mut RedrawContext, mut span: *mut RedrawSpan, mut gc: *mut Cell) {
+    let mut active: *mut Pane = (*dctx).active_pane();
     let mut ch: ::core::ffi::c_char = 0;
     if (*span)
         .data
         .r#type
         .0
-        != redraw_span_type::REDRAW_SPAN_BORDER.0
+        != RedrawSpanKind::REDRAW_SPAN_BORDER.0
         || active.is_null()
     {
         return;
@@ -1982,25 +1725,25 @@ unsafe fn redraw_draw_border_arrow(
     } else {
         return;
     }
-    utf8_set(&raw mut (*gc).character, ch as u8);
+    (*gc).character = Utf8Char::from_byte(ch as u8);
     (*gc)
         .attributes
         .insert(CellAttributes::CHARSET);
 }
 unsafe fn redraw_draw_border_span(
-    mut dctx: *mut redraw_draw_ctx,
-    mut span: *mut redraw_span,
+    mut dctx: *mut RedrawContext,
+    mut span: *mut RedrawSpan,
     mut x: u32,
     mut y: u32,
     mut n: u32,
 ) {
-    let mut scene: *mut redraw_scene = (*dctx).scene;
-    let mut c: *mut client = (*scene).c;
-    let mut tty: *mut tty = &raw mut (*c).tty;
-    let mut w: *mut window = (*scene).window();
-    let mut wp: *mut window_pane = ptr::null_mut();
+    let mut scene: *mut RedrawScene = (*dctx).scene;
+    let mut c: *mut Client = (*scene).c;
+    let mut tty: *mut Tty = &raw mut (*c).tty;
+    let mut w: *mut Window = (*scene).window();
+    let mut wp: *mut Pane = ptr::null_mut();
     let mut gc: Cell = Cell::default();
-    let mut pane_lines_0: pane_lines = pane_lines::PANE_LINES_SINGLE;
+    let mut pane_lines_0: PaneBorderLines = PaneBorderLines::PANE_LINES_SINGLE;
     let mut i: u32 = 0;
     let mut cell_type: u32 = 0;
     let mut isolates: i32 = 0;
@@ -2008,7 +1751,7 @@ unsafe fn redraw_draw_border_span(
         .data
         .r#type
         .0
-        != redraw_span_type::REDRAW_SPAN_BORDER.0
+        != RedrawSpanKind::REDRAW_SPAN_BORDER.0
     {
         cell_type = CELL_NONE as u32;
     } else {
@@ -2025,14 +1768,14 @@ unsafe fn redraw_draw_border_span(
             .data
             .r#type
             .0
-            == redraw_span_type::REDRAW_SPAN_OUTSIDE.0
+            == RedrawSpanKind::REDRAW_SPAN_OUTSIDE.0
         {
             window_get_fill_cell(w, 0, &raw mut gc);
         } else if (*span)
             .data
             .r#type
             .0
-            == redraw_span_type::REDRAW_SPAN_EMPTY.0
+            == RedrawSpanKind::REDRAW_SPAN_EMPTY.0
         {
             window_get_fill_cell(w, 1, &raw mut gc);
         } else {
@@ -2040,9 +1783,9 @@ unsafe fn redraw_draw_border_span(
                 .data
                 .r#type
                 .0
-                != redraw_span_type::REDRAW_SPAN_BORDER.0
+                != RedrawSpanKind::REDRAW_SPAN_BORDER.0
             {
-                pane_lines_0 = pane_lines::PANE_LINES_SINGLE;
+                pane_lines_0 = PaneBorderLines::PANE_LINES_SINGLE;
             }
             window_get_border_cell(ptr::null_mut(), pane_lines_0, cell_type as i32, &raw mut gc);
         }
@@ -2054,11 +1797,11 @@ unsafe fn redraw_draw_border_span(
         .data
         .r#type
         .0
-        == redraw_span_type::REDRAW_SPAN_BORDER.0
+        == RedrawSpanKind::REDRAW_SPAN_BORDER.0
         && !(*dctx)
             .marked_pane()
             .is_null()
-        && redraw_data_has_pane(&raw mut (*span).data, (*dctx).marked_pane()) != 0
+        && redraw_data_has_pane(&(*span).data, &*(*dctx).marked_pane())
     {
         gc.attributes
             .toggle(CellAttributes::REVERSE);
@@ -2081,16 +1824,16 @@ unsafe fn redraw_draw_border_span(
     }
 }
 unsafe fn redraw_draw_status_span(
-    mut dctx: *mut redraw_draw_ctx,
-    mut span: *mut redraw_span,
+    mut dctx: *mut RedrawContext,
+    mut span: *mut RedrawSpan,
     mut x: u32,
     mut y: u32,
     mut n: u32,
 ) {
-    let mut scene: *mut redraw_scene = (*dctx).scene;
-    let mut c: *mut client = (*scene).c;
-    let mut tty: *mut tty = &raw mut (*c).tty;
-    let mut wp: *mut window_pane = (*scene).pane(
+    let mut scene: *mut RedrawScene = (*dctx).scene;
+    let mut c: *mut Client = (*scene).c;
+    let mut tty: *mut Tty = &raw mut (*c).tty;
+    let mut wp: *mut Pane = (*scene).pane(
         (*span)
             .data
             .details
@@ -2100,7 +1843,7 @@ unsafe fn redraw_draw_status_span(
     let mut s: *mut Screen = &raw mut (*wp).status_screen;
     let mut px: u32 = 0;
     let screen = &*s;
-    let grid = &*screen.grid;
+    let grid = screen.grid();
     let mut sx: u32 = grid.width;
     px = (*span)
         .data
@@ -2116,24 +1859,24 @@ unsafe fn redraw_draw_status_span(
     }
 }
 unsafe fn redraw_draw_scrollbar_span(
-    mut dctx: *mut redraw_draw_ctx,
-    mut span: *mut redraw_span,
+    mut dctx: *mut RedrawContext,
+    mut span: *mut RedrawSpan,
     mut x: u32,
     mut y: u32,
     mut n: u32,
 ) {
-    let mut scene: *mut redraw_scene = (*dctx).scene;
-    let mut wp: *mut window_pane = (*scene).pane(
+    let mut scene: *mut RedrawScene = (*dctx).scene;
+    let mut wp: *mut Pane = (*scene).pane(
         (*span)
             .data
             .details
             .scrollbar
             .pane,
     );
-    let mut s: *mut Screen = (*wp).screen;
+    let mut s: *mut Screen = (&*wp).screen();
     let scene_state = &*scene;
     let client = &mut *scene_state.c;
-    let mut tty: *mut tty = &raw mut client.tty;
+    let mut tty: *mut Tty = &raw mut client.tty;
     let mut sb_style: *mut Style = &raw mut (*wp).scrollbar_style;
     let mut gc: Cell = Cell::default();
     let mut slgc: Cell = Cell::default();
@@ -2161,7 +1904,7 @@ unsafe fn redraw_draw_scrollbar_span(
     let mut cm_size: i32 = 0;
     if window_pane_mode(wp) == WINDOW_PANE_NO_MODE {
         let screen = &*s;
-        let grid = &*screen.grid;
+        let grid = screen.grid();
         total_height = grid.height + grid.history_size;
         if total_height == 0 {
             return;
@@ -2171,8 +1914,8 @@ unsafe fn redraw_draw_scrollbar_span(
         slider_y = sb_h - slider_h;
     } else {
         if (*wp)
-            .modes
-            .is_empty()
+            .current_mode_id()
+            .is_none()
         {
             return;
         }
@@ -2196,11 +1939,7 @@ unsafe fn redraw_draw_scrollbar_span(
     (*wp).sb_slider_y = slider_y;
     (*wp).sb_slider_h = slider_h;
     gc = (*sb_style).cell;
-    memcpy(
-        &raw mut slgc as *mut ::core::ffi::c_void,
-        &raw mut gc as *const ::core::ffi::c_void,
-        size_of::<Cell>(),
-    );
+    ptr::copy_nonoverlapping(&raw const gc, &raw mut slgc, 1);
     slgc.foreground = gc.background;
     slgc.background = gc.foreground;
     tty_default_colours(&raw mut pad_gc, wp, ptr::null_mut());
@@ -2238,16 +1977,16 @@ unsafe fn redraw_draw_scrollbar_span(
     }
 }
 unsafe fn redraw_draw_menu_span(
-    mut dctx: *mut redraw_draw_ctx,
-    mut span: *mut redraw_span,
+    mut dctx: *mut RedrawContext,
+    mut span: *mut RedrawSpan,
     mut x: u32,
     mut y: u32,
     mut n: u32,
 ) {
-    let mut scene: *mut redraw_scene = (*dctx).scene;
+    let mut scene: *mut RedrawScene = (*dctx).scene;
     let scene_state = &*scene;
     let client = &mut *scene_state.c;
-    let mut tty: *mut tty = &raw mut client.tty;
+    let mut tty: *mut Tty = &raw mut client.tty;
     let mut s: *mut Screen = menu_screen(
         (*span)
             .data
@@ -2277,22 +2016,15 @@ unsafe fn redraw_draw_menu_span(
         ptr::null(),
     );
 }
-unsafe fn redraw_draw_span(mut dctx: *mut redraw_draw_ctx, mut span: *mut redraw_span, mut y: u32) {
-    let mut scene: *mut redraw_scene = (*dctx).scene;
-    let mut data: *mut redraw_span_data = &raw mut (*span).data;
-    let mut r#type: redraw_span_type = (*data).r#type;
-    let mut c: *mut client = (*scene).c;
-    let mut tty: *mut tty = &raw mut (*c).tty;
-    let mut r: *mut visible_ranges = ptr::null_mut();
-    let mut rr: *mut visible_range = ptr::null_mut();
-    let mut i: u32 = 0;
-    let mut x: u32 = 0;
-    let mut n: u32 = 0;
-    if r#type.0 == redraw_span_type::REDRAW_SPAN_STATUS.0 {
-        let span_data = &*data;
+unsafe fn redraw_draw_span(mut dctx: *mut RedrawContext, span: &RedrawSpan, mut y: u32) {
+    let mut scene: *mut RedrawScene = (*dctx).scene;
+    let data = &span.data;
+    let mut r#type: RedrawSpanKind = data.r#type;
+    let mut c: *mut Client = (*scene).c;
+    let mut tty: *mut Tty = &raw mut (*c).tty;
+    if r#type.0 == RedrawSpanKind::REDRAW_SPAN_STATUS.0 {
         let status_pane = &*(*scene).pane(
-            span_data
-                .details
+            data.details
                 .status
                 .pane,
         );
@@ -2303,48 +2035,49 @@ unsafe fn redraw_draw_span(mut dctx: *mut redraw_draw_ctx, mut span: *mut redraw
             return;
         }
     }
-    r = tty_check_overlay_range(tty, (*span).x, y, (*span).width);
-    i = 0;
-    while i < (*r).used {
-        rr = (*r)
+    let span_pointer = ptr::from_ref(span).cast_mut();
+    let ranges = tty_check_overlay_range(tty, span.x, y, span.width);
+    let mut index = 0;
+    while index
+        < (*ranges)
             .ranges
-            .offset(i as isize);
-        if (*rr).nx != 0 {
-            x = (*rr).px;
-            n = (*rr).nx;
-            match (*span)
+            .len()
+    {
+        let range = (&(*ranges).ranges)[index];
+        if range.nx != 0 {
+            let x = range.px;
+            let width = range.nx;
+            match span
                 .data
                 .r#type
             {
-                redraw_span_type::REDRAW_SPAN_PANE => {
-                    redraw_draw_pane_span(dctx, span, x, y, n);
+                RedrawSpanKind::REDRAW_SPAN_PANE => {
+                    redraw_draw_pane_span(dctx, span_pointer, x, y, width);
                 }
-                redraw_span_type::REDRAW_SPAN_BORDER
-                | redraw_span_type::REDRAW_SPAN_EMPTY
-                | redraw_span_type::REDRAW_SPAN_OUTSIDE => {
-                    redraw_draw_border_span(dctx, span, x, y, n);
+                RedrawSpanKind::REDRAW_SPAN_BORDER
+                | RedrawSpanKind::REDRAW_SPAN_EMPTY
+                | RedrawSpanKind::REDRAW_SPAN_OUTSIDE => {
+                    redraw_draw_border_span(dctx, span_pointer, x, y, width);
                 }
-                redraw_span_type::REDRAW_SPAN_STATUS => {
-                    redraw_draw_status_span(dctx, span, x, y, n);
+                RedrawSpanKind::REDRAW_SPAN_STATUS => {
+                    redraw_draw_status_span(dctx, span_pointer, x, y, width);
                 }
-                redraw_span_type::REDRAW_SPAN_SCROLLBAR => {
-                    redraw_draw_scrollbar_span(dctx, span, x, y, n);
+                RedrawSpanKind::REDRAW_SPAN_SCROLLBAR => {
+                    redraw_draw_scrollbar_span(dctx, span_pointer, x, y, width);
                 }
-                redraw_span_type::REDRAW_SPAN_MENU => {
-                    redraw_draw_menu_span(dctx, span, x, y, n);
+                RedrawSpanKind::REDRAW_SPAN_MENU => {
+                    redraw_draw_menu_span(dctx, span_pointer, x, y, width);
                 }
                 _ => {}
             }
         }
-        i += 1;
+        index += 1;
     }
 }
-unsafe fn redraw_draw_pane_lines(mut dctx: *mut redraw_draw_ctx, mut wp: *mut window_pane, mut flags: i32) {
-    let mut scene: *mut redraw_scene = (*dctx).scene;
+unsafe fn redraw_draw_pane_lines(mut dctx: *mut RedrawContext, mut wp: *mut Pane, mut flags: i32) {
+    let mut scene: *mut RedrawScene = (*dctx).scene;
+    let scene_state = &*scene;
     let pane_key = Some((&*wp).model_key());
-    let mut line: *mut redraw_line = ptr::null_mut();
-    let mut spans: *mut redraw_spans = ptr::null_mut();
-    let mut span: *mut redraw_span = ptr::null_mut();
     let mut cy: u32 = 0;
     let mut y: i32 = 0;
     let mut top: i32 = 0;
@@ -2362,20 +2095,16 @@ unsafe fn redraw_draw_pane_lines(mut dctx: *mut redraw_draw_ctx, mut wp: *mut wi
     }
     y = top;
     while y < bottom {
-        line = (*scene)
-            .lines
-            .offset(y as isize);
+        let line = &scene_state.lines[y as usize];
         if (*dctx).flags & REDRAW_STATUS_TOP != 0 {
             cy = (*dctx).status_lines + y as u32;
         } else {
             cy = y as u32;
         }
         if flags & REDRAW_PANE != 0 {
-            spans = (&raw mut (*line).spans as *mut redraw_spans)
-                .offset(redraw_span_type::REDRAW_SPAN_PANE.0 as isize);
-            span = (*spans).tqh_first;
-            while !span.is_null() {
-                if (*span)
+            let spans = &line.spans[RedrawSpanKind::REDRAW_SPAN_PANE.0 as usize];
+            for span in spans {
+                if span
                     .data
                     .details
                     .pane
@@ -2384,17 +2113,12 @@ unsafe fn redraw_draw_pane_lines(mut dctx: *mut redraw_draw_ctx, mut wp: *mut wi
                 {
                     redraw_draw_span(dctx, span, cy);
                 }
-                span = (*span)
-                    .entry
-                    .tqe_next;
             }
         }
         if flags & REDRAW_PANE_SCROLLBAR != 0 {
-            spans = (&raw mut (*line).spans as *mut redraw_spans)
-                .offset(redraw_span_type::REDRAW_SPAN_SCROLLBAR.0 as isize);
-            span = (*spans).tqh_first;
-            while !span.is_null() {
-                if (*span)
+            let spans = &line.spans[RedrawSpanKind::REDRAW_SPAN_SCROLLBAR.0 as usize];
+            for span in spans {
+                if span
                     .data
                     .details
                     .scrollbar
@@ -2403,27 +2127,20 @@ unsafe fn redraw_draw_pane_lines(mut dctx: *mut redraw_draw_ctx, mut wp: *mut wi
                 {
                     redraw_draw_span(dctx, span, cy);
                 }
-                span = (*span)
-                    .entry
-                    .tqe_next;
             }
         }
         y += 1;
     }
 }
-unsafe fn redraw_draw_lines(mut dctx: *mut redraw_draw_ctx, mut flags: i32) {
-    let mut scene: *mut redraw_scene = (*dctx).scene;
-    let mut line: *mut redraw_line = ptr::null_mut();
-    let mut spans: *mut redraw_spans = ptr::null_mut();
-    let mut span: *mut redraw_span = ptr::null_mut();
+unsafe fn redraw_draw_lines(mut dctx: *mut RedrawContext, mut flags: i32) {
+    let mut scene: *mut RedrawScene = (*dctx).scene;
+    let scene_state = &*scene;
     let mut y: u32 = 0;
     let mut cy: u32 = 0;
     let mut r#type: u32 = 0;
     y = 0;
     while y < (*scene).sy {
-        line = (*scene)
-            .lines
-            .offset(y as isize);
+        let line = &scene_state.lines[y as usize];
         if (*dctx).flags & REDRAW_STATUS_TOP != 0 {
             cy = (*dctx).status_lines + y;
         } else {
@@ -2474,13 +2191,8 @@ unsafe fn redraw_draw_lines(mut dctx: *mut redraw_draw_ctx, mut flags: i32) {
                         }
                     }
                 }
-                spans = (&raw mut (*line).spans as *mut redraw_spans).offset(r#type as isize);
-                span = (*spans).tqh_first;
-                while !span.is_null() {
+                for span in &line.spans[r#type as usize] {
                     redraw_draw_span(dctx, span, cy);
-                    span = (*span)
-                        .entry
-                        .tqe_next;
                 }
             }
             r#type += 1;
@@ -2488,38 +2200,27 @@ unsafe fn redraw_draw_lines(mut dctx: *mut redraw_draw_ctx, mut flags: i32) {
         y += 1;
     }
 }
-unsafe fn redraw_draw_menu_lines(mut dctx: *mut redraw_draw_ctx) {
-    let mut scene: *mut redraw_scene = (*dctx).scene;
-    let mut line: *mut redraw_line = ptr::null_mut();
-    let mut span: *mut redraw_span = ptr::null_mut();
+unsafe fn redraw_draw_menu_lines(mut dctx: *mut RedrawContext) {
+    let mut scene: *mut RedrawScene = (*dctx).scene;
+    let scene_state = &*scene;
     let mut y: u32 = 0;
     let mut cy: u32 = 0;
     y = 0;
     while y < (*scene).sy {
-        line = (*scene)
-            .lines
-            .offset(y as isize);
+        let line = &scene_state.lines[y as usize];
         if (*dctx).flags & REDRAW_STATUS_TOP != 0 {
             cy = (*dctx).status_lines + y;
         } else {
             cy = y;
         }
-        span = (*line).spans[redraw_span_type::REDRAW_SPAN_MENU.0 as usize].tqh_first;
-        while !span.is_null() {
+        for span in &line.spans[RedrawSpanKind::REDRAW_SPAN_MENU.0 as usize] {
             redraw_draw_span(dctx, span, cy);
-            span = (*span)
-                .entry
-                .tqe_next;
         }
         y += 1;
     }
 }
-unsafe fn redraw_pane_status_line(
-    mut dctx: *mut redraw_draw_ctx,
-    mut wp: *mut window_pane,
-    mut line: *mut u32,
-) -> i32 {
-    let mut scene: *mut redraw_scene = (*dctx).scene;
+unsafe fn redraw_pane_status_line(mut dctx: *mut RedrawContext, mut wp: *mut Pane, mut line: *mut u32) -> i32 {
+    let mut scene: *mut RedrawScene = (*dctx).scene;
     let mut pane_status: i32 = 0;
     let mut wy: i32 = 0;
     pane_status = window_pane_get_pane_status(wp);
@@ -2540,96 +2241,78 @@ unsafe fn redraw_pane_status_line(
     *line = wy as u32 - (*scene).oy;
     return 1;
 }
-unsafe fn redraw_pane_status_width(
-    mut dctx: *mut redraw_draw_ctx,
-    mut wp: *mut window_pane,
-    mut first: *mut *mut redraw_span,
-) -> u32 {
-    let mut scene: *mut redraw_scene = (*dctx).scene;
+unsafe fn redraw_pane_status_spans(mut dctx: *mut RedrawContext, mut wp: *mut Pane) -> (Vec<RedrawSpan>, u32) {
+    let mut scene: *mut RedrawScene = (*dctx).scene;
     let pane_key = Some((&*wp).model_key());
-    let mut span: *mut redraw_span = ptr::null_mut();
     let mut y: u32 = 0;
     let mut width: u32 = 0;
-    let mut end: u32 = 0;
     if redraw_pane_status_line(dctx, wp, &raw mut y) == 0 {
-        return 0;
+        return (Vec::new(), 0);
     }
-    *first = ptr::null_mut();
     let scene_state = &*scene;
-    let line = &*scene_state
-        .lines
-        .offset(y as isize);
-    span = line.spans[redraw_span_type::REDRAW_SPAN_STATUS.0 as usize].tqh_first;
-    while !span.is_null() {
-        if (*span)
+    let line = &scene_state.lines[y as usize];
+    let mut pane_spans = Vec::new();
+    for span in &line.spans[RedrawSpanKind::REDRAW_SPAN_STATUS.0 as usize] {
+        if span
             .data
             .details
             .status
             .pane
             == pane_key
         {
-            if (*first).is_null() {
-                *first = span;
-            }
-            end = (*span)
+            let end = span
                 .data
                 .details
                 .status
                 .offset
-                + (*span).width;
+                + span.width;
             if end > width {
                 width = end;
             }
+            pane_spans.push(*span);
         }
-        span = (*span)
-            .entry
-            .tqe_next;
     }
-    return width;
+    (pane_spans, width)
 }
-unsafe fn redraw_set_draw_context(mut dctx: *mut redraw_draw_ctx, mut scene: *mut redraw_scene) {
-    let mut c: *mut client = (*scene).c;
-    let mut s: *mut session = (*c).session;
-    let mut oo: *mut OptionStore = (*s).options;
-    let mut tty: *mut tty = &raw mut (*c).tty;
+unsafe fn redraw_set_draw_context(mut dctx: *mut RedrawContext, mut scene: *mut RedrawScene) {
+    let mut c: *mut Client = (*scene).c;
+    let mut s: *mut Session = (*c).session();
+    let mut tty: *mut Tty = &raw mut (*c).tty;
     let mut lines: u32 = 0;
     ptr::write_bytes(dctx, 0, 1);
     (*dctx).scene = scene;
     (*dctx).model = (*scene).model;
-    let marked = marked_pane_state().pane();
+    let marked = marked_pane_state();
     let session = &*s;
-    if server_is_marked(s, session.current(), marked) != 0 {
-        (*dctx).marked_pane = marked
-            .as_ref()
-            .and_then(|pane| pane.key);
+    if server_is_marked(s, session.current(), marked.pane()) != 0 {
+        (*dctx).marked_pane = marked.pane_key();
     }
     let winlink = &*session.current();
     let window = &*winlink.window();
-    (*dctx).active_pane = window
-        .active()
-        .as_ref()
-        .and_then(|pane| pane.key);
+    (*dctx).active_pane = window.active_key();
     lines = status_line_size(c);
-    // SAFETY: the session owns its option store for this synchronous lookup.
-    let options = &mut *oo;
-    if options.number(b"status-position") == 0 {
+    let core = session.model();
+    if option_number(core.state(), session.option_owner(), b"status-position") == 0 {
         (*dctx).flags |= REDRAW_STATUS_TOP;
     }
     (*dctx).status_lines = lines;
-    if (*c).flags & CLIENT_UTF8 as u64 != 0
-        && tty_term_has((*tty).term, crate::terminal::tty::tty_code_code::TTYC_BIDI) != 0
+    if (*c)
+        .flags
+        .intersects(crate::app::server_client::ClientFlags::UTF8)
+        && (*tty)
+            .term()
+            .has(crate::terminal::tty::TtyCode::TTYC_BIDI)
     {
         (*dctx).flags |= REDRAW_ISOLATES;
     }
 }
-unsafe fn redraw_draw_pane_prompt(mut dctx: *mut redraw_draw_ctx, mut wp: *mut window_pane) {
-    let mut scene: *mut redraw_scene = (*dctx).scene;
-    let mut c: *mut client = (*scene).c;
-    let mut tty: *mut tty = &raw mut (*c).tty;
+unsafe fn redraw_draw_pane_prompt(mut dctx: *mut RedrawContext, mut wp: *mut Pane) {
+    let mut scene: *mut RedrawScene = (*dctx).scene;
+    let mut c: *mut Client = (*scene).c;
+    let mut tty: *mut Tty = &raw mut (*c).tty;
     let mut screen: Screen = Screen::default();
-    let mut ctx: ScreenWriter = ScreenWriter::default();
-    let mut pdd: prompt_draw_data = prompt_draw_data {
-        ctx: ptr::null_mut(),
+    let mut ctx;
+    let mut pdd = PromptDrawContext {
         cursor_x: ptr::null_mut(),
         area_x: 0,
         area_width: 0,
@@ -2681,366 +2364,428 @@ unsafe fn redraw_draw_pane_prompt(mut dctx: *mut redraw_draw_ctx, mut wp: *mut w
     if px + width > sx {
         width = sx - px;
     }
-    screen_init(&raw mut screen, (*wp).sx, 1, 0);
-    ctx = ScreenWriter::start(&raw mut screen);
-    pdd.ctx = &raw mut ctx;
+    screen.init((*wp).sx, 1, 0);
+    ctx = ScreenWriter::start(&mut screen);
     pdd.cursor_x = &raw mut (*wp).prompt_cx;
     pdd.area_x = 0;
     pdd.area_width = (*wp).sx;
     pdd.prompt_line = 0;
-    prompt_draw((*wp).prompt_ptr(), &raw mut pdd);
+    prompt_draw((*wp).prompt_ptr(), &mut ctx, &raw mut pdd);
     ctx.finish();
     tty_draw_line(tty, &raw mut screen, 0, offset as u32, width as u32, px as u32, cy as u32, ptr::null());
-    screen_free(&raw mut screen);
+    screen.free();
 }
-unsafe fn redraw_draw(mut c: *mut client, mut wp: *mut window_pane, mut flags: i32) {
-    let mut dctx: redraw_draw_ctx = redraw_draw_ctx {
-        scene: ptr::null_mut(),
-        model: None,
-        active_pane: None,
-        marked_pane: None,
-        status_lines: 0,
-        pane_lines: pane_lines::PANE_LINES_SINGLE,
-        default_gc: Cell::ZEROED,
-        flags: 0,
-    };
-    let client = &*c;
-    let session_pointer = client.session;
-    let session = &*session_pointer;
-    let winlink = &*session.current();
-    let window_pointer = winlink.window();
-    let mut tty: *mut tty = &raw mut (*c).tty;
-    let mut sl: *mut Screen = ptr::null_mut();
-    let mut scene: *mut redraw_scene = ptr::null_mut();
-    let mut r#loop: *mut window_pane = ptr::null_mut();
-    let mut width: u32 = 0;
-    let mut i: u32 = 0;
-    let mut y: u32 = 0;
-    let mut lines: u32 = 0;
-    let mut j: u32 = 0;
-    let mut first: *mut redraw_span = ptr::null_mut();
-    let mut r: *mut visible_ranges = ptr::null_mut();
-    let mut rr: *mut visible_range = ptr::null_mut();
-    let mut redraw: i32 = 0;
-    if (*c).flags & CLIENT_SUSPENDED as u64 != 0 {
-        return;
-    }
-    if flags & REDRAW_STATUS != 0 {
+impl CoreState {
+    unsafe fn draw_client(&self, client_key: ClientKey, mut wp: *mut Pane, mut flags: i32) {
+        let core = self;
+        let mut dctx: RedrawContext = RedrawContext {
+            scene: ptr::null_mut(),
+            model: None,
+            active_pane: None,
+            marked_pane: None,
+            status_lines: 0,
+            pane_lines: PaneBorderLines::PANE_LINES_SINGLE,
+            default_gc: Cell::ZEROED,
+            flags: 0,
+        };
+        let Some(mut c) = core.with_registry_mut(|registry| {
+            registry
+                .client_mut(client_key)
+                .map(ptr::from_mut)
+        }) else {
+            return;
+        };
+        let mut sl: *mut Screen = ptr::null_mut();
+        let mut scene: *mut RedrawScene = ptr::null_mut();
+        let mut r#loop: *mut Pane = ptr::null_mut();
+        let mut width: u32 = 0;
+        let mut i: u32 = 0;
+        let mut y: u32 = 0;
+        let mut lines: u32 = 0;
+        let mut redraw: i32 = 0;
         if (*c)
-            .message_string
-            .is_some()
+            .flags
+            .intersects(crate::app::server_client::ClientFlags::SUSPENDED)
         {
-            redraw = status_message_redraw(c);
-        } else if !(*c)
-            .prompt
-            .is_null()
-        {
-            redraw = status_prompt_redraw(c);
-        } else {
-            redraw = status_redraw(c);
+            return;
         }
-        if redraw == 0 && !(flags == REDRAW_ALL) {
-            flags &= !REDRAW_STATUS;
-            if flags == 0 {
-                return;
-            }
-        }
-    }
-    if log_get_level() != 0 {
-        let redraw_flags = redraw_flags_to_string(flags);
-        log_debug(
-            b"%s: starting @%u redraw (%s)\0".as_ptr() as *const ::core::ffi::c_char,
-            (*c).name,
-            (*window_pointer)
-                .id
-                .get(),
-            redraw_flags.as_ptr(),
-        );
-    }
-    scene = redraw_get_scene(c);
-    if scene.is_null() {
-        return;
-    }
-    redraw_set_draw_context(&raw mut dctx, scene);
-    if !(*window_pointer)
-        .menu
-        .is_null()
-    {
-        menu_update((*window_pointer).menu);
-    }
-    if flags & (REDRAW_PANE_BORDER | REDRAW_PANE_STATUS) != 0 {
-        r#loop = crate::mux::window::window_pane_first((*scene).window());
-        while !r#loop.is_null() {
-            (*r#loop).border_gc_set = 0;
-            (*r#loop).active_border_gc_set = 0;
-            r#loop = crate::mux::window::window_pane_next((*scene).window(), r#loop);
-        }
-    }
-    if flags & REDRAW_PANE_STATUS != 0 {
-        redraw = 0;
-        r#loop = crate::mux::window::window_pane_first((*scene).window());
-        while !r#loop.is_null() {
-            if flags == REDRAW_ALL {
-                (*r#loop)
-                    .flags
-                    .insert(crate::mux::window::PaneFlags::NEWSTATUS);
+        if flags & REDRAW_STATUS != 0 {
+            if (*c)
+                .message_string
+                .is_some()
+            {
+                redraw = status_message_redraw(c);
+            } else if (*c)
+                .prompt
+                .is_some()
+            {
+                redraw = core.redraw_status_prompt(client_key);
             } else {
-                (*r#loop)
-                    .flags
-                    .remove(crate::mux::window::PaneFlags::NEWSTATUS);
+                redraw = status_redraw(c);
             }
-            width = redraw_pane_status_width(&raw mut dctx, r#loop, &raw mut first);
-            if width != 0 {
-                if window_make_pane_status(r#loop, c, width, first) != 0 {
+            if redraw == 0 && !(flags == REDRAW_ALL) {
+                flags &= !REDRAW_STATUS;
+                if flags == 0 {
+                    return;
+                }
+            }
+        }
+        if log_get_level() != 0 {
+            let Some(client_pointer) = core.with_registry_mut(|registry| {
+                registry
+                    .client_mut(client_key)
+                    .map(ptr::from_mut)
+            }) else {
+                return;
+            };
+            c = client_pointer;
+            let client = &*c;
+            let session_pointer = client.session();
+            let session = &*session_pointer;
+            let winlink = &*session.current();
+            let window_pointer = winlink.window();
+            let redraw_flags = redraw_flags_to_string(flags);
+            crate::log_debug!(
+                "{}: starting @{} redraw ({})",
+                LogBytes((*c).name()),
+                (*window_pointer)
+                    .id
+                    .get(),
+                LogBytes(&redraw_flags),
+            );
+        }
+        let Some(client_pointer) = core.with_registry_mut(|registry| {
+            registry
+                .client_mut(client_key)
+                .map(ptr::from_mut)
+        }) else {
+            return;
+        };
+        c = client_pointer;
+        let client = &*c;
+        let session_pointer = client.session();
+        let session = &*session_pointer;
+        let winlink = &*session.current();
+        let window_pointer = winlink.window();
+        let tty: *mut Tty = &raw mut (*c).tty;
+        let Some(mut scene_owner) = core.take_client_redraw_scene(client_key) else {
+            return;
+        };
+        scene = ptr::from_mut(scene_owner.as_mut());
+        redraw_set_draw_context(&raw mut dctx, scene);
+        if let Some(menu) = (&mut *window_pointer)
+            .menu
+            .as_deref_mut()
+        {
+            menu_update(ptr::from_mut(menu));
+        }
+        if flags & (REDRAW_PANE_BORDER | REDRAW_PANE_STATUS) != 0 {
+            r#loop = crate::mux::window::window_pane_first((*scene).window());
+            while !r#loop.is_null() {
+                (*r#loop).border_gc_set = 0;
+                (*r#loop).active_border_gc_set = 0;
+                r#loop = crate::mux::window::window_pane_next((*scene).window(), r#loop);
+            }
+        }
+        if flags & REDRAW_PANE_STATUS != 0 {
+            redraw = 0;
+            r#loop = crate::mux::window::window_pane_first((*scene).window());
+            while !r#loop.is_null() {
+                if flags == REDRAW_ALL {
                     (*r#loop)
                         .flags
                         .insert(crate::mux::window::PaneFlags::NEWSTATUS);
-                    redraw = 1;
+                } else {
+                    (*r#loop)
+                        .flags
+                        .remove(crate::mux::window::PaneFlags::NEWSTATUS);
                 }
-            }
-            r#loop = crate::mux::window::window_pane_next((*scene).window(), r#loop);
-        }
-        if redraw == 0 && !(flags == REDRAW_ALL) {
-            flags &= !REDRAW_PANE_STATUS;
-            if flags == 0 {
-                return;
-            }
-        }
-    }
-    if flags & REDRAW_PANE != 0 {
-        if !wp.is_null() {
-            if (*wp)
-                .base
-                .mode
-                .contains(ScreenMode::SYNC)
-            {
-                screen_write_stop_sync(wp);
-            }
-            screen_write_clear_dirty(wp);
-        } else {
-            r#loop = crate::mux::window::window_pane_first((*scene).window());
-            while !r#loop.is_null() {
-                if window_pane_is_visible(r#loop) != 0 {
-                    if (*r#loop)
-                        .base
-                        .mode
-                        .contains(ScreenMode::SYNC)
-                    {
-                        screen_write_stop_sync(r#loop);
+                let (status_spans, status_width) = redraw_pane_status_spans(&raw mut dctx, r#loop);
+                width = status_width;
+                if width != 0 {
+                    if window_make_pane_status(r#loop, c, width, &status_spans) != 0 {
+                        (*r#loop)
+                            .flags
+                            .insert(crate::mux::window::PaneFlags::NEWSTATUS);
+                        redraw = 1;
                     }
-                    screen_write_clear_dirty(r#loop);
                 }
                 r#loop = crate::mux::window::window_pane_next((*scene).window(), r#loop);
             }
+            if redraw == 0 && !(flags == REDRAW_ALL) {
+                flags &= !REDRAW_PANE_STATUS;
+                if flags == 0 {
+                    core.restore_client_redraw_scene(client_key, scene_owner);
+                    return;
+                }
+            }
         }
-    }
-    tty_sync_start(tty);
-    tty_update_mode(
-        tty,
-        (*tty)
-            .mode
-            .difference(ScreenMode::CURSOR_MODES),
-        ptr::null_mut(),
-    );
-    if !wp.is_null() {
-        redraw_draw_pane_lines(&raw mut dctx, wp, flags);
-    } else {
-        redraw_draw_lines(&raw mut dctx, flags);
-    }
-    if flags & REDRAW_PANE != 0 {
+        if flags & REDRAW_PANE != 0 {
+            if !wp.is_null() {
+                if (*wp)
+                    .base
+                    .mode
+                    .contains(ScreenMode::SYNC)
+                {
+                    screen_write_stop_sync(wp);
+                }
+                screen_write_clear_dirty(wp);
+            } else {
+                r#loop = crate::mux::window::window_pane_first((*scene).window());
+                while !r#loop.is_null() {
+                    if window_pane_is_visible(r#loop) != 0 {
+                        if (*r#loop)
+                            .base
+                            .mode
+                            .contains(ScreenMode::SYNC)
+                        {
+                            screen_write_stop_sync(r#loop);
+                        }
+                        screen_write_clear_dirty(r#loop);
+                    }
+                    r#loop = crate::mux::window::window_pane_next((*scene).window(), r#loop);
+                }
+            }
+        }
+        tty_sync_start(tty);
+        tty_update_mode(
+            tty,
+            (*tty)
+                .mode
+                .difference(ScreenMode::CURSOR_MODES),
+            ptr::null_mut(),
+        );
         if !wp.is_null() {
-            redraw_draw_pane_prompt(&raw mut dctx, wp);
+            redraw_draw_pane_lines(&raw mut dctx, wp, flags);
         } else {
-            r#loop = crate::mux::window::window_pane_first((*scene).window());
-            while !r#loop.is_null() {
-                if window_pane_is_visible(r#loop) != 0 {
-                    redraw_draw_pane_prompt(&raw mut dctx, r#loop);
+            redraw_draw_lines(&raw mut dctx, flags);
+        }
+        if flags & REDRAW_PANE != 0 {
+            if !wp.is_null() {
+                redraw_draw_pane_prompt(&raw mut dctx, wp);
+            } else {
+                r#loop = crate::mux::window::window_pane_first((*scene).window());
+                while !r#loop.is_null() {
+                    if window_pane_is_visible(r#loop) != 0 {
+                        redraw_draw_pane_prompt(&raw mut dctx, r#loop);
+                    }
+                    r#loop = crate::mux::window::window_pane_next((*scene).window(), r#loop);
                 }
-                r#loop = crate::mux::window::window_pane_next((*scene).window(), r#loop);
             }
         }
-    }
-    if !(*window_pointer)
-        .menu
-        .is_null()
-        && flags & REDRAW_MENU != 0
-    {
-        redraw_draw_menu_lines(&raw mut dctx);
-    }
-    if flags & REDRAW_STATUS != 0 {
-        lines = dctx.status_lines;
-        if (*c)
-            .message_string
+        if (*window_pointer)
+            .menu
             .is_some()
-            || !(*c)
-                .prompt
-                .is_null()
+            && flags & REDRAW_MENU != 0
         {
-            lines = if lines == 0 { 1 } else { lines };
+            redraw_draw_menu_lines(&raw mut dctx);
         }
-        if dctx.flags & REDRAW_STATUS_TOP != 0 {
-            y = 0;
-        } else {
-            // Terminal size replies may put the status area below a zero-height tty.
-            y = (*tty)
-                .height
-                .wrapping_sub(lines);
-        }
-        sl = (*c)
-            .status
-            .active;
-        i = 0;
-        while i < lines {
-            // The bottom status row can wrap into the top when the reported tty is too short.
-            r = tty_check_overlay_range(tty, 0, y.wrapping_add(i), (*tty).width);
-            j = 0;
-            while j < (*r).used {
-                rr = (*r)
-                    .ranges
-                    .offset(j as isize);
-                if (*rr).nx != 0 {
-                    tty_draw_line(tty, sl, (*rr).px, i, (*rr).nx, (*rr).px, y.wrapping_add(i), ptr::null());
-                }
-                j += 1;
+        if flags & REDRAW_STATUS != 0 {
+            lines = dctx.status_lines;
+            if (*c)
+                .message_string
+                .is_some()
+                || (*c)
+                    .prompt
+                    .is_some()
+            {
+                lines = if lines == 0 { 1 } else { lines };
             }
-            i += 1;
+            if dctx.flags & REDRAW_STATUS_TOP != 0 {
+                y = 0;
+            } else {
+                // Terminal size replies may put the status area below a zero-height tty.
+                y = (*tty)
+                    .height
+                    .wrapping_sub(lines);
+            }
+            sl = (*c)
+                .status
+                .active;
+            i = 0;
+            while i < lines {
+                // The bottom status row can wrap into the top when the reported tty is too short.
+                let ranges = tty_check_overlay_range(tty, 0, y.wrapping_add(i), (*tty).width);
+                let mut index = 0;
+                while index
+                    < (*ranges)
+                        .ranges
+                        .len()
+                {
+                    let range = (&(*ranges).ranges)[index];
+                    if range.nx != 0 {
+                        tty_draw_line(tty, sl, range.px, i, range.nx, range.px, y.wrapping_add(i), ptr::null());
+                    }
+                    index += 1;
+                }
+                i += 1;
+            }
         }
+        if (&*c).has_overlay() && flags & REDRAW_OVERLAY != 0 {
+            server_client_draw_overlay(c);
+        }
+        tty_reset(tty);
+        crate::log_debug!("{}: finished @{} redraw", LogBytes((*c).name()), {
+            let scene_state = &*scene;
+            let window = &*scene_state.window();
+            window
+                .id
+                .get()
+        });
+        core.restore_client_redraw_scene(client_key, scene_owner);
     }
-    if (*c)
-        .overlay_draw
-        .is_some()
-        && flags & REDRAW_OVERLAY != 0
-    {
-        (*c).overlay_draw
-            .expect("non-null function pointer")(c, (*c).overlay_data);
-    }
-    tty_reset(tty);
-    log_debug(b"%s: finished @%u redraw\0".as_ptr() as *const ::core::ffi::c_char, (*c).name, {
-        let scene_state = &*scene;
-        let window = &*scene_state.window();
-        window
-            .id
-            .get()
-    });
 }
-pub unsafe fn redraw_get_status_border_cell_type(mut spanp: *mut *mut redraw_span, mut x: u32) -> i32 {
-    let mut span: *mut redraw_span = *spanp;
-    let mut pane_key: Option<PaneKey> = None;
-    let mut start: u32 = 0;
-    let mut end: u32 = 0;
-    if span.is_null()
-        || (*span)
-            .data
-            .r#type
-            .0
-            != redraw_span_type::REDRAW_SPAN_STATUS.0
+pub unsafe fn redraw_get_status_border_cell_type(spans: &mut &[RedrawSpan], x: u32) -> i32 {
+    let Some(first_span) = spans.first() else {
+        return CELL_LR;
+    };
+    if first_span
+        .data
+        .r#type
+        != RedrawSpanKind::REDRAW_SPAN_STATUS
     {
         return CELL_LR;
     }
-    pane_key = (*span)
-        .data
-        .details
-        .status
-        .pane;
-    while !span.is_null() {
-        if (*span)
+    while let Some((span, remaining)) = spans.split_first() {
+        let status = span
             .data
-            .r#type
-            .0
-            == redraw_span_type::REDRAW_SPAN_STATUS.0
-        {
-            if (*span)
-                .data
-                .details
-                .status
-                .pane
-                == pane_key
-            {
-                start = (*span)
-                    .data
-                    .details
-                    .status
-                    .offset;
-                end = start + (*span).width;
-                if x >= start && x < end {
-                    *spanp = span;
-                    return (*span)
-                        .data
-                        .details
-                        .status
-                        .cell_type;
-                }
-                if start > x {
-                    *spanp = span;
-                    break;
-                }
-            }
+            .details
+            .status;
+        let start = status.offset;
+        let end = start + span.width;
+        if x >= start && x < end {
+            return status.cell_type;
         }
-        span = (*span)
-            .entry
-            .tqe_next;
+        if start > x {
+            break;
+        }
+        *spans = remaining;
     }
-    if span.is_null() {
-        *spanp = ptr::null_mut();
-    }
-    return CELL_LR;
+    CELL_LR
 }
-pub unsafe fn redraw_screen(mut c: *mut client) {
+pub unsafe fn redraw_screen(mut c: *mut Client) {
+    let client = &*c;
+    let core = client
+        .core_handle
+        .expect("client missing core handle")
+        .state();
+    let client_key = client
+        .model_key
+        .expect("client missing model key");
     let mut flags: i32 = 0;
-    if (*c).flags & CLIENT_REDRAWWINDOW as u64 != 0 {
-        if (*c).flags & CLIENT_REDRAWOVERLAY as u64 != 0 {
-            redraw_draw(c, ptr::null_mut(), REDRAW_ALL);
+    if (*c)
+        .flags
+        .intersects(crate::app::server_client::ClientFlags::REDRAW_WINDOW)
+    {
+        if (*c)
+            .flags
+            .intersects(crate::app::server_client::ClientFlags::REDRAW_OVERLAY)
+        {
+            core.draw_client(client_key, ptr::null_mut(), REDRAW_ALL);
         } else {
-            redraw_draw(c, ptr::null_mut(), REDRAW_ALL & !REDRAW_OVERLAY);
+            core.draw_client(client_key, ptr::null_mut(), REDRAW_ALL & !REDRAW_OVERLAY);
         }
     } else {
-        if (*c).flags & CLIENT_REDRAWBORDERS as u64 != 0 {
+        if (*c)
+            .flags
+            .intersects(crate::app::server_client::ClientFlags::REDRAW_BORDERS)
+        {
             flags |= REDRAW_PANE_BORDER | REDRAW_PANE_STATUS;
         }
-        if (*c).flags & CLIENT_REDRAWSTATUS as u64 != 0 {
+        if (*c)
+            .flags
+            .intersects(crate::app::server_client::ClientFlags::REDRAW_STATUS)
+        {
             flags |= REDRAW_STATUS | REDRAW_PANE_STATUS;
         }
-        if (*c).flags & CLIENT_REDRAWOVERLAY as u64 != 0 {
+        if (*c)
+            .flags
+            .intersects(crate::app::server_client::ClientFlags::REDRAW_OVERLAY)
+        {
             flags |= REDRAW_OVERLAY;
         }
-        if (*c).flags & CLIENT_REDRAWMENU as u64 != 0 {
+        if (*c)
+            .flags
+            .intersects(crate::app::server_client::ClientFlags::REDRAW_MENU)
+        {
             flags |= REDRAW_MENU;
         }
         let client = &*c;
-        let session = &*client.session;
+        let session = &*client.session();
         let winlink = &*session.current();
         let window = &*winlink.window();
-        if !window
+        if window
             .menu
-            .is_null()
+            .is_some()
         {
             flags |= REDRAW_MENU;
         }
         if flags != 0 {
-            redraw_draw(c, ptr::null_mut(), flags);
+            core.draw_client(client_key, ptr::null_mut(), flags);
         }
     };
 }
-pub unsafe fn redraw_pane(mut c: *mut client, mut wp: *mut window_pane) {
-    redraw_draw(c, wp, REDRAW_PANE | REDRAW_PANE_SCROLLBAR);
+pub unsafe fn redraw_pane(mut c: *mut Client, mut wp: *mut Pane) {
     let client = &*c;
-    let session = &*client.session;
+    let core = client
+        .core_handle
+        .expect("client missing core handle")
+        .state();
+    let client_key = client
+        .model_key
+        .expect("client missing model key");
+    core.draw_client(client_key, wp, REDRAW_PANE | REDRAW_PANE_SCROLLBAR);
+    let Some(client_pointer) = core.with_registry_mut(|registry| {
+        registry
+            .client_mut(client_key)
+            .map(ptr::from_mut)
+    }) else {
+        return;
+    };
+    c = client_pointer;
+    let client = &*c;
+    let session = &*client.session();
     let winlink = &*session.current();
     let window = &*winlink.window();
-    if !window
+    if window
         .menu
-        .is_null()
+        .is_some()
     {
-        redraw_draw(c, ptr::null_mut(), REDRAW_MENU);
+        core.draw_client(client_key, ptr::null_mut(), REDRAW_MENU);
     }
 }
-pub unsafe fn redraw_pane_scrollbar(mut c: *mut client, mut wp: *mut window_pane) {
-    redraw_draw(c, wp, REDRAW_PANE_SCROLLBAR);
+pub unsafe fn redraw_pane_scrollbar(mut c: *mut Client, mut wp: *mut Pane) {
+    let client = &*c;
+    let core = client
+        .core_handle
+        .expect("client missing core handle")
+        .state();
+    let client_key = client
+        .model_key
+        .expect("client missing model key");
+    core.draw_client(client_key, wp, REDRAW_PANE_SCROLLBAR);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::redraw_visible_axis;
+    use super::*;
+
+    fn status_span(offset: u32, width: u32, cell_type: i32) -> RedrawSpan {
+        RedrawSpan {
+            x: offset,
+            width,
+            data: RedrawSpanContent {
+                r#type: RedrawSpanKind::REDRAW_SPAN_STATUS,
+                details: RedrawSpanDetails {
+                    status: RedrawStatusCell {
+                        pane: None,
+                        offset,
+                        cell_type,
+                    },
+                },
+            },
+        }
+    }
 
     #[test]
     fn border_left_of_window_and_scrolled_off_client_is_not_drawn() {
@@ -3048,5 +2793,36 @@ mod tests {
         assert_eq!(redraw_visible_axis(0, 80, 5, 20), None);
         assert_eq!(redraw_visible_axis(5, 80, 5, 20), Some(0));
         assert_eq!(redraw_visible_axis(25, 80, 5, 20), None);
+    }
+
+    #[test]
+    fn redraw_line_spans_start_empty_and_keep_append_order() {
+        let line = RedrawLine::default();
+        assert!(
+            line.spans
+                .iter()
+                .all(Vec::is_empty)
+        );
+
+        let mut spans = Vec::new();
+        spans.push(status_span(0, 2, CELL_LU));
+        spans.push(status_span(4, 3, CELL_RD));
+        assert_eq!(
+            spans
+                .iter()
+                .map(|span| span.x)
+                .collect::<Vec<_>>(),
+            [0, 4]
+        );
+
+        let mut remaining = spans.as_slice();
+        unsafe {
+            assert_eq!(redraw_get_status_border_cell_type(&mut remaining, 0), CELL_LU);
+            assert_eq!(redraw_get_status_border_cell_type(&mut remaining, 2), CELL_LR);
+            assert_eq!(remaining.len(), 1);
+            assert_eq!(redraw_get_status_border_cell_type(&mut remaining, 4), CELL_RD);
+            let mut empty = &[][..];
+            assert_eq!(redraw_get_status_border_cell_type(&mut empty, 0), CELL_LR);
+        }
     }
 }

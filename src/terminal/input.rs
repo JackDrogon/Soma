@@ -1,17 +1,18 @@
-pub use crate::app::server_client::client;
+pub use crate::app::server_client::Client;
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ptr::{self, NonNull};
 
 use nix::errno::Errno;
 use tokio::time::{Duration, Instant};
 
-use crate::app::core::CoreHandle;
+use crate::app::core::{CoreHandle, CoreState};
 use crate::app::log::LogBytes;
+pub use crate::command::cmd_find::FindState;
 use crate::command::cmd_find::cmd_find_from_pane;
-pub use crate::command::cmd_find::cmd_find_state;
 use crate::platform::base64::{b64_ntop, b64_pton};
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes};
-use crate::platform::compat::strtonum::strtonum_bytes;
+use crate::platform::compat::strtonum::strtonum;
 use crate::platform::is_c_space;
 use crate::platform::libc_bindings::{free, time};
 use crate::platform::opaque::OpaqueCString;
@@ -19,7 +20,7 @@ use crate::runtime::buffer::Buffer;
 use crate::runtime::deadline::{
     DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DeadlineRevision, DueDeadline, InputDeadlineOwner,
 };
-pub use crate::terminal::screen_write::{InitTtyContext, ScreenWriter};
+pub(crate) use crate::terminal::screen_write::{InitTtyContext, ScreenWriter, WriterState, WriterTarget};
 use crate::terminal::screen_write::{
     screen_write_alignmenttest, screen_write_alternateoff, screen_write_alternateon, screen_write_backspace,
     screen_write_carriagereturn, screen_write_clearcharacter, screen_write_clearendofline,
@@ -32,46 +33,37 @@ use crate::terminal::screen_write::{
     screen_write_reset, screen_write_reverseindex, screen_write_scrolldown, screen_write_scrollregion,
     screen_write_scrollup, screen_write_setselection, screen_write_start_sync, screen_write_stop_sync,
 };
-pub use crate::terminal::tty::tty_code_code;
+pub use crate::terminal::tty::TtyCode;
 use crate::terminal::tty::{TtyFlags, tty_default_colours, tty_putcode_ss, tty_puts, tty_set_selection};
 use core::ffi::CStr;
 use std::ffi::CString;
 
-use crate::app::paste::{paste_add, paste_buffer_data, paste_get_top};
-pub use crate::app::server_client::client_theme;
-pub use crate::app::server_client::input_requests;
-use crate::config::options::OptionStore;
+use crate::app::paste::{paste_add, paste_get_top};
+pub use crate::app::server_client::ClientTheme;
 use crate::mux::alerts::alerts_queue;
-use crate::mux::model::PaneKey;
+use crate::mux::model::{ClientKey, PaneKey};
 use crate::mux::session::session_has;
 
+pub use crate::mux::window::{Pane, Window};
 use crate::mux::window::{
     PaneFlags, window_pane_get_bg, window_pane_get_fg, window_pane_get_fg_control_client,
     window_pane_get_new_data, window_pane_get_theme, window_pane_update_used_data, window_set_name,
     window_update_activity,
 };
-pub use crate::mux::window::{window, window_pane};
-pub use crate::terminal::grid::{Cell, Line, LineFlags, Osc133Marks};
-pub use crate::terminal::screen::{CursorStyle, Screen, progress_bar_state};
-use crate::terminal::screen::{
-    ScreenMode, screen_pop_title, screen_push_title, screen_set_cursor_colour, screen_set_cursor_style,
-    screen_set_path, screen_set_progress_bar, screen_set_title,
-};
-use crate::terminal::utf8::{Utf8Char, utf8_append, utf8_copy, utf8_isvalid, utf8_open, utf8_state};
+pub use crate::terminal::grid::{Cell, LineFlags, Osc133Marks};
+pub use crate::terminal::screen::{CursorStyle, ProgressBarState, Screen};
+use crate::terminal::screen::{ScreenMode, screen_set_cursor_style};
+use crate::terminal::utf8::{Utf8Char, Utf8DecodeStatus, utf8_is_valid};
 
-use crate::app::server::clients as server_clients;
+use crate::app::server::server_clients;
 use crate::app::server_fn::{server_redraw_window_borders, server_status_window};
-use crate::events::payload::{event_payload_create, event_payload_set_target};
-use crate::events::{events_fire, events_fire_pane};
+use crate::events::{Notification, NotificationData, events_fire};
 
-use crate::app::tmux::{get_timer, getversion, global_options, global_w_options};
-use crate::config::options::options_remove_or_default;
+use crate::app::tmux::{get_timer, getversion};
+use crate::config::options::{OptionOwner, number as option_number};
 use crate::platform::xmalloc::xmalloc;
 use crate::terminal::colour::{AnsiColour, Colour, ColourPalette};
-use crate::terminal::grid::{
-    CellAttributes, grid_cells_look_equal, grid_default_cell, grid_get_cell, grid_get_line, grid_set_tab,
-};
-use crate::terminal::hyperlinks::hyperlinks_put;
+use crate::terminal::grid::{CellAttributes, grid_default_cell};
 /// The escape-sequence parser for one pane, popup or copy-mode screen (tmux
 /// `struct input_ctx`).
 ///
@@ -80,19 +72,18 @@ use crate::terminal::hyperlinks::hyperlinks_put;
 /// character, so input may be split at any byte. Each collection keeps
 /// tmux's bound and marks the sequence for discard rather than growing past it.
 ///
-/// Owned through the raw pointer [`input_init`] returns and [`input_free`]
-/// takes back, because the pane, popup and copy-mode state holding it are
-/// still C-shaped. Aligned to 64 so its allocation goes through
+/// Owned by the pane, popup or copy-mode state in a stable-address [`Box`].
+/// Aligned to 64 so its allocation goes through
 /// `posix_memalign`, where the allocation-failure test refuses it.
 #[repr(align(64))]
 pub struct InputParser {
     /// The pane replies go to and whose options apply; none for a popup or
     /// copy-mode screen.
     pane: Option<PaneKey>,
-    writer: ScreenWriter,
+    writer: WriterState,
     palette: *mut ColourPalette,
     /// The client a popup parser belongs to, or null.
-    client: *mut client,
+    client: *mut Client,
     cell: InputCell,
     /// What DECSC saved for DECRC (tmux `old_cell`, `old_cx`, `old_cy` and
     /// `old_mode`).
@@ -103,7 +94,7 @@ pub struct InputParser {
     parameter_bytes: SequenceBytes<INPUT_PARAMETER_BYTES_LIMIT>,
     /// The OSC, DCS, APC or rename payload (tmux `input_buf`).
     string_buffer: InputStringBuffer,
-    input_end: input_end_type,
+    input_end: InputTerminator,
     /// `parameter_bytes` split at `;` by the last dispatch (tmux `param_list`).
     params: Vec<InputParam>,
     utf8data: Utf8Char,
@@ -114,8 +105,8 @@ pub struct InputParser {
     last: Utf8Char,
     state: InputState,
     flags: InputFlags,
-    requests: input_requests,
-    request_count: u32,
+    requests: VecDeque<(u64, InputRequest)>,
+    next_request_sequence: u64,
     deadline_state: InputDeadlineState,
     /// Replies kept for the caller instead of written to the pane; popups
     /// collect them this way.
@@ -267,14 +258,19 @@ impl InputStringBuffer {
     }
 }
 
-#[repr(C)]
-pub struct input_request {
-    pub c: *mut client,
-    pub ictx: *mut InputParser,
-    pub r#type: input_request_type,
-    pub t: u64,
-    pub end: input_end_type,
-    pub idx: i32,
+/// Stable identity for a request owned by one parser queue.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct InputRequestId {
+    owner: InputDeadlineOwner,
+    sequence: u64,
+}
+
+struct InputRequest {
+    client: Option<ClientKey>,
+    request_type: InputRequestKind,
+    created_at: u64,
+    end: InputTerminator,
+    index: i32,
     /// The complete reply an `INPUT_REQUEST_QUEUE` request holds back until the
     /// requests queued before it have been answered.
     ///
@@ -282,29 +278,14 @@ pub struct input_request {
     /// from `input_request_reply`, whose data belongs to its caller, so it
     /// leaves this empty and nothing here can release the wrong payload.
     ///
-    /// The owner is declared through [`OpaqueCString`] because this struct is
-    /// still reached from generated `extern` declarations; it holds exactly the
-    /// bytes `xvasprintf` used to produce.
-    pub reply: Option<OpaqueCString>,
-    pub entry: C2Rust_Unnamed_31,
-    pub centry: C2Rust_Unnamed_30,
+    /// [`OpaqueCString`] holds exactly the bytes `xvasprintf` used to produce.
+    reply: Option<OpaqueCString>,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_30 {
-    pub tqe_next: *mut input_request,
-    pub tqe_prev: *mut *mut input_request,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_31 {
-    pub tqe_next: *mut input_request,
-    pub tqe_prev: *mut *mut input_request,
-}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct input_end_type(pub u32);
-impl input_end_type {
+pub struct InputTerminator(pub u32);
+impl InputTerminator {
     pub const INPUT_END_ST: Self = Self(0);
     pub const INPUT_END_BEL: Self = Self(1);
 
@@ -319,8 +300,8 @@ impl input_end_type {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct input_request_type(pub u32);
-impl input_request_type {
+pub struct InputRequestKind(pub u32);
+impl InputRequestKind {
     pub const INPUT_REQUEST_PALETTE: Self = Self(0);
     pub const INPUT_REQUEST_CLIPBOARD: Self = Self(1);
     pub const INPUT_REQUEST_QUEUE: Self = Self(2);
@@ -360,13 +341,13 @@ struct SavedCursor {
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct input_request_palette_data {
+pub struct InputPaletteReply {
     pub idx: i32,
     pub c: i32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct input_request_clipboard_data {
+pub struct InputClipboardReply {
     pub buf: *mut u8,
     pub len: usize,
     /// The OSC 52 selection byte.
@@ -498,10 +479,7 @@ fn dispatch_lookup<Command: Copy>(
 
 pub use crate::platform::libc_bindings::INT_MAX;
 pub const WINDOW_BELL: i32 = 0x1;
-pub const CLIENT_EXIT: i32 = 0x4;
-pub const CLIENT_SUSPENDED: i32 = 0x40;
-pub const CLIENT_DEAD: i32 = 0x200;
-pub const CLIENT_UNATTACHEDFLAGS: i32 = CLIENT_DEAD | CLIENT_SUSPENDED | CLIENT_EXIT;
+
 pub const INPUT_BUF_DEFAULT_SIZE: usize = 1_048_576;
 pub const INPUT_REQUEST_TIMEOUT: u64 = 500;
 /// The string buffer's first space, doubled as a string grows.
@@ -649,15 +627,15 @@ impl InputState {
     }
 
     /// Runs the handler for moving into the state (tmux `enter`).
-    unsafe fn enter(self, parser: *mut InputParser) {
+    unsafe fn enter(self, parser: *mut InputParser, _writer: &mut ScreenWriter<'_>) {
         match self {
-            Self::Ground => input_ground(parser),
-            Self::EscEnter | Self::CsiEnter => input_clear(parser),
-            Self::DcsEnter => input_enter_string(parser, "input_enter_dcs"),
-            Self::OscString => input_enter_string(parser, "input_enter_osc"),
-            Self::ApcString => input_enter_string(parser, "input_enter_apc"),
+            Self::Ground => input_ground(&mut *parser),
+            Self::EscEnter | Self::CsiEnter => input_clear(&mut *parser),
+            Self::DcsEnter => input_enter_string(&mut *parser, "input_enter_dcs"),
+            Self::OscString => input_enter_string(&mut *parser, "input_enter_osc"),
+            Self::ApcString => input_enter_string(&mut *parser, "input_enter_apc"),
             // tmux enters the strings it ignores (SOS, PM) through the rename handler.
-            Self::RenameString | Self::ConsumeSt => input_enter_string(parser, "input_enter_rename"),
+            Self::RenameString | Self::ConsumeSt => input_enter_string(&mut *parser, "input_enter_rename"),
             Self::EscIntermediate
             | Self::CsiParameter
             | Self::CsiIntermediate
@@ -672,11 +650,11 @@ impl InputState {
 
     /// Runs the handler for leaving the state (tmux `exit`); only the string
     /// states act on what they collected.
-    unsafe fn exit(self, parser: *mut InputParser) {
+    unsafe fn exit(self, parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
         match self {
-            Self::OscString => input_exit_osc(parser),
-            Self::ApcString => input_exit_apc(parser),
-            Self::RenameString => input_exit_rename(parser),
+            Self::OscString => input_exit_osc(parser, writer),
+            Self::ApcString => input_exit_apc(parser, writer),
+            Self::RenameString => input_exit_rename(parser, writer),
             _ => {}
         }
     }
@@ -702,17 +680,17 @@ impl InputAction {
     /// Runs the handler. tmux lets a handler return nonzero to stay in the
     /// current state, but none of its handlers does, so the transition always
     /// follows.
-    unsafe fn run(self, parser: *mut InputParser) {
+    unsafe fn run(self, parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
         match self {
-            Self::C0Dispatch => input_c0_dispatch(parser),
-            Self::Print => input_print(parser),
-            Self::TopBitSet => input_top_bit_set(parser),
+            Self::C0Dispatch => input_c0_dispatch(parser, writer),
+            Self::Print => input_print(parser, writer),
+            Self::TopBitSet => input_top_bit_set(parser, writer),
             Self::Intermediate => input_intermediate(&mut *parser),
             Self::Parameter => input_parameter(&mut *parser),
-            Self::EscDispatch => input_esc_dispatch(parser),
-            Self::CsiDispatch => input_csi_dispatch(parser),
-            Self::CollectString => input_input(parser),
-            Self::DcsDispatch => input_dcs_dispatch(parser),
+            Self::EscDispatch => input_esc_dispatch(parser, writer),
+            Self::CsiDispatch => input_csi_dispatch(parser, writer),
+            Self::CollectString => input_input(&mut *parser),
+            Self::DcsDispatch => input_dcs_dispatch(parser, writer),
             Self::EndBel => input_end_bel(&mut *parser),
         }
     }
@@ -964,7 +942,6 @@ mod transition_tables {
         row(0x20, 0xff, None, None),
     ];
 }
-static mut input_buffer_size: usize = INPUT_BUF_DEFAULT_SIZE;
 
 struct InputDeadlineState {
     core: CoreHandle,
@@ -1007,7 +984,7 @@ impl Drop for InputDeadlineState {
 }
 
 impl InputParser {
-    fn pane(&self) -> *mut window_pane {
+    fn pane(&self) -> *mut Pane {
         let Some(key) = self.pane else {
             return ptr::null_mut();
         };
@@ -1024,15 +1001,80 @@ impl InputParser {
         }
     }
 
+    fn request_id(&self, sequence: u64) -> InputRequestId {
+        InputRequestId {
+            owner: self
+                .deadline_state
+                .owner,
+            sequence,
+        }
+    }
+
+    fn first_request_id(&self) -> Option<InputRequestId> {
+        let (sequence, _) = self
+            .requests
+            .front()?;
+        Some(self.request_id(*sequence))
+    }
+
+    fn request_index(&self, id: InputRequestId) -> usize {
+        assert_eq!(
+            id.owner,
+            self.deadline_state
+                .owner,
+            "input request owner changed"
+        );
+        self.requests
+            .binary_search_by_key(&id.sequence, |(sequence, _)| *sequence)
+            .expect("input request missing from owner")
+    }
+
+    fn request(&self, id: InputRequestId) -> &InputRequest {
+        let index = self.request_index(id);
+        &self.requests[index].1
+    }
+
+    fn request_mut(&mut self, id: InputRequestId) -> &mut InputRequest {
+        let index = self.request_index(id);
+        &mut self.requests[index].1
+    }
+
+    fn remove_request(&mut self, id: InputRequestId) -> InputRequest {
+        let index = self.request_index(id);
+        let (_, request) = self
+            .requests
+            .remove(index)
+            .expect("input request missing from owner");
+        if let Some(client_key) = request.client {
+            let core = self
+                .deadline_state
+                .core;
+            unsafe {
+                core.with_registry(|registry| {
+                    let client = registry
+                        .client_mut(client_key)
+                        .expect("input request client missing");
+                    let client_requests = &mut client.input_requests;
+                    let index = client_requests
+                        .iter()
+                        .position(|candidate| *candidate == id)
+                        .expect("input request missing from client");
+                    let _ = client_requests.remove(index);
+                });
+            }
+        }
+        request
+    }
+
     /// A parser in the ground state, registered with `core` for its timers.
     ///
     /// Registration needs the final address, so the allocation is made
     /// first; refusing it is fatal with the `xcalloc` diagnostic tmux gives.
     unsafe fn new(
         core: CoreHandle,
-        pane: *mut window_pane,
+        pane: *mut Pane,
         palette: *mut ColourPalette,
-        client: *mut client,
+        client: *mut Client,
     ) -> Box<Self> {
         let mut allocation = Box::<Self>::try_new_uninit().unwrap_or_else(|_| {
             crate::fatal!(Errno::ENOMEM, "xcalloc: allocating {} bytes", size_of::<Self>(),)
@@ -1046,7 +1088,7 @@ impl InputParser {
             .and_then(|pane| pane.key);
         allocation.write(Self {
             pane,
-            writer: ScreenWriter::default(),
+            writer: WriterState::default(),
             palette,
             client,
             cell: InputCell::default(),
@@ -1054,7 +1096,7 @@ impl InputParser {
             intermediates: SequenceBytes::default(),
             parameter_bytes: SequenceBytes::default(),
             string_buffer: InputStringBuffer::default(),
-            input_end: input_end_type::INPUT_END_ST,
+            input_end: InputTerminator::INPUT_END_ST,
             params: Vec::new(),
             utf8data: Utf8Char::EMPTY,
             utf8_started: false,
@@ -1062,22 +1104,13 @@ impl InputParser {
             last: Utf8Char::EMPTY,
             state: InputState::Ground,
             flags: InputFlags::empty(),
-            requests: input_requests {
-                tqh_first: ptr::null_mut(),
-                tqh_last: ptr::null_mut(),
-            },
-            request_count: 0,
+            requests: VecDeque::new(),
+            next_request_sequence: 0,
             deadline_state: InputDeadlineState::new(core, owner, orders),
             replies: RefCell::new(None),
             since_ground: Buffer::new(),
         });
-        let mut parser = allocation.assume_init();
-        parser
-            .requests
-            .tqh_last = &raw mut parser
-            .requests
-            .tqh_first;
-        parser
+        allocation.assume_init()
     }
 }
 
@@ -1087,19 +1120,11 @@ impl Drop for InputParser {
     /// synchronized-output state.
     fn drop(&mut self) {
         input_unregister_deadlines(&self.deadline_state);
-        let parser: *mut InputParser = self;
+        while let Some(id) = self.first_request_id() {
+            self.remove_request(id);
+        }
         unsafe {
-            let mut request = (*parser)
-                .requests
-                .tqh_first;
-            while !request.is_null() {
-                let next = (*request)
-                    .entry
-                    .tqe_next;
-                input_free_request(request);
-                request = next;
-            }
-            screen_write_stop_sync((*parser).pane());
+            screen_write_stop_sync(self.pane());
         }
     }
 }
@@ -1148,26 +1173,24 @@ impl InputContexts {
     }
 }
 
-unsafe fn input_arm_deadline(parser: *mut InputParser, kind: DeadlineKind, at: Instant) {
-    let state = input_deadline_state(&*parser);
+fn input_arm_deadline(parser: &InputParser, kind: DeadlineKind, at: Instant) {
+    let state = input_deadline_state(parser);
     let (order, revision) = match kind {
         DeadlineKind::InputGround => (state.ground_order, &state.ground_revision),
         DeadlineKind::InputRequest => (state.request_order, &state.request_revision),
         _ => unreachable!("non-input deadline routed through input parser"),
     };
-    revision.set(Some(
-        state
-            .core
-            .try_arm(DeadlineOwner::Input(state.owner), kind, order, at)
-            .unwrap_or_else(|_| crate::fatalx!("out of memory")),
-    ));
+    // SAFETY: this parser is registered on the role core that owns the deadline table.
+    let core = state.core;
+    let armed = unsafe { core.try_arm(DeadlineOwner::Input(state.owner), kind, order, at) };
+    revision.set(Some(armed.unwrap_or_else(|_| crate::fatalx!("out of memory"))));
 }
 
-unsafe fn input_cancel_deadline(parser: *mut InputParser, kind: DeadlineKind) {
-    let state = input_deadline_state(&*parser);
-    state
-        .core
-        .disarm(DeadlineOwner::Input(state.owner), kind);
+fn input_cancel_deadline(parser: &InputParser, kind: DeadlineKind) {
+    let state = input_deadline_state(parser);
+    // SAFETY: this parser is registered on the role core that owns the deadline table.
+    let core = state.core;
+    unsafe { core.disarm(DeadlineOwner::Input(state.owner), kind) };
     match kind {
         DeadlineKind::InputGround => state
             .ground_revision
@@ -1207,14 +1230,14 @@ pub(crate) unsafe fn input_handle_deadline(core: CoreHandle, due: DueDeadline) {
 const REPLACEMENT_CHARACTER: Utf8Char = Utf8Char::from_parts(b"\xEF\xBF\xBD", 1);
 
 /// Ends an unfinished UTF-8 character, printing the replacement character for it.
-unsafe fn input_stop_utf8(parser: *mut InputParser) {
+unsafe fn input_stop_utf8(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
     if (*parser).utf8_started {
         (*parser)
             .cell
             .cell
             .character = REPLACEMENT_CHARACTER;
         screen_write_collect_add(
-            &raw mut (*parser).writer,
+            &mut *writer,
             &raw mut (*parser)
                 .cell
                 .cell,
@@ -1223,18 +1246,17 @@ unsafe fn input_stop_utf8(parser: *mut InputParser) {
     (*parser).utf8_started = false;
 }
 
-unsafe fn input_fire_pane_title_changed(pane: &mut window_pane, title: &[u8]) {
+unsafe fn input_fire_pane_title_changed(pane: &mut Pane, title: &[u8]) {
     let pane_pointer = ptr::from_ref(pane).cast_mut();
     let window = &*pane.window();
-    let mut target = cmd_find_state::default();
-    let payload = event_payload_create();
+    let mut target = FindState::default();
+    let mut payload = NotificationData::new();
     cmd_find_from_pane(&mut target, pane_pointer, crate::command::cmd_find::FindFlags::empty());
-    event_payload_set_target(payload, &target);
-    let payload = &mut *payload;
+    payload.set_target(&target);
     payload.set_pane(b"pane", pane);
     payload.set_window(b"window", window);
     payload.set(b"new_title", title);
-    events_fire(c"pane-title-changed".as_ptr(), payload);
+    events_fire(Notification::PaneTitleChanged(payload));
 }
 
 /// A sequence was left unfinished for too long: drop it and go back to ground.
@@ -1251,7 +1273,7 @@ unsafe fn input_ground_timer_expired(parser: *mut InputParser) {
     input_reset(parser, 0);
 }
 
-unsafe fn input_start_ground_timer(parser: *mut InputParser) {
+fn input_start_ground_timer(parser: &InputParser) {
     input_arm_deadline(parser, DeadlineKind::InputGround, Instant::now() + Duration::from_secs(5));
 }
 
@@ -1273,10 +1295,8 @@ fn input_reset_cell(parser: &mut InputParser) {
 }
 
 /// DECSC.
-unsafe fn input_save_state(parser: *mut InputParser) {
-    let screen = (*parser)
-        .writer
-        .screen;
+unsafe fn input_save_state(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
+    let screen = &mut *writer.screen;
     (*parser).saved = SavedCursor {
         cell: (*parser).cell,
         cursor_x: (*screen).cursor_x,
@@ -1286,19 +1306,18 @@ unsafe fn input_save_state(parser: *mut InputParser) {
 }
 
 /// DECRC.
-unsafe fn input_restore_state(parser: *mut InputParser) {
-    let writer: *mut ScreenWriter = &raw mut (*parser).writer;
+unsafe fn input_restore_state(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
     let saved = (*parser).saved;
     (*parser).cell = saved.cell;
     if saved
         .mode
         .contains(ScreenMode::ORIGIN)
     {
-        screen_write_mode_set(writer, ScreenMode::ORIGIN);
+        screen_write_mode_set(&mut *writer, ScreenMode::ORIGIN);
     } else {
-        screen_write_mode_clear(writer, ScreenMode::ORIGIN);
+        screen_write_mode_clear(&mut *writer, ScreenMode::ORIGIN);
     }
-    screen_write_cursormove(writer, Some(saved.cursor_x), Some(saved.cursor_y), false);
+    screen_write_cursormove(&mut *writer, Some(saved.cursor_x), Some(saved.cursor_y), false);
 }
 fn input_deadline_state(parser: &InputParser) -> &InputDeadlineState {
     &parser.deadline_state
@@ -1317,16 +1336,15 @@ fn input_unregister_deadlines(state: &InputDeadlineState) {
     }
 }
 
-/// Creates a parser for `pane` (or a paneless screen) and hands it to its
-/// C-shaped owner, which gives it back to [`input_free`].
+/// Creates a stable-address parser for `pane` or a paneless screen.
 pub(crate) unsafe fn input_init(
     core: CoreHandle,
-    pane: *mut window_pane,
+    pane: *mut Pane,
     palette: *mut ColourPalette,
-    client: *mut client,
-) -> *mut InputParser {
-    let parser = Box::into_raw(InputParser::new(core, pane, palette, client));
-    input_reset(parser, 0);
+    client: *mut Client,
+) -> Box<InputParser> {
+    let mut parser = InputParser::new(core, pane, palette, client);
+    input_reset(parser.as_mut(), 0);
     parser
 }
 
@@ -1334,12 +1352,12 @@ pub(crate) unsafe fn input_init(
 /// [`input_take_replies`] instead of writing them to a pane.
 pub unsafe fn input_init_bytes(
     core: CoreHandle,
-    pane: *mut window_pane,
+    pane: *mut Pane,
     palette: *mut ColourPalette,
-    client: *mut client,
-) -> *mut InputParser {
+    client: *mut Client,
+) -> Box<InputParser> {
     let parser = input_init(core, pane, palette, client);
-    *(*parser)
+    *parser
         .replies
         .borrow_mut() = Some(Vec::new());
     parser
@@ -1354,36 +1372,33 @@ pub unsafe fn input_take_replies(ictx: *mut InputParser) -> Vec<u8> {
         .unwrap_or_default()
 }
 
-/// Takes back a parser from [`input_init`] and destroys it.
-pub(crate) unsafe fn input_free(parser: *mut InputParser) {
-    drop(Box::from_raw(parser));
-}
 /// Drops any sequence in progress and resets the cell; with `clear` nonzero
 /// the pane's screen is reset too.
 pub unsafe fn input_reset(parser: *mut InputParser, clear: i32) {
     let pane = (*parser).pane();
     input_reset_cell(&mut *parser);
     if clear != 0 && !pane.is_null() {
-        let writer: *mut ScreenWriter = &raw mut (*parser).writer;
-        *writer = input_pane_writer(pane);
-        screen_write_reset(writer);
-        (*writer).finish();
+        let state = input_pane_writer_state(pane);
+        let mut writer = ScreenWriter::resume(&mut (*pane).base, state);
+        screen_write_reset(&mut writer);
+        writer.finish();
+        (*parser).writer = writer.into_state();
     }
-    input_clear(parser);
+    input_clear(&mut *parser);
     (*parser).state = InputState::Ground;
     (*parser).flags = InputFlags::empty();
 }
 
 /// A writer on the pane's own screen; it only redraws the pane when no mode
 /// covers it.
-unsafe fn input_pane_writer(pane: *mut window_pane) -> ScreenWriter {
+unsafe fn input_pane_writer_state(pane: *mut Pane) -> WriterState {
     if (*pane)
-        .modes
-        .is_empty()
+        .current_mode_id()
+        .is_none()
     {
-        ScreenWriter::start_pane(pane, &raw mut (*pane).base)
+        ScreenWriter::start_pane(pane, &mut (*pane).base).into_state()
     } else {
-        ScreenWriter::start(&raw mut (*pane).base)
+        ScreenWriter::start(&mut (*pane).base).into_state()
     }
 }
 
@@ -1395,17 +1410,16 @@ pub(crate) fn input_pending(parser: &InputParser) -> &[u8] {
         .as_bytes()
 }
 
-unsafe fn input_set_state(parser: *mut InputParser, next: InputState) {
+unsafe fn input_set_state(parser: *mut InputParser, writer: &mut ScreenWriter<'_>, next: InputState) {
     (*parser)
         .state
-        .exit(parser);
+        .exit(parser, writer);
     (*parser).state = next;
-    next.enter(parser);
+    next.enter(parser, writer);
 }
 /// Feeds `len` bytes at `buf` through the state machine; the writer must be
 /// started on the target screen.
-unsafe fn input_parse(parser: *mut InputParser, buf: *const u8, len: usize) {
-    let writer: *mut ScreenWriter = &raw mut (*parser).writer;
+unsafe fn input_parse(parser: *mut InputParser, writer: &mut ScreenWriter<'_>, buf: *const u8, len: usize) {
     // The transition found for the previous byte, reused while the state is
     // unchanged and the next byte falls in the same range.
     let mut previous: Option<(InputState, &'static InputTransition)> = None;
@@ -1429,10 +1443,10 @@ unsafe fn input_parse(parser: *mut InputParser, buf: *const u8, len: usize) {
             screen_write_collect_end(writer);
         }
         if let Some(action) = transition.action {
-            action.run(parser);
+            action.run(parser, writer);
         }
         if let Some(next) = transition.next {
-            input_set_state(parser, next);
+            input_set_state(parser, writer, next);
         }
         if (*parser).state != InputState::Ground {
             drop(
@@ -1444,7 +1458,7 @@ unsafe fn input_parse(parser: *mut InputParser, buf: *const u8, len: usize) {
     }
 }
 /// Parses the output the pane has received since the last call.
-pub unsafe fn input_parse_pane(pane: *mut window_pane) {
+pub unsafe fn input_parse_pane(pane: *mut Pane) {
     let mut new_size: usize = 0;
     let new_data = window_pane_get_new_data(pane, &raw mut (*pane).offset, &raw mut new_size);
     if new_size != 0 {
@@ -1455,7 +1469,7 @@ pub unsafe fn input_parse_pane(pane: *mut window_pane) {
 }
 
 /// Parses `len` bytes at `buf` into the pane's screen.
-pub unsafe fn input_parse_buffer(pane: *mut window_pane, buf: *const u8, len: usize) {
+pub unsafe fn input_parse_buffer(pane: *mut Pane, buf: *const u8, len: usize) {
     let parser = crate::mux::window::window_pane_parser(pane);
     if len == 0 {
         return;
@@ -1471,20 +1485,21 @@ pub unsafe fn input_parse_buffer(pane: *mut window_pane, buf: *const u8, len: us
         (*pane)
             .flags
             .insert(PaneFlags::ACTIVITY);
-        events_fire_pane(c"pane-activity".as_ptr(), pane);
+        events_fire(Notification::PaneActivity(NotificationData::for_pane(&mut *pane)));
     }
     (*pane)
         .flags
         .insert(PaneFlags::CHANGED);
-    if !(*pane)
-        .modes
-        .is_empty()
+    if (*pane)
+        .current_mode_id()
+        .is_some()
     {
         (*pane)
             .flags
             .insert(PaneFlags::UNSEENCHANGES);
     }
-    (*parser).writer = input_pane_writer(pane);
+    let state = input_pane_writer_state(pane);
+    let mut writer = ScreenWriter::resume(&mut (*pane).base, state);
     let bytes = ::core::slice::from_raw_parts(buf, len);
     crate::log_debug!(
         "input_parse_buffer: %{} {}, {len} bytes: {}",
@@ -1500,28 +1515,26 @@ pub unsafe fn input_parse_buffer(pane: *mut window_pane, buf: *const u8, len: us
         // C printed the bytes with `%.*s`, which stops at a NUL.
         LogBytes(c_string_bytes(bytes)),
     );
-    input_parse(parser, buf, len);
-    (*parser)
-        .writer
-        .finish();
+    input_parse(parser, &mut writer, buf, len);
+    writer.finish();
+    (*parser).writer = writer.into_state();
 }
 /// Parses `len` bytes at `buf` into `screen`, redrawing through `callback`.
-pub unsafe fn input_parse_screen(
+pub(crate) unsafe fn input_parse_screen(
     parser: *mut InputParser,
     screen: *mut Screen,
     callback: Option<InitTtyContext>,
-    callback_data: *mut ::core::ffi::c_void,
+    target: WriterTarget,
     buf: *const u8,
     len: usize,
 ) {
     if len == 0 {
         return;
     }
-    (*parser).writer = ScreenWriter::start_callback(screen, callback, callback_data);
-    input_parse(parser, buf, len);
-    (*parser)
-        .writer
-        .finish();
+    let mut writer = ScreenWriter::start_callback(&mut *screen, callback, target);
+    input_parse(parser, &mut writer, buf, len);
+    writer.finish();
+    (*parser).writer = writer.into_state();
 }
 impl InputParser {
     /// Splits the collected parameter bytes at `;` into `params` (tmux
@@ -1549,7 +1562,7 @@ impl InputParser {
             } else if field.contains(&b':') {
                 InputParam::String(field.to_vec())
             } else {
-                match strtonum_bytes(field, 0, i64::from(INT_MAX)) {
+                match strtonum(field, 0, i64::from(INT_MAX)) {
                     Ok(number) => InputParam::Number(number as i32),
                     Err(_) => return false,
                 }
@@ -1644,12 +1657,12 @@ unsafe fn input_send_reply(parser: *mut InputParser, reply: &[u8]) {
 
 /// Sends the reply a queued request was holding, once the requests ahead of it
 /// are done. Taking it keeps the request's own teardown from sending it twice.
-unsafe fn input_send_queued_reply(ir: *mut input_request) {
-    if let Some(reply) = (*ir)
+unsafe fn input_send_queued_reply(parser: *mut InputParser, request: &mut InputRequest) {
+    if let Some(reply) = request
         .reply
         .take()
     {
-        input_send_reply((*ir).ictx, reply.as_bytes());
+        input_send_reply(parser, reply.as_bytes());
     }
 }
 
@@ -1662,22 +1675,22 @@ unsafe fn input_send_queued_reply(ir: *mut input_request) {
 unsafe fn input_reply(parser: *mut InputParser, add: bool, build: impl FnOnce(&mut ByteWriter)) {
     let reply = OpaqueCString::new(build_c_string_or_fatal(build));
     if add
-        && !(*parser)
+        && !(&*parser)
             .requests
-            .tqh_first
-            .is_null()
+            .is_empty()
     {
-        let request = input_make_request(parser, input_request_type::INPUT_REQUEST_QUEUE);
-        (*request).reply = Some(reply);
+        let request_id = input_make_request(parser, InputRequestKind::INPUT_REQUEST_QUEUE);
+        (&mut *parser)
+            .request_mut(request_id)
+            .reply = Some(reply);
     } else {
         input_send_reply(parser, reply.as_bytes());
     }
 }
 
 /// Forgets the sequence collected so far (entering ESC, CSI and the string states).
-unsafe fn input_clear(parser: *mut InputParser) {
+fn input_clear(parser: &mut InputParser) {
     input_cancel_deadline(parser, DeadlineKind::InputGround);
-    let parser = &mut *parser;
     parser
         .intermediates
         .clear();
@@ -1687,16 +1700,15 @@ unsafe fn input_clear(parser: *mut InputParser) {
     parser
         .string_buffer
         .clear();
-    parser.input_end = input_end_type::INPUT_END_ST;
+    parser.input_end = InputTerminator::INPUT_END_ST;
     parser
         .flags
         .remove(InputFlags::DISCARD);
 }
 
 /// Entering ground: the sequence is over.
-unsafe fn input_ground(parser: *mut InputParser) {
+fn input_ground(parser: &mut InputParser) {
     input_cancel_deadline(parser, DeadlineKind::InputGround);
-    let parser = &mut *parser;
     parser
         .since_ground
         .drain(usize::MAX);
@@ -1706,8 +1718,8 @@ unsafe fn input_ground(parser: *mut InputParser) {
 }
 
 /// Prints the current byte in the character set shifted in.
-unsafe fn input_print(parser: *mut InputParser) {
-    input_stop_utf8(parser);
+unsafe fn input_print(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
+    input_stop_utf8(parser, writer);
     let line_drawing = (*parser)
         .cell
         .line_drawing();
@@ -1718,18 +1730,18 @@ unsafe fn input_print(parser: *mut InputParser) {
         .set(CellAttributes::CHARSET, line_drawing);
     cell.character = Utf8Char::from_byte((*parser).current_byte);
     screen_write_collect_add(
-        &raw mut (*parser).writer,
+        &mut *writer,
         &raw mut (*parser)
             .cell
             .cell,
     );
-    utf8_copy(
-        &raw mut (*parser).last,
-        &raw const (*parser)
-            .cell
-            .cell
-            .character,
-    );
+    let character = (*parser)
+        .cell
+        .cell
+        .character;
+    (*parser)
+        .last
+        .copy_from(&character);
     (*parser)
         .flags
         .insert(InputFlags::LAST);
@@ -1763,11 +1775,16 @@ fn input_parameter(parser: &mut InputParser) {
 }
 
 /// Appends the current byte to the string being collected (tmux `input_input`).
-unsafe fn input_input(parser: *mut InputParser) {
-    let parser = &mut *parser;
+fn input_input(parser: &mut InputParser) {
+    // SAFETY: the parser's core is the live role root; the size read ends before the buffer is touched.
+    let core = parser
+        .deadline_state
+        .core;
+    let state = unsafe { core.state() };
+    let buffer_size = state.input_buffer_size();
     if !parser
         .string_buffer
-        .push(parser.current_byte, input_buffer_size)
+        .push(parser.current_byte, buffer_size)
     {
         parser
             .flags
@@ -1775,10 +1792,9 @@ unsafe fn input_input(parser: *mut InputParser) {
     }
 }
 
-unsafe fn input_c0_dispatch(parser: *mut InputParser) {
-    let writer: *mut ScreenWriter = &raw mut (*parser).writer;
-    let screen = (*writer).screen;
-    input_stop_utf8(parser);
+unsafe fn input_c0_dispatch(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
+    let screen = ptr::from_mut(&mut *writer.screen);
+    input_stop_utf8(parser, writer);
     crate::log_debug!("input_c0_dispatch: '{}'", (*parser).current_byte_for_log());
     match (*parser).current_byte {
         // NUL
@@ -1787,20 +1803,20 @@ unsafe fn input_c0_dispatch(parser: *mut InputParser) {
         0x07 => {
             let pane = (*parser).pane();
             if !pane.is_null() {
-                events_fire_pane(c"pane-bell".as_ptr(), pane);
+                events_fire(Notification::PaneBell(NotificationData::for_pane(&mut *pane)));
                 let pane = &*pane;
                 let window = &*pane.window();
                 alerts_queue(ptr::from_ref(window).cast_mut(), WINDOW_BELL);
             }
         }
         // BS
-        0x08 => screen_write_backspace(writer),
+        0x08 => screen_write_backspace(&mut *writer),
         // HT
-        0x09 => input_horizontal_tab(parser),
+        0x09 => input_horizontal_tab(writer),
         // LF, VT, FF
         0x0a..=0x0c => {
             screen_write_linefeed(
-                writer,
+                &mut *writer,
                 0,
                 (*parser)
                     .cell
@@ -1811,11 +1827,11 @@ unsafe fn input_c0_dispatch(parser: *mut InputParser) {
                 .mode
                 .contains(ScreenMode::CRLF)
             {
-                screen_write_carriagereturn(writer);
+                screen_write_carriagereturn(&mut *writer);
             }
         }
         // CR
-        0x0d => screen_write_carriagereturn(writer),
+        0x0d => screen_write_carriagereturn(&mut *writer),
         // SO
         0x0e => {
             (*parser)
@@ -1837,61 +1853,62 @@ unsafe fn input_c0_dispatch(parser: *mut InputParser) {
 
 /// Moves to the next tab stop. Over blank cells that all look alike, the
 /// run becomes one tab cell instead, so it is copied as a tab.
-unsafe fn input_horizontal_tab(parser: *mut InputParser) {
-    let screen = (*parser)
-        .writer
-        .screen;
-    let grid = (*screen).grid;
-    let last_column = (*grid).width - 1;
-    let start = (*screen).cursor_x;
+unsafe fn input_horizontal_tab(writer: &mut ScreenWriter<'_>) {
+    let screen = &mut *writer.screen;
+    let last_column = screen
+        .grid()
+        .width
+        - 1;
+    let start = screen.cursor_x;
     if start >= last_column {
         return;
     }
-    let line = (*screen).cursor_y + (*grid).history_size;
-    let mut first = Cell::default();
-    grid_get_cell(grid, start, line, &raw mut first);
-
-    let mut column = start;
-    let mut has_content = false;
-    loop {
-        if !has_content {
-            let mut cell = Cell::default();
-            grid_get_cell(grid, column, line, &raw mut cell);
-            has_content = cell
-                .character
-                .len()
-                != 1
-                || cell
+    let line = screen.cursor_y
+        + screen
+            .grid()
+            .history_size;
+    let (column, has_content, mut cell) = {
+        let grid = screen.grid();
+        let first = grid.cell(start, line);
+        let mut column = start;
+        let mut has_content = false;
+        loop {
+            if !has_content {
+                let cell = grid.cell(column, line);
+                has_content = cell
                     .character
-                    .first_byte()
-                    != b' '
-                || grid_cells_look_equal(&raw mut cell, &raw mut first) == 0;
+                    .len()
+                    != 1
+                    || cell
+                        .character
+                        .first_byte()
+                        != b' '
+                    || !cell.looks_like(&first);
+            }
+            column += 1;
+            if screen
+                .tab_stops
+                .contains(column)
+                || column >= last_column
+            {
+                break;
+            }
         }
-        column += 1;
-        if (*screen)
-            .tab_stops
-            .contains(column)
-            || column >= last_column
-        {
-            break;
-        }
-    }
+        (column, has_content, first)
+    };
 
     // tmux compares against the size of a cell's character bytes.
     let width = column - start;
     if has_content || width as usize > Utf8Char::CAPACITY {
-        (*screen).cursor_x = column;
+        screen.cursor_x = column;
     } else {
-        let mut cell = Cell::default();
-        grid_get_cell(grid, start, line, &raw mut cell);
-        grid_set_tab(&mut cell, width);
-        screen_write_collect_add(&raw mut (*parser).writer, &raw mut cell);
+        cell.set_tab(width);
+        screen_write_collect_add(writer, &raw mut cell);
     }
 }
 
-unsafe fn input_esc_dispatch(parser: *mut InputParser) {
-    let writer: *mut ScreenWriter = &raw mut (*parser).writer;
-    let screen = (*writer).screen;
+unsafe fn input_esc_dispatch(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
+    let screen = ptr::from_mut(&mut *writer.screen);
     if (*parser)
         .flags
         .contains(InputFlags::DISCARD)
@@ -1930,28 +1947,28 @@ unsafe fn input_esc_dispatch(parser: *mut InputParser) {
                 palette.reset();
             }
             input_reset_cell(&mut *parser);
-            screen_write_reset(writer);
-            screen_write_fullredraw(writer);
+            screen_write_reset(&mut *writer);
+            screen_write_fullredraw(&mut *writer);
         }
-        EscCommand::Ind => screen_write_linefeed(writer, 0, background),
+        EscCommand::Ind => screen_write_linefeed(&mut *writer, 0, background),
         EscCommand::Nel => {
-            screen_write_carriagereturn(writer);
-            screen_write_linefeed(writer, 0, background);
+            screen_write_carriagereturn(&mut *writer);
+            screen_write_linefeed(&mut *writer, 0, background);
         }
         EscCommand::Hts => {
-            let grid = &*(*screen).grid;
+            let grid = (*screen).grid();
             if (*screen).cursor_x < grid.width {
                 (*screen)
                     .tab_stops
                     .set((*screen).cursor_x);
             }
         }
-        EscCommand::Ri => screen_write_reverseindex(writer, background),
-        EscCommand::Deckpam => screen_write_mode_set(writer, ScreenMode::KEYPAD),
-        EscCommand::Deckpnm => screen_write_mode_clear(writer, ScreenMode::KEYPAD),
-        EscCommand::Decsc => input_save_state(parser),
-        EscCommand::Decrc => input_restore_state(parser),
-        EscCommand::Decaln => screen_write_alignmenttest(writer),
+        EscCommand::Ri => screen_write_reverseindex(&mut *writer, background),
+        EscCommand::Deckpam => screen_write_mode_set(&mut *writer, ScreenMode::KEYPAD),
+        EscCommand::Deckpnm => screen_write_mode_clear(&mut *writer, ScreenMode::KEYPAD),
+        EscCommand::Decsc => input_save_state(parser, writer),
+        EscCommand::Decrc => input_restore_state(parser, writer),
+        EscCommand::Decaln => screen_write_alignmenttest(&mut *writer),
         EscCommand::Scsg0On => {
             (*parser)
                 .cell
@@ -1978,9 +1995,8 @@ unsafe fn input_esc_dispatch(parser: *mut InputParser) {
         .flags
         .remove(InputFlags::LAST);
 }
-unsafe fn input_csi_dispatch(parser: *mut InputParser) {
-    let writer: *mut ScreenWriter = &raw mut (*parser).writer;
-    let screen = (*writer).screen;
+unsafe fn input_csi_dispatch(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
+    let screen = ptr::from_mut(&mut *writer.screen);
     if (*parser)
         .flags
         .contains(InputFlags::DISCARD)
@@ -2022,7 +2038,7 @@ unsafe fn input_csi_dispatch(parser: *mut InputParser) {
     // Most sequences move or edit by the count in their first parameter.
     let count = (*parser).count_param();
     match command {
-        CsiCommand::Cbt => input_backward_tab(parser),
+        CsiCommand::Cbt => input_backward_tab(parser, writer),
         CsiCommand::Cub => {
             if let Some(count) = count {
                 screen_write_cursorleft(writer, count);
@@ -2074,16 +2090,23 @@ unsafe fn input_csi_dispatch(parser: *mut InputParser) {
                 screen_write_cursormove(writer, None, Some((row - 1) as u32), true);
             }
         }
-        CsiCommand::ModSet => input_csi_dispatch_modset(parser),
+        CsiCommand::ModSet => input_csi_dispatch_modset(parser, writer),
         CsiCommand::ModOff => {
             if (*parser).param(0, 0, 0) == 4 {
                 screen_write_mode_clear(writer, ScreenMode::EXTENDED_KEY_MODES);
-                if (&mut *global_options).number(b"extended-keys") == 2 {
+                if (*parser)
+                    .deadline_state
+                    .core
+                    .state()
+                    .options(OptionOwner::Global)
+                    .number(b"extended-keys")
+                    == 2
+                {
                     screen_write_mode_set(writer, ScreenMode::EXTENDED_KEYS);
                 }
             }
         }
-        CsiCommand::Winops => input_csi_dispatch_winops(parser),
+        CsiCommand::Winops => input_csi_dispatch_winops(parser, writer),
         CsiCommand::Da => match (*parser).param(0, 0, 0) {
             -1 => {}
             0 => input_reply(parser, true, |reply| reply.bytes(b"\x1B[?1;2c")),
@@ -2131,7 +2154,7 @@ unsafe fn input_csi_dispatch(parser: *mut InputParser) {
         }
         CsiCommand::Decstbm => {
             let top = (*parser).param(0, 1, 1);
-            let grid = &*(*screen).grid;
+            let grid = (*screen).grid();
             let bottom = (*parser).param(1, 1, grid.height as i32);
             if top != -1 && bottom != -1 {
                 screen_write_scrollregion(writer, (top - 1) as u32, (bottom - 1) as u32);
@@ -2158,7 +2181,7 @@ unsafe fn input_csi_dispatch(parser: *mut InputParser) {
         }
         CsiCommand::QueryPrivate => {
             let mode = (*parser).param(0, 0, 0);
-            let state = input_private_mode_state(parser, mode);
+            let state = input_private_mode_state(parser, writer, mode);
             if mode > 0 {
                 input_reply(parser, true, |reply| write!(reply, "\x1B[?{mode};{state}$y"));
             }
@@ -2192,20 +2215,20 @@ unsafe fn input_csi_dispatch(parser: *mut InputParser) {
             2 => screen_write_clearline(writer, background),
             _ => (*parser).log_unknown("input_csi_dispatch"),
         },
-        CsiCommand::Rep => input_repeat(parser),
-        CsiCommand::Rcp => input_restore_state(parser),
-        CsiCommand::Scp => input_save_state(parser),
+        CsiCommand::Rep => input_repeat(parser, writer),
+        CsiCommand::Rcp => input_restore_state(parser, writer),
+        CsiCommand::Scp => input_save_state(parser, writer),
         CsiCommand::Sgr => input_csi_dispatch_sgr(parser),
-        CsiCommand::Rm => input_csi_dispatch_rm(parser),
-        CsiCommand::RmPrivate => input_csi_dispatch_rm_private(parser),
-        CsiCommand::Sm => input_csi_dispatch_sm(parser),
-        CsiCommand::SmPrivate => input_csi_dispatch_sm_private(parser),
+        CsiCommand::Rm => input_csi_dispatch_rm(parser, writer),
+        CsiCommand::RmPrivate => input_csi_dispatch_rm_private(parser, writer),
+        CsiCommand::Sm => input_csi_dispatch_sm(parser, writer),
+        CsiCommand::SmPrivate => input_csi_dispatch_sm_private(parser, writer),
         // XTSMGRAPHICS: tmux has no graphics to report on.
         CsiCommand::SmGraphics => {}
         CsiCommand::Tbc => match (*parser).param(0, 0, 0) {
             -1 => {}
             0 => {
-                let grid = &*(*screen).grid;
+                let grid = (*screen).grid();
                 if (*screen).cursor_x < grid.width {
                     (*screen)
                         .tab_stops
@@ -2243,13 +2266,17 @@ unsafe fn input_csi_dispatch(parser: *mut InputParser) {
 }
 
 /// CSI > 4 ; Pv m: the extended key mode, if `extended-keys` allows one.
-unsafe fn input_csi_dispatch_modset(parser: *mut InputParser) {
-    let writer: *mut ScreenWriter = &raw mut (*parser).writer;
+unsafe fn input_csi_dispatch_modset(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
     if (*parser).param(0, 0, 0) != 4 {
         return;
     }
     let requested = (*parser).param(1, 0, 0);
-    let extended_keys = (&mut *global_options).number(b"extended-keys");
+    let extended_keys = (*parser)
+        .deadline_state
+        .core
+        .state()
+        .options(OptionOwner::Global)
+        .number(b"extended-keys");
     if extended_keys == 0 {
         return;
     }
@@ -2262,11 +2289,9 @@ unsafe fn input_csi_dispatch_modset(parser: *mut InputParser) {
 }
 
 /// CBT: back to the previous tab stop, `count` times.
-unsafe fn input_backward_tab(parser: *mut InputParser) {
-    let screen = (*parser)
-        .writer
-        .screen;
-    let grid = &*(*screen).grid;
+unsafe fn input_backward_tab(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
+    let screen = ptr::from_mut(&mut *writer.screen);
+    let grid = (*screen).grid();
     let last_column = grid.width - 1;
     let mut column = (*screen)
         .cursor_x
@@ -2292,16 +2317,14 @@ unsafe fn input_backward_tab(parser: *mut InputParser) {
 
 /// REP: prints the last printed character again, no further than the
 /// right edge.
-unsafe fn input_repeat(parser: *mut InputParser) {
+unsafe fn input_repeat(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
     let Some(count) = (*parser).count_param() else {
         return;
     };
-    let screen = (*parser)
-        .writer
-        .screen;
+    let screen = ptr::from_mut(&mut *writer.screen);
     // A pane narrowed in the alternate screen keeps its old cursor column; C's
     // int remainder is then negative and nothing is repeated.
-    let grid = &*(*screen).grid;
+    let grid = (*screen).grid();
     let count = count.min(
         grid.width
             .saturating_sub((*screen).cursor_x),
@@ -2320,16 +2343,15 @@ unsafe fn input_repeat(parser: *mut InputParser) {
         .cell
         .attributes
         .set(CellAttributes::CHARSET, line_drawing);
-    utf8_copy(
-        &raw mut (*parser)
-            .cell
-            .cell
-            .character,
-        &raw const (*parser).last,
-    );
+    let last = (*parser).last;
+    (*parser)
+        .cell
+        .cell
+        .character
+        .copy_from(&last);
     for _ in 0..count {
         screen_write_collect_add(
-            &raw mut (*parser).writer,
+            &mut *writer,
             &raw mut (*parser)
                 .cell
                 .cell,
@@ -2345,16 +2367,14 @@ fn decrqm_state(set: bool) -> i32 {
 
 /// The DECRQM answer for private mode `mode`; 4 is permanently reset and 0
 /// an unknown mode.
-unsafe fn input_private_mode_state(parser: *mut InputParser, mode: i32) -> i32 {
-    let screen = (*parser)
-        .writer
-        .screen;
+unsafe fn input_private_mode_state(parser: *mut InputParser, writer: &mut ScreenWriter<'_>, mode: i32) -> i32 {
+    let screen = ptr::from_mut(&mut *writer.screen);
     let flag = match mode {
         1 => ScreenMode::CURSOR_KEYS,
         3 => return 4,
         6 => ScreenMode::ORIGIN,
         7 => ScreenMode::WRAP,
-        12 => return input_cursor_blinking_state(parser),
+        12 => return input_cursor_blinking_state(parser, writer),
         25 => ScreenMode::CURSOR,
         47 | 1047 | 1049 => {
             return decrqm_state(
@@ -2383,10 +2403,8 @@ unsafe fn input_private_mode_state(parser: *mut InputParser, mode: i32) -> i32 {
 
 /// DECRQM for mode 12: the screen's own blinking once an application chose
 /// a cursor, otherwise what the `cursor-style` option says.
-unsafe fn input_cursor_blinking_state(parser: *mut InputParser) -> i32 {
-    let screen = (*parser)
-        .writer
-        .screen;
+unsafe fn input_cursor_blinking_state(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) -> i32 {
+    let screen = ptr::from_mut(&mut *writer.screen);
     if (*screen).cursor_style != CursorStyle::Default
         || (*screen)
             .mode
@@ -2398,23 +2416,26 @@ unsafe fn input_cursor_blinking_state(parser: *mut InputParser) -> i32 {
                 .contains(ScreenMode::CURSOR_BLINKING),
         );
     }
-    let style = (&mut *input_options(parser)).number(b"cursor-style");
+    let style = input_option_number(parser, b"cursor-style");
     // The blinking block, underline and bar styles.
     decrqm_state(matches!(style, 1 | 3 | 5))
 }
 
-/// The pane's options, or the global window options for a parser without a pane.
-unsafe fn input_options(parser: *mut InputParser) -> *mut OptionStore {
+/// Reads a pane option, or its global window default for a parser without a pane.
+unsafe fn input_option_number(parser: *mut InputParser, name: &[u8]) -> i64 {
     let pane = (*parser).pane();
-    if pane.is_null() {
-        global_w_options
+    let owner = if pane.is_null() {
+        OptionOwner::GlobalWindow
     } else {
-        (*pane).options
-    }
+        OptionOwner::Pane((*pane).model_key())
+    };
+    let core = (*parser)
+        .deadline_state
+        .core;
+    option_number(core.state(), owner, name)
 }
 /// RM: resets each ANSI mode listed.
-unsafe fn input_csi_dispatch_rm(parser: *mut InputParser) {
-    let writer: *mut ScreenWriter = &raw mut (*parser).writer;
+unsafe fn input_csi_dispatch_rm(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
     for index in 0..(*parser)
         .params
         .len()
@@ -2429,8 +2450,7 @@ unsafe fn input_csi_dispatch_rm(parser: *mut InputParser) {
 }
 
 /// DECRST: resets each private mode listed.
-unsafe fn input_csi_dispatch_rm_private(parser: *mut InputParser) {
-    let writer: *mut ScreenWriter = &raw mut (*parser).writer;
+unsafe fn input_csi_dispatch_rm_private(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
     let cell: *mut Cell = &raw mut (*parser)
         .cell
         .cell;
@@ -2478,8 +2498,7 @@ unsafe fn input_csi_dispatch_rm_private(parser: *mut InputParser) {
 }
 
 /// SM: sets each ANSI mode listed.
-unsafe fn input_csi_dispatch_sm(parser: *mut InputParser) {
-    let writer: *mut ScreenWriter = &raw mut (*parser).writer;
+unsafe fn input_csi_dispatch_sm(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
     for index in 0..(*parser)
         .params
         .len()
@@ -2494,8 +2513,7 @@ unsafe fn input_csi_dispatch_sm(parser: *mut InputParser) {
 }
 
 /// DECSET: sets each private mode listed.
-unsafe fn input_csi_dispatch_sm_private(parser: *mut InputParser) {
-    let writer: *mut ScreenWriter = &raw mut (*parser).writer;
+unsafe fn input_csi_dispatch_sm_private(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
     let cell: *mut Cell = &raw mut (*parser)
         .cell
         .cell;
@@ -2556,18 +2574,16 @@ unsafe fn input_csi_dispatch_sm_private(parser: *mut InputParser) {
 }
 /// XTWINOPS: each operation in the list, skipping the arguments of those
 /// tmux ignores. A missing argument ends the list.
-unsafe fn input_csi_dispatch_winops(parser: *mut InputParser) {
-    let screen = (*parser)
-        .writer
-        .screen;
+unsafe fn input_csi_dispatch_winops(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
+    let screen = &mut *writer.screen;
     let pane = (*parser).pane();
-    let window: *mut window = if pane.is_null() {
+    let window: *mut Window = if pane.is_null() {
         ptr::null_mut()
     } else {
         let pane = &*pane;
         pane.window()
     };
-    let grid = &*(*screen).grid;
+    let grid = screen.grid();
     let width = grid.width;
     let height = grid.height;
     // Cells and pixels per cell both come from 16-bit terminal sizes, so
@@ -2617,7 +2633,7 @@ unsafe fn input_csi_dispatch_winops(parser: *mut InputParser) {
                 index += 1;
                 match (*parser).param(index, 0, -1) {
                     -1 => return,
-                    0 | 2 => screen_push_title(screen),
+                    0 | 2 => screen.push_title(),
                     _ => {}
                 }
             }
@@ -2626,9 +2642,9 @@ unsafe fn input_csi_dispatch_winops(parser: *mut InputParser) {
                 match (*parser).param(index, 0, -1) {
                     -1 => return,
                     0 | 2 => {
-                        screen_pop_title(screen);
+                        screen.pop_title();
                         if !pane.is_null() {
-                            let title = (*screen)
+                            let title = screen
                                 .title
                                 .clone();
                             input_fire_pane_title_changed(&mut *pane, &title);
@@ -2786,7 +2802,7 @@ fn apply_sgr_sub_parameters(cell: &mut Cell, param: &[u8]) {
     let mut count = 0;
     for field in param.split(|&byte| byte == b':') {
         if !field.is_empty() {
-            match strtonum_bytes(field, 0, i64::from(INT_MAX)) {
+            match strtonum(field, 0, i64::from(INT_MAX)) {
                 Ok(value) => values[count] = value as i32,
                 Err(_) => return,
             }
@@ -2838,23 +2854,23 @@ fn apply_sgr_sub_parameters(cell: &mut Cell, param: &[u8]) {
 }
 fn input_end_bel(parser: &mut InputParser) {
     crate::log_debug!("input_end_bel");
-    parser.input_end = input_end_type::INPUT_END_BEL;
+    parser.input_end = InputTerminator::INPUT_END_BEL;
 }
 
 /// Entering a DCS, OSC, APC or rename string: `function` names the tmux
 /// handler for the log. An unfinished string times out.
-unsafe fn input_enter_string(parser: *mut InputParser, function: &str) {
+fn input_enter_string(parser: &mut InputParser, function: &str) {
     crate::log_debug!("{function}");
     input_clear(parser);
     input_start_ground_timer(parser);
-    (*parser)
+    parser
         .flags
         .remove(InputFlags::LAST);
 }
 
 /// DECRQSS: only the cursor style (`$q q`) is answered; anything else is
 /// reported as invalid.
-unsafe fn input_handle_decrqss(parser: *mut InputParser) {
+unsafe fn input_handle_decrqss(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
     let request = (*parser)
         .string_buffer
         .as_bytes();
@@ -2865,9 +2881,7 @@ unsafe fn input_handle_decrqss(parser: *mut InputParser) {
 
     // The DECSCUSR number: the screen's style if an application set one,
     // otherwise the `cursor-style` option.
-    let screen = (*parser)
-        .writer
-        .screen;
+    let screen = ptr::from_mut(&mut *writer.screen);
     let blinking = (*screen)
         .mode
         .contains(ScreenMode::CURSOR_BLINKING);
@@ -2895,7 +2909,7 @@ unsafe fn input_handle_decrqss(parser: *mut InputParser) {
         }
         CursorStyle::Default => {
             // C keeps the option number in an int (low 32 bits).
-            let option = (&mut *input_options(parser)).number(b"cursor-style") as i32;
+            let option = input_option_number(parser, b"cursor-style") as i32;
             if (0..=6).contains(&option) { option } else { 0 }
         }
     };
@@ -2913,7 +2927,7 @@ unsafe fn input_handle_decrqss(parser: *mut InputParser) {
 
 /// The end of a DCS string: DECRQSS, or passthrough to the outer terminal
 /// when `allow-passthrough` permits.
-unsafe fn input_dcs_dispatch(parser: *mut InputParser) {
+unsafe fn input_dcs_dispatch(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
     if (*parser)
         .flags
         .contains(InputFlags::DISCARD)
@@ -2936,10 +2950,10 @@ unsafe fn input_dcs_dispatch(parser: *mut InputParser) {
             .first()
             == Some(&b'q')
     {
-        input_handle_decrqss(parser);
+        input_handle_decrqss(parser, writer);
         return;
     }
-    let allow_passthrough = (&mut *input_options(parser)).number(b"allow-passthrough");
+    let allow_passthrough = input_option_number(parser, b"allow-passthrough");
     if allow_passthrough == 0 {
         return;
     }
@@ -2953,7 +2967,7 @@ unsafe fn input_dcs_dispatch(parser: *mut InputParser) {
         let length = passthrough.len() as u32;
         let flag = i32::from(allow_passthrough == 2);
         screen_write_rawstring(
-            &raw mut (*parser).writer,
+            &mut *writer,
             passthrough
                 .as_ptr()
                 .cast_mut(),
@@ -2963,7 +2977,7 @@ unsafe fn input_dcs_dispatch(parser: *mut InputParser) {
     }
 }
 /// The end of an OSC string: `Ps;Pt`, dispatched on the number.
-unsafe fn input_exit_osc(parser: *mut InputParser) {
+unsafe fn input_exit_osc(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
     if (*parser)
         .flags
         .contains(InputFlags::DISCARD)
@@ -2982,7 +2996,7 @@ unsafe fn input_exit_osc(parser: *mut InputParser) {
     {
         return;
     }
-    let end = if (*parser).input_end == input_end_type::INPUT_END_ST {
+    let end = if (*parser).input_end == InputTerminator::INPUT_END_ST {
         "ST"
     } else {
         "BEL"
@@ -3011,17 +3025,13 @@ unsafe fn input_exit_osc(parser: *mut InputParser) {
 
     let pane = (*parser).pane();
     match option {
-        0 | 2 => input_set_title(parser, argument),
-        4 => input_osc_4(parser, argument.to_bytes()),
+        0 | 2 => input_set_title(parser, writer, argument),
+        4 => input_osc_4(parser, writer, argument.to_bytes()),
         7 => {
             if !pane.is_null()
-                && screen_set_path(
-                    (*parser)
-                        .writer
-                        .screen,
-                    argument.as_ptr(),
-                    true,
-                )
+                && writer
+                    .screen
+                    .set_path(argument.to_bytes(), true)
             {
                 let pane = &*pane;
                 let window = &*pane.window();
@@ -3030,33 +3040,29 @@ unsafe fn input_exit_osc(parser: *mut InputParser) {
                 server_status_window(window_pointer);
             }
         }
-        8 => input_osc_8(parser, argument.to_bytes()),
-        9 => input_osc_9(parser, argument.to_bytes()),
-        10 => input_osc_10(parser, argument.to_bytes()),
-        11 => input_osc_11(parser, argument.to_bytes()),
-        12 => input_osc_12(parser, argument.to_bytes()),
+        8 => input_osc_8(parser, writer, argument.to_bytes()),
+        9 => input_osc_9(parser, writer, argument.to_bytes()),
+        10 => input_osc_10(parser, writer, argument.to_bytes()),
+        11 => input_osc_11(parser, writer, argument.to_bytes()),
+        12 => input_osc_12(parser, writer, argument.to_bytes()),
         52 => input_osc_52(parser, argument.to_bytes()),
-        104 => input_osc_104(parser, argument.to_bytes()),
-        110 => input_osc_110(parser, argument.to_bytes()),
-        111 => input_osc_111(parser, argument.to_bytes()),
-        112 => input_osc_112(parser, argument.to_bytes()),
-        133 => input_osc_133(parser, argument.to_bytes()),
+        104 => input_osc_104(parser, writer, argument.to_bytes()),
+        110 => input_osc_110(parser, writer, argument.to_bytes()),
+        111 => input_osc_111(parser, writer, argument.to_bytes()),
+        112 => input_osc_112(parser, writer, argument.to_bytes()),
+        133 => input_osc_133(parser, writer, argument.to_bytes()),
         _ => crate::log_debug!("input_exit_osc: unknown '{option}'"),
     }
 }
 
 /// OSC 0 or 2 and APC: sets the pane title if `allow-set-title` is on.
-unsafe fn input_set_title(parser: *mut InputParser, title: &CStr) {
+unsafe fn input_set_title(parser: *mut InputParser, writer: &mut ScreenWriter<'_>, title: &CStr) {
     let pane = (*parser).pane();
     if !pane.is_null()
-        && (&mut *(*pane).options).number(b"allow-set-title") != 0
-        && screen_set_title(
-            (*parser)
-                .writer
-                .screen,
-            title.as_ptr(),
-            true,
-        )
+        && input_option_number(parser, b"allow-set-title") != 0
+        && writer
+            .screen
+            .set_title(title.to_bytes(), true)
     {
         input_fire_pane_title_changed(&mut *pane, title.to_bytes());
         let pane = &*pane;
@@ -3067,7 +3073,7 @@ unsafe fn input_set_title(parser: *mut InputParser, title: &CStr) {
     }
 }
 
-unsafe fn input_exit_apc(parser: *mut InputParser) {
+unsafe fn input_exit_apc(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
     if (*parser)
         .flags
         .contains(InputFlags::DISCARD)
@@ -3079,12 +3085,12 @@ unsafe fn input_exit_apc(parser: *mut InputParser) {
         .as_c_str()
         .to_owned();
     crate::log_debug!("input_exit_apc: \"{}\"", LogBytes(title.to_bytes()));
-    input_set_title(parser, &title);
+    input_set_title(parser, writer, &title);
 }
 
 /// The end of a rename string (`ESC k name ST`): names the window if
 /// `allow-rename` is on; an empty name gives it back to `automatic-rename`.
-unsafe fn input_exit_rename(parser: *mut InputParser) {
+unsafe fn input_exit_rename(parser: *mut InputParser, _writer: &mut ScreenWriter<'_>) {
     let pane = (*parser).pane();
     if pane.is_null()
         || (*parser)
@@ -3093,7 +3099,7 @@ unsafe fn input_exit_rename(parser: *mut InputParser) {
     {
         return;
     }
-    if (&mut *(*pane).options).number(b"allow-rename") == 0 {
+    if input_option_number(parser, b"allow-rename") == 0 {
         return;
     }
     let name = (*parser)
@@ -3101,23 +3107,27 @@ unsafe fn input_exit_rename(parser: *mut InputParser) {
         .as_c_str()
         .to_owned();
     crate::log_debug!("input_exit_rename: \"{}\"", LogBytes(name.to_bytes()));
-    if utf8_isvalid(name.as_ptr()) == 0 {
+    if !utf8_is_valid(name.to_bytes()) {
         return;
     }
     let pane_ref = &*pane;
     let window = &*pane_ref.window();
     let window_pointer = ptr::from_ref(window).cast_mut();
     if name.is_empty() {
-        let entry = (&mut *window.options).get_only(b"automatic-rename");
-        if !entry.is_null() {
+        if (&mut *window.options())
+            .get_only(b"automatic-rename")
+            .is_some()
+        {
             // Removing a whole option cannot fail.
-            let _ = options_remove_or_default(entry, None);
+            let _ = (&mut *window.options()).unset(b"automatic-rename", None, None);
         }
-        if (&mut *window.options).number(b"automatic-rename") == 0 {
+        // The store borrow must end before the owner lookup reborrows this window.
+        let core = window.model();
+        if option_number(core.state(), window.option_owner(), b"automatic-rename") == 0 {
             window_set_name(window_pointer, c"".as_ptr(), 1);
         }
     } else {
-        (&mut *window.options).set_number(b"automatic-rename", 0);
+        (&mut *window.options()).set_number(b"automatic-rename", 0);
         window_set_name(window_pointer, name.as_ptr(), 1);
     }
     server_redraw_window_borders(window_pointer);
@@ -3125,23 +3135,23 @@ unsafe fn input_exit_rename(parser: *mut InputParser) {
 }
 /// A byte with the top bit set: the start or next byte of a UTF-8
 /// character, printed once complete.
-unsafe fn input_top_bit_set(parser: *mut InputParser) {
-    let pending: *mut Utf8Char = &raw mut (*parser).utf8data;
+unsafe fn input_top_bit_set(parser: *mut InputParser, writer: &mut ScreenWriter<'_>) {
+    let pending = &mut (*parser).utf8data;
     let byte = (*parser).current_byte;
     (*parser)
         .flags
         .remove(InputFlags::LAST);
     if !(*parser).utf8_started {
         (*parser).utf8_started = true;
-        if utf8_open(pending, byte) != utf8_state::UTF8_MORE {
-            input_stop_utf8(parser);
+        if pending.open(byte) != Utf8DecodeStatus::UTF8_MORE {
+            input_stop_utf8(parser, writer);
         }
         return;
     }
-    match utf8_append(pending, byte) {
-        utf8_state::UTF8_MORE => return,
-        utf8_state::UTF8_ERROR => {
-            input_stop_utf8(parser);
+    match pending.append(byte) {
+        Utf8DecodeStatus::UTF8_MORE => return,
+        Utf8DecodeStatus::UTF8_ERROR => {
+            input_stop_utf8(parser, writer);
             return;
         }
         _ => {}
@@ -3149,30 +3159,28 @@ unsafe fn input_top_bit_set(parser: *mut InputParser) {
     (*parser).utf8_started = false;
     crate::log_debug!(
         "input_top_bit_set {} '{}' (width {})",
-        (*pending).len(),
-        LogBytes((*pending).as_bytes()),
-        (*pending).width(),
+        pending.len(),
+        LogBytes(pending.as_bytes()),
+        pending.width(),
     );
-    utf8_copy(
-        &raw mut (*parser)
-            .cell
-            .cell
-            .character,
-        pending,
-    );
+    (*parser)
+        .cell
+        .cell
+        .character
+        .copy_from(pending);
     screen_write_collect_add(
-        &raw mut (*parser).writer,
+        &mut *writer,
         &raw mut (*parser)
             .cell
             .cell,
     );
-    utf8_copy(
-        &raw mut (*parser).last,
-        &raw const (*parser)
-            .cell
-            .cell
-            .character,
-    );
+    let character = (*parser)
+        .cell
+        .cell
+        .character;
+    (*parser)
+        .last
+        .copy_from(&character);
     (*parser)
         .flags
         .insert(InputFlags::LAST);
@@ -3186,7 +3194,7 @@ unsafe fn input_osc_colour_reply(
     osc: u32,
     index: i32,
     colour: i32,
-    end: input_end_type,
+    end: InputTerminator,
 ) {
     let Some((red, green, blue)) = Colour::try_from(colour)
         .ok()
@@ -3283,7 +3291,7 @@ fn parse_osc_4(payload: &[u8]) -> PaletteList<(u8, &[u8])> {
 
 /// OSC 4: sets or queries palette entries. A query the palette cannot
 /// answer is passed to the outer terminal.
-unsafe fn input_osc_4(parser: *mut InputParser, payload: &[u8]) {
+unsafe fn input_osc_4(parser: *mut InputParser, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
     let palette = (*parser).palette;
     let list = parse_osc_4(payload);
     let mut redraw = false;
@@ -3294,7 +3302,7 @@ unsafe fn input_osc_4(parser: *mut InputParser, payload: &[u8]) {
                 .and_then(|palette| palette.get(Colour::Palette(index)))
                 .map_or(-1, i32::from);
             if colour == -1 {
-                input_add_request(parser, input_request_type::INPUT_REQUEST_PALETTE, index.into());
+                input_add_request(parser, InputRequestKind::INPUT_REQUEST_PALETTE, index.into());
             } else {
                 let end = (*parser).input_end;
                 input_osc_colour_reply(parser, true, 4, index.into(), colour, end);
@@ -3311,7 +3319,7 @@ unsafe fn input_osc_4(parser: *mut InputParser, payload: &[u8]) {
         crate::log_debug!("bad OSC 4: {}", LogBytes(payload));
     }
     if redraw {
-        screen_write_fullredraw(&raw mut (*parser).writer);
+        screen_write_fullredraw(&mut *writer);
     }
 }
 
@@ -3355,7 +3363,7 @@ fn parse_osc_8(payload: &[u8]) -> Option<HyperlinkRequest<'_>> {
 }
 
 /// OSC 8: starts or ends the hyperlink printed text carries.
-unsafe fn input_osc_8(parser: *mut InputParser, payload: &[u8]) {
+unsafe fn input_osc_8(parser: *mut InputParser, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
     let cell: *mut Cell = &raw mut (*parser)
         .cell
         .cell;
@@ -3373,39 +3381,31 @@ unsafe fn input_osc_8(parser: *mut InputParser, payload: &[u8]) {
             uri,
         }) => (id, uri),
     };
-    // An OSC payload never holds a NUL.
-    let c_string = |bytes: &[u8]| CString::new(bytes).expect("an OSC payload has no NUL");
-    let id = id.map(c_string);
-    let screen = &mut *(*parser)
-        .writer
-        .screen;
-    let hyperlinks = screen.hyperlinks_ptr();
-    (*cell).link = hyperlinks_put(
-        hyperlinks,
-        c_string(uri).as_ptr(),
-        id.as_ref()
-            .map_or(ptr::null(), |id| id.as_ptr()),
-    );
+    let screen = &mut *writer.screen;
+    let hyperlinks = screen
+        .hyperlinks
+        .as_ref()
+        .expect("a live screen has a hyperlink registry");
+    (*cell).link = hyperlinks.put(uri, id);
     // tmux logs "no link" as 0.
     let logged_link = (*cell)
         .link
         .map_or(0, u32::from);
     match id {
         None => crate::log_debug!("hyperlink (anonymous) {} = {logged_link}", LogBytes(uri)),
-        Some(id) => {
-            crate::log_debug!("hyperlink (id={}) {} = {logged_link}", LogBytes(id.as_bytes()), LogBytes(uri),)
-        }
+        Some(id) => crate::log_debug!("hyperlink (id={}) {} = {logged_link}", LogBytes(id), LogBytes(uri),),
     }
 }
 
-unsafe fn input_set_progress_bar(parser: *mut InputParser, state: progress_bar_state, progress: i32) {
-    screen_set_progress_bar(
-        (*parser)
-            .writer
-            .screen,
-        state,
-        progress,
-    );
+unsafe fn input_set_progress_bar(
+    parser: *mut InputParser,
+    writer: &mut ScreenWriter<'_>,
+    state: ProgressBarState,
+    progress: i32,
+) {
+    writer
+        .screen
+        .set_progress_bar(state, progress);
     let pane = (*parser).pane();
     if !pane.is_null() {
         let pane = &*pane;
@@ -3470,17 +3470,17 @@ fn parse_osc_9(payload: &[u8]) -> ProgressRequest {
 }
 
 /// OSC 9;4: the progress bar.
-unsafe fn input_osc_9(parser: *mut InputParser, payload: &[u8]) {
+unsafe fn input_osc_9(parser: *mut InputParser, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
     match parse_osc_9(payload) {
         ProgressRequest::Ignored => {}
         ProgressRequest::Malformed => crate::log_debug!("bad OSC 9;4 {}", LogBytes(payload)),
         ProgressRequest::Set(state, progress) => {
-            input_set_progress_bar(parser, progress_bar_state(state), progress);
+            input_set_progress_bar(parser, writer, ProgressBarState(state), progress);
         }
     }
 }
 /// OSC 10: sets or queries the pane's default foreground.
-unsafe fn input_osc_10(parser: *mut InputParser, payload: &[u8]) {
+unsafe fn input_osc_10(parser: *mut InputParser, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
     let pane = (*parser).pane();
     if payload == b"?" {
         if pane.is_null() {
@@ -3509,14 +3509,15 @@ unsafe fn input_osc_10(parser: *mut InputParser, payload: &[u8]) {
         crate::log_debug!("bad OSC 10: {}", LogBytes(payload));
         return;
     };
-    input_set_default_colour(parser, |palette| palette.foreground = colour, PaneFlags::STYLECHANGED);
+    input_set_default_colour(parser, writer, |palette| palette.foreground = colour, PaneFlags::STYLECHANGED);
 }
 
 /// OSC 110: resets the pane's default foreground.
-unsafe fn input_osc_110(parser: *mut InputParser, payload: &[u8]) {
+unsafe fn input_osc_110(parser: *mut InputParser, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
     if payload.is_empty() {
         input_set_default_colour(
             parser,
+            writer,
             |palette| palette.foreground = Colour::Default,
             PaneFlags::STYLECHANGED,
         );
@@ -3524,7 +3525,7 @@ unsafe fn input_osc_110(parser: *mut InputParser, payload: &[u8]) {
 }
 
 /// OSC 11: sets or queries the pane's default background.
-unsafe fn input_osc_11(parser: *mut InputParser, payload: &[u8]) {
+unsafe fn input_osc_11(parser: *mut InputParser, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
     let pane = (*parser).pane();
     if payload == b"?" {
         if pane.is_null() {
@@ -3541,16 +3542,18 @@ unsafe fn input_osc_11(parser: *mut InputParser, payload: &[u8]) {
     };
     input_set_default_colour(
         parser,
+        writer,
         |palette| palette.background = colour,
         PaneFlags::STYLECHANGED | PaneFlags::THEMECHANGED,
     );
 }
 
 /// OSC 111: resets the pane's default background.
-unsafe fn input_osc_111(parser: *mut InputParser, payload: &[u8]) {
+unsafe fn input_osc_111(parser: *mut InputParser, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
     if payload.is_empty() {
         input_set_default_colour(
             parser,
+            writer,
             |palette| palette.background = Colour::Default,
             PaneFlags::STYLECHANGED | PaneFlags::THEMECHANGED,
         );
@@ -3561,6 +3564,7 @@ unsafe fn input_osc_111(parser: *mut InputParser, payload: &[u8]) {
 /// `pane_flags` and redraws. Nothing happens without a palette.
 unsafe fn input_set_default_colour(
     parser: *mut InputParser,
+    writer: &mut ScreenWriter<'_>,
     change: impl FnOnce(&mut ColourPalette),
     pane_flags: PaneFlags,
 ) {
@@ -3577,22 +3581,20 @@ unsafe fn input_set_default_colour(
             .flags
             .insert(pane_flags);
     }
-    screen_write_fullredraw(&raw mut (*parser).writer);
+    screen_write_fullredraw(&mut *writer);
 }
 
 /// OSC 12: sets or queries the cursor colour.
-unsafe fn input_osc_12(parser: *mut InputParser, payload: &[u8]) {
-    let screen = (*parser)
-        .writer
-        .screen;
+unsafe fn input_osc_12(parser: *mut InputParser, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
+    let screen = &mut *writer.screen;
     if payload == b"?" {
         if !(*parser)
             .pane()
             .is_null()
         {
-            let mut colour = (*screen).cursor_colour;
+            let mut colour = screen.cursor_colour;
             if colour == Colour::Unset {
-                colour = (*screen).default_cursor_colour;
+                colour = screen.default_cursor_colour;
             }
             let end = (*parser).input_end;
             input_osc_colour_reply(parser, true, 12, 0, colour.into(), end);
@@ -3603,18 +3605,15 @@ unsafe fn input_osc_12(parser: *mut InputParser, payload: &[u8]) {
         crate::log_debug!("bad OSC 12: {}", LogBytes(payload));
         return;
     };
-    screen_set_cursor_colour(screen, colour);
+    screen.set_cursor_colour(colour);
 }
 
 /// OSC 112: resets the cursor colour.
-unsafe fn input_osc_112(parser: *mut InputParser, payload: &[u8]) {
+unsafe fn input_osc_112(_parser: *mut InputParser, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
     if payload.is_empty() {
-        screen_set_cursor_colour(
-            (*parser)
-                .writer
-                .screen,
-            Colour::Unset,
-        );
+        writer
+            .screen
+            .set_cursor_colour(Colour::Unset);
     }
 }
 
@@ -3635,7 +3634,7 @@ fn osc_133_exit_status(payload: &[u8]) -> i32 {
     if field.is_empty() || field.contains(&b'=') {
         return 0;
     }
-    match strtonum_bytes(field, 0, 255) {
+    match strtonum(field, 0, 255) {
         Ok(status) => status as i32,
         Err(_) => 255,
     }
@@ -3651,16 +3650,20 @@ fn osc_133_is_secondary_prompt(payload: &[u8]) -> bool {
         .is_some_and(|start| matches!(payload.get(start + KIND.len()), None | Some(b';')))
 }
 
-unsafe fn input_fire_command_event(pane: &mut window_pane, name: &CStr) {
+enum PaneCommandNotification {
+    Started,
+    Finished,
+}
+
+unsafe fn input_fire_command_event(pane: &mut Pane, kind: PaneCommandNotification) {
     let pane_pointer = ptr::from_ref(pane).cast_mut();
     let window = &*pane.window();
-    let mut target = cmd_find_state::default();
+    let mut target = FindState::default();
     let start_time = pane.cmd_start_time;
     let end_time = pane.cmd_end_time;
-    let payload = event_payload_create();
+    let mut payload = NotificationData::new();
     cmd_find_from_pane(&mut target, pane_pointer, crate::command::cmd_find::FindFlags::empty());
-    event_payload_set_target(payload, &target);
-    let payload = &mut *payload;
+    payload.set_target(&target);
     let session = target.session();
     if !session.is_null() {
         payload.set_session(b"session", &*session);
@@ -3694,74 +3697,80 @@ unsafe fn input_fire_command_event(pane: &mut window_pane, name: &CStr) {
         // C reports the duration in a u_int: the low 32 bits.
         payload.set_uint(b"command_duration", duration as u32);
     }
-    events_fire(name.as_ptr(), ptr::from_mut(payload));
+    let notification = match kind {
+        PaneCommandNotification::Started => Notification::PaneCommandStarted(payload),
+        PaneCommandNotification::Finished => Notification::PaneCommandFinished(payload),
+    };
+    events_fire(notification);
 }
 
 /// OSC 133: shell integration marks on the cursor line (A prompt, B
 /// command, C output, D finished) and the events they fire.
-unsafe fn input_osc_133(parser: *mut InputParser, payload: &[u8]) {
+unsafe fn input_osc_133(parser: *mut InputParser, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
     let pane = (*parser).pane();
-    let screen = (*parser)
-        .writer
-        .screen;
-    let grid = (*screen).grid;
-    let line_index = (*screen).cursor_y + (*grid).history_size;
-    let line: *mut Line = if line_index < (*grid).history_size + (*grid).height {
-        grid_get_line(grid, line_index)
-    } else {
-        ptr::null_mut()
+    let screen = &mut *writer.screen;
+    let line_index = screen.cursor_y
+        + screen
+            .grid()
+            .history_size;
+    let line_exists = {
+        let grid = screen.grid();
+        line_index < grid.history_size + grid.height
     };
     // Marks keep the column in 16 bits, as tmux does.
-    let column = (*screen).cursor_x as u16;
+    let column = screen.cursor_x as u16;
     match payload.first() {
         Some(b'A' | b'N') => {
-            if !line.is_null() {
-                (*line).marks = Osc133Marks::default();
-                (*line)
-                    .marks
+            if line_exists {
+                let line = screen
+                    .grid_mut()
+                    .line_mut(line_index);
+                line.marks = Osc133Marks::default();
+                line.marks
                     .prompt_column = column;
-                (*line)
-                    .flags
+                line.flags
                     .insert(LineFlags::START_PROMPT);
             }
             if !pane.is_null() {
                 (*pane).last_prompt_time = time(ptr::null_mut());
-                events_fire_pane(c"pane-shell-prompt".as_ptr(), pane);
+                events_fire(Notification::PaneShellPrompt(NotificationData::for_pane(&mut *pane)));
             }
         }
         Some(b'P') => {
-            if !line.is_null() {
+            if line_exists {
+                let line = screen
+                    .grid_mut()
+                    .line_mut(line_index);
                 if osc_133_is_secondary_prompt(payload) {
-                    (*line)
-                        .flags
+                    line.flags
                         .insert(LineFlags::SECOND_PROMPT);
                 } else {
-                    (*line)
-                        .flags
+                    line.flags
                         .insert(LineFlags::START_PROMPT);
                 }
-                (*line)
-                    .marks
+                line.marks
                     .prompt_column = column;
             }
         }
         Some(b'B' | b'I') => {
-            if !line.is_null() {
-                (*line)
-                    .flags
+            if line_exists {
+                let line = screen
+                    .grid_mut()
+                    .line_mut(line_index);
+                line.flags
                     .insert(LineFlags::START_COMMAND);
-                (*line)
-                    .marks
+                line.marks
                     .command_column = column;
             }
         }
         Some(b'C') => {
-            if !line.is_null() {
-                (*line)
-                    .flags
+            if line_exists {
+                let line = screen
+                    .grid_mut()
+                    .line_mut(line_index);
+                line.flags
                     .insert(LineFlags::START_OUTPUT);
-                (*line)
-                    .marks
+                line.marks
                     .output_start_column = column;
             }
             if !pane.is_null() {
@@ -3771,7 +3780,7 @@ unsafe fn input_osc_133(parser: *mut InputParser, payload: &[u8]) {
                     .flags
                     .insert(PaneFlags::CMDRUNNING);
                 (*pane).cmd_status = -1;
-                input_fire_command_event(&mut *pane, c"pane-command-started");
+                input_fire_command_event(&mut *pane, PaneCommandNotification::Started);
             }
         }
         Some(b'D') => {
@@ -3782,17 +3791,17 @@ unsafe fn input_osc_133(parser: *mut InputParser, payload: &[u8]) {
                     .flags
                     .remove(PaneFlags::CMDRUNNING);
                 (*pane).cmd_status = status;
-                input_fire_command_event(&mut *pane, c"pane-command-finished");
+                input_fire_command_event(&mut *pane, PaneCommandNotification::Finished);
             }
-            if !line.is_null() {
-                (*line)
-                    .flags
+            if line_exists {
+                let line = screen
+                    .grid_mut()
+                    .line_mut(line_index);
+                line.flags
                     .insert(LineFlags::END_OUTPUT);
-                (*line)
-                    .marks
+                line.marks
                     .output_end_column = column;
-                (*line)
-                    .marks
+                line.marks
                     .exit_status = status as u8;
             }
         }
@@ -3802,22 +3811,25 @@ unsafe fn input_osc_133(parser: *mut InputParser, payload: &[u8]) {
 /// OSC 52 with `?`: answers with the top paste buffer, or asks the outer
 /// terminal, as `get-clipboard` says. `selection` is the first one named.
 unsafe fn input_osc_52_reply(parser: *mut InputParser, selection: u8) {
-    let state = (&mut *global_options).number(b"get-clipboard");
+    let core = (*parser)
+        .deadline_state
+        .core
+        .state();
+    let state = core
+        .options(OptionOwner::Global)
+        .number(b"get-clipboard");
     match state {
         0 => {}
         1 => {
-            let buffer = paste_get_top(ptr::null_mut());
-            if buffer.is_null() {
+            let Some(buffer) = paste_get_top(core) else {
                 return;
-            }
-            let mut size: usize = 0;
-            let data = paste_buffer_data(buffer, &raw mut size);
+            };
             let end = (*parser).input_end;
-            input_reply_clipboard(parser, raw_bytes(data.cast(), size), end, selection);
+            input_reply_clipboard(parser, buffer.data(), end, selection);
         }
         _ => {
             let end = (*parser).input_end;
-            input_add_request(parser, input_request_type::INPUT_REQUEST_CLIPBOARD, end.0 as i32);
+            input_add_request(parser, InputRequestKind::INPUT_REQUEST_CLIPBOARD, end.0 as i32);
         }
     }
 }
@@ -3863,7 +3875,15 @@ fn parse_osc_52(payload: &[u8]) -> Option<ClipboardRequest<'_>> {
 
 /// OSC 52: sets the clipboard, when `set-clipboard` is `on`, or queries it.
 unsafe fn input_osc_52(parser: *mut InputParser, payload: &[u8]) {
-    if (&mut *global_options).number(b"set-clipboard") != 2 {
+    let core = (*parser)
+        .deadline_state
+        .core
+        .state();
+    if core
+        .options(OptionOwner::Global)
+        .number(b"set-clipboard")
+        != 2
+    {
         return;
     }
     let Some(mut request) = parse_osc_52(payload) else {
@@ -3901,13 +3921,13 @@ unsafe fn input_osc_52(parser: *mut InputParser, payload: &[u8]) {
         }
         tty_set_selection(&raw mut (*client).tty, selections, decoded.cast(), length);
     } else {
-        let mut writer = ScreenWriter::start_pane(pane, ptr::null_mut());
+        let mut writer = ScreenWriter::start_pane(pane, &mut *(*pane).screen());
         // C passes the decoded length as a u_int (low 32 bits).
-        screen_write_setselection(&raw mut writer, selections, decoded, length as u32);
+        screen_write_setselection(&mut writer, selections, decoded, length as u32);
         writer.finish();
-        events_fire_pane(c"pane-set-clipboard".as_ptr(), pane);
+        events_fire(Notification::PaneSetClipboard(NotificationData::for_pane(&mut *pane)));
     }
-    paste_add(ptr::null(), decoded.cast(), length);
+    paste_add(core, ptr::null(), decoded.cast(), length);
 }
 
 /// The palette indexes of an OSC 104 list (`index[;index...]`), stopping at
@@ -3936,13 +3956,13 @@ fn parse_osc_104(payload: &[u8]) -> PaletteList<u8> {
 }
 
 /// OSC 104: resets the palette entries listed, or all of them.
-unsafe fn input_osc_104(parser: *mut InputParser, payload: &[u8]) {
+unsafe fn input_osc_104(parser: *mut InputParser, writer: &mut ScreenWriter<'_>, payload: &[u8]) {
     let palette = (*parser).palette;
     if payload.is_empty() {
         if let Some(palette) = palette.as_mut() {
             palette.reset();
         }
-        screen_write_fullredraw(&raw mut (*parser).writer);
+        screen_write_fullredraw(&mut *writer);
         return;
     }
     let list = parse_osc_104(payload);
@@ -3959,13 +3979,13 @@ unsafe fn input_osc_104(parser: *mut InputParser, payload: &[u8]) {
         crate::log_debug!("bad OSC 104: {}", LogBytes(payload));
     }
     if redraw {
-        screen_write_fullredraw(&raw mut (*parser).writer);
+        screen_write_fullredraw(&mut *writer);
     }
 }
 
 /// Answers an OSC 52 query with `data` in base64, naming `selection` unless
 /// it is 0.
-unsafe fn input_reply_clipboard(parser: *mut InputParser, data: &[u8], end: input_end_type, selection: u8) {
+unsafe fn input_reply_clipboard(parser: *mut InputParser, data: &[u8], end: InputTerminator, selection: u8) {
     let mut encoded = Vec::new();
     if !data.is_empty() {
         // tmux refuses data whose encoding would not fit an int.
@@ -4008,146 +4028,94 @@ unsafe fn raw_bytes<'a>(data: *const u8, size: usize) -> &'a [u8] {
     }
 }
 /// `input-buffer-size` changed: the longest string a parser collects from now on.
-pub unsafe fn input_set_buffer_size(buffer_size: usize) {
-    let previous = input_buffer_size;
+pub unsafe fn input_set_buffer_size(core: CoreHandle, buffer_size: usize) {
+    let previous = core
+        .state()
+        .input_buffer_size();
     crate::log_debug!("input_set_buffer_size: {previous} -> {buffer_size}");
-    input_buffer_size = buffer_size;
+    core.state()
+        .set_input_buffer_size(buffer_size);
 }
 
 /// Drops requests the outer terminal has not answered in time, sending the
 /// replies queued behind them, and checks again while any are left.
 unsafe fn input_request_timer_expired(parser: *mut InputParser) {
-    // Wraps like C: the monotonic clock is a uint64; it passes the timeout
-    // long before a subtraction would wrap.
-    let expired_before = get_timer().wrapping_sub(INPUT_REQUEST_TIMEOUT);
-    let mut request = (*parser)
-        .requests
-        .tqh_first;
-    while !request.is_null() {
-        let next = (*request)
-            .entry
-            .tqe_next;
-        if (*request).t < expired_before {
-            if (*request).r#type == input_request_type::INPUT_REQUEST_QUEUE {
-                input_send_queued_reply(request);
-            }
-            input_free_request(request);
+    let expired_before = get_timer() - INPUT_REQUEST_TIMEOUT;
+    let mut index = 0;
+    while index
+        < (&*parser)
+            .requests
+            .len()
+    {
+        let (sequence, expired, queued) = {
+            let requests = &(*parser).requests;
+            let (sequence, request) = &requests[index];
+            (
+                *sequence,
+                request.created_at < expired_before,
+                request.request_type == InputRequestKind::INPUT_REQUEST_QUEUE,
+            )
+        };
+        if !expired {
+            index += 1;
+            continue;
         }
-        request = next;
+        let id = (&*parser).request_id(sequence);
+        let mut request = (&mut *parser).remove_request(id);
+        if queued {
+            input_send_queued_reply(parser, &mut request);
+        }
     }
-    if (*parser).request_count != 0 {
-        input_start_request_timer(parser);
+    if !(&*parser)
+        .requests
+        .is_empty()
+    {
+        input_start_request_timer(&*parser);
     }
 }
 
-unsafe fn input_start_request_timer(parser: *mut InputParser) {
+fn input_start_request_timer(parser: &InputParser) {
     input_arm_deadline(parser, DeadlineKind::InputRequest, Instant::now() + Duration::from_millis(100));
 }
 
 /// Queues a request of `request_type` on the parser, starting the timer for
 /// the first one.
-unsafe fn input_make_request(parser: *mut InputParser, request_type: input_request_type) -> *mut input_request {
-    let request = Box::try_new(input_request {
-        c: ptr::null_mut(),
-        ictx: parser,
-        r#type: request_type,
-        t: get_timer(),
-        end: input_end_type::INPUT_END_ST,
-        idx: 0,
+unsafe fn input_make_request(parser: *mut InputParser, request_type: InputRequestKind) -> InputRequestId {
+    let request = InputRequest {
+        client: None,
+        request_type,
+        created_at: get_timer(),
+        end: InputTerminator::INPUT_END_ST,
+        index: 0,
         reply: None,
-        entry: C2Rust_Unnamed_31 {
-            tqe_next: ptr::null_mut(),
-            tqe_prev: ptr::null_mut(),
-        },
-        centry: C2Rust_Unnamed_30 {
-            tqe_next: ptr::null_mut(),
-            tqe_prev: ptr::null_mut(),
-        },
-    })
-    .unwrap_or_else(|_| crate::fatalx!("out of memory"));
-    let request = Box::into_raw(request);
-    (*parser).request_count += 1;
-    if (*parser).request_count == 1 {
-        input_start_request_timer(parser);
-    }
-    (*request)
-        .entry
-        .tqe_prev = (*parser)
+    };
+    let parser_ref = &mut *parser;
+    if parser_ref
         .requests
-        .tqh_last;
-    *(*parser)
-        .requests
-        .tqh_last = request;
-    (*parser)
-        .requests
-        .tqh_last = &raw mut (*request)
-        .entry
-        .tqe_next;
-    request
-}
-
-/// Unlinks `request` from its parser and client and frees it.
-unsafe fn input_free_request(request: *mut input_request) {
-    let parser = (*request).ictx;
-    let client = (*request).c;
-    if !client.is_null() {
-        if (*request)
-            .centry
-            .tqe_next
-            .is_null()
-        {
-            (*client)
-                .input_requests
-                .tqh_last = (*request)
-                .centry
-                .tqe_prev;
-        } else {
-            let next = &mut *(*request)
-                .centry
-                .tqe_next;
-            next.centry
-                .tqe_prev = (*request)
-                .centry
-                .tqe_prev;
-        }
-        *(*request)
-            .centry
-            .tqe_prev = (*request)
-            .centry
-            .tqe_next;
-    }
-    (*parser).request_count -= 1;
-    if (*request)
-        .entry
-        .tqe_next
-        .is_null()
+        .try_reserve(1)
+        .is_err()
     {
-        (*parser)
-            .requests
-            .tqh_last = (*request)
-            .entry
-            .tqe_prev;
-    } else {
-        let next = &mut *(*request)
-            .entry
-            .tqe_next;
-        next.entry
-            .tqe_prev = (*request)
-            .entry
-            .tqe_prev;
+        crate::fatalx!("out of memory");
     }
-    *(*request)
-        .entry
-        .tqe_prev = (*request)
-        .entry
-        .tqe_next;
-    drop(Box::from_raw(request));
+    let was_empty = parser_ref
+        .requests
+        .is_empty();
+    let sequence = parser_ref.next_request_sequence;
+    parser_ref.next_request_sequence += 1;
+    parser_ref
+        .requests
+        .push_back((sequence, request));
+    let id = parser_ref.request_id(sequence);
+    if was_empty {
+        input_start_request_timer(parser_ref);
+    }
+    id
 }
 
 /// Asks the outer terminal of the most recently active client showing the
 /// pane (palette entry `index`, or the clipboard). A parser without a pane,
 /// or a pane no started client shows, asks nothing.
-unsafe fn input_add_request(parser: *mut InputParser, request_type: input_request_type, index: i32) {
+unsafe fn input_add_request(parser: *mut InputParser, request_type: InputRequestKind, index: i32) {
     let pane = (*parser).pane();
     if pane.is_null() {
         return;
@@ -4155,14 +4123,15 @@ unsafe fn input_add_request(parser: *mut InputParser, request_type: input_reques
     let pane = &*pane;
     let window = &*pane.window();
     let window_pointer = ptr::from_ref(window).cast_mut();
-    let mut chosen: *mut client = ptr::null_mut();
-    let mut candidate = server_clients.tqh_first;
-    while !candidate.is_null() {
-        let usable = (*candidate).flags & CLIENT_UNATTACHEDFLAGS as u64 == 0
+    let mut chosen: *mut Client = ptr::null_mut();
+    for candidate in server_clients!(snapshot) {
+        let usable = !(*candidate)
+            .flags
+            .intersects(crate::app::server_client::ClientFlags::UNATTACHED)
             && !(*candidate)
-                .session
+                .session()
                 .is_null()
-            && session_has((*candidate).session, window_pointer) != 0
+            && session_has((*candidate).session(), window_pointer) != 0
             && (*candidate)
                 .tty
                 .flags
@@ -4170,60 +4139,74 @@ unsafe fn input_add_request(parser: *mut InputParser, request_type: input_reques
         if usable && (chosen.is_null() || input_client_more_active(&*candidate, &*chosen)) {
             chosen = candidate;
         }
-        candidate = (*candidate)
-            .entry
-            .tqe_next;
     }
     if chosen.is_null() {
         return;
     }
 
-    let request = input_make_request(parser, request_type);
-    (*request).c = chosen;
-    (*request).idx = index;
-    (*request).end = (*parser).input_end;
-    (*request)
-        .centry
-        .tqe_prev = (*chosen)
+    if (*chosen)
         .input_requests
-        .tqh_last;
-    *(*chosen)
-        .input_requests
-        .tqh_last = request;
+        .try_reserve(1)
+        .is_err()
+    {
+        crate::fatalx!("out of memory");
+    }
+    let request_id = input_make_request(parser, request_type);
+    let end = (*parser).input_end;
+    let request = (&mut *parser).request_mut(request_id);
+    request.client = Some(
+        (*chosen)
+            .model_key
+            .expect("client missing model key"),
+    );
+    request.index = index;
+    request.end = end;
     (*chosen)
         .input_requests
-        .tqh_last = &raw mut (*request)
-        .centry
-        .tqe_next;
+        .push_back(request_id);
 
     let tty = &raw mut (*chosen).tty;
     match request_type {
-        input_request_type::INPUT_REQUEST_PALETTE => {
+        InputRequestKind::INPUT_REQUEST_PALETTE => {
             let query = CString::new(format!("\x1B]4;{index};?\x1B\\")).expect("a formatted number has no NUL");
             tty_puts(tty, query.as_ptr());
         }
-        input_request_type::INPUT_REQUEST_CLIPBOARD => {
-            tty_putcode_ss(tty, tty_code_code::TTYC_MS, c"".as_ptr(), c"?".as_ptr());
+        InputRequestKind::INPUT_REQUEST_CLIPBOARD => {
+            tty_putcode_ss(tty, TtyCode::TTYC_MS, c"".as_ptr(), c"?".as_ptr());
         }
         _ => {}
     }
 }
 
 /// Whether `client` was active more recently than `other` (tmux `timercmp`).
-fn input_client_more_active(client: &client, other: &client) -> bool {
+fn input_client_more_active(client: &Client, other: &Client) -> bool {
     let (time, other_time) = (client.activity_time, other.activity_time);
     (time.tv_sec, time.tv_usec) > (other_time.tv_sec, other_time.tv_usec)
 }
 
 /// The outer terminal answered a palette request.
-unsafe fn input_request_palette_reply(request: *mut input_request, reply: &input_request_palette_data) {
-    input_osc_colour_reply((*request).ictx, false, 4, reply.idx, reply.c, (*request).end);
+unsafe fn input_request_palette_reply(
+    parser: *mut InputParser,
+    request: &InputRequest,
+    reply: &InputPaletteReply,
+) {
+    input_osc_colour_reply(parser, false, 4, reply.idx, reply.c, request.end);
 }
 
 /// The outer terminal answered a clipboard request: passes the data on, and
 /// with `get-clipboard` at `both` also keeps it as a paste buffer.
-unsafe fn input_request_clipboard_reply(request: *mut input_request, reply: &input_request_clipboard_data) {
-    let state = (&mut *global_options).number(b"get-clipboard");
+unsafe fn input_request_clipboard_reply(
+    parser: *mut InputParser,
+    request: &InputRequest,
+    reply: &InputClipboardReply,
+) {
+    let core = (*parser)
+        .deadline_state
+        .core
+        .state();
+    let state = core
+        .options(OptionOwner::Global)
+        .number(b"get-clipboard");
     if state == 0 || state == 1 {
         return;
     }
@@ -4238,99 +4221,112 @@ unsafe fn input_request_clipboard_reply(request: *mut input_request, reply: &inp
         // paste_add takes over a malloc'd copy.
         let copy = xmalloc(data.len()).cast::<u8>();
         ptr::copy_nonoverlapping(data.as_ptr(), copy, data.len());
-        paste_add(ptr::null(), copy.cast(), data.len());
+        paste_add(core, ptr::null(), copy.cast(), data.len());
     }
     // A clipboard request keeps the terminator of the query in its index.
-    let end = if (*request).idx == input_end_type::INPUT_END_BEL.0 as i32 {
-        input_end_type::INPUT_END_BEL
+    let end = if request.index == InputTerminator::INPUT_END_BEL.0 as i32 {
+        InputTerminator::INPUT_END_BEL
     } else {
-        input_end_type::INPUT_END_ST
+        InputTerminator::INPUT_END_ST
     };
-    input_reply_clipboard((*request).ictx, data, end, reply.clip);
+    input_reply_clipboard(parser, data, end, reply.clip);
 }
 
-/// The outer terminal of `c` answered a request of `request_type`; `data`
-/// points to the matching `input_request_*_data`.
+/// The outer terminal of `client` answered a request of `request_type`;
+/// `data` points to the matching `input_request_*_data`.
 ///
-/// Requests of `c` that came before the answered one were not going to be
+/// Requests of `client` that came before the answered one were not going to be
 /// answered and are dropped. Its parser then sends the replies queued before
 /// the answer, the answer itself, and those queued behind it up to the next
 /// outstanding request.
 pub unsafe fn input_request_reply(
-    c: *mut client,
-    request_type: input_request_type,
+    core: &CoreState,
+    client: ClientKey,
+    request_type: InputRequestKind,
     data: *mut ::core::ffi::c_void,
 ) {
     // Step 1: find the request answered among the client's.
-    let palette = data.cast::<input_request_palette_data>();
-    let mut found: *mut input_request = ptr::null_mut();
-    let mut request = (*c)
-        .input_requests
-        .tqh_first;
-    while !request.is_null() {
-        let next = (*request)
-            .centry
-            .tqe_next;
-        let answered = (*request).r#type == request_type
-            && (request_type == input_request_type::INPUT_REQUEST_CLIPBOARD
-                || request_type == input_request_type::INPUT_REQUEST_PALETTE
-                    && (*palette).idx == (*request).idx);
+    let palette = data.cast::<InputPaletteReply>();
+    let (mut parser, found) = loop {
+        let Some(id) = core.with_registry(|registry| {
+            registry
+                .client(client)?
+                .input_requests
+                .front()
+                .copied()
+        }) else {
+            return;
+        };
+        let mut parser = core
+            .input_context(id.owner)
+            .expect("input request parser missing");
+        let request = parser
+            .as_ref()
+            .request(id);
+        let answered = request.request_type == request_type
+            && (request_type == InputRequestKind::INPUT_REQUEST_CLIPBOARD
+                || request_type == InputRequestKind::INPUT_REQUEST_PALETTE && (*palette).idx == request.index);
         if answered {
-            found = request;
-            break;
+            break (parser, id);
         }
-        input_free_request(request);
-        request = next;
-    }
-    if found.is_null() {
-        return;
-    }
+        parser
+            .as_mut()
+            .remove_request(id);
+    };
 
     // Step 2: drain the parser's queue in order through the answer.
     let mut complete = false;
-    let found_ref = &*found;
-    let parser = &*found_ref.ictx;
-    let mut request = parser
-        .requests
-        .tqh_first;
-    while !request.is_null() {
-        let next = (*request)
-            .entry
-            .tqe_next;
-        let queued = (*request).r#type == input_request_type::INPUT_REQUEST_QUEUE;
+    while let Some(id) = parser
+        .as_ref()
+        .first_request_id()
+    {
+        let queued = parser
+            .as_ref()
+            .request(id)
+            .request_type
+            == InputRequestKind::INPUT_REQUEST_QUEUE;
         if complete && !queued {
             break;
         }
+        let mut request = parser
+            .as_mut()
+            .remove_request(id);
         if queued {
-            input_send_queued_reply(request);
-        } else if request == found {
+            input_send_queued_reply(parser.as_ptr(), &mut request);
+        } else if id == found {
             match request_type {
-                input_request_type::INPUT_REQUEST_PALETTE => {
-                    input_request_palette_reply(request, &*palette);
+                InputRequestKind::INPUT_REQUEST_PALETTE => {
+                    input_request_palette_reply(parser.as_ptr(), &request, &*palette);
                 }
-                input_request_type::INPUT_REQUEST_CLIPBOARD => {
-                    input_request_clipboard_reply(request, &*data.cast::<input_request_clipboard_data>());
+                InputRequestKind::INPUT_REQUEST_CLIPBOARD => {
+                    input_request_clipboard_reply(
+                        parser.as_ptr(),
+                        &request,
+                        &*data.cast::<InputClipboardReply>(),
+                    );
                 }
                 _ => {}
             }
             complete = true;
         }
-        input_free_request(request);
-        request = next;
     }
 }
 
-/// Drops the requests waiting for answers from `c`'s terminal.
-pub unsafe fn input_cancel_requests(c: *mut client) {
-    let mut request = (*c)
-        .input_requests
-        .tqh_first;
-    while !request.is_null() {
-        let next = (*request)
-            .centry
-            .tqe_next;
-        input_free_request(request);
-        request = next;
+/// Drops the requests waiting for answers from `client`'s terminal.
+pub unsafe fn input_cancel_requests(core: &CoreState, client: ClientKey) {
+    while let Some(id) = core.with_registry(|registry| {
+        registry
+            .client(client)?
+            .input_requests
+            .front()
+            .copied()
+    }) {
+        let mut parser = core
+            .input_context(id.owner)
+            .expect("input request parser missing");
+        parser
+            .as_mut()
+            .remove_request(id);
     }
 }
 
@@ -4348,15 +4344,15 @@ unsafe fn input_report_current_theme(parser: *mut InputParser) {
         .id
         .get();
     match (*pane).last_theme {
-        client_theme::THEME_DARK => {
+        ClientTheme::THEME_DARK => {
             crate::log_debug!("input_report_current_theme: %{pane_id} dark theme");
             input_reply(parser, false, |reply| reply.bytes(b"\x1B[?997;1n"));
         }
-        client_theme::THEME_LIGHT => {
+        ClientTheme::THEME_LIGHT => {
             crate::log_debug!("input_report_current_theme: %{pane_id} light theme");
             input_reply(parser, false, |reply| reply.bytes(b"\x1B[?997;2n"));
         }
-        client_theme::THEME_UNKNOWN => {
+        ClientTheme::THEME_UNKNOWN => {
             crate::log_debug!("input_report_current_theme: %{pane_id} unknown theme");
         }
         _ => {}
@@ -4379,17 +4375,16 @@ mod tests {
         use std::fmt::Write as _;
         use std::ptr;
 
-        use crate::app::core::CoreState;
+        use crate::app::core::CoreHandle;
         use crate::app::server::tests::message::MessageLog;
-        use crate::app::tmux::{global_options, global_w_options};
-        use crate::config::options::{options_create, options_default, options_free, options_search};
+        use crate::config::options::OptionDef;
         use crate::terminal::colour::{Colour, ColourPalette};
-        use crate::terminal::grid::{Cell, grid_get_cell, grid_get_line};
-        use crate::terminal::screen::{Screen, screen_free, screen_init};
+        use crate::terminal::grid::Cell;
+        use crate::terminal::screen::Screen;
 
         use super::super::{
-            INPUT_BUF_DEFAULT_SIZE, InputParser, input_free, input_init_bytes, input_parse_screen,
-            input_pending, input_set_buffer_size, input_take_replies,
+            INPUT_BUF_DEFAULT_SIZE, InputParser, input_init_bytes, input_parse_screen, input_pending,
+            input_set_buffer_size, input_take_replies,
         };
 
         /// The FNV-1a hash of the transcript the C-shaped parser produced.
@@ -4669,14 +4664,12 @@ mod tests {
         }
 
         /// The state the parser is in, by its tmux name.
-        unsafe fn state_name(parser: *mut InputParser) -> String {
-            unsafe {
-                (*parser)
-                    .state
-                    .name()
-            }
-            .to_string_lossy()
-            .into_owned()
+        fn state_name(parser: &InputParser) -> String {
+            parser
+                .state
+                .name()
+                .to_string_lossy()
+                .into_owned()
         }
 
         fn render_cell(out: &mut String, cell: &Cell) {
@@ -4741,28 +4734,24 @@ mod tests {
                         .map(|colour| (index, colour)))
                     .collect::<Vec<_>>(),
             );
-            let grid = screen.grid;
-            let lines = unsafe { (*grid).history_size + (*grid).height };
+            let grid = screen.grid();
+            let lines = grid.history_size + grid.height;
             for y in 0..lines {
-                let line = unsafe { grid_get_line(grid, y) };
-                let marks = unsafe { (*line).marks };
+                let line = grid.line(y);
+                let marks = line.marks;
                 let _ = write!(
                     out,
                     "{y:2} f{:x} m{},{},{},{},{} ",
-                    unsafe {
-                        (*line)
-                            .flags
-                            .bits()
-                    },
+                    line.flags
+                        .bits(),
                     marks.prompt_column,
                     marks.command_column,
                     marks.output_start_column,
                     marks.output_end_column,
                     marks.exit_status,
                 );
-                for x in 0..unsafe { (*grid).width } {
-                    let mut cell = Cell::default();
-                    unsafe { grid_get_cell(grid, x, y, &mut cell) };
+                for x in 0..grid.width {
+                    let cell = grid.cell(x, y);
                     render_cell(out, &cell);
                 }
                 out.push('\n');
@@ -4770,19 +4759,25 @@ mod tests {
         }
 
         /// Runs one case with one split and renders everything it changed.
-        unsafe fn run(core: &CoreState, case: &Case, split: Split) -> String {
-            unsafe { input_set_buffer_size(case.buffer_size) };
+        unsafe fn run(core: CoreHandle, case: &Case, split: Split) -> String {
+            unsafe { input_set_buffer_size(core, case.buffer_size) };
             let mut screen = Screen::default();
-            unsafe { screen_init(&mut screen, 20, 5, 10) };
+            screen.init(20, 5, 10);
             let mut palette = ColourPalette::default();
-            let parser =
-                unsafe { input_init_bytes(core.handle(), ptr::null_mut(), &mut palette, ptr::null_mut()) };
+            let mut parser = unsafe { input_init_bytes(core, ptr::null_mut(), &mut palette, ptr::null_mut()) };
 
             let mut replies = Vec::new();
             for chunk in split.chunks(&case.bytes) {
                 unsafe {
-                    input_parse_screen(parser, &mut screen, None, ptr::null_mut(), chunk.as_ptr(), chunk.len());
-                    replies.extend(input_take_replies(parser));
+                    input_parse_screen(
+                        parser.as_mut(),
+                        &mut screen,
+                        None,
+                        crate::terminal::screen_write::WriterTarget::Detached,
+                        chunk.as_ptr(),
+                        chunk.len(),
+                    );
+                    replies.extend(input_take_replies(parser.as_mut()));
                 }
             }
 
@@ -4790,16 +4785,16 @@ mod tests {
             let _ = writeln!(
                 out,
                 "state {} pending {} replies {}",
-                unsafe { state_name(parser) },
-                escaped(unsafe { input_pending(&*parser) }),
+                state_name(&parser),
+                escaped(input_pending(&parser)),
                 escaped(&replies),
             );
             unsafe { render_screen(&mut out, &mut screen, &palette) };
 
             unsafe {
-                input_free(parser);
-                screen_free(&mut screen);
-                input_set_buffer_size(INPUT_BUF_DEFAULT_SIZE);
+                drop(parser);
+                screen.free();
+                input_set_buffer_size(core, INPUT_BUF_DEFAULT_SIZE);
             }
             out
         }
@@ -4816,20 +4811,45 @@ mod tests {
         /// The process-wide options the parser reads, set for the corpus.
         unsafe fn install_options() {
             unsafe {
+                let core = crate::app::core::current_core();
                 for (name, value) in
                     [(c"extended-keys", None), (c"get-clipboard", None), (c"set-clipboard", Some(2))]
                 {
-                    assert!(!options_default(global_options, options_search(name.as_ptr())).is_null());
+                    {
+                        let mut global_options = core
+                            .state()
+                            .global_options()
+                            .borrow_mut();
+                        let definition =
+                            OptionDef::find(name.to_bytes()).expect("input option is in the schema");
+                        global_options.set_default(definition);
+                    }
                     if let Some(value) = value {
-                        (&mut *global_options).set_number(name.to_bytes(), value);
+                        let options = core
+                            .state()
+                            .global_options();
+                        options
+                            .borrow_mut()
+                            .set_number(name.to_bytes(), value);
                     }
                 }
-                assert!(global_w_options.is_null(), "another test left window options behind");
-                global_w_options = options_create(None);
                 for (name, value) in [(c"cursor-style", None), (c"allow-passthrough", Some(1))] {
-                    assert!(!options_default(global_w_options, options_search(name.as_ptr())).is_null());
+                    {
+                        let mut global_window_options = core
+                            .state()
+                            .global_window_options()
+                            .borrow_mut();
+                        let definition =
+                            OptionDef::find(name.to_bytes()).expect("input option is in the schema");
+                        global_window_options.set_default(definition);
+                    }
                     if let Some(value) = value {
-                        (&mut *global_w_options).set_number(name.to_bytes(), value);
+                        let options = core
+                            .state()
+                            .global_window_options();
+                        options
+                            .borrow_mut()
+                            .set_number(name.to_bytes(), value);
                     }
                 }
             }
@@ -4841,14 +4861,14 @@ mod tests {
             let _entered = runtime.enter();
             let _options = unsafe { MessageLog::new(1000, 0) };
             unsafe { install_options() };
-            let core = CoreState::new();
+            let core = crate::app::core::current_core();
 
             let mut transcript = String::new();
             for case in corpus() {
-                let whole = unsafe { run(&core, &case, Split::Whole) };
+                let whole = unsafe { run(core, &case, Split::Whole) };
                 let _ = write!(transcript, "== {} ==\n{whole}", case.name);
                 for split in &SPLITS[1..] {
-                    let result = unsafe { run(&core, &case, *split) };
+                    let result = unsafe { run(core, &case, *split) };
                     if result == whole {
                         let _ = writeln!(transcript, "{}: same", split.label());
                     } else {
@@ -4857,10 +4877,6 @@ mod tests {
                 }
             }
 
-            unsafe {
-                options_free(global_w_options);
-                global_w_options = ptr::null_mut();
-            }
             if let Some(path) = std::env::var_os(TRANSCRIPT_ENV) {
                 std::fs::write(path, &transcript).expect("failed to write the transcript");
             }
@@ -4881,8 +4897,7 @@ mod tests {
         use crate::runtime::deadline::{DeadlineKind, DeadlineOwner};
 
         use super::super::{
-            InputParser, input_deadline_state, input_free, input_free_request, input_init, input_make_request,
-            input_request_type,
+            InputParser, InputRequestKind, input_deadline_state, input_init, input_make_request,
         };
 
         const INPUT_ALLOC_FAILURE_CHILD_ENV: &str = "SOMA_INPUT_ALLOC_FAILURE_CHILD";
@@ -4904,51 +4919,51 @@ mod tests {
         }
 
         #[test]
-        fn input_request_box_lifecycle_preserves_parser_queue_and_deadline_cleanup() {
+        fn input_request_queue_lifecycle_preserves_order_and_deadline_cleanup() {
             let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
             let _entered = runtime.enter();
             let core = Box::new(CoreState::new());
             let handle = core.handle();
-            let input = unsafe { input_init(handle, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
-            let owner = DeadlineOwner::Input(unsafe { input_deadline_state(&*input) }.owner);
+            let mut input = unsafe { input_init(handle, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
+            let owner = DeadlineOwner::Input(input_deadline_state(&input).owner);
 
-            let request = unsafe { input_make_request(input, input_request_type::INPUT_REQUEST_QUEUE) };
-            assert_eq!(unsafe { (*input).request_count }, 1);
+            let first = unsafe { input_make_request(input.as_mut(), InputRequestKind::INPUT_REQUEST_QUEUE) };
+            let middle = unsafe { input_make_request(input.as_mut(), InputRequestKind::INPUT_REQUEST_PALETTE) };
+            let last = unsafe { input_make_request(input.as_mut(), InputRequestKind::INPUT_REQUEST_QUEUE) };
             assert_eq!(
-                unsafe {
-                    (*input)
-                        .requests
-                        .tqh_first
-                },
-                request
+                input
+                    .requests
+                    .len(),
+                3
             );
+            assert_eq!(input.first_request_id(), Some(first));
             assert_eq!(unsafe { handle.deadline_count() }, 1);
             assert!(unsafe { handle.is_armed(owner, DeadlineKind::InputRequest) });
 
-            unsafe { input_free_request(request) };
-            assert_eq!(unsafe { (*input).request_count }, 0);
-            assert!(
-                unsafe {
-                    (*input)
-                        .requests
-                        .tqh_first
-                }
-                .is_null()
-            );
+            input.remove_request(middle);
             assert_eq!(
-                unsafe {
-                    (*input)
-                        .requests
-                        .tqh_last
-                },
-                unsafe {
-                    &raw mut (*input)
-                        .requests
-                        .tqh_first
-                }
+                input
+                    .requests
+                    .len(),
+                2
+            );
+            assert_eq!(input.first_request_id(), Some(first));
+            assert!(
+                input
+                    .request(last)
+                    .request_type
+                    == InputRequestKind::INPUT_REQUEST_QUEUE
             );
 
-            unsafe { input_free(input) };
+            input.remove_request(first);
+            input.remove_request(last);
+            assert!(
+                input
+                    .requests
+                    .is_empty()
+            );
+
+            drop(input);
             assert_eq!(unsafe { handle.input_context_count() }, 0);
             assert_eq!(unsafe { handle.deadline_count() }, 0);
         }
@@ -5026,15 +5041,194 @@ mod tests {
             if std::env::var_os(INPUT_ALLOC_FAILURE_CHILD_ENV).is_none() {
                 return;
             }
-            unsafe {
-                log_add_level();
-                log_open(c"input-allocation".as_ptr());
-            }
+            log_add_level();
+            log_open(b"input-allocation");
             let core = Box::new(CoreState::new());
             // The injected first allocation must fail before any event backend is touched.
-            let input = unsafe { input_init(core.handle(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
-            unsafe { input_free(input) };
+            let _input = unsafe { input_init(core.handle(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
             panic!("input_init returned after injected posix_memalign failure");
+        }
+    }
+
+    mod input_request_lifetimes {
+        use std::collections::VecDeque;
+        use std::ptr;
+
+        use crate::app::core::{CoreHandle, CoreState};
+        use crate::app::server_client::Client;
+        use crate::mux::model::ClientKey;
+        use crate::terminal::colour::Colour;
+
+        use super::super::{
+            InputPaletteReply, InputParser, InputRequestId, InputRequestKind, input_cancel_requests, input_init,
+            input_init_bytes, input_make_request, input_reply, input_request_reply, input_take_replies,
+        };
+
+        struct RegisteredClient {
+            core: CoreHandle,
+            key: ClientKey,
+        }
+
+        impl RegisteredClient {
+            unsafe fn new(core: CoreHandle) -> Self {
+                let mut owner = Box::new(Client::empty());
+                owner.input_requests = VecDeque::new();
+                owner.core_handle = Some(core);
+                let pointer = owner.as_mut() as *mut Client;
+                let key = core
+                    .with_registry(|registry| registry.try_insert_client(owner))
+                    .unwrap_or_else(|_| panic!("failed to register test client"));
+                (*pointer).model_key = Some(key);
+                Self {
+                    core,
+                    key,
+                }
+            }
+
+            unsafe fn pointer(&self) -> *mut Client {
+                self.core
+                    .with_registry(|registry| {
+                        registry
+                            .client(self.key)
+                            .map_or(ptr::null_mut(), |client| ptr::from_ref(client).cast_mut())
+                    })
+            }
+
+            unsafe fn requests(&self) -> &VecDeque<InputRequestId> {
+                &(*self.pointer()).input_requests
+            }
+
+            unsafe fn link_palette_request(&mut self, parser: *mut InputParser, index: i32) -> InputRequestId {
+                let id = input_make_request(parser, InputRequestKind::INPUT_REQUEST_PALETTE);
+                let request = (&mut *parser).request_mut(id);
+                request.client = Some(self.key);
+                request.index = index;
+                let requests = &mut (*self.pointer()).input_requests;
+                requests.push_back(id);
+                id
+            }
+
+            unsafe fn free(self) {
+                assert!(
+                    self.requests()
+                        .is_empty()
+                );
+                let pointer = self.pointer();
+                assert!(
+                    self.core
+                        .with_registry(|registry| registry.detach_client(self.key))
+                );
+                assert_eq!(
+                    self.core
+                        .with_registry(|registry| registry.unpin_client(self.key)),
+                    Ok(0)
+                );
+                let owner = self
+                    .core
+                    .with_registry(|registry| registry.remove_client(self.key))
+                    .expect("test client registration missing");
+                assert_eq!(owner.as_ref() as *const Client as *mut Client, pointer);
+                drop(owner);
+            }
+        }
+
+        #[test]
+        fn parser_teardown_removes_its_ids_from_the_client() {
+            let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let core = Box::new(CoreState::new());
+            let mut client = unsafe { RegisteredClient::new(core.handle()) };
+            let mut parser =
+                unsafe { input_init(core.handle(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
+
+            unsafe { client.link_palette_request(parser.as_mut(), 1) };
+            assert_eq!(
+                unsafe {
+                    client
+                        .requests()
+                        .len()
+                },
+                1
+            );
+
+            drop(parser);
+            assert!(unsafe {
+                client
+                    .requests()
+                    .is_empty()
+            });
+            unsafe { client.free() };
+        }
+
+        #[test]
+        fn client_teardown_removes_its_requests_from_the_parser_owner() {
+            let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let core = Box::new(CoreState::new());
+            let mut client = unsafe { RegisteredClient::new(core.handle()) };
+            let mut parser =
+                unsafe { input_init(core.handle(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
+
+            unsafe { client.link_palette_request(parser.as_mut(), 1) };
+            unsafe { input_cancel_requests(core.as_ref(), client.key) };
+
+            assert!(unsafe {
+                client
+                    .requests()
+                    .is_empty()
+            });
+            assert!(
+                parser
+                    .requests
+                    .is_empty()
+            );
+            drop(parser);
+            unsafe { client.free() };
+        }
+
+        #[test]
+        fn client_reply_discards_earlier_queries_then_releases_queued_replies_in_parser_order() {
+            let runtime = crate::runtime::build_current_thread().expect("failed to build test runtime");
+            let _entered = runtime.enter();
+            let core = Box::new(CoreState::new());
+            let mut client = unsafe { RegisteredClient::new(core.handle()) };
+            let mut parser =
+                unsafe { input_init_bytes(core.handle(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
+
+            unsafe {
+                client.link_palette_request(parser.as_mut(), 1);
+                client.link_palette_request(parser.as_mut(), 3);
+                input_reply(parser.as_mut(), true, |reply| reply.bytes(b"queued"));
+            }
+            let mut reply = InputPaletteReply {
+                idx: 3,
+                c: i32::from(Colour::Rgb(0x0a, 0xb0, 0xff)),
+            };
+            unsafe {
+                input_request_reply(
+                    core.as_ref(),
+                    client.key,
+                    InputRequestKind::INPUT_REQUEST_PALETTE,
+                    ptr::from_mut(&mut reply).cast(),
+                );
+            }
+
+            assert_eq!(
+                unsafe { input_take_replies(parser.as_mut()) },
+                b"\x1B]4;3;rgb:0a0a/b0b0/ffff\x1B\\queued".to_vec(),
+            );
+            assert!(unsafe {
+                client
+                    .requests()
+                    .is_empty()
+            });
+            assert!(
+                parser
+                    .requests
+                    .is_empty()
+            );
+            drop(parser);
+            unsafe { client.free() };
         }
     }
 
@@ -5043,14 +5237,11 @@ mod tests {
         use std::process::Command;
         use std::ptr;
 
-        use crate::app::core::CoreState;
-        use crate::app::tmux::global_options;
-        use crate::config::options::{options_create, options_default, options_free, options_search};
-        use crate::terminal::screen::{Screen, screen_free, screen_init};
+        use crate::app::core::CoreOwner;
+        use crate::config::options::OptionDef;
+        use crate::terminal::screen::Screen;
 
-        use super::super::{
-            InputParser, input_free, input_ground, input_init, input_parse_screen, input_pending,
-        };
+        use super::super::{InputParser, input_ground, input_init, input_parse_screen, input_pending};
 
         const CHILD_ENV: &str = "SOMA_WP8_PENDING_PARSER_CHILD";
         const PRESERVE_TEST: &str =
@@ -5059,25 +5250,27 @@ mod tests {
             "terminal::input::tests::pending::capture_pending_borrows_the_parser_owned_prefix";
 
         struct ParserFixture {
-            context: *mut InputParser,
+            context: Option<Box<InputParser>>,
             screen: Screen,
-            _core: Box<CoreState>,
+            _core: CoreOwner,
         }
 
         impl ParserFixture {
             unsafe fn new() -> Self {
-                assert!(unsafe { global_options.is_null() });
-                unsafe {
-                    global_options = options_create(None);
-                    let entry = options_search(c"extended-keys".as_ptr());
-                    assert!(!entry.is_null());
-                    assert!(!options_default(global_options, entry).is_null());
+                let core = crate::app::core::test_core();
+                {
+                    let mut global_options = core
+                        .handle()
+                        .state()
+                        .global_options()
+                        .borrow_mut();
+                    let definition = OptionDef::find(b"extended-keys").expect("extended-keys is in the schema");
+                    global_options.set_default(definition);
                 }
 
                 let mut screen = Screen::default();
-                unsafe { screen_init(&mut screen, 80, 24, 0) };
-                let core = Box::new(CoreState::new());
-                let context = unsafe { parser(core.handle()) };
+                screen.init(80, 24, 0);
+                let context = Some(unsafe { parser(core.handle()) });
                 Self {
                     context,
                     screen,
@@ -5086,27 +5279,34 @@ mod tests {
             }
 
             unsafe fn parse(&mut self, bytes: &[u8]) {
+                let context = self.context();
                 unsafe {
                     input_parse_screen(
-                        self.context,
+                        context,
                         &mut self.screen,
                         None,
-                        ptr::null_mut(),
+                        crate::terminal::screen_write::WriterTarget::Detached,
                         bytes.as_ptr(),
                         bytes.len(),
                     )
                 };
             }
+
+            fn context(&mut self) -> *mut InputParser {
+                self.context
+                    .as_deref_mut()
+                    .expect("parser fixture has no context")
+            }
         }
 
         impl Drop for ParserFixture {
             fn drop(&mut self) {
-                unsafe {
-                    input_free(self.context);
-                    screen_free(&mut self.screen);
-                    options_free(global_options);
-                    global_options = ptr::null_mut();
-                }
+                drop(
+                    self.context
+                        .take(),
+                );
+                self.screen
+                    .free();
             }
         }
 
@@ -5153,7 +5353,7 @@ mod tests {
             true
         }
 
-        unsafe fn parser(core: crate::app::core::CoreHandle) -> *mut InputParser {
+        unsafe fn parser(core: crate::app::core::CoreHandle) -> Box<InputParser> {
             input_init(core, ptr::null_mut(), ptr::null_mut(), ptr::null_mut())
         }
 
@@ -5171,32 +5371,32 @@ mod tests {
 
             {
                 let mut fixture = unsafe { ParserFixture::new() };
-                let context = fixture.context;
+                let context = fixture.context();
                 unsafe { fixture.parse(b"\x1b") };
                 assert_eq!(unsafe { pending(context) }, b"\x1b");
                 unsafe { fixture.parse(b"[31") };
                 assert_eq!(unsafe { pending(context) }, b"\x1b[31");
-                unsafe { input_ground(context) };
+                unsafe { input_ground(&mut *context) };
                 assert!(unsafe { pending(context) }.is_empty());
             }
 
             {
                 let mut fixture = unsafe { ParserFixture::new() };
-                let context = fixture.context;
+                let context = fixture.context();
                 unsafe { fixture.parse(b"\x1b]0;") };
                 unsafe { fixture.parse(b"split title") };
                 assert_eq!(unsafe { pending(context) }, b"\x1b]0;split title");
-                unsafe { input_ground(context) };
+                unsafe { input_ground(&mut *context) };
                 assert!(unsafe { pending(context) }.is_empty());
             }
 
             let mut fixture = unsafe { ParserFixture::new() };
-            let context = fixture.context;
+            let context = fixture.context();
             unsafe { fixture.parse(b"\xf0") };
             unsafe { fixture.parse(b"\x9f") };
             assert!(unsafe { pending(context) }.is_empty());
             assert!(unsafe { (*context).utf8_started });
-            unsafe { input_ground(context) };
+            unsafe { input_ground(&mut *context) };
             assert!(unsafe { pending(context) }.is_empty());
         }
 
@@ -5208,7 +5408,7 @@ mod tests {
             let runtime = crate::runtime::build_current_thread().unwrap();
             let _entered = runtime.enter();
             let mut fixture = unsafe { ParserFixture::new() };
-            let context = fixture.context;
+            let context = fixture.context();
             unsafe { fixture.parse(b"\x1b]52;c;truncated") };
 
             let first = unsafe { input_pending(&*context) };
@@ -5236,23 +5436,22 @@ mod tests {
         use crate::app::core::CoreState;
         use crate::app::log::{log_add_level, log_open};
         use crate::app::server::tests::message::MessageLog;
-        use crate::app::tmux::global_options;
-        use crate::config::options::{options_default, options_search};
+        use crate::config::options::OptionDef;
         use crate::platform::alloc_failure_harness::{
             arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
         };
-        use crate::terminal::screen::{Screen, ScreenMode, screen_free, screen_init};
+        use crate::terminal::screen::{Screen, ScreenMode};
 
         use super::super::{
-            Colour, InputParser, getversion, input_end_type, input_free, input_init_bytes, input_make_request,
-            input_osc_colour_reply, input_parse_screen, input_reply, input_request_timer_expired,
-            input_request_type, input_take_replies,
+            Colour, InputParser, InputRequestKind, InputTerminator, getversion, input_init_bytes,
+            input_make_request, input_osc_colour_reply, input_parse_screen, input_reply,
+            input_request_timer_expired, input_take_replies,
         };
 
         /// A parser with no pane, whose replies stay in the context so a case can read
         /// exactly what the terminal would have received.
         pub(super) struct ReplyFixture {
-            pub(super) context: *mut InputParser,
+            context: Box<InputParser>,
             pub(super) screen: Screen,
             core: Box<CoreState>,
             /// Exclusive use of the process-wide server options every screen reads.
@@ -5261,13 +5460,18 @@ mod tests {
 
         impl ReplyFixture {
             pub(super) unsafe fn new() -> Self {
-                let options = MessageLog::new(1000, 0);
-                let entry = options_search(c"extended-keys".as_ptr());
-                assert!(!entry.is_null(), "extended-keys is not a known option");
-                assert!(!options_default(global_options, entry).is_null());
+                let options = unsafe { MessageLog::new(1000, 0) };
+                let definition = OptionDef::find(b"extended-keys").expect("extended-keys is a known option");
+                let core = crate::app::core::current_core();
+                let global_options = core
+                    .state()
+                    .global_options();
+                global_options
+                    .borrow_mut()
+                    .set_default(definition);
 
                 let mut screen = Screen::default();
-                screen_init(&mut screen, 80, 24, 0);
+                screen.init(80, 24, 0);
                 let core = Box::new(CoreState::new());
                 let context = input_init_bytes(core.handle(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
                 Self {
@@ -5280,10 +5484,11 @@ mod tests {
 
             pub(super) unsafe fn parse(&mut self, bytes: &[u8]) {
                 input_parse_screen(
-                    self.context,
+                    self.context
+                        .as_mut(),
                     &mut self.screen,
                     None,
-                    ptr::null_mut(),
+                    crate::terminal::screen_write::WriterTarget::Detached,
                     bytes.as_ptr(),
                     bytes.len(),
                 );
@@ -5291,7 +5496,15 @@ mod tests {
 
             /// The bytes written back so far, and clears them for the next step.
             pub(super) unsafe fn replies(&mut self) -> Vec<u8> {
-                input_take_replies(self.context)
+                input_take_replies(
+                    self.context
+                        .as_mut(),
+                )
+            }
+
+            pub(super) fn context(&mut self) -> *mut InputParser {
+                self.context
+                    .as_mut()
             }
 
             pub(super) unsafe fn free(self) {
@@ -5301,8 +5514,8 @@ mod tests {
                     core,
                     _options,
                 } = self;
-                input_free(context);
-                screen_free(&mut screen);
+                drop(context);
+                screen.free();
                 assert_eq!(
                     core.handle()
                         .input_context_count(),
@@ -5326,15 +5539,17 @@ mod tests {
             let mut fixture = unsafe { ReplyFixture::new() };
             unsafe {
                 fixture.parse(b"a\x1B[?1049h\x1B[1;71H");
-                crate::terminal::screen::screen_resize(&mut fixture.screen, 1, 24, false);
+                fixture
+                    .screen
+                    .resize(1, 24, false);
                 assert_eq!(
                     (
                         fixture
                             .screen
                             .cursor_x,
-                        (*fixture
+                        fixture
                             .screen
-                            .grid)
+                            .grid()
                             .width
                     ),
                     (70, 1)
@@ -5347,9 +5562,9 @@ mod tests {
                     70
                 );
                 assert_eq!(
-                    (*fixture
+                    fixture
                         .screen
-                        .grid)
+                        .grid()
                         .width,
                     1
                 );
@@ -5404,12 +5619,12 @@ mod tests {
             let colour = i32::from(Colour::Rgb(0x0a, 0xb0, 0xff));
 
             unsafe {
-                input_osc_colour_reply(fixture.context, false, 4, 3, colour, input_end_type::INPUT_END_ST);
+                input_osc_colour_reply(fixture.context(), false, 4, 3, colour, InputTerminator::INPUT_END_ST);
             }
             assert_eq!(unsafe { fixture.replies() }, b"\x1B]4;3;rgb:0a0a/b0b0/ffff\x1B\\".to_vec(),);
 
             unsafe {
-                input_osc_colour_reply(fixture.context, false, 11, -1, colour, input_end_type::INPUT_END_BEL);
+                input_osc_colour_reply(fixture.context(), false, 11, -1, colour, InputTerminator::INPUT_END_BEL);
             }
             assert_eq!(unsafe { fixture.replies() }, b"\x1B]11;rgb:0a0a/b0b0/ffff\x07".to_vec(),);
 
@@ -5472,32 +5687,30 @@ mod tests {
 
             // A palette request the terminal has not answered yet. Everything replied
             // to after it has to wait, or it would overtake that answer.
-            let outstanding =
-                unsafe { input_make_request(fixture.context, input_request_type::INPUT_REQUEST_PALETTE) };
+            unsafe { input_make_request(fixture.context(), InputRequestKind::INPUT_REQUEST_PALETTE) };
             unsafe {
                 fixture.parse(b"\x1B[c");
                 fixture.parse(b"\x1B[5n");
             }
-            assert_eq!(unsafe { (*fixture.context).request_count }, 3);
+            assert_eq!(
+                fixture
+                    .context
+                    .requests
+                    .len(),
+                3
+            );
             assert!(unsafe { fixture.replies() }.is_empty(), "a reply overtook the outstanding request",);
 
             // Time out every request, which is what releases the queued replies when
             // the terminal never answers.
-            let mut request = unsafe {
-                (*fixture.context)
-                    .requests
-                    .tqh_first
-            };
-            while !request.is_null() {
-                unsafe {
-                    (*request).t = 0;
-                    request = (*request)
-                        .entry
-                        .tqe_next;
-                }
+            for (_, request) in &mut fixture
+                .context
+                .requests
+            {
+                request.created_at = 0;
             }
             unsafe {
-                input_request_timer_expired(fixture.context);
+                input_request_timer_expired(fixture.context());
             }
 
             assert_eq!(
@@ -5505,16 +5718,12 @@ mod tests {
                 b"\x1B[?1;2c\x1B[0n".to_vec(),
                 "queued replies left in the wrong order",
             );
-            assert_eq!(unsafe { (*fixture.context).request_count }, 0);
             assert!(
-                unsafe {
-                    (*fixture.context)
-                        .requests
-                        .tqh_first
-                }
-                .is_null()
+                fixture
+                    .context
+                    .requests
+                    .is_empty()
             );
-            let _ = outstanding;
 
             unsafe { fixture.free() };
         }
@@ -5525,9 +5734,15 @@ mod tests {
             let _entered = runtime.enter();
             let mut fixture = unsafe { ReplyFixture::new() };
 
-            unsafe { input_make_request(fixture.context, input_request_type::INPUT_REQUEST_PALETTE) };
+            unsafe { input_make_request(fixture.context(), InputRequestKind::INPUT_REQUEST_PALETTE) };
             unsafe { fixture.parse(b"\x1B[c") };
-            assert_eq!(unsafe { (*fixture.context).request_count }, 2);
+            assert_eq!(
+                fixture
+                    .context
+                    .requests
+                    .len(),
+                2
+            );
             assert!(unsafe { fixture.replies() }.is_empty());
 
             // The queued reply is never sent, and its owner ends with the parser.
@@ -5632,13 +5847,11 @@ mod tests {
                 return;
             }
             // `fatal` reports to the log file rather than to a standard stream.
-            unsafe {
-                log_add_level();
-                log_open(c"input-reply-allocation".as_ptr());
-            }
+            log_add_level();
+            log_open(b"input-reply-allocation");
 
             let core = Box::new(CoreState::new());
-            let context =
+            let mut context =
                 unsafe { input_init_bytes(core.handle(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
 
             // The payload is built with spare capacity, before arming, so neither its
@@ -5648,10 +5861,10 @@ mod tests {
             payload.resize(REPLY_SIZE, b'x');
 
             arm_interposer();
-            unsafe { input_reply(context, false, |reply| reply.bytes(&payload)) };
+            unsafe { input_reply(context.as_mut(), false, |reply| reply.bytes(&payload)) };
 
             assert_eq!(
-                unsafe { input_take_replies(context) },
+                unsafe { input_take_replies(context.as_mut()) },
                 payload,
                 "the reply did not reach the parser's sink",
             );
@@ -5670,10 +5883,10 @@ mod tests {
         use std::ffi::CString;
         use std::ptr;
 
-        use crate::platform::compat::strtonum::strtonum_bytes;
+        use crate::platform::compat::strtonum::strtonum;
         use crate::platform::libc_bindings::{strchr, strncmp, strpbrk, strsep, strstr, strtol};
         use crate::terminal::colour::Colour;
-        use crate::terminal::grid::{Cell, CellAttributes, grid_get_cell, grid_get_line};
+        use crate::terminal::grid::{Cell, CellAttributes};
 
         use super::super::{
             HyperlinkRequest, INT_MAX, PaletteList, ProgressRequest, apply_sgr_sub_parameters,
@@ -5987,7 +6200,7 @@ mod tests {
                     if field.contains(&b'=') {
                         return 0;
                     }
-                    match strtonum_bytes(&field, 0, 255) {
+                    match strtonum(&field, 0, 255) {
                         Ok(status) => status as i32,
                         Err(_) => 255,
                     }
@@ -6124,7 +6337,7 @@ mod tests {
                         }
                         if *out != 0 {
                             let value = CStr::from_ptr(out).to_bytes();
-                            let Ok(value) = strtonum_bytes(value, 0, i64::from(INT_MAX)) else {
+                            let Ok(value) = strtonum(value, 0, i64::from(INT_MAX)) else {
                                 return;
                             };
                             p[n] = value as i32;
@@ -6273,18 +6486,17 @@ mod tests {
 
             // REP stops at the right edge rather than wrapping.
             unsafe { fixture.parse(b"\x1B[1;1Hx\x1B[2147483647b") };
-            let grid = fixture
-                .screen
-                .grid;
-            let character = |x, y| {
-                let mut cell = Cell::default();
-                unsafe { grid_get_cell(grid, x, y, &mut cell) };
+            let character = |fixture: &ReplyFixture, x, y| {
+                let cell = fixture
+                    .screen
+                    .grid()
+                    .cell(x, y);
                 cell.character
                     .as_bytes()
                     .to_vec()
             };
-            assert_eq!(character(79, 0), b"x");
-            assert_eq!(character(0, 1), b" ");
+            assert_eq!(character(&fixture, 79, 0), b"x");
+            assert_eq!(character(&fixture, 0, 1), b" ");
 
             // A scroll region past the screen is refused.
             unsafe { fixture.parse(b"\x1B[2147483647;2147483647r") };
@@ -6307,13 +6519,15 @@ mod tests {
                 fixture.parse(b"\x1B[2;1H\x1B[38;5;1m\x1B[38;2;2147483647;7;7mA");
                 fixture.parse(b"\x1B[48;5;2m\x1B[48:5:2147483647mB\x1B[0m");
             }
-            let colours = |x| {
-                let mut cell = Cell::default();
-                unsafe { grid_get_cell(grid, x, 1, &mut cell) };
+            let colours = |fixture: &ReplyFixture, x| {
+                let cell = fixture
+                    .screen
+                    .grid()
+                    .cell(x, 1);
                 (cell.foreground, cell.background)
             };
-            assert_eq!(colours(0), (Colour::Palette(1), Colour::Default));
-            assert_eq!(colours(1), (Colour::Palette(1), Colour::Default));
+            assert_eq!(colours(&fixture, 0), (Colour::Palette(1), Colour::Default));
+            assert_eq!(colours(&fixture, 1), (Colour::Palette(1), Colour::Default));
 
             // Every parameter slot at INT_MAX, for sequences that loop over them.
             let mut full = b"\x1B[".to_vec();
@@ -6347,7 +6561,11 @@ mod tests {
                 0
             );
             unsafe { fixture.parse(b"\x1B[3;1H\x1B]133;D;99999999999999999999\x07") };
-            let marks = unsafe { (*grid_get_line(grid, 2)).marks };
+            let marks = fixture
+                .screen
+                .grid()
+                .line(2)
+                .marks;
             assert_eq!(marks.exit_status, 255);
 
             unsafe { fixture.free() };
@@ -6359,7 +6577,7 @@ mod tests {
         use crate::app::core::CoreState;
         use crate::terminal::screen_write::WriteLine;
 
-        unsafe fn parser(core: CoreHandle) -> *mut InputParser {
+        unsafe fn parser(core: CoreHandle) -> Box<InputParser> {
             input_init(core, ptr::null_mut(), ptr::null_mut(), ptr::null_mut())
         }
 
@@ -6369,36 +6587,30 @@ mod tests {
             let entered = runtime.enter();
             let core = Box::new(CoreState::new());
             let handle = core.handle();
-            let context = unsafe { parser(handle) };
-            let state = unsafe { input_deadline_state(&*context) };
+            let mut context = unsafe { parser(handle) };
+            let state = input_deadline_state(&context);
             let owner = DeadlineOwner::Input(state.owner);
 
-            unsafe {
-                input_arm_deadline(context, DeadlineKind::InputGround, Instant::now() + Duration::from_secs(5));
-            }
+            input_arm_deadline(&context, DeadlineKind::InputGround, Instant::now() + Duration::from_secs(5));
             assert_eq!(unsafe { handle.input_context_count() }, 1);
             assert_eq!(unsafe { handle.deadline_count() }, 1);
             assert!(unsafe { handle.is_armed(owner, DeadlineKind::InputGround) });
 
-            unsafe {
-                input_arm_deadline(context, DeadlineKind::InputGround, Instant::now() + Duration::from_secs(6));
-            }
+            input_arm_deadline(&context, DeadlineKind::InputGround, Instant::now() + Duration::from_secs(6));
             assert_eq!(unsafe { handle.deadline_count() }, 1, "rearm inserted a stale record");
 
-            unsafe { input_cancel_deadline(context, DeadlineKind::InputGround) };
+            input_cancel_deadline(&context, DeadlineKind::InputGround);
             assert_eq!(unsafe { handle.deadline_count() }, 0);
 
-            unsafe {
-                input_arm_deadline(context, DeadlineKind::InputGround, Instant::now() + Duration::from_secs(5));
-                input_arm_deadline(
-                    context,
-                    DeadlineKind::InputRequest,
-                    Instant::now() + Duration::from_micros(100_000),
-                );
-            }
+            input_arm_deadline(&context, DeadlineKind::InputGround, Instant::now() + Duration::from_secs(5));
+            input_arm_deadline(
+                &context,
+                DeadlineKind::InputRequest,
+                Instant::now() + Duration::from_micros(100_000),
+            );
             assert_eq!(unsafe { handle.deadline_count() }, 2);
 
-            unsafe { input_free(context) };
+            drop(context);
             assert_eq!(unsafe { handle.input_context_count() }, 0);
             assert_eq!(unsafe { handle.deadline_count() }, 0, "parser drop retained driver deadlines");
             drop(entered);
@@ -6413,9 +6625,9 @@ mod tests {
             let pane = unsafe { parser(handle) };
             let popup = unsafe { parser(handle) };
             let copy = unsafe { parser(handle) };
-            let pane_state = unsafe { input_deadline_state(&*pane) };
-            let popup_state = unsafe { input_deadline_state(&*popup) };
-            let copy_state = unsafe { input_deadline_state(&*copy) };
+            let pane_state = input_deadline_state(&pane);
+            let popup_state = input_deadline_state(&popup);
+            let copy_state = input_deadline_state(&copy);
 
             assert_ne!(pane_state.owner, popup_state.owner);
             assert_ne!(pane_state.owner, copy_state.owner);
@@ -6426,11 +6638,9 @@ mod tests {
             assert_ne!(popup_state.request_order, copy_state.request_order);
             assert_eq!(unsafe { handle.input_context_count() }, 3);
 
-            unsafe {
-                input_free(pane);
-                input_free(popup);
-                input_free(copy);
-            }
+            drop(pane);
+            drop(popup);
+            drop(copy);
             assert_eq!(unsafe { handle.input_context_count() }, 0);
             drop(entered);
         }
@@ -6441,29 +6651,27 @@ mod tests {
             let entered = runtime.enter();
             let core = Box::new(CoreState::new());
             let handle = core.handle();
-            let context = unsafe { parser(handle) };
+            let mut context = unsafe { parser(handle) };
             let mut target = Screen::default();
             target
                 .write_list
                 .push(WriteLine::default());
-            unsafe {
-                (*context)
-                    .writer
-                    .screen = &raw mut target;
-            }
             let partial = b"\x1b]0;partial";
 
-            unsafe { input_parse(context, partial.as_ptr(), partial.len()) };
-            assert_ne!(unsafe { (*context).state }, InputState::Ground);
+            // No grid: the parser only has to reach its string state, not draw.
+            let mut writer = ScreenWriter::resume(&mut target, Default::default());
+            unsafe { input_parse(context.as_mut(), &mut writer, partial.as_ptr(), partial.len()) };
+            context.writer = writer.into_state();
+            assert_ne!(context.state, InputState::Ground);
             assert_eq!(unsafe { handle.deadline_count() }, 1);
 
             let due = unsafe { handle.pop_due_for_test(Instant::now() + Duration::from_secs(6)) }
                 .expect("ground deadline was not due");
             unsafe { input_handle_deadline(handle, due) };
 
-            assert_eq!(unsafe { (*context).state }, InputState::Ground);
+            assert_eq!(context.state, InputState::Ground);
             assert_eq!(unsafe { handle.deadline_count() }, 0, "ground timeout remained armed");
-            unsafe { input_free(context) };
+            drop(context);
             drop(entered);
         }
 
@@ -6473,14 +6681,12 @@ mod tests {
             let entered = runtime.enter();
             let core = Box::new(CoreState::new());
             let handle = core.handle();
-            let context = unsafe { parser(handle) };
+            let mut context = unsafe { parser(handle) };
 
-            unsafe {
-                input_arm_deadline(context, DeadlineKind::InputGround, Instant::now());
-            }
+            input_arm_deadline(&context, DeadlineKind::InputGround, Instant::now());
             let due = unsafe { handle.pop_due_for_test(Instant::now() + Duration::from_secs(1)) }
                 .expect("ground deadline was not due");
-            unsafe { input_free(context) };
+            drop(context);
 
             unsafe { input_handle_deadline(handle, due) };
             assert_eq!(unsafe { handle.input_context_count() }, 0);

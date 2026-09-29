@@ -1,7 +1,6 @@
+#![deny(unsafe_code)]
 //! Copy-mode cursor motions over a grid: by character, line, word, jump
 //! target and indentation, following wrapped lines where tmux does.
-
-use std::ffi::CStr;
 
 use crate::terminal::grid::{Cell, CellFlags, Grid, LineFlags};
 use crate::terminal::utf8::Utf8Char;
@@ -17,7 +16,7 @@ pub struct GridReader<'a> {
 
 impl<'a> GridReader<'a> {
     /// What the word motions skip between words.
-    pub const WHITESPACE: &'static CStr = c"\t ";
+    pub const WHITESPACE: &'static [u8] = b"\t ";
 
     #[inline]
     #[must_use]
@@ -113,16 +112,15 @@ impl<'a> GridReader<'a> {
         };
     }
 
-    /// Columns the character under the cursor covers if it is in `set`,
-    /// otherwise 0; see [`grid_in_set`].
+    /// Columns the character under the cursor covers if it is in `set`, otherwise 0; see [`Grid::in_set`].
     #[must_use]
-    pub fn in_set(&self, set: &CStr) -> u32 {
+    pub fn in_set(&self, set: &[u8]) -> u32 {
         self.in_set_at(self.cursor_x, self.cursor_y, set)
     }
 
     /// Moves to the start of the next word: past the rest of the current word
     /// (a run of separators or of other characters), then past whitespace.
-    pub fn cursor_next_word(&mut self, separators: &CStr) {
+    pub fn cursor_next_word(&mut self, separators: &[u8]) {
         let mut line_end = self.word_line_end();
         if !self.wrap_to_next_line(&mut line_end) {
             return;
@@ -148,7 +146,7 @@ impl<'a> GridReader<'a> {
     }
 
     /// Moves just past the end of the next word, skipping whitespace first.
-    pub fn cursor_next_word_end(&mut self, separators: &CStr) {
+    pub fn cursor_next_word_end(&mut self, separators: &[u8]) {
         let mut line_end = self.word_line_end();
         while self.wrap_to_next_line(&mut line_end) {
             if self.in_set(Self::WHITESPACE) != 0 {
@@ -166,7 +164,7 @@ impl<'a> GridReader<'a> {
     /// Moves to the start of the previous word, or of the current one when the
     /// cursor is inside it and not `already` at its start. With `stop_at_eol`
     /// (emacs keys), a line ending in whitespace stops the search at its end.
-    pub fn cursor_previous_word(&mut self, separators: &CStr, already: bool, stop_at_eol: bool) {
+    pub fn cursor_previous_word(&mut self, separators: &[u8], already: bool, stop_at_eol: bool) {
         // Step 1: find the word to move to and whether it is made of separators.
         let word_is_letters = if already || self.in_set(Self::WHITESPACE) != 0 {
             loop {
@@ -328,11 +326,9 @@ impl<'a> GridReader<'a> {
         }
     }
 
-    fn in_set_at(&self, x: u32, y: u32, set: &CStr) -> u32 {
-        // C converts the signed width to unsigned when returning it to the reader.
+    fn in_set_at(&self, x: u32, y: u32, set: &[u8]) -> u32 {
         self.grid
             .in_set(x, y, set)
-            .cast_unsigned()
     }
 
     /// Whether the character before the cursor, the last on its line, is whitespace.
@@ -377,11 +373,11 @@ impl<'a> GridReader<'a> {
         }
     }
 
-    fn at_separator(&self, separators: &CStr) -> bool {
+    fn at_separator(&self, separators: &[u8]) -> bool {
         self.in_set(separators) != 0 && self.in_set(Self::WHITESPACE) == 0
     }
 
-    fn at_letter(&self, separators: &CStr) -> bool {
+    fn at_letter(&self, separators: &[u8]) -> bool {
         self.in_set(separators) == 0 && self.in_set(Self::WHITESPACE) == 0
     }
 }
@@ -423,10 +419,9 @@ fn is_indentation(cell: &Cell) -> bool {
 mod tests {
     use super::*;
     use crate::terminal::colour::Colour;
-    use crate::terminal::grid::{grid_default_cell, grid_set_tab};
-    use crate::terminal::grid_view::grid_view_set_padding;
+    use crate::terminal::grid::grid_default_cell;
 
-    const SEPARATORS: &CStr = c",";
+    const SEPARATORS: &[u8] = b",";
 
     /// Three unwrapped rows, 12 columns:
     /// `foo,,bar baz`, then two spaces, a two-column tab and `x`, then a wide
@@ -439,14 +434,18 @@ mod tests {
             fixture.text(0, 0, b"foo,,bar baz");
             fixture.text(0, 1, b"  ");
             let mut tab = grid_default_cell;
-            grid_set_tab(&mut tab, 2);
+            tab.set_tab(2);
             fixture
                 .0
                 .set_cell(2, 1, &tab);
-            grid_view_set_padding(&mut fixture.0, 3, 1, Colour::Default);
+            fixture
+                .0
+                .view_set_padding(3, 1, Colour::Default);
             fixture.text(4, 1, b"x");
             fixture.put(0, 2, "\u{3042}".as_bytes(), 2);
-            grid_view_set_padding(&mut fixture.0, 1, 2, Colour::Default);
+            fixture
+                .0
+                .view_set_padding(1, 2, Colour::Default);
             fixture.text(2, 2, b"b");
             fixture
         }

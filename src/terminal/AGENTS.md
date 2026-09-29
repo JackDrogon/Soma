@@ -10,8 +10,20 @@
 | --- | --- |
 | Byte input and escape-sequence dispatch | `input.rs`, `input_keys.rs`, `utf8.rs`, `utf8_combined.rs` |
 | Grid storage and access | `grid.rs`, `grid_reader.rs`, `grid_view.rs` |
-| Screen state and output operations | `screen.rs`, `screen_write.rs`, `attributes.rs`, `colour.rs`, `style.rs` |
-| TTY capabilities, rendering, and keys | `tty*.rs` |
+| Screen state | `screen.rs`, `attributes.rs`, `colour.rs`, `style.rs` |
+| Screen writer facade; families not yet split stay here | `screen_write/mod.rs` |
+| Screen writer messages and text | `screen_write/text.rs` |
+| Screen writer copy and preview | `screen_write/copy.rs` |
+| Screen writer box and border primitives | `screen_write/border.rs` |
+| Screen writer cursor and mode | `screen_write/cursor.rs` |
+| Screen writer character and line editing | `screen_write/edit.rs` |
+| Screen writer scroll region and linefeed | `screen_write/scroll.rs` |
+| Menu and titled-box drawing (temporary; later `ui/menu.rs`) | `screen_write/menu.rs` |
+| TTY facade and shared test fixtures | `tty/mod.rs` |
+| TTY state, context, output, cursor, attributes, colours, clipping, commands, and lifecycle | `tty/{state,context,output,cursor,attributes,colours,clip,commands,lifecycle}.rs` |
+| TTY deadlines and requests | `tty/{deadlines,requests}.rs` |
+| Temporary TTY capability, pane-style, viewport, and transport modules | `tty/{code,defaults,viewport,transport}.rs` |
+| TTY capabilities, drawing, transport driver, features, and keys | `tty_term.rs`, `tty_draw.rs`, `tty_driver.rs`, `tty_features.rs`, `tty_keys.rs` |
 | Client-side terminfo lookup and parameter expansion | `terminfo/mod.rs`, `terminfo/tparm.rs` |
 
 ## Local Constraints

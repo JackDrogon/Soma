@@ -1,7 +1,16 @@
 use crate::app::log::LogBytes;
-use crate::app::server_client::{CLIENT_UTF8, client};
+use crate::app::server_client::Client;
 use crate::terminal::tty_term::{TermCaps, TermFlags, tty_term_apply, tty_term_has_name};
 use std::ffi::{CStr, CString};
+
+bitflags::bitflags! {
+    /// Terminal features indexed by the fixed tmux feature table order.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    #[repr(transparent)]
+    pub struct TerminalFeatures: i32 {
+        const ALL = (1 << 22) - 1;
+    }
+}
 
 /// A terminal feature: the capabilities and flags a terminal gains when it is
 /// known to support the feature (tmux `struct tty_feature`).
@@ -156,8 +165,8 @@ static TERM_FEATURES: [TermFeature; 22] = [
 
 /// The bit for `TERM_FEATURES[index]` in a feature set.
 #[inline]
-fn feature_bit(index: usize) -> i32 {
-    1 << index
+fn feature_bit(index: usize) -> TerminalFeatures {
+    TerminalFeatures::from_bits_retain(1 << index)
 }
 
 /// Features a terminal is known to support, by the name it reports.
@@ -221,7 +230,7 @@ static DEFAULT_FEATURES: [DefaultFeatures; 9] = [
 /// # Safety
 /// `client` must be a live client; `text` and `separators` must be C strings.
 pub unsafe fn tty_parse_client_features(
-    client: *mut client,
+    client: *mut Client,
     text: *const ::core::ffi::c_char,
     separators: *const ::core::ffi::c_char,
 ) {
@@ -236,7 +245,12 @@ pub unsafe fn tty_parse_client_features(
 /// Parses a feature list: names separated by any byte of `separators`, each
 /// added to `enabled` or, when it ends in `@`, removed from it and recorded in
 /// `disabled`. A feature already in `disabled` is not added again.
-pub fn tty_parse_features(text: &[u8], separators: &[u8], enabled: &mut i32, mut disabled: Option<&mut i32>) {
+pub fn tty_parse_features(
+    text: &[u8],
+    separators: &[u8],
+    enabled: &mut TerminalFeatures,
+    mut disabled: Option<&mut TerminalFeatures>,
+) {
     crate::log_debug!("adding terminal features {}", LogBytes(text));
     for name in text.split(|byte| separators.contains(byte)) {
         let (name, remove) = match name.strip_suffix(b"@") {
@@ -264,27 +278,27 @@ pub fn tty_parse_features(text: &[u8], separators: &[u8], enabled: &mut i32, mut
         let bit = feature_bit(index);
         if remove {
             crate::log_debug!("removing terminal feature: {feature_name}");
-            *enabled &= !bit;
+            enabled.remove(bit);
             if let Some(disabled) = disabled.as_deref_mut() {
-                *disabled |= bit;
+                disabled.insert(bit);
             }
         } else if disabled
             .as_deref()
-            .is_none_or(|disabled| disabled & bit == 0)
-            && *enabled & bit == 0
+            .is_none_or(|disabled| !disabled.contains(bit))
+            && !enabled.contains(bit)
         {
             crate::log_debug!("adding terminal feature: {feature_name}");
-            *enabled |= bit;
+            enabled.insert(bit);
         }
     }
 }
 /// The names of the features in `features`, comma separated.
 #[must_use]
-pub fn tty_get_features(features: i32) -> CString {
+pub fn tty_get_features(features: TerminalFeatures) -> CString {
     let names: Vec<&[u8]> = TERM_FEATURES
         .iter()
         .enumerate()
-        .filter(|(index, _)| features & feature_bit(*index) != 0)
+        .filter(|(index, _)| features.contains(feature_bit(*index)))
         .map(|(_, feature)| {
             feature
                 .name
@@ -300,7 +314,9 @@ pub fn tty_get_features(features: i32) -> CString {
 /// `term` must belong to a live tty whose client is live.
 pub unsafe fn tty_feature_present(term: &TermCaps, name: &[u8]) -> bool {
     if name == b"utf8" {
-        return (*(*term.tty).client).flags & CLIENT_UTF8 as u64 != 0;
+        return (&*term.tty)
+            .client_flags()
+            .contains(crate::app::server_client::ClientFlags::UTF8);
     }
     let Some(index) = TERM_FEATURES
         .iter()
@@ -313,7 +329,10 @@ pub unsafe fn tty_feature_present(term: &TermCaps, name: &[u8]) -> bool {
     else {
         return false;
     };
-    if term.applied_features & feature_bit(index) != 0 {
+    if term
+        .applied_features
+        .contains(feature_bit(index))
+    {
         return true;
     }
 
@@ -347,24 +366,24 @@ pub unsafe fn tty_feature_present(term: &TermCaps, name: &[u8]) -> bool {
 }
 
 /// Applies the client's features that are not applied yet: their
-/// capabilities and flags. Whether any feature was newly applied, in which
-/// case `terminal-overrides` have to be applied again on top.
-///
-/// # Safety
-/// `term` must belong to a live tty whose client is live.
-pub unsafe fn tty_apply_features(term: &mut TermCaps) -> bool {
-    let client = (*term.tty).client;
-    let features = (*client).term_features & !(*client).term_nofeatures;
-    if features == 0 {
-        return false;
+/// capabilities and flags. Returns whether capabilities changed (so overrides
+/// must be reapplied) and whether UTF-8 was newly enabled.
+pub fn tty_apply_features(term: &mut TermCaps, features: TerminalFeatures) -> (bool, bool) {
+    if features.is_empty() {
+        return (false, false);
     }
+    let mut enable_utf8 = false;
     crate::log_debug!("applying terminal features: {}", LogBytes(tty_get_features(features).to_bytes()));
     for (index, feature) in TERM_FEATURES
         .iter()
         .enumerate()
     {
         let bit = feature_bit(index);
-        if term.applied_features & bit != 0 || features & bit == 0 {
+        if term
+            .applied_features
+            .contains(bit)
+            || !features.contains(bit)
+        {
             continue;
         }
         crate::log_debug!(
@@ -382,14 +401,18 @@ pub unsafe fn tty_apply_features(term: &mut TermCaps) -> bool {
         term.flags
             .insert(feature.flags);
         if feature.name == c"utf8" {
-            (*client).flags |= CLIENT_UTF8 as u64;
+            enable_utf8 = true;
         }
     }
-    if term.applied_features | features == term.applied_features {
-        return false;
+    if term
+        .applied_features
+        .contains(features)
+    {
+        return (false, enable_utf8);
     }
-    term.applied_features |= features;
-    true
+    term.applied_features
+        .insert(features);
+    (true, enable_utf8)
 }
 
 /// Adds the features terminal `name` is known to support at `version` (0
@@ -397,7 +420,7 @@ pub unsafe fn tty_apply_features(term: &mut TermCaps) -> bool {
 ///
 /// # Safety
 /// `client` must be a live client; `name` must be a C string.
-pub unsafe fn tty_default_features(client: *mut client, name: *const ::core::ffi::c_char, version: u32) {
+pub unsafe fn tty_default_features(client: *mut Client, name: *const ::core::ffi::c_char, version: u32) {
     let name = CStr::from_ptr(name);
     for entry in DEFAULT_FEATURES
         .iter()
@@ -421,9 +444,9 @@ pub unsafe fn tty_default_features(client: *mut client, name: *const ::core::ffi
 // without a disabled set), all identical. These cases pin its rules.
 #[cfg(test)]
 mod tests {
-    use super::{feature_bit, tty_parse_features};
+    use super::{TerminalFeatures, feature_bit, tty_parse_features};
 
-    fn bit(name: &str) -> i32 {
+    fn bit(name: &str) -> TerminalFeatures {
         let index = super::TERM_FEATURES
             .iter()
             .position(|feature| {
@@ -438,14 +461,14 @@ mod tests {
 
     #[test]
     fn names_match_without_case_on_any_separator() {
-        let mut enabled = 0;
+        let mut enabled = TerminalFeatures::empty();
         tty_parse_features(b"rgb:SYNC,title", b":,", &mut enabled, None);
         assert_eq!(enabled, bit("RGB") | bit("sync") | bit("title"));
     }
 
     #[test]
     fn an_unknown_or_empty_name_ends_the_list() {
-        let mut enabled = 0;
+        let mut enabled = TerminalFeatures::empty();
         tty_parse_features(b"title,bogus,mouse", b",", &mut enabled, None);
         assert_eq!(enabled, bit("title"));
         tty_parse_features(b",mouse", b",", &mut enabled, None);
@@ -455,7 +478,7 @@ mod tests {
     #[test]
     fn a_removed_feature_is_not_added_back() {
         let mut enabled = bit("mouse");
-        let mut disabled = 0;
+        let mut disabled = TerminalFeatures::empty();
         tty_parse_features(b"mouse@,title", b",", &mut enabled, Some(&mut disabled));
         assert_eq!((enabled, disabled), (bit("title"), bit("mouse")));
         tty_parse_features(b"mouse", b",", &mut enabled, Some(&mut disabled));

@@ -1,21 +1,21 @@
 use crate::app::core::CoreHandle;
 use crate::app::log::LogBytes;
-use crate::config::options::OptionStore;
-use crate::config::options::{options_string_to_style, options_table_entry};
-use crate::format::{FORMAT_NOJOBS, format_create_no_jobs, format_free, format_single_bytes};
-use crate::platform::compat::strtonum::strtonum_bytes;
-use crate::platform::libc_bindings::free;
+use crate::app::tmux::c_bytes;
+use crate::config::options::{OptionOwner, OptionView};
+pub use crate::format::FormatTree;
+use crate::format::{FORMAT_NOJOBS, format_single};
+use crate::platform::compat::strtonum::strtonum;
 use crate::terminal::attributes::InvalidAttributes;
 use crate::terminal::colour::{AnsiColour, Colour, InvalidColour};
 use crate::terminal::grid::{Cell, CellAttributes, CellFlags, grid_default_cell};
-use crate::terminal::hyperlinks::{Hyperlink, Hyperlinks, LinkId, hyperlinks_get, hyperlinks_put};
+use crate::terminal::hyperlinks::{Hyperlink, HyperlinkStore, Hyperlinks, LinkId};
 use crate::terminal::utf8::Utf8Char;
-use core::ffi::{CStr, c_char};
-use std::ffi::CString;
+use core::ffi::c_char;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::{mem, ptr};
 
-pub use crate::format::draw::{style_line_entry, style_range, style_ranges};
-pub use crate::format::format_tree;
+pub use crate::format::draw::{StyleLine, StyleRange};
 
 /// A parsed style (tmux `struct style`): the cell text is drawn with, plus the
 /// status-line directives `#[...]` can carry (alignment, lists, ranges, fill,
@@ -91,6 +91,38 @@ impl Style {
         // Same narrowing as [`Style::scrollbar_width`].
         self.pad
             .map_or(0, |pad| pad as i32)
+    }
+
+    /// Parses option text as either a full style or a bare foreground colour.
+    pub(crate) fn parse_option(
+        &mut self,
+        links: &StyleHyperlinkStore,
+        text: &[u8],
+        colour_only: bool,
+    ) -> Result<(), InvalidStyle> {
+        if colour_only {
+            style_parse_colour(self, grid_default_cell, text).map_err(InvalidStyle::from)
+        } else {
+            self.parse(links, grid_default_cell, text)
+        }
+    }
+
+    /// Applies tmux style directives in order, using `base` for defaults and
+    /// `links` for `link=` URIs. A rejected text leaves this style unchanged.
+    pub fn parse(&mut self, links: &StyleHyperlinkStore, base: Cell, text: &[u8]) -> Result<(), InvalidStyle> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let saved = *self;
+        crate::log_debug!("style_parse: {}", LogBytes(text));
+        let parsed = text
+            .split(|byte| DIRECTIVE_SEPARATORS.contains(byte))
+            .filter(|directive| !directive.is_empty())
+            .try_for_each(|directive| apply_directive(self, links, &base, directive));
+        if parsed.is_err() {
+            *self = saved;
+        }
+        parsed
     }
 }
 impl Default for Style {
@@ -227,7 +259,7 @@ impl RangeString {
     }
 }
 
-/// A style text [`style_parse`] rejects.
+/// A style text [`Style::parse`] rejects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidStyle;
 
@@ -274,43 +306,56 @@ const PANE_SCROLLBARS_DEFAULT_PADDING: u32 = 0;
 const PANE_SCROLLBARS_DEFAULT_WIDTH: u32 = 1;
 const PANE_SCROLLBARS_CHARACTER: u8 = b' ';
 
-/// The registry `link=` URIs are stored in, created on first use. Mutable
-/// process-global state, as in tmux; it moves into the server state with the
-/// other globals.
-static mut STYLE_HYPERLINKS: Option<Hyperlinks> = None;
+/// The role-local registry for `link=` URIs, created on first use.
+pub(crate) struct StyleHyperlinkStore {
+    hyperlinks: RefCell<Option<Hyperlinks>>,
+    store: Rc<RefCell<HyperlinkStore>>,
+}
 
-/// Applies the directives in `text` to `style` (tmux `style_parse`); `default`
-/// colours and attributes come from `base`. Directives are separated by
-/// spaces, commas or newlines and matched ASCII case-insensitively. A rejected
-/// text leaves `style` as it was.
-///
-/// # Safety
-/// Server thread only: `link=` stores its URI in the process-global
-/// `STYLE_HYPERLINKS` registry.
-pub unsafe fn style_parse(style: &mut Style, base: Cell, text: &[u8]) -> Result<(), InvalidStyle> {
-    if text.is_empty() {
-        return Ok(());
+impl StyleHyperlinkStore {
+    /// Creates an isolated store for parsing link-free styles in tests.
+    #[cfg(test)]
+    pub(crate) fn new() -> Self {
+        Self::with_store(Rc::new(RefCell::new(HyperlinkStore::new())))
     }
-    let saved = *style;
-    crate::log_debug!("style_parse: {}", LogBytes(text));
-    let parsed = text
-        .split(|byte| DIRECTIVE_SEPARATORS.contains(byte))
-        .filter(|directive| !directive.is_empty())
-        .try_for_each(|directive| unsafe { apply_directive(style, &base, directive) });
-    if parsed.is_err() {
-        *style = saved;
+
+    /// Creates the style registry within a role's shared hyperlink store.
+    pub(crate) fn with_store(store: Rc<RefCell<HyperlinkStore>>) -> Self {
+        Self {
+            hyperlinks: RefCell::new(None),
+            store,
+        }
     }
-    parsed
+
+    fn put(&self, uri: &[u8]) -> Option<LinkId> {
+        let mut hyperlinks = self
+            .hyperlinks
+            .borrow_mut();
+        hyperlinks
+            .get_or_insert_with(|| Hyperlinks::new(Rc::clone(&self.store)))
+            .put(uri, Some(uri))
+    }
+
+    /// The hyperlink `link` names. The `Rc` keeps it alive after the store changes,
+    /// so no borrow of the store escapes.
+    fn resolve(&self, link: LinkId) -> Option<Rc<Hyperlink>> {
+        self.hyperlinks
+            .borrow()
+            .as_ref()?
+            .get(link)
+    }
 }
 
 /// Applies one directive of a style text.
 ///
 /// The checks run in tmux's order, which decides between overlapping forms:
 /// the `no` prefix only after the `no...` keywords, attribute names last.
-///
-/// # Safety
-/// As [`style_parse`].
-unsafe fn apply_directive(style: &mut Style, base: &Cell, directive: &[u8]) -> Result<(), InvalidStyle> {
+fn apply_directive(
+    style: &mut Style,
+    links: &StyleHyperlinkStore,
+    base: &Cell,
+    directive: &[u8],
+) -> Result<(), InvalidStyle> {
     if directive.len() > MAX_DIRECTIVE_LEN {
         return Err(InvalidStyle);
     }
@@ -409,7 +454,7 @@ unsafe fn apply_directive(style: &mut Style, base: &Cell, directive: &[u8]) -> R
         style.link = if uri.is_empty() {
             None
         } else {
-            unsafe { style_hyperlink(uri)? }
+            style_hyperlink(links, uri)
         };
     } else {
         style
@@ -495,7 +540,7 @@ fn keyword_name<T: PartialEq>(keywords: &[(T, &'static [u8])], value: T) -> Opti
 
 /// A decimal count in `0..=max`, read as tmux's `strtonum` reads it.
 fn parse_count(digits: &[u8], max: u32) -> Result<u32, InvalidStyle> {
-    let count = strtonum_bytes(digits, 0, i64::from(max)).map_err(|_| InvalidStyle)?;
+    let count = strtonum(digits, 0, i64::from(max)).map_err(|_| InvalidStyle)?;
     Ok(count as u32)
 }
 
@@ -512,136 +557,126 @@ fn colour_or_base(colour: Colour, base: Colour) -> Colour {
 }
 
 /// Stores `uri` in the style registry, under itself as the link's ID.
-///
-/// # Safety
-/// As [`style_parse`].
-unsafe fn style_hyperlink(uri: &[u8]) -> Result<Option<LinkId>, InvalidStyle> {
-    // Style texts come from C strings, so a NUL cannot occur; refuse it rather
-    // than store a shortened URI.
-    let uri = CString::new(uri).map_err(|_| InvalidStyle)?;
-    unsafe {
-        let links = (*(&raw mut STYLE_HYPERLINKS)).get_or_insert_with(|| Hyperlinks::new());
-        Ok(hyperlinks_put(links, uri.as_ptr(), uri.as_ptr()))
-    }
+fn style_hyperlink(links: &StyleHyperlinkStore, uri: &[u8]) -> Option<LinkId> {
+    links.put(uri)
 }
 
-/// The text [`style_parse`] reads back as `style` (tmux `style_tostring`), or
-/// `default` when there is nothing to print.
-///
-/// # Safety
-/// As [`style_link`].
-pub unsafe fn style_tostring(style: &Style) -> Vec<u8> {
-    let cell = &style.cell;
-    let mut parts: Vec<Vec<u8>> = Vec::new();
+impl Style {
+    /// The text [`Style::parse`] reads back as this style (tmux `style_tostring`),
+    /// or `default` when there is nothing to print. `links` holds the `link=` URIs.
+    pub(crate) fn to_bytes(&self, links: &StyleHyperlinkStore) -> Vec<u8> {
+        let cell = &self.cell;
+        let mut parts: Vec<Vec<u8>> = Vec::new();
 
-    // Step 1: the status-line directives.
-    let list_name = keyword_name(&LIST_KEYWORDS, style.list);
-    if let Some(name) = list_name {
-        parts.push([b"list=", name].concat());
-    }
-    if style.range_type != RangeType::None {
-        let argument = style.range_argument;
-        let range = match style.range_type {
-            RangeType::Left => b"left".to_vec(),
-            RangeType::Right => b"right".to_vec(),
-            RangeType::Pane => format!("pane|%{argument}").into_bytes(),
-            RangeType::Window => format!("window|{argument}").into_bytes(),
-            RangeType::Session => format!("session|${argument}").into_bytes(),
-            RangeType::User => [
-                b"user|",
-                style
-                    .range_string
-                    .as_bytes(),
-            ]
-            .concat(),
-            // tmux prints a control range with whatever name it last printed,
-            // which can only be the list's.
-            RangeType::Control | RangeType::None => list_name
-                .unwrap_or_default()
-                .to_vec(),
-        };
-        parts.push([b"range=".as_slice(), &range].concat());
-    }
-    if let Some(name) = keyword_name(&ALIGN_KEYWORDS, style.align) {
-        parts.push([b"align=", name].concat());
-    }
-    if let Some(name) = keyword_name(&DEFAULT_TYPE_KEYWORDS, style.default_type) {
-        parts.push(name.to_vec());
-    }
-
-    // Step 2: the colours and attributes.
-    if style.fill != Colour::Default {
-        parts.push(format!("fill={}", style.fill).into_bytes());
-    }
-    if style.dim != 0 {
-        parts.push(format!("dim={}%", style.dim).into_bytes());
-    }
-    for (key, colour) in [("fg", cell.foreground), ("bg", cell.background), ("us", cell.underline_colour)] {
-        if colour != Colour::Default {
-            parts.push(format!("{key}={colour}").into_bytes());
+        // Step 1: the status-line directives.
+        let list_name = keyword_name(&LIST_KEYWORDS, self.list);
+        if let Some(name) = list_name {
+            parts.push([b"list=", name].concat());
         }
-    }
-    if !cell
-        .attributes
-        .is_empty()
-    {
-        parts.push(
-            cell.attributes
-                .to_string()
-                .into_bytes(),
-        );
+        if self.range_type != RangeType::None {
+            let argument = self.range_argument;
+            let range = match self.range_type {
+                RangeType::Left => b"left".to_vec(),
+                RangeType::Right => b"right".to_vec(),
+                RangeType::Pane => format!("pane|%{argument}").into_bytes(),
+                RangeType::Window => format!("window|{argument}").into_bytes(),
+                RangeType::Session => format!("session|${argument}").into_bytes(),
+                RangeType::User => [
+                    b"user|",
+                    self.range_string
+                        .as_bytes(),
+                ]
+                .concat(),
+                // tmux prints a control range with whatever name it last printed,
+                // which can only be the list's.
+                RangeType::Control | RangeType::None => list_name
+                    .unwrap_or_default()
+                    .to_vec(),
+            };
+            parts.push([b"range=".as_slice(), &range].concat());
+        }
+        if let Some(name) = keyword_name(&ALIGN_KEYWORDS, self.align) {
+            parts.push([b"align=", name].concat());
+        }
+        if let Some(name) = keyword_name(&DEFAULT_TYPE_KEYWORDS, self.default_type) {
+            parts.push(name.to_vec());
+        }
+
+        // Step 2: the colours and attributes.
+        if self.fill != Colour::Default {
+            parts.push(format!("fill={}", self.fill).into_bytes());
+        }
+        if self.dim != 0 {
+            parts.push(format!("dim={}%", self.dim).into_bytes());
+        }
+        for (key, colour) in [("fg", cell.foreground), ("bg", cell.background), ("us", cell.underline_colour)] {
+            if colour != Colour::Default {
+                parts.push(format!("{key}={colour}").into_bytes());
+            }
+        }
+        if !cell
+            .attributes
+            .is_empty()
+        {
+            parts.push(
+                cell.attributes
+                    .to_string()
+                    .into_bytes(),
+            );
+        }
+
+        // Step 3: the size and the hyperlink.
+        if let Some(width) = self.width {
+            let unit = if self.width_percentage { "%" } else { "" };
+            parts.push(format!("width={width}{unit}").into_bytes());
+        }
+        if let Some(pad) = self.pad {
+            parts.push(format!("pad={pad}").into_bytes());
+        }
+        if let Some(hyperlink) = self.hyperlink(links) {
+            parts.push([b"link=", hyperlink.uri()].concat());
+        }
+
+        if parts.is_empty() {
+            return b"default".to_vec();
+        }
+        parts.join(b",".as_slice())
     }
 
-    // Step 3: the size and the hyperlink.
-    if let Some(width) = style.width {
-        let unit = if style.width_percentage { "%" } else { "" };
-        parts.push(format!("width={width}{unit}").into_bytes());
+    /// The target of this style's `link=`, while `links` still holds it.
+    pub(crate) fn hyperlink(&self, links: &StyleHyperlinkStore) -> Option<Rc<Hyperlink>> {
+        links.resolve(self.link?)
     }
-    if let Some(pad) = style.pad {
-        parts.push(format!("pad={pad}").into_bytes());
-    }
-    if let Some(uri) = unsafe { style_link(style) } {
-        parts.push([b"link=", uri.to_bytes()].concat());
-    }
-
-    if parts.is_empty() {
-        return b"default".to_vec();
-    }
-    parts.join(b",".as_slice())
 }
 
-/// The URI of `style`'s `link=`, while the style registry still holds it.
-///
-/// # Safety
-/// Server thread only; the URI is not used after the next hyperlink put, reset
-/// or free, which can evict it.
-pub unsafe fn style_link<'a>(style: &Style) -> Option<&'a CStr> {
-    let link = style.link?;
-    unsafe {
-        let links = (*(&raw mut STYLE_HYPERLINKS)).as_mut()?;
-        hyperlinks_get(links, link).map(Hyperlink::uri)
-    }
-}
-
-/// Adds the colours and attributes of the style option `name` to `*cell` and
+/// Adds the colours and attributes of the style option `name` to `cell` and
 /// returns the style (tmux's default style when the option is not a valid
 /// style). Without `formats`, the option is expanded without running jobs.
 pub unsafe fn style_add(
-    cell: *mut Cell,
-    options: *mut OptionStore,
+    cell: &mut Cell,
+    options: OptionView<'_>,
     name: *const c_char,
-    mut formats: *mut format_tree,
+    mut formats: *mut FormatTree,
 ) -> Style {
-    let mut own_formats: *mut format_tree = ptr::null_mut();
+    let mut own_formats = None;
     if formats.is_null() {
-        own_formats = format_create_no_jobs(ptr::null_mut(), ptr::null_mut(), 0, FORMAT_NOJOBS);
-        formats = own_formats;
+        own_formats = Some(FormatTree::new_no_jobs(
+            options
+                .core()
+                .handle(),
+            ptr::null_mut(),
+            None,
+            0,
+            FORMAT_NOJOBS,
+        ));
     }
-    let style = options_string_to_style(options, name, formats)
-        .as_ref()
-        .copied()
+    if let Some(tree) = own_formats.as_deref_mut() {
+        formats = ptr::from_mut(tree);
+    }
+    let name = c_bytes!(name);
+    let style = options
+        .style(name, formats.as_mut())
         .unwrap_or_default();
-    let cell = &mut *cell;
     if style
         .cell
         .foreground
@@ -675,17 +710,14 @@ pub unsafe fn style_add(
                 .cell
                 .attributes,
         );
-    if !own_formats.is_null() {
-        format_free(own_formats);
-    }
     style
 }
-/// Sets `*cell` to the default cell with the style option `name` added.
+/// Sets `cell` to the default cell with the style option `name` added.
 pub unsafe fn style_apply(
-    cell: *mut Cell,
-    options: *mut OptionStore,
+    cell: &mut Cell,
+    options: OptionView<'_>,
     name: *const c_char,
-    formats: *mut format_tree,
+    formats: *mut FormatTree,
 ) {
     *cell = grid_default_cell;
     style_add(cell, options, name, formats);
@@ -695,10 +727,14 @@ pub unsafe fn style_apply(
 ///
 /// # Safety
 /// As for [`style_add`].
-pub unsafe fn style_cursor_colour(oo: *mut OptionStore, name: *const ::core::ffi::c_char) -> Colour {
-    let mut gc = grid_default_cell;
-    style_apply(&raw mut gc, oo, name, ptr::null_mut());
-    gc.foreground
+pub unsafe fn style_cursor_colour(options: OptionView<'_>, name: *const c_char) -> Colour {
+    let name = c_bytes!(name);
+    let value = options.string(name);
+    let mut style = Style::from(grid_default_cell);
+    let _ = style_parse_colour(&mut style, grid_default_cell, &value);
+    style
+        .cell
+        .foreground
 }
 /// Sets `style` to the colour option text `text` over `base` (tmux
 /// `style_parse_colour`): the colour becomes the foreground, `default` meaning
@@ -722,44 +758,43 @@ pub fn style_parse_colour(style: &mut Style, base: Cell, text: &[u8]) -> Result<
 ///
 /// # Safety
 /// `options` is a live options tree that has `pane-scrollbars-style`.
-pub(crate) unsafe fn pane_scrollbar_style(core: CoreHandle, options: *mut OptionStore) -> Style {
+pub(crate) unsafe fn pane_scrollbar_style(core: CoreHandle, owner: OptionOwner) -> Style {
     let option_name = b"pane-scrollbars-style";
+    let state = core.state();
 
     // Step 1: the option's default, which must be a valid style.
-    let entry = (&mut *options).get(option_name);
-    if entry.is_null() {
-        crate::fatalx!("missing pane-scrollbars-style");
-    }
-    let default_text = format_single_bytes(
-        core,
-        ptr::null_mut(),
-        (*options_table_entry(entry))
-            .default_text()
-            .to_bytes(),
-        ptr::null_mut(),
-        ptr::null_mut(),
-        ptr::null_mut(),
-        ptr::null_mut(),
-    );
+    let (default, value) = state
+        .options(owner)
+        .with_entry(option_name, |entry| {
+            let Some(entry) = entry else {
+                crate::fatalx!("missing pane-scrollbars-style");
+            };
+            let default = entry
+                .definition()
+                .expect("pane-scrollbars-style has a schema entry")
+                .default_text()
+                .as_bytes();
+            (default, entry.to_bytes(None, false))
+        });
+    let default_text =
+        format_single(core, None, default, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
     let mut style = Style::from(grid_default_cell);
-    if style_parse(&mut style, grid_default_cell, &default_text).is_err() {
+    if state
+        .with_style_hyperlinks(|links| style.parse(links, grid_default_cell, &default_text))
+        .is_err()
+    {
         crate::fatalx!("bad pane-scrollbars-style default");
     }
 
     // Step 2: the option's value over it; tmux reapplies the default over a
     // value that does not parse, ignoring the result as that parse succeeded.
-    let value = (&mut *options).string(option_name);
-    let expanded = format_single_bytes(
-        core,
-        ptr::null_mut(),
-        &value,
-        ptr::null_mut(),
-        ptr::null_mut(),
-        ptr::null_mut(),
-        ptr::null_mut(),
-    );
-    if style_parse(&mut style, grid_default_cell, &expanded).is_err() {
-        let _ = style_parse(&mut style, grid_default_cell, &default_text);
+    let expanded =
+        format_single(core, None, &value, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+    if state
+        .with_style_hyperlinks(|links| style.parse(links, grid_default_cell, &expanded))
+        .is_err()
+    {
+        let _ = state.with_style_hyperlinks(|links| style.parse(links, grid_default_cell, &default_text));
     }
 
     // Step 3: what every scrollbar needs, whatever the option says.
@@ -780,67 +815,10 @@ pub(crate) unsafe fn pane_scrollbar_style(core: CoreHandle, options: *mut Option
         .character = Utf8Char::from_byte(PANE_SCROLLBARS_CHARACTER);
     style
 }
-pub unsafe fn style_ranges_init(mut srs: *mut style_ranges) {
-    (*srs).tqh_first = ptr::null_mut();
-    (*srs).tqh_last = &raw mut (*srs).tqh_first;
-}
-pub unsafe fn style_ranges_free(mut srs: *mut style_ranges) {
-    let mut sr: *mut style_range = ptr::null_mut();
-    let mut sr1: *mut style_range = ptr::null_mut();
-    sr = (*srs).tqh_first;
-    while !sr.is_null() && {
-        sr1 = (*sr)
-            .entry
-            .tqe_next;
-        true
-    } {
-        if !(*sr)
-            .entry
-            .tqe_next
-            .is_null()
-        {
-            (*(*sr)
-                .entry
-                .tqe_next)
-                .entry
-                .tqe_prev = (*sr)
-                .entry
-                .tqe_prev;
-        } else {
-            (*srs).tqh_last = (*sr)
-                .entry
-                .tqe_prev;
-        }
-        *(*sr)
-            .entry
-            .tqe_prev = (*sr)
-            .entry
-            .tqe_next;
-        free(sr as *mut ::core::ffi::c_void);
-        sr = sr1;
-    }
-}
-pub unsafe fn style_ranges_get_range(mut srs: *mut style_ranges, mut x: u32) -> *mut style_range {
-    let mut sr: *mut style_range = ptr::null_mut();
-    if srs.is_null() {
-        return ptr::null_mut();
-    }
-    sr = (*srs).tqh_first;
-    while !sr.is_null() {
-        if x >= (*sr).start && x < (*sr).end {
-            return sr;
-        }
-        sr = (*sr)
-            .entry
-            .tqe_next;
-    }
-    return ptr::null_mut();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::CString;
+    use std::ffi::{CStr, CString};
 
     fn base_cell() -> Cell {
         Cell {
@@ -866,7 +844,10 @@ mod tests {
     /// the style afterwards.
     fn parse_on(base: Cell, text: &CStr) -> (bool, Style) {
         let mut sy = Style::from(base);
-        let accepted = unsafe { style_parse(&mut sy, base, text.to_bytes()) }.is_ok();
+        let links = StyleHyperlinkStore::new();
+        let accepted = sy
+            .parse(&links, base, text.to_bytes())
+            .is_ok();
         (accepted, sy)
     }
 
@@ -884,8 +865,9 @@ mod tests {
         accepted.then_some(sy)
     }
 
+    /// Renders a style that carries no `link=`, which needs no role store.
     fn to_text(sy: Style) -> CString {
-        CString::new(unsafe { style_tostring(&sy) }).expect("a style prints no NUL")
+        CString::new(sy.to_bytes(&StyleHyperlinkStore::new())).expect("a style prints no NUL")
     }
 
     fn parse_colour(text: &CStr) -> Option<Style> {
@@ -1108,6 +1090,59 @@ mod tests {
     }
 
     #[test]
+    fn hyperlink_directives_use_the_role_store() {
+        let core = crate::app::core::test_core();
+        let mut style = Style::from(plain_cell());
+        core.with_style_hyperlinks(|links| {
+            style
+                .parse(links, plain_cell(), b"link=https://example.invalid/")
+                .expect("valid hyperlink style")
+        });
+
+        assert!(
+            style
+                .link
+                .is_some()
+        );
+        let text = core.with_style_hyperlinks(|links| style.to_bytes(links));
+        assert_eq!(text, b"link=https://example.invalid/");
+    }
+
+    #[test]
+    fn hyperlink_directives_keep_one_registry_and_put_order() {
+        let core = crate::app::core::test_core();
+        let mut first = Style::from(plain_cell());
+        let mut second = Style::from(plain_cell());
+        let mut repeated = Style::from(plain_cell());
+
+        core.with_style_hyperlinks(|links| {
+            first
+                .parse(links, plain_cell(), b"link=https://one.invalid/")
+                .unwrap();
+            second
+                .parse(links, plain_cell(), b"link=https://two.invalid/")
+                .unwrap();
+            repeated
+                .parse(links, plain_cell(), b"link=https://one.invalid/")
+                .unwrap();
+        });
+
+        assert_eq!(
+            first
+                .link
+                .map(u32::from),
+            Some(1)
+        );
+        assert_eq!(
+            second
+                .link
+                .map(u32::from),
+            Some(2)
+        );
+        assert_eq!(repeated.link, first.link);
+    }
+
+    #[test]
     fn rejects_malformed_directives_and_keeps_the_style() {
         for text in [
             c"align=middle",
@@ -1164,7 +1199,8 @@ mod tests {
     fn parser_edge_cases() {
         let parsed = |text: &[u8]| {
             let mut sy = Style::from(plain_cell());
-            unsafe { style_parse(&mut sy, plain_cell(), text) }
+            let links = StyleHyperlinkStore::new();
+            sy.parse(&links, plain_cell(), text)
                 .ok()
                 .map(|()| sy)
         };

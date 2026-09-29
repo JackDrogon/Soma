@@ -5,14 +5,12 @@
 //! with `free`. They retire with the last C-heap owner (adapter `xmalloc-c-heap`).
 //! A failed libc allocation is reported with the `Errno` read right after it.
 
-use core::ffi::{VaList, c_char, c_int, c_void};
+use core::ffi::{c_char, c_void};
 use std::ptr;
 
 use nix::errno::Errno;
 
-use crate::platform::libc_bindings::{
-    INT_MAX, calloc, malloc, reallocarray, recallocarray, strdup, strndup, vasprintf, vsnprintf,
-};
+use crate::platform::libc_bindings::{calloc, malloc, reallocarray, strdup, strndup};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn xmalloc(size: usize) -> *mut c_void {
@@ -70,28 +68,6 @@ pub unsafe extern "C" fn xreallocarray(ptr: *mut c_void, nmemb: usize, size: usi
 }
 
 /// # Safety
-/// `ptr` must be null or a live C-heap block of `oldnmemb * size` bytes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn xrecallocarray(
-    ptr: *mut c_void,
-    oldnmemb: usize,
-    nmemb: usize,
-    size: usize,
-) -> *mut c_void {
-    if nmemb == 0 || size == 0 {
-        crate::fatalx!("xrecallocarray: zero size");
-    }
-    if usize::MAX / nmemb < size {
-        crate::fatalx!("xrecallocarray: nmemb * size > SIZE_MAX");
-    }
-    // SAFETY: the caller guarantees `ptr`.
-    match unsafe { recallocarray(ptr, oldnmemb, nmemb, size) } {
-        Ok(new_ptr) => new_ptr.as_ptr(),
-        Err(error) => crate::fatal!(error, "xrecallocarray: allocating {} bytes", size * nmemb),
-    }
-}
-
-/// # Safety
 /// `str` must be a C string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xstrdup(str: *const c_char) -> *mut c_char {
@@ -135,40 +111,4 @@ pub unsafe extern "C" fn xmemdup(ptr: *const c_void, len: usize) -> *mut c_char 
         *cp.add(len) = 0;
     }
     cp.cast()
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn xasprintf(ret: *mut *mut c_char, fmt: *const c_char, args: ...) -> c_int {
-    // SAFETY: forwarded.
-    unsafe { xvasprintf(ret, fmt, args.clone()) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn xvasprintf(ret: *mut *mut c_char, fmt: *const c_char, ap: VaList) -> c_int {
-    // SAFETY: the caller guarantees a writable `ret` and matching arguments.
-    let i = unsafe { vasprintf(ret, fmt, ap.clone()) };
-    // SAFETY: vasprintf initialized the caller's live output pointer.
-    if i == -1 || unsafe { (*ret).is_null() } {
-        crate::fatal!(Errno::last(), "xvasprintf");
-    }
-    i
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn xsnprintf(str: *mut c_char, len: usize, fmt: *const c_char, args: ...) -> c_int {
-    // SAFETY: forwarded.
-    unsafe { xvsnprintf(str, len, fmt, args.clone()) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn xvsnprintf(str: *mut c_char, len: usize, fmt: *const c_char, ap: VaList) -> c_int {
-    if len > INT_MAX as usize {
-        crate::fatalx!("xsnprintf: len > INT_MAX");
-    }
-    // SAFETY: the caller guarantees `str` has `len` bytes and matching arguments.
-    let i = unsafe { vsnprintf(str, len, fmt, ap.clone()) };
-    if i < 0 || i >= len as c_int {
-        crate::fatalx!("xsnprintf: overflow");
-    }
-    i
 }

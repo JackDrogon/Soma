@@ -17,8 +17,8 @@
 
 ## 局部约束
 
-- 区分三类状态：`format_tree` 是一次展开的上下文（变量与 lazy 回调），`format_expand_state` 是单次递归展开的游标（循环深度、时间、flags），`format_job` 是跨展开存活的任务缓存。不要把后者的生命周期绑到前两者上。
-- lazy 回调只算一次并缓存到条目的 `value`；回调先拷出再调用，执行时不持有条目借用。回调拿到的是树的裸指针，因为它可能继续读树。
+- 区分三类状态：`FormatTree` 是一次展开的上下文（变量与 lazy 回调），`FormatExpandState` 是单次递归展开的游标（循环深度、时间、flags），`FormatJob` 是跨展开存活的任务缓存。不要把后者的生命周期绑到前两者上。
+- lazy 回调只算一次并缓存到条目的 `value`；回调先拷出函数指针和 key，释放条目借用后以 `&mut FormatTree` 调用，返回后再按 key 查找条目。
 - `format_job` 的输出在 `format_job_update`/`format_job_complete` 里写回，并可能触发 `server_status_client`。改动任务注册、client 解绑或 `job_free` 顺序时，确认回调不会落到已释放的 client 或任务上。
 - 展开与任务命令按原始字节处理（`OwnedFormatBytes`），不要为方便改成 UTF-8 字符串往返。
 - `draw.rs` 的宽度与裁剪走 `format_width`、`format_trim_left`、`format_trim_right`；修改时对照终端单元宽度、宽字符与样式标记的现有测试和固定基线。

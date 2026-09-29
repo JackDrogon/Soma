@@ -8,7 +8,8 @@
 
 use core::ffi::CStr;
 
-use crate::platform::libc_bindings::warnx;
+use crate::platform::compat::getprogname::getprogname;
+use crate::platform::write_stderr;
 
 /// BSD `getopt(3)` over short options.
 pub(crate) struct GetOpt<'a> {
@@ -99,7 +100,7 @@ impl<'a> GetOpt<'a> {
             {
                 self.optind += 1;
             }
-            self.warn(c"unknown option -- %c", optchar);
+            self.report_error(b"unknown option -- ", optchar);
             return Some((b'?', None));
         };
 
@@ -133,7 +134,7 @@ impl<'a> GetOpt<'a> {
                 .args
                 .get(self.optind)
             else {
-                self.warn(c"option requires an argument -- %c", optchar);
+                self.report_error(b"option requires an argument -- ", optchar);
                 let silent = self
                     .optstring
                     .first()
@@ -151,15 +152,14 @@ impl<'a> GetOpt<'a> {
 
     /// Prints `progname: message` unless `optstring` starts with `:`.
     #[cold]
-    fn warn(&self, message: &CStr, optchar: u8) {
+    fn report_error(&self, message: &[u8], optchar: u8) {
         if self
             .optstring
             .first()
             != Some(&b':')
         {
-            // SAFETY: `message` has exactly one `%c` conversion, given an `int`.
-            // warnx's `%c` takes a C int.
-            unsafe { warnx(message.as_ptr(), ::core::ffi::c_int::from(optchar)) };
+            let program_name = getprogname();
+            write_stderr(&[&program_name, b": ", message, &[optchar], b"\n"]);
         }
     }
 }

@@ -2,15 +2,13 @@ use std::ptr;
 
 use crate::command::arguments::parse_number;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target};
 use crate::mux::resize::{default_window_size, recalculate_size};
-pub use crate::mux::session::session;
-pub use crate::mux::window::{window, winlink};
+pub use crate::mux::session::Session;
+pub use crate::mux::window::{WinLink, Window};
 
-pub use crate::command::arguments::args_parse;
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+pub use crate::command::arguments::ArgumentParseSpec;
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 pub use crate::platform::libc_bindings::INT_MAX;
 pub const PANE_MINIMUM: i32 = 1 as i32;
@@ -20,18 +18,18 @@ pub const WINDOW_SIZE_LARGEST: i32 = 0 as i32;
 pub const WINDOW_SIZE_SMALLEST: i32 = 1 as i32;
 pub const WINDOW_SIZE_MANUAL: i32 = 2 as i32;
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_resize_window_entry: cmd_entry = cmd_entry {
+pub static cmd_resize_window_entry: CommandEntry = CommandEntry {
     name: c"resize-window",
     alias: Some(c"resizew"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"aADLRt:Ux:y:",
         lower: 0,
         upper: 1,
         cb: None,
     },
     usage: c"[-aADLRU] [-x width] [-y height] [-t target-window] [adjustment]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Window,
         flags: FindFlags::empty(),
@@ -41,15 +39,14 @@ pub static cmd_resize_window_entry: cmd_entry = cmd_entry {
 };
 unsafe fn cmd_resize_window_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    _io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     let arguments = &*crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
-    let target = cmdq_get_target(item);
-    let mut wl: *mut winlink = target.winlink();
+    let target = ctx.target();
+    let mut wl: *mut WinLink = target.winlink();
     let winlink = &*wl;
-    let mut w: *mut window = winlink.window();
-    let mut s: *mut session = target.session();
+    let mut w: *mut Window = winlink.window();
+    let mut s: *mut Session = target.session();
     let mut adjust: u32 = 0;
     let mut sx: u32 = 0;
     let mut sy: u32 = 0;
@@ -64,7 +61,7 @@ unsafe fn cmd_resize_window_exec(
         adjust = match parse_number(adjustment, 1, INT_MAX as i64) {
             Ok(adjustment) => adjustment as u32,
             Err(cause) => {
-                cmdq_error_fmt(item, |message| {
+                ctx.error_fmt(|message| {
                     message.bytes(b"adjustment ");
                     message.bytes(cause);
                 });
@@ -78,7 +75,7 @@ unsafe fn cmd_resize_window_exec(
         sx = match arguments.number(b'x', WINDOW_MINIMUM as i64, WINDOW_MAXIMUM as i64) {
             Ok(width) => width as u32,
             Err(cause) => {
-                cmdq_error_fmt(item, |message| {
+                ctx.error_fmt(|message| {
                     message.bytes(b"width ");
                     message.bytes(cause);
                 });
@@ -90,7 +87,7 @@ unsafe fn cmd_resize_window_exec(
         sy = match arguments.number(b'y', WINDOW_MINIMUM as i64, WINDOW_MAXIMUM as i64) {
             Ok(height) => height as u32,
             Err(cause) => {
-                cmdq_error_fmt(item, |message| {
+                ctx.error_fmt(|message| {
                     message.bytes(b"height ");
                     message.bytes(cause);
                 });
@@ -134,7 +131,7 @@ unsafe fn cmd_resize_window_exec(
             WINDOW_SIZE_SMALLEST,
         );
     }
-    let window_options = &mut *(*w).options;
+    let window_options = &mut *(*w).options();
     window_options.set_number(b"window-size", WINDOW_SIZE_MANUAL as i64);
     (*w).manual_sx = sx;
     (*w).manual_sy = sy;

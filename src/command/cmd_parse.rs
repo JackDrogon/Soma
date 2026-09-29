@@ -1,13 +1,11 @@
 use crate::app::log::LogBytes;
-pub use crate::app::server_client::client;
-use crate::app::tmux::global_environ;
+pub use crate::app::server_client::Client;
 use crate::command::arguments::ArgValue;
 use crate::command::cmd::{CmdList, cmd_get_alias, cmd_parse};
-pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::command::cmd_find::FindState;
 use crate::command::cmd_find::{FindFlags, cmd_find_from_client, cmd_find_valid_state};
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{cmdq_append, cmdq_get_command, cmdq_insert_after, cmdq_print_fmt};
-use crate::format::{format_create_no_jobs, format_defaults, format_free, format_true_bytes};
+use crate::command::cmd_queue::{QueueItemId, QueueState, cmdq_get_command};
+use crate::format::{FormatTree, format_true};
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes};
 pub use crate::platform::libc_bindings::{EOF, wchar_t};
 use crate::platform::libc_bindings::{getpwnam, getpwuid, getuid, wctomb};
@@ -25,8 +23,6 @@ macro_rules! borrowed_c_str {
         CStr::from_ptr($pointer)
     };
 }
-
-pub use crate::command::cmd_queue::cmdq_state;
 
 /// Why a parse failed: its first diagnostic, `file:line: message` when the
 /// input names a file. The text ends at its first NUL, as the C string the
@@ -50,25 +46,25 @@ impl From<ParseError> for CString {
 
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct cmd_parse_input {
+pub struct CommandParseInput {
     pub flags: i32,
     pub file: *const ::core::ffi::c_char,
     pub line: u32,
-    pub item: *mut cmdq_item,
-    pub c: *mut client,
-    pub fs: cmd_find_state,
+    pub queue_item: Option<(crate::app::core::CoreHandle, QueueItemId)>,
+    pub c: *mut Client,
+    pub fs: FindState,
 }
 
 /// No flags, file, item, client or target: what callers passing no input get.
-impl Default for cmd_parse_input {
+impl Default for CommandParseInput {
     fn default() -> Self {
-        cmd_parse_input {
+        CommandParseInput {
             flags: 0,
             file: ptr::null(),
             line: 0,
-            item: ptr::null_mut(),
+            queue_item: None,
             c: ptr::null_mut(),
-            fs: cmd_find_state::default(),
+            fs: FindState::default(),
         }
     }
 }
@@ -175,7 +171,7 @@ struct ParseContext<'a> {
     source: ParseSource<'a>,
     /// The caller's input: the lexer advances its line, the actions read the
     /// flags, client, item and target.
-    input: &'a mut cmd_parse_input,
+    input: &'a mut CommandParseInput,
     /// The last token was a `%` keyword, so `#{` starts a format.
     condition: bool,
     /// The last token ended a line; the line count moves on at the next.
@@ -231,10 +227,13 @@ enum QuoteState {
     SingleQuotes,
 }
 
+#[allow(non_camel_case_types)]
 pub type yy_state_t = yytype_int8;
+#[allow(non_camel_case_types)]
 pub type yytype_int8 = i8;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
+#[allow(non_camel_case_types)]
 pub struct yysymbol_kind_t(pub i32);
 impl yysymbol_kind_t {
     pub const YYSYMBOL_YYEMPTY: Self = Self(-2);
@@ -277,12 +276,14 @@ impl yysymbol_kind_t {
     pub const YYSYMBOL_argument: Self = Self(36);
     pub const YYSYMBOL_argument_statements: Self = Self(37);
 }
+#[allow(non_camel_case_types)]
 pub type yy_state_fast_t = i32;
 pub const CMD_PARSE_PARSEONLY: i32 = 0x2;
 pub const CMD_PARSE_NOALIAS: i32 = 0x4;
 pub const CMD_PARSE_VERBOSE: i32 = 0x8;
 pub const CMD_PARSE_ONEGROUP: i32 = 0x10;
 pub const FORMAT_NONE: i32 = 0;
+pub const FORMAT_NOJOBS: i32 = 0x4;
 pub const CMD_PARSE_MAX_ENVIRON_LEN: i32 = 16384;
 pub const YYEMPTY: i32 = -2;
 pub const YYEOF: i32 = 0;
@@ -316,26 +317,27 @@ unsafe fn cmd_parse_get_error(
 
 /// Under `CMD_PARSE_VERBOSE`, prints one line's commands to the item that
 /// asked for the parse.
-unsafe fn cmd_parse_print_commands(input: &cmd_parse_input, list: &CmdList) {
-    if input
-        .item
-        .is_null()
-        || input.flags & CMD_PARSE_VERBOSE == 0
-    {
+unsafe fn cmd_parse_print_commands(input: &CommandParseInput, list: &CmdList) {
+    let Some((core, item)) = input.queue_item else {
+        return;
+    };
+    if input.flags & CMD_PARSE_VERBOSE == 0 {
         return;
     }
     let printed = list.print(0);
-    cmdq_print_fmt(input.item, |message| {
-        if !input
-            .file
-            .is_null()
-        {
-            message.bytes(borrowed_c_str!(input.file).to_bytes());
-            message.bytes(b":");
-        }
-        write!(message, "{}: ", input.line);
-        message.bytes(c_string_bytes(&printed));
-    });
+    core.state()
+        .queue_item(item)
+        .print_fmt(|message| {
+            if !input
+                .file
+                .is_null()
+            {
+                message.bytes(borrowed_c_str!(input.file).to_bytes());
+                message.bytes(b":");
+            }
+            write!(message, "{}: ", input.line);
+            message.bytes(c_string_bytes(&printed));
+        });
 }
 pub const YYFINAL: i32 = 20;
 pub const YYLAST: i32 = 104;
@@ -613,7 +615,7 @@ static yytranslate: [yytype_int8; 267] = [
 /// Parses `source` into commands, or gives the first diagnostic.
 unsafe fn cmd_parse_run_parser(
     source: ParseSource,
-    input: &mut cmd_parse_input,
+    input: &mut CommandParseInput,
 ) -> Result<Vec<ParseCommand>, ParseError> {
     let mut context = ParseContext::new(source, input);
     if !context.yyparse() {
@@ -628,14 +630,14 @@ unsafe fn cmd_parse_run_parser(
 }
 unsafe fn cmd_parse_do_file(
     file: &mut FileInput,
-    input: &mut cmd_parse_input,
+    input: &mut CommandParseInput,
 ) -> Result<Vec<ParseCommand>, ParseError> {
     cmd_parse_run_parser(ParseSource::File(file), input)
 }
 pub const YYPACT_NINF: i32 = -32;
 unsafe fn cmd_parse_do_buffer(
     bytes: &[u8],
-    input: &mut cmd_parse_input,
+    input: &mut CommandParseInput,
 ) -> Result<Vec<ParseCommand>, ParseError> {
     cmd_parse_run_parser(
         ParseSource::Buffer {
@@ -866,7 +868,7 @@ static yypgoto: [yytype_int8; 22] = [
 /// its last command, and aliases are not expanded again inside it.
 unsafe fn cmd_parse_expand_alias(
     command: &mut ParseCommand,
-    input: &mut cmd_parse_input,
+    input: &mut CommandParseInput,
 ) -> Option<Result<CmdList, ParseError>> {
     if input.flags & CMD_PARSE_NOALIAS != 0 {
         return None;
@@ -1197,7 +1199,7 @@ static yyr1: [yytype_int8; 48] = [
 /// `{ }` argument built into a list of its own.
 unsafe fn cmd_parse_build_command(
     mut command: ParseCommand,
-    input: &mut cmd_parse_input,
+    input: &mut CommandParseInput,
 ) -> Result<CmdList, ParseError> {
     if let Some(expanded) = cmd_parse_expand_alias(&mut command, input) {
         return expanded;
@@ -1209,7 +1211,7 @@ unsafe fn cmd_parse_build_command(
     );
     for argument in command.arguments {
         values.push(match argument {
-            ParseArgument::String(string) => ArgValue::String(string),
+            ParseArgument::String(string) => ArgValue::String(BString::from(string.into_bytes())),
             ParseArgument::Commands(block) => ArgValue::from(Rc::new(cmd_parse_build_commands(block, input)?)),
             ParseArgument::ParsedCommands(list) => ArgValue::from(list),
         });
@@ -1278,7 +1280,7 @@ static yyr2: [yytype_int8; 48] = [
 /// set, each source line's commands form a group of their own.
 unsafe fn cmd_parse_build_commands(
     commands: Vec<ParseCommand>,
-    input: &mut cmd_parse_input,
+    input: &mut CommandParseInput,
 ) -> Result<CmdList, ParseError> {
     if commands.is_empty() {
         return Ok(CmdList::new());
@@ -1310,43 +1312,44 @@ unsafe fn cmd_parse_build_commands(
 }
 /// Parses a whole config file, reading it as `getc` read a `FILE` (see
 /// [`FileInput`]). The file is closed when the parse is done.
-pub unsafe fn cmd_parse_from_file(file: File, pi: *mut cmd_parse_input) -> Result<Rc<CmdList>, ParseError> {
-    with_input(pi, |input| {
+pub unsafe fn cmd_parse_from_file(file: File, pi: *mut CommandParseInput) -> Result<Rc<CmdList>, ParseError> {
+    with_input(pi.as_mut(), |input| {
         let commands = cmd_parse_do_file(&mut FileInput::new(file), input)?;
         Ok(Rc::new(cmd_parse_build_commands(commands, input)?))
     })
 }
 
-/// Runs `parse` on the caller's input, or on a default one when `pi` is null.
-unsafe fn with_input<T>(pi: *mut cmd_parse_input, parse: impl FnOnce(&mut cmd_parse_input) -> T) -> T {
-    if pi.is_null() {
-        parse(&mut cmd_parse_input::default())
-    } else {
-        parse(&mut *pi)
+/// Runs `parse` on the caller's input, or on a default one when there is none.
+fn with_input<T>(input: Option<&mut CommandParseInput>, parse: impl FnOnce(&mut CommandParseInput) -> T) -> T {
+    match input {
+        Some(input) => parse(input),
+        None => parse(&mut CommandParseInput::default()),
     }
 }
 
-/// Parses a C string as one group of commands; `CMD_PARSE_ONEGROUP` is set
-/// on the caller's input.
-pub unsafe fn cmd_parse_from_string(
-    s: *const ::core::ffi::c_char,
-    pi: *mut cmd_parse_input,
-) -> Result<Rc<CmdList>, ParseError> {
-    with_input(pi, |input| {
-        input.flags |= CMD_PARSE_ONEGROUP;
-        cmd_parse_buffer(borrowed_c_str!(s).to_bytes(), input)
-    })
+impl CmdList {
+    /// Parses command text as one group, using a default input when none is supplied.
+    pub fn parse(text: &[u8], input: Option<&mut CommandParseInput>) -> Result<Rc<Self>, ParseError> {
+        let text = c_string_bytes(text);
+        with_input(input, |input| {
+            input.flags |= CMD_PARSE_ONEGROUP;
+            // SAFETY: the translated parser still reaches raw fields owned by
+            // `CommandParseInput`; `text` and `input` stay live for this call.
+            unsafe { cmd_parse_buffer(text, input) }
+        })
+    }
 }
 
 /// Parses `s` and queues its commands after `after`.
 pub unsafe fn cmd_parse_and_insert(
     s: *const ::core::ffi::c_char,
-    pi: *mut cmd_parse_input,
-    after: *mut cmdq_item,
-    state: *mut cmdq_state,
+    pi: *mut CommandParseInput,
+    after: QueueItemId,
+    state: Option<Rc<QueueState>>,
 ) -> Result<(), ParseError> {
-    let list = cmd_parse_from_string(s, pi)?;
-    cmdq_insert_after(after, cmdq_get_command(Rc::as_ptr(&list).cast_mut(), state));
+    let list = CmdList::parse(borrowed_c_str!(s).to_bytes(), pi.as_mut())?;
+    let core = crate::app::core::current_core().state();
+    core.insert_after(after, cmdq_get_command(list, state));
     Ok(())
 }
 pub const YYINITDEPTH: i32 = 200;
@@ -1354,22 +1357,26 @@ pub const YYINITDEPTH: i32 = 200;
 /// Parses `s` and queues its commands at the end of `c`'s queue.
 pub unsafe fn cmd_parse_and_append(
     s: *const ::core::ffi::c_char,
-    pi: *mut cmd_parse_input,
-    c: *mut client,
-    state: *mut cmdq_state,
+    pi: *mut CommandParseInput,
+    c: *mut Client,
+    state: Option<Rc<QueueState>>,
 ) -> Result<(), ParseError> {
-    let list = cmd_parse_from_string(s, pi)?;
-    cmdq_append(c, cmdq_get_command(Rc::as_ptr(&list).cast_mut(), state));
+    let list = CmdList::parse(borrowed_c_str!(s).to_bytes(), pi.as_mut())?;
+    let core = crate::app::core::current_core().state();
+    core.append(c, cmdq_get_command(list, state));
     Ok(())
 }
 pub const YYMAXDEPTH: i32 = 10000;
 
 /// Parses config text held in memory.
-pub unsafe fn cmd_parse_from_buffer(bytes: &[u8], pi: *mut cmd_parse_input) -> Result<Rc<CmdList>, ParseError> {
-    with_input(pi, |input| cmd_parse_buffer(bytes, input))
+pub unsafe fn cmd_parse_from_buffer(
+    bytes: &[u8],
+    pi: *mut CommandParseInput,
+) -> Result<Rc<CmdList>, ParseError> {
+    with_input(pi.as_mut(), |input| cmd_parse_buffer(bytes, input))
 }
 
-unsafe fn cmd_parse_buffer(bytes: &[u8], input: &mut cmd_parse_input) -> Result<Rc<CmdList>, ParseError> {
+unsafe fn cmd_parse_buffer(bytes: &[u8], input: &mut CommandParseInput) -> Result<Rc<CmdList>, ParseError> {
     if bytes.is_empty() {
         return Ok(Rc::new(CmdList::new()));
     }
@@ -1487,7 +1494,7 @@ impl ElifBranch {
 }
 
 impl<'a> ParseContext<'a> {
-    fn new(source: ParseSource<'a>, input: &'a mut cmd_parse_input) -> Self {
+    fn new(source: ParseSource<'a>, input: &'a mut CommandParseInput) -> Self {
         ParseContext {
             source,
             input,
@@ -1736,7 +1743,7 @@ impl<'a> ParseContext<'a> {
             17 => {
                 let [_, expanded] = symbols(right_hand_side);
                 let expanded = expanded.into_token();
-                let flag = format_true_bytes(expanded.as_bytes());
+                let flag = format_true(expanded.as_bytes());
                 self.scopes
                     .push(flag);
                 Flag(flag)
@@ -1754,7 +1761,7 @@ impl<'a> ParseContext<'a> {
             19 => {
                 let [_, expanded] = symbols(right_hand_side);
                 let expanded = expanded.into_token();
-                let flag = format_true_bytes(expanded.as_bytes());
+                let flag = format_true(expanded.as_bytes());
                 *self
                     .scopes
                     .last_mut()
@@ -1961,7 +1968,7 @@ impl<'a> ParseContext<'a> {
         let client = self
             .input
             .c;
-        let mut found = cmd_find_state::default();
+        let mut found = FindState::default();
         let input_target = &self
             .input
             .fs;
@@ -1971,16 +1978,21 @@ impl<'a> ParseContext<'a> {
             cmd_find_from_client(&mut found, client, FindFlags::empty());
             &found
         };
-        let ft = format_create_no_jobs(
-            client,
-            self.input
-                .item,
-            FORMAT_NONE,
-            0,
-        );
-        format_defaults(ft, client, target.session(), target.winlink(), target.pane());
-        let expanded = (&mut *ft).expand(format.to_bytes());
-        format_free(ft);
+        let mut ft = match self
+            .input
+            .queue_item
+        {
+            Some((core, item)) => FormatTree::new(core, client, item, FORMAT_NONE, FORMAT_NOJOBS),
+            None => FormatTree::new_no_jobs(
+                crate::app::core::current_core(),
+                client,
+                None,
+                FORMAT_NONE,
+                FORMAT_NOJOBS,
+            ),
+        };
+        ft.defaults(client, target.session(), target.winlink(), target.pane());
+        let expanded = ft.expand(format.to_bytes());
         build_c_string_or_fatal(|output| output.bytes(&expanded))
     }
 
@@ -2006,7 +2018,11 @@ impl<'a> ParseContext<'a> {
                 .iter()
                 .all(|&taken| taken)
         {
-            (&mut *global_environ).put_bytes(variable.as_bytes(), hidden);
+            let state = crate::app::core::current_core().state();
+            state
+                .global_environment()
+                .borrow_mut()
+                .put(variable.as_bytes(), hidden);
         }
         Ok(())
     }
@@ -2023,9 +2039,9 @@ fn yytranslate_token(code: i32) -> yysymbol_kind_t {
 /// Builds the commands an argv spells, as the client and `bind-key` pass them.
 pub unsafe fn cmd_parse_from_arguments(
     values: &[ArgValue],
-    pi: *mut cmd_parse_input,
+    pi: *mut CommandParseInput,
 ) -> Result<Rc<CmdList>, ParseError> {
-    with_input(pi, |input| {
+    with_input(pi.as_mut(), |input| {
         let commands = cmd_parse_split_arguments(values, input.line);
         Ok(Rc::new(cmd_parse_build_commands(commands, input)?))
     })
@@ -2040,9 +2056,7 @@ fn cmd_parse_split_arguments(values: &[ArgValue], line: u32) -> Vec<ParseCommand
         let mut end = false;
         match value {
             ArgValue::String(string) => {
-                let mut word = string
-                    .as_bytes()
-                    .to_vec();
+                let mut word = string.to_vec();
                 if word.last() == Some(&b';') {
                     word.pop();
                     match word.last_mut() {
@@ -2444,10 +2458,16 @@ impl ParseContext<'_> {
             }
             name.push(character as u8);
         }
-        let environment = &*global_environ;
-        if let Some(entry) = environment.find_bytes(&name)
-            && let Some(value) = entry.value_bytes()
-        {
+        let value = {
+            let state = crate::app::core::current_core().state();
+            let environment = state
+                .global_environment()
+                .borrow();
+            environment
+                .find(&name)
+                .and_then(|entry| entry.value())
+        };
+        if let Some(value) = value {
             crate::log_debug!("yylex_token_variable: {} -> {}", LogBytes(&name), LogBytes(&value));
             token.extend_from_slice(&value);
         }
@@ -2473,11 +2493,16 @@ impl ParseContext<'_> {
         }
         let name = CString::new(name).expect("a NUL ends the user name");
         let home = if name.is_empty() {
-            let environment = &*global_environ;
-            match environment
-                .find_bytes(b"HOME")
-                .and_then(|entry| entry.value_bytes())
-            {
+            let home = {
+                let state = crate::app::core::current_core().state();
+                let environment = state
+                    .global_environment()
+                    .borrow();
+                environment
+                    .find(b"HOME")
+                    .and_then(|entry| entry.value())
+            };
+            match home {
                 Some(home) if !home.is_empty() => home,
                 _ => {
                     let password = getpwuid(getuid());
@@ -2607,17 +2632,12 @@ mod parser_error_tests {
     unsafe fn parse_error(source: &[u8], file: *const ::core::ffi::c_char, line: u32) -> Vec<u8> {
         let mut input = source.to_vec();
         input.push(0);
-        let mut pi = cmd_parse_input {
+        let mut pi = CommandParseInput {
             file,
             line,
-            ..cmd_parse_input::default()
+            ..CommandParseInput::default()
         };
-        let Err(error) = cmd_parse_from_string(
-            input
-                .as_ptr()
-                .cast(),
-            &raw mut pi,
-        ) else {
+        let Err(error) = CmdList::parse(source, Some(&mut pi)) else {
             panic!("parser did not fail");
         };
         error
@@ -2629,9 +2649,9 @@ mod parser_error_tests {
     #[test]
     fn first_error_is_kept_and_later_errors_are_ignored() {
         unsafe {
-            let mut pi = cmd_parse_input {
+            let mut pi = CommandParseInput {
                 line: 4,
-                ..cmd_parse_input::default()
+                ..CommandParseInput::default()
             };
             let source = ParseSource::Buffer {
                 bytes: b"",
@@ -2871,7 +2891,7 @@ mod parser_error_tests {
         /// The digits after `\u` or `\U`, read by the lexer; `Err` when it
         /// rejects them.
         unsafe fn unicode_escape(source: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
-            let mut input = cmd_parse_input::default();
+            let mut input = CommandParseInput::default();
             let source = ParseSource::Buffer {
                 bytes: source,
                 offset: 0,
@@ -2918,18 +2938,15 @@ mod parser_error_tests {
     /// left. Each case starts from the same environment and alias set. The
     /// transcript is long, so only its hash is kept; a mismatch prints it.
     mod snapshot {
-        use std::ffi::{CStr, CString};
+        use std::ffi::CStr;
         use std::fmt::Write as _;
         use std::path::{Path, PathBuf};
 
         use super::*;
         use crate::app::server::tests::message::global_options_guard;
-        use crate::command::cmd::{CMD_LIST_PRINT_ESCAPED, cmd_list_print};
-        use crate::config::options::{
-            OptionStore, options_array_set, options_create, options_default, options_free,
-        };
-        use crate::config::options_table::OPTIONS_TABLE;
-        use crate::environment::{Environment, environ_create, environ_free};
+        use crate::command::cmd::CMD_LIST_PRINT_ESCAPED;
+        use crate::config::options::{OPTIONS_TABLE, OptionStore};
+        use crate::environment::Environment;
         use crate::platform::libc_bindings::free;
 
         /// Recorded from the union/TAILQ parser with its global state.
@@ -3098,13 +3115,12 @@ mod parser_error_tests {
         /// Server options holding the default `command-alias` plus aliases
         /// that expand to several commands, add arguments, fail to parse,
         /// expand to nothing and nest another alias in a block.
-        unsafe fn alias_options() -> *mut OptionStore {
-            let options = options_create(None);
+        unsafe fn alias_options(options: &mut OptionStore) {
             let table = OPTIONS_TABLE
                 .iter()
-                .find(|entry| entry.name == c"command-alias")
+                .find(|entry| entry.name == "command-alias")
                 .expect("command-alias is in the options table");
-            let aliases = options_default(options, table);
+            let aliases = options.set_default(table);
             let added: [(&CStr, &CStr); 5] = [
                 (c"100", c"multi=send-keys m1 ; send-keys m2"),
                 (c"101", c"dm=send-keys -X"),
@@ -3113,29 +3129,39 @@ mod parser_error_tests {
                 (c"104", c"nest=bind-key x { multi }"),
             ];
             for (index, alias) in added {
-                options_array_set(aliases, index, alias, false).expect("the test alias is accepted");
+                aliases
+                    .array_set(index.to_bytes(), alias.to_bytes(), false)
+                    .expect("the test alias is accepted");
             }
-            options
         }
 
-        /// The environment every case starts from.
-        unsafe fn fresh_environment() -> *mut Environment {
-            let environment = environ_create();
-            (*environment).set(c"HOME", c"/home/tester".into(), false);
-            (*environment).set(c"FOO", c"bar".into(), false);
-            (*environment).set(c"EMPTY", c"".into(), false);
-            environment
+        /// The environment every case starts from. The borrow ends before parsing.
+        fn prepare_environment() {
+            // SAFETY: parser tests install a role root before reading the environment.
+            let state = unsafe { crate::app::core::current_core().state() };
+            let mut environment = state
+                .global_environment()
+                .borrow_mut();
+            *environment = Environment::default();
+            environment.set(b"HOME", b"/home/tester", false);
+            environment.set(b"FOO", b"bar", false);
+            environment.set(b"EMPTY", b"", false);
         }
 
-        unsafe fn record_environment(out: &mut String, environment: *mut Environment) {
+        fn record_environment(out: &mut String) {
+            // SAFETY: parser tests install a role root before reading the environment.
+            let state = unsafe { crate::app::core::current_core().state() };
+            let environment = state
+                .global_environment()
+                .borrow();
             let mut line = String::from(" environment:");
-            for entry in (*environment).entries_bytes() {
-                let value = match entry.value_bytes() {
+            for entry in environment.entries() {
+                let value = match entry.value() {
                     Some(value) => shown(&value),
                     None => "(cleared)".to_owned(),
                 };
                 let hidden = if entry.is_hidden() { " hidden" } else { "" };
-                write!(line, " {}={value}{hidden}", shown(entry.name_bytes())).unwrap();
+                write!(line, " {}={value}{hidden}", shown(entry.name())).unwrap();
             }
             writeln!(out, "{line}").unwrap();
         }
@@ -3157,9 +3183,8 @@ mod parser_error_tests {
                     return;
                 }
             };
-            writeln!(out, " list: {}", take(cmd_list_print(Rc::as_ptr(&list), 0))).unwrap();
-            writeln!(out, " escaped: {}", take(cmd_list_print(Rc::as_ptr(&list), CMD_LIST_PRINT_ESCAPED)))
-                .unwrap();
+            writeln!(out, " list: {}", shown(&list.print(0))).unwrap();
+            writeln!(out, " escaped: {}", shown(&list.print(CMD_LIST_PRINT_ESCAPED))).unwrap();
             for command in list.commands() {
                 let file = command
                     .file()
@@ -3182,36 +3207,30 @@ mod parser_error_tests {
             label: &str,
             parse: impl FnOnce() -> Result<Rc<CmdList>, ParseError>,
         ) {
-            let environment = fresh_environment();
-            crate::app::tmux::global_environ = environment;
+            prepare_environment();
             writeln!(out, "{label}").unwrap();
             record_result(out, parse());
-            record_environment(out, environment);
-            crate::app::tmux::global_environ = ptr::null_mut();
-            environ_free(environment);
+            record_environment(out);
+            let state = crate::app::core::current_core().state();
+            *state
+                .global_environment()
+                .borrow_mut() = Environment::default();
         }
 
-        fn input(flags: i32, file: Option<&CStr>, line: u32) -> cmd_parse_input {
-            cmd_parse_input {
+        fn input(flags: i32, file: Option<&CStr>, line: u32) -> CommandParseInput {
+            CommandParseInput {
                 flags,
                 file: file.map_or(ptr::null(), CStr::as_ptr),
                 line,
-                ..cmd_parse_input::default()
+                ..CommandParseInput::default()
             }
         }
 
         unsafe fn record_source(out: &mut String, source: &[u8], scratch: &Path) {
             let text = shown(source);
-            let mut terminated = source.to_vec();
-            terminated.push(0);
             record_case(out, &format!("string {text}"), || {
                 let mut pi = input(0, None, 0);
-                cmd_parse_from_string(
-                    terminated
-                        .as_ptr()
-                        .cast(),
-                    &raw mut pi,
-                )
+                CmdList::parse(source, Some(&mut pi))
             });
             record_case(out, &format!("buffer {text}"), || {
                 let mut pi = input(0, Some(c"b.conf"), 10);
@@ -3236,7 +3255,7 @@ mod parser_error_tests {
                 match word {
                     Text(bytes) => {
                         words.push(shown(bytes));
-                        values.push(ArgValue::String(CString::new(*bytes).unwrap()));
+                        values.push(ArgValue::String(BString::from(*bytes)));
                     }
                     Commands(source) => {
                         words.push(format!(
@@ -3245,7 +3264,7 @@ mod parser_error_tests {
                                 .to_str()
                                 .unwrap()
                         ));
-                        let Ok(list) = cmd_parse_from_string(source.as_ptr(), ptr::null_mut()) else {
+                        let Ok(list) = CmdList::parse(source.to_bytes(), None) else {
                             panic!("the block parses");
                         };
                         values.push(ArgValue::from(list));
@@ -3276,23 +3295,29 @@ mod parser_error_tests {
 
         /// The queueing entry points report a parse error to the caller.
         unsafe fn record_queueing_errors(out: &mut String) {
-            let result =
-                cmd_parse_and_append(c"send-keys {".as_ptr(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            let result = cmd_parse_and_append(c"send-keys {".as_ptr(), ptr::null_mut(), ptr::null_mut(), None);
             writeln!(out, "append: {}", queueing_outcome(result)).unwrap();
-            let result = cmd_parse_and_insert(c"}".as_ptr(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            let result = cmd_parse_and_insert(c"}".as_ptr(), ptr::null_mut(), QueueItemId::from_raw(1), None);
             writeln!(out, "insert: {}", queueing_outcome(result)).unwrap();
             // Recorded when the error could be dropped with a null out-parameter.
-            let result = cmd_parse_and_insert(c"'".as_ptr(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            let result = cmd_parse_and_insert(c"'".as_ptr(), ptr::null_mut(), QueueItemId::from_raw(1), None);
             writeln!(out, "insert without error: {}", u8::from(result.is_ok())).unwrap();
         }
 
         fn transcript() -> String {
             let _options_guard = global_options_guard();
+            let core = crate::app::core::test_core();
             let mut out = String::new();
             let scratch = scratch_file();
             unsafe {
-                let options = alias_options();
-                crate::app::tmux::global_options = options;
+                {
+                    let mut options = core
+                        .handle()
+                        .state()
+                        .global_options()
+                        .borrow_mut();
+                    alias_options(&mut options);
+                }
                 for source in SOURCES {
                     record_source(&mut out, source, &scratch);
                 }
@@ -3303,8 +3328,6 @@ mod parser_error_tests {
                     record_argv(&mut out, argv);
                 }
                 record_queueing_errors(&mut out);
-                crate::app::tmux::global_options = ptr::null_mut();
-                options_free(options);
             }
             std::fs::remove_dir_all(
                 scratch

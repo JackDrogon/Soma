@@ -45,8 +45,9 @@ AI 集成属于后续工作，不是当前任务的隐含要求。
   除非任务明确要求改动该参考检出，否则按只读对待。
 - 当前翻译基线固定为 tmux `e880cf63e0a9fe095d7c5d313761520fb1a8653c`
   (`next-3.9`)，C2Rust 固定为 `627cc9f96f8c8b1754acca77c43024497bd36e5a`；
-  本阶段验收平台为 Linux x86_64，生成代码使用 `edition 2024` 和
-  `nightly-2026-03-03`。crate 布局以固定生成器的实际输出为起点，原生依赖与
+  本阶段验收平台为 Linux x86_64，生成代码使用 `edition 2024`，首次翻译用
+  `nightly-2026-03-03`；当前构建工具链以 `rust-toolchain.toml` 为准（`nightly-2026-09-24`，
+  含 `rust-analyzer`、`rust-src` 组件）。crate 布局以固定生成器的实际输出为起点，原生依赖与
   运行时路径由根 `build.rs` 固定到已验证的 C base 配置；不使用原 tmux C core 补洞。
 - 需要时再明确做出这些决定，并把已采纳的决定记录到长期维护的项目文档中。
   不要把当前主机平台或参考检出说成产品层面的支持承诺。
@@ -103,6 +104,11 @@ AI 集成属于后续工作，不是当前任务的隐含要求。
   `BorrowedFd` 及对应的 typed API）表达，而不是裸 `RawFd`。应用自身的 `extern "C"`、`no_mangle`
   和为对齐 C 布局而复制的结构壳都是过渡产物，不是最终架构；应用层的 C ABI 与内存布局不是需要长期
   维持的兼容承诺。
+- 不用 `thread_local!` 或全局单例取状态。状态沿调用链显式传递：根状态 `&CoreState`，或只借所需部分的
+  领域 ctx（如 `CmdCtx`、`ModeCtx`、`EventContext`），需要时可新增 ctx 类型。新代码不新增 `thread_local!`；
+  现存的 `current_core()` 与其他生产代码中的 `thread_local!` 属于迁移对象。根状态由 `Arc` 拥有（为之后的多线程
+  支持，见计划 D11）：函数收 `&CoreState`/借用型 ctx，只有跨调用长期持有根的一方克隆 `Arc`；registry 内对象不持
+  强引用根。
 - 操作系统能力优先经 std、Tokio 或契约吻合的 typed Rust crate 访问。这些依赖内部怎么调用 syscall 或
   libc 是它们的实现细节，不构成 Soma 的应用级 ABI 承诺，也不要求 Soma 去消除依赖链里的 libc。
   Soma 自身的 libc 声明（`src/platform/libc_bindings.rs`）与 OS 类 compat 模块是过渡边界，按计划删除。
@@ -210,7 +216,9 @@ Clippy 门禁随领域完成转换逐域启用，全仓门禁在迁移计划的�
 - 本项目不使用 `long-running-task` skill / `long-job` 后台 worker（覆盖全局规则中的对应要求）。
   预计超过 240 秒的构建或测试拆成多个前台步骤，每步设显式 timeout 且不超过 240 秒；
   编译类步骤被 timeout 中断后重跑即可复用已完成的产物。
-- Cargo 构建产物使用默认的 `target/` 目录，不设置 `CARGO_TARGET_DIR`。
+- 主线程（主 agent）的 Cargo 构建产物始终使用默认的 `target/` 目录，不设置 `CARGO_TARGET_DIR`。
+  并发子代理可以用 `just agent-target <slice>` 建立私有目录 `_ref/tmp/target/<slice>` 作为自己的
+  `CARGO_TARGET_DIR` 做检查；任务结束时运行一次 `just agent-target-clean <slice>` 清理，中途不清理。
 - 其他一次性的构建产物、日志、fixture 和测试 socket 放在 `_ref/tmp/` 下，并显式指定输出路径。
   需要留存复用的脚本、下载的参考资料和日志分别放在 `_ref/script/`、`_ref/code/` 和 `_ref/log/`。
 - 跨会话的调查证据放在 `_ref/progress/<topic>/` 下，用 `README.md` 记录当前结论，

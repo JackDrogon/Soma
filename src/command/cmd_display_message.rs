@@ -3,32 +3,27 @@ use std::ptr;
 
 use bstr::BString;
 
-pub use crate::app::server_client::client;
+pub use crate::app::server_client::Client;
 use crate::app::server_client::server_client_print;
 use crate::command::arguments::Args;
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_find::cmd_find_best_client;
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{
-    cmdq_error_fmt, cmdq_get_client, cmdq_get_target, cmdq_get_target_client, cmdq_print_c_str, cmdq_print_fmt,
-};
-use crate::format::json::{json_destroy_node, json_parse, json_to_string};
-use crate::format::{format_create, format_defaults, format_free};
-pub use crate::mux::session::session;
+use crate::format::FormatTree;
+use crate::format::json;
+pub use crate::mux::session::Session;
 use crate::mux::window::window_pane_start_input;
-pub use crate::mux::window::{window_pane, winlink};
+pub use crate::mux::window::{Pane, WinLink};
 use crate::ui::status::status_message_set;
 
-pub use crate::command::arguments::args_parse;
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+pub use crate::command::arguments::ArgumentParseSpec;
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-use crate::platform::bytes::build_c_string_or_fatal;
 pub use crate::platform::libc_bindings::UINT_MAX;
 use crate::platform::libc_bindings::free;
-pub const CLIENT_CONTROL: i32 = 0x2000 as i32;
+
 pub const FORMAT_VERBOSE: i32 = 0x8 as i32;
 pub const FORMAT_NONE: i32 = 0 as i32;
 pub const DISPLAY_MESSAGE_TEMPLATE: &CStr =
@@ -40,18 +35,18 @@ macro_rules! borrowed_c_str {
     };
 }
 
-pub static cmd_display_message_entry: cmd_entry = cmd_entry {
+pub static cmd_display_message_entry: CommandEntry = CommandEntry {
     name: c"display-message",
     alias: Some(c"display"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"aCc:d:jlINpt:F:v",
         lower: 0,
         upper: 1,
         cb: None,
     },
     usage: c"[-aCIjlNpv] [-c target-client] [-d delay] [-F format] [-t target-pane] [message]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Pane,
         flags: FindFlags::CAN_FAIL,
@@ -68,17 +63,16 @@ const NO_VALUE_TEXT: &[u8] = b"(null)";
 
 unsafe fn cmd_display_message_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     let args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
     let arguments = &*args;
-    let target = cmdq_get_target(item);
-    let mut tc: *mut client = cmdq_get_target_client(item);
-    let mut c: *mut client = ptr::null_mut();
-    let mut s: *mut session = target.session();
-    let mut wl: *mut winlink = target.winlink();
-    let mut wp: *mut window_pane = target.pane();
+    let target = ctx.target();
+    let mut tc: *mut Client = ctx.target_client();
+    let mut c: *mut Client = ptr::null_mut();
+    let mut s: *mut Session = target.session();
+    let mut wl: *mut WinLink = target.winlink();
+    let mut wp: *mut Pane = target.pane();
     let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut delay: i32 = -1 as i32;
     let Nflag = arguments.flag_count(b'N') as i32;
@@ -88,9 +82,9 @@ unsafe fn cmd_display_message_exec(
         if wp.is_null() {
             return Ok(CmdFlow::Normal);
         }
-        match window_pane_start_input(wp, item, &raw mut cause) {
+        match window_pane_start_input(wp, ctx.item_id(), &raw mut cause) {
             -1 => {
-                cmdq_error_fmt(item, |message| message.bytes(borrowed_c_str!(cause).to_bytes()));
+                ctx.error_fmt(|message| message.bytes(borrowed_c_str!(cause).to_bytes()));
                 free(cause as *mut ::core::ffi::c_void);
                 return Err(CmdError);
             }
@@ -100,14 +94,14 @@ unsafe fn cmd_display_message_exec(
         }
     }
     if arguments.flag_count(b'F') != 0 && count != 0 {
-        cmdq_error_fmt(item, |message| message.bytes(b"only one of -F or argument must be given"));
+        ctx.error_fmt(|message| message.bytes(b"only one of -F or argument must be given"));
         return Err(CmdError);
     }
     if arguments.flag_count(b'd') != 0 {
         match arguments.number(b'd', 0, UINT_MAX as i64) {
             Ok(value) => delay = value as i32,
             Err(cause) => {
-                cmdq_error_fmt(item, |message| {
+                ctx.error_fmt(|message| {
                     message.bytes(b"delay ");
                     message.bytes(cause);
                 });
@@ -126,7 +120,7 @@ unsafe fn cmd_display_message_exec(
             None => DISPLAY_MESSAGE_TEMPLATE.to_bytes(),
         }
     };
-    if !tc.is_null() && (*tc).session == s {
+    if !tc.is_null() && (*tc).session() == s {
         c = tc;
     } else if !s.is_null() {
         c = cmd_find_best_client(s);
@@ -138,12 +132,12 @@ unsafe fn cmd_display_message_exec(
     } else {
         0
     };
-    let ft = format_create(io.core_handle(), cmdq_get_client(item), item, FORMAT_NONE, flags);
-    format_defaults(ft, c, s, wl, wp);
+    let mut ft = FormatTree::new(ctx.core_handle(), ctx.client(), ctx.item_id(), FORMAT_NONE, flags);
+    ft.defaults(c, s, wl, wp);
     let tree = &mut *ft;
     if arguments.flag_count(b'a') != 0 && arguments.flag_count(b'j') == 0 {
         tree.each(|key, value| {
-            cmdq_print_fmt(item, |message| {
+            ctx.print_fmt(|message| {
                 message.bytes(key);
                 message.bytes(b"=");
                 message.bytes(match value {
@@ -152,7 +146,6 @@ unsafe fn cmd_display_message_exec(
                 });
             });
         });
-        format_free(ft);
         return Ok(CmdFlow::Normal);
     }
     let mut msg = if arguments.flag_count(b'l') != 0 {
@@ -161,29 +154,32 @@ unsafe fn cmd_display_message_exec(
         tree.expand_time(template)
     };
     if arguments.flag_count(b'j') != 0 {
-        let jn = json_parse(build_c_string_or_fatal(|output| output.bytes(&msg)).as_ptr(), &raw mut cause);
-        if jn.is_null() {
-            cmdq_error_fmt(item, |message| message.bytes(borrowed_c_str!(cause).to_bytes()));
-            free(cause as *mut ::core::ffi::c_void);
-            format_free(ft);
-            return Err(CmdError);
-        }
-        let json = json_to_string(jn);
-        msg = BString::from(borrowed_c_str!(json).to_bytes());
-        free(json.cast());
-        json_destroy_node(jn);
+        let node = match json::parse(&msg) {
+            Ok(node) => node,
+            Err(error) => {
+                ctx.error_fmt(|message| message.bytes(&error));
+                return Err(CmdError);
+            }
+        };
+        msg = json::to_string(&node);
     }
-    if cmdq_get_client(item).is_null() {
-        cmdq_error_fmt(item, |message| message.bytes(&msg));
+    if ctx
+        .client()
+        .is_null()
+    {
+        ctx.error_fmt(|message| message.bytes(&msg));
     } else if arguments.flag_count(b'p') != 0 {
-        cmdq_print_c_str(item, build_c_string_or_fatal(|output| output.bytes(&msg)).as_ptr());
-    } else if !tc.is_null() && (*tc).flags & CLIENT_CONTROL as u64 != 0 {
+        ctx.print_data(&msg);
+    } else if !tc.is_null()
+        && (*tc)
+            .flags
+            .intersects(crate::app::server_client::ClientFlags::CONTROL)
+    {
         let mut output = b"%message ".to_vec();
         output.extend_from_slice(&msg);
-        server_client_print(tc, 0 as i32, &output);
+        server_client_print(tc, false, &output);
     } else if !tc.is_null() {
         status_message_set(tc, delay, 0 as i32, Nflag, Cflag, |message| message.bytes(&msg));
     }
-    format_free(ft);
     Ok(CmdFlow::Normal)
 }

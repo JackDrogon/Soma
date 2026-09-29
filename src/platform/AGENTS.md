@@ -9,7 +9,7 @@
 | C2Rust 保留的 libc 声明、常量与结构布局 | `libc_bindings.rs` |
 | Linux 专用探测：前台进程名、cwd 等 | `osdep_linux.rs` |
 | BSD/OpenBSD 兼容函数（`fdforkpty`、`getopt_long`、`vis`/`unvis`、`strtonum` 等） | `compat/` |
-| C 堆分配入口 `xmalloc`/`xcalloc`/`xasprintf`，失败即 fatal | `xmalloc.rs` |
+| C 堆分配入口 `xmalloc`/`xcalloc`/`xstrdup`/`xmemdup` 等，失败即 fatal | `xmalloc.rs` |
 | 显式报告分配失败的整条消息构建 | `bytes.rs` |
 | `#[repr(C)]` 结构里的原生字段句柄 | `opaque.rs` |
 | base64、`CStr` 键、`is_c_space`，以及测试用分配失败 harness | 其余文件 |

@@ -25,19 +25,35 @@
 //! is recorded as an imbalance instead of being saturated away, and an
 //! imbalance fails the gate.
 //!
-//! The ledger is diagnostic-only. Test builds and the internal resource probe
-//! compile it in; an ordinary build compiles it out entirely, which leaves
-//! every witness zero-sized and every `begin`, `hold` and `settle` an empty
-//! body. Nothing the census needs is therefore carried by the build that
-//! ships: no thread-local, no counter update, no field inside a shipped value.
+//! The ledger is diagnostic-only. The internal resource probe compiles it in;
+//! every other build compiles it out entirely, which leaves every witness
+//! zero-sized, every `begin`, `hold` and `settle` an empty body, and every
+//! live count zero. Nothing the census needs is therefore carried by the build
+//! that ships: no thread-local, no counter update, no field inside a shipped
+//! value.
 
 use std::future::Future;
 use std::ops::Deref;
-use std::pin::Pin;
-use std::task::{Context, Poll};
 
-#[cfg(any(test, soma_internal_resource_probe))]
-use std::cell::Cell;
+pub(crate) use ledger::{JoinDebt, Lifetime, Payload, live_counts};
+
+/// What the ledger currently holds.
+///
+/// `imbalances` is nonzero only when a witness was released without a matching
+/// hold, or a count overflowed. Either way the remaining numbers can no longer
+/// be trusted, so the census turns it into a fault.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct LiveCounts {
+    pub(crate) tasks: usize,
+    pub(crate) join_debt: usize,
+    pub(crate) roots: usize,
+    pub(crate) leases: usize,
+    pub(crate) descriptors: usize,
+    pub(crate) registrations: usize,
+    pub(crate) payload_bytes: usize,
+    pub(crate) payload_storage: usize,
+    pub(crate) imbalances: usize,
+}
 
 /// A resource whose real lifetime the census follows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,144 +79,7 @@ pub(crate) enum Tracked {
     Lease,
 }
 
-/// What the ledger currently holds.
-///
-/// `imbalances` is nonzero only when a witness was released without a matching
-/// hold, or a count overflowed. Either way the remaining numbers can no longer
-/// be trusted, so the census turns it into a fault.
-#[cfg(any(test, soma_internal_resource_probe))]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct LiveCounts {
-    pub(crate) tasks: usize,
-    pub(crate) join_debt: usize,
-    pub(crate) roots: usize,
-    pub(crate) leases: usize,
-    pub(crate) descriptors: usize,
-    pub(crate) registrations: usize,
-    pub(crate) payload_bytes: usize,
-    pub(crate) payload_storage: usize,
-    pub(crate) imbalances: usize,
-}
-
-#[cfg(any(test, soma_internal_resource_probe))]
-pub(crate) fn live_counts() -> LiveCounts {
-    LEDGER.with(|ledger| LiveCounts {
-        tasks: ledger
-            .tasks
-            .get(),
-        join_debt: ledger
-            .join_debt
-            .get(),
-        roots: ledger
-            .roots
-            .get(),
-        leases: ledger
-            .leases
-            .get(),
-        descriptors: ledger
-            .descriptors
-            .get(),
-        registrations: ledger
-            .registrations
-            .get(),
-        payload_bytes: ledger
-            .payload_bytes
-            .get(),
-        payload_storage: ledger
-            .payload_storage
-            .get(),
-        imbalances: ledger
-            .imbalances
-            .get(),
-    })
-}
-
-/// A witness that one `Tracked` resource exists.
-///
-/// Dropping the witness is the only way to stop counting, so a witness placed
-/// inside the resource it describes makes the count follow the resource
-/// through every move, clone of its owner and change of owner.
-pub(crate) struct Lifetime {
-    #[cfg(any(test, soma_internal_resource_probe))]
-    tracked: Tracked,
-}
-
-impl Lifetime {
-    #[cfg(any(test, soma_internal_resource_probe))]
-    pub(crate) fn begin(tracked: Tracked) -> Self {
-        LEDGER.with(|ledger| ledger.hold(ledger.counter(tracked), 1));
-        Self {
-            tracked,
-        }
-    }
-
-    /// Ordinary builds have no ledger to enter, so a witness is zero-sized and
-    /// taking one compiles away.
-    #[cfg(not(any(test, soma_internal_resource_probe)))]
-    pub(crate) fn begin(_tracked: Tracked) -> Self {
-        Self {}
-    }
-}
-
-#[cfg(any(test, soma_internal_resource_probe))]
-impl Drop for Lifetime {
-    fn drop(&mut self) {
-        LEDGER.with(|ledger| ledger.release(ledger.counter(self.tracked), 1));
-    }
-}
-
-/// A witness for a tracked task whose exit nobody has observed yet.
-///
-/// This is the one witness a destructor does not release. Throwing away the
-/// table that tracks a task is not the same as joining it, and a role that
-/// abandoned its tasks owes exactly the debt this has to keep showing. Only
-/// [`JoinDebt::settle`], reached where a real exit is observed, clears it.
-pub(crate) struct JoinDebt(());
-
-impl JoinDebt {
-    pub(crate) fn incur() -> Self {
-        #[cfg(any(test, soma_internal_resource_probe))]
-        LEDGER.with(|ledger| ledger.hold(&ledger.join_debt, 1));
-        Self(())
-    }
-
-    pub(crate) fn settle(self) {
-        #[cfg(any(test, soma_internal_resource_probe))]
-        LEDGER.with(|ledger| ledger.release(&ledger.join_debt, 1));
-    }
-}
-
-/// A witness for bytes an owner still holds, together with the storage backing
-/// them.
-///
-/// The two are separate because committing a short read shortens the payload
-/// without returning the allocation, and the gate has to see both.
-#[derive(Debug)]
-pub(crate) struct Payload {
-    #[cfg(any(test, soma_internal_resource_probe))]
-    bytes: usize,
-    #[cfg(any(test, soma_internal_resource_probe))]
-    storage: usize,
-}
-
 impl Payload {
-    #[cfg(any(test, soma_internal_resource_probe))]
-    pub(crate) fn hold(bytes: usize, storage: usize) -> Self {
-        LEDGER.with(|ledger| {
-            ledger.hold(&ledger.payload_bytes, bytes);
-            ledger.hold(&ledger.payload_storage, storage);
-        });
-        Self {
-            bytes,
-            storage,
-        }
-    }
-
-    #[cfg(not(any(test, soma_internal_resource_probe)))]
-    pub(crate) fn hold(_bytes: usize, _storage: usize) -> Self {
-        Self {}
-    }
-
     /// A witness for an allocation whose bytes another owner already counts.
     ///
     /// A TTY owner knows how many submitted bytes are still unwritten but not
@@ -209,31 +88,6 @@ impl Payload {
     /// here as well would report one chunk twice.
     pub(crate) fn hold_storage(storage: usize) -> Self {
         Self::hold(0, storage)
-    }
-
-    /// Restate what the witness covers after the payload changed shape, such
-    /// as a commit that truncates the bytes but keeps the allocation.
-    #[cfg(any(test, soma_internal_resource_probe))]
-    pub(crate) fn reshape(&mut self, bytes: usize, storage: usize) {
-        LEDGER.with(|ledger| {
-            ledger.restate(&ledger.payload_bytes, self.bytes, bytes);
-            ledger.restate(&ledger.payload_storage, self.storage, storage);
-        });
-        self.bytes = bytes;
-        self.storage = storage;
-    }
-
-    #[cfg(not(any(test, soma_internal_resource_probe)))]
-    pub(crate) fn reshape(&mut self, _bytes: usize, _storage: usize) {}
-}
-
-#[cfg(any(test, soma_internal_resource_probe))]
-impl Drop for Payload {
-    fn drop(&mut self) {
-        LEDGER.with(|ledger| {
-            ledger.release(&ledger.payload_bytes, self.bytes);
-            ledger.release(&ledger.payload_storage, self.storage);
-        });
     }
 }
 
@@ -246,16 +100,7 @@ impl Drop for Payload {
 /// closed.
 pub(crate) struct Descriptor<T> {
     value: T,
-    #[cfg(any(test, soma_internal_resource_probe))]
-    descriptor: Lifetime,
-    /// A Tokio socket registers with the reactor when it is built and stays
-    /// registered for as long as it exists. A raw descriptor does not, so this
-    /// is `None` rather than a fabricated registration.
-    ///
-    /// Unlike a bare witness an `Option` is not free, so it is gated with the
-    /// ledger: an ordinary build lays a carrier out exactly like its value.
-    #[cfg(any(test, soma_internal_resource_probe))]
-    registration: Option<Lifetime>,
+    _witness: ledger::DescriptorWitness,
 }
 
 impl<T> Descriptor<T> {
@@ -263,10 +108,7 @@ impl<T> Descriptor<T> {
     pub(crate) fn owned(value: T) -> Self {
         Self {
             value,
-            #[cfg(any(test, soma_internal_resource_probe))]
-            descriptor: Lifetime::begin(Tracked::Descriptor),
-            #[cfg(any(test, soma_internal_resource_probe))]
-            registration: None,
+            _witness: ledger::DescriptorWitness::owned(),
         }
     }
 
@@ -274,10 +116,7 @@ impl<T> Descriptor<T> {
     pub(crate) fn registered(value: T) -> Self {
         Self {
             value,
-            #[cfg(any(test, soma_internal_resource_probe))]
-            descriptor: Lifetime::begin(Tracked::Descriptor),
-            #[cfg(any(test, soma_internal_resource_probe))]
-            registration: Some(Lifetime::begin(Tracked::Registration)),
+            _witness: ledger::DescriptorWitness::registered(),
         }
     }
 
@@ -297,19 +136,6 @@ impl<T> Descriptor<T> {
         self.value
     }
 }
-
-/// What an ordinary build owes the census: nothing.
-///
-/// No test can run in that configuration, so the claim is checked by the
-/// compiler rather than asserted in prose. Every witness is zero-sized there,
-/// and a carrier is laid out exactly like the value it carries.
-#[cfg(not(any(test, soma_internal_resource_probe)))]
-const _: () = {
-    assert!(size_of::<Lifetime>() == 0);
-    assert!(size_of::<Payload>() == 0);
-    assert!(size_of::<JoinDebt>() == 0);
-    assert!(size_of::<Descriptor<std::os::fd::OwnedFd>>() == size_of::<std::os::fd::OwnedFd>());
-};
 
 impl<T> Deref for Descriptor<T> {
     type Target = T;
@@ -333,113 +159,305 @@ impl<T: std::fmt::Debug> std::fmt::Debug for Descriptor<T> {
 /// output until the task is reaped. Counting witnesses therefore counts live
 /// futures, not unreaped slots, which is the difference between "still
 /// running" and "not yet joined".
-pub(crate) struct Watched<F> {
-    future: F,
-    #[cfg(any(test, soma_internal_resource_probe))]
-    #[expect(dead_code, reason = "the witness is the point; it is never read")]
-    witness: Lifetime,
-}
-
-pub(crate) fn watch<F: Future>(future: F) -> Watched<F> {
-    Watched {
-        future,
-        #[cfg(any(test, soma_internal_resource_probe))]
-        witness: Lifetime::begin(Tracked::Task),
+pub(crate) fn watch<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    let witness = Lifetime::begin(Tracked::Task);
+    async move {
+        let _witness = witness;
+        future.await
     }
 }
 
-impl<F: Future> Future for Watched<F> {
-    type Output = F::Output;
+/// The counting ledger, compiled into the internal resource probe.
+#[cfg(soma_internal_resource_probe)]
+mod ledger {
+    use std::cell::Cell;
 
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<F::Output> {
-        // SAFETY: projecting the pin to `future` cannot move either field, and
-        // no other code reaches `future` without going through this projection.
-        let future = unsafe { self.map_unchecked_mut(|watched| &mut watched.future) };
-        future.poll(context)
-    }
-}
+    use super::{LiveCounts, Tracked};
 
-#[cfg(any(test, soma_internal_resource_probe))]
-thread_local! {
-    static LEDGER: Ledger = const { Ledger::EMPTY };
-}
-
-#[cfg(any(test, soma_internal_resource_probe))]
-struct Ledger {
-    tasks: Cell<usize>,
-    join_debt: Cell<usize>,
-    roots: Cell<usize>,
-    leases: Cell<usize>,
-    descriptors: Cell<usize>,
-    registrations: Cell<usize>,
-    payload_bytes: Cell<usize>,
-    payload_storage: Cell<usize>,
-    imbalances: Cell<usize>,
-}
-
-#[cfg(any(test, soma_internal_resource_probe))]
-impl Ledger {
-    const EMPTY: Self = Self {
-        tasks: Cell::new(0),
-        join_debt: Cell::new(0),
-        roots: Cell::new(0),
-        leases: Cell::new(0),
-        descriptors: Cell::new(0),
-        registrations: Cell::new(0),
-        payload_bytes: Cell::new(0),
-        payload_storage: Cell::new(0),
-        imbalances: Cell::new(0),
-    };
-
-    const fn counter(&self, tracked: Tracked) -> &Cell<usize> {
-        match tracked {
-            Tracked::Task => &self.tasks,
-            Tracked::Descriptor => &self.descriptors,
-            Tracked::Registration => &self.registrations,
-            Tracked::Root => &self.roots,
-            Tracked::Lease => &self.leases,
-        }
+    pub(crate) fn live_counts() -> LiveCounts {
+        LEDGER.with(|ledger| LiveCounts {
+            tasks: ledger
+                .tasks
+                .get(),
+            join_debt: ledger
+                .join_debt
+                .get(),
+            roots: ledger
+                .roots
+                .get(),
+            leases: ledger
+                .leases
+                .get(),
+            descriptors: ledger
+                .descriptors
+                .get(),
+            registrations: ledger
+                .registrations
+                .get(),
+            payload_bytes: ledger
+                .payload_bytes
+                .get(),
+            payload_storage: ledger
+                .payload_storage
+                .get(),
+            imbalances: ledger
+                .imbalances
+                .get(),
+        })
     }
 
-    fn hold(&self, counter: &Cell<usize>, amount: usize) {
-        match counter
-            .get()
-            .checked_add(amount)
-        {
-            Some(held) => counter.set(held),
-            None => self.record_imbalance(),
-        }
+    /// A witness that one `Tracked` resource exists.
+    ///
+    /// Dropping the witness is the only way to stop counting, so a witness placed
+    /// inside the resource it describes makes the count follow the resource
+    /// through every move, clone of its owner and change of owner.
+    pub(crate) struct Lifetime {
+        tracked: Tracked,
     }
 
-    fn release(&self, counter: &Cell<usize>, amount: usize) {
-        match counter
-            .get()
-            .checked_sub(amount)
-        {
-            Some(remaining) => counter.set(remaining),
-            None => {
-                counter.set(0);
-                self.record_imbalance();
+    impl Lifetime {
+        pub(crate) fn begin(tracked: Tracked) -> Self {
+            LEDGER.with(|ledger| ledger.hold(ledger.counter(tracked), 1));
+            Self {
+                tracked,
             }
         }
     }
 
-    fn restate(&self, counter: &Cell<usize>, from: usize, to: usize) {
-        self.release(counter, from);
-        self.hold(counter, to);
+    impl Drop for Lifetime {
+        fn drop(&mut self) {
+            LEDGER.with(|ledger| ledger.release(ledger.counter(self.tracked), 1));
+        }
     }
 
-    fn record_imbalance(&self) {
-        self.imbalances
-            .set(
-                self.imbalances
-                    .get()
-                    .saturating_add(1),
-            );
+    /// A witness for a tracked task whose exit nobody has observed yet.
+    ///
+    /// This is the one witness a destructor does not release. Throwing away the
+    /// table that tracks a task is not the same as joining it, and a role that
+    /// abandoned its tasks owes exactly the debt this has to keep showing. Only
+    /// [`JoinDebt::settle`], reached where a real exit is observed, clears it.
+    pub(crate) struct JoinDebt(());
+
+    impl JoinDebt {
+        pub(crate) fn incur() -> Self {
+            LEDGER.with(|ledger| ledger.hold(&ledger.join_debt, 1));
+            Self(())
+        }
+
+        pub(crate) fn settle(self) {
+            LEDGER.with(|ledger| ledger.release(&ledger.join_debt, 1));
+        }
+    }
+
+    /// A witness for bytes an owner still holds, together with the storage backing
+    /// them.
+    ///
+    /// The two are separate because committing a short read shortens the payload
+    /// without returning the allocation, and the gate has to see both.
+    #[derive(Debug)]
+    pub(crate) struct Payload {
+        bytes: usize,
+        storage: usize,
+    }
+
+    impl Payload {
+        pub(crate) fn hold(bytes: usize, storage: usize) -> Self {
+            LEDGER.with(|ledger| {
+                ledger.hold(&ledger.payload_bytes, bytes);
+                ledger.hold(&ledger.payload_storage, storage);
+            });
+            Self {
+                bytes,
+                storage,
+            }
+        }
+
+        /// Restate what the witness covers after the payload changed shape, such
+        /// as a commit that truncates the bytes but keeps the allocation.
+        pub(crate) fn reshape(&mut self, bytes: usize, storage: usize) {
+            LEDGER.with(|ledger| {
+                ledger.restate(&ledger.payload_bytes, self.bytes, bytes);
+                ledger.restate(&ledger.payload_storage, self.storage, storage);
+            });
+            self.bytes = bytes;
+            self.storage = storage;
+        }
+    }
+
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            LEDGER.with(|ledger| {
+                ledger.release(&ledger.payload_bytes, self.bytes);
+                ledger.release(&ledger.payload_storage, self.storage);
+            });
+        }
+    }
+
+    /// The witnesses a [`super::Descriptor`] carries.
+    pub(super) struct DescriptorWitness {
+        _descriptor: Lifetime,
+        /// A Tokio socket registers with the reactor when it is built and stays
+        /// registered for as long as it exists. A raw descriptor does not, so this
+        /// is `None` rather than a fabricated registration.
+        _registration: Option<Lifetime>,
+    }
+
+    impl DescriptorWitness {
+        pub(super) fn owned() -> Self {
+            Self {
+                _descriptor: Lifetime::begin(Tracked::Descriptor),
+                _registration: None,
+            }
+        }
+
+        pub(super) fn registered() -> Self {
+            Self {
+                _descriptor: Lifetime::begin(Tracked::Descriptor),
+                _registration: Some(Lifetime::begin(Tracked::Registration)),
+            }
+        }
+    }
+
+    thread_local! {
+        static LEDGER: Ledger = const { Ledger::EMPTY };
+    }
+
+    struct Ledger {
+        tasks: Cell<usize>,
+        join_debt: Cell<usize>,
+        roots: Cell<usize>,
+        leases: Cell<usize>,
+        descriptors: Cell<usize>,
+        registrations: Cell<usize>,
+        payload_bytes: Cell<usize>,
+        payload_storage: Cell<usize>,
+        imbalances: Cell<usize>,
+    }
+
+    impl Ledger {
+        const EMPTY: Self = Self {
+            tasks: Cell::new(0),
+            join_debt: Cell::new(0),
+            roots: Cell::new(0),
+            leases: Cell::new(0),
+            descriptors: Cell::new(0),
+            registrations: Cell::new(0),
+            payload_bytes: Cell::new(0),
+            payload_storage: Cell::new(0),
+            imbalances: Cell::new(0),
+        };
+
+        const fn counter(&self, tracked: Tracked) -> &Cell<usize> {
+            match tracked {
+                Tracked::Task => &self.tasks,
+                Tracked::Descriptor => &self.descriptors,
+                Tracked::Registration => &self.registrations,
+                Tracked::Root => &self.roots,
+                Tracked::Lease => &self.leases,
+            }
+        }
+
+        fn hold(&self, counter: &Cell<usize>, amount: usize) {
+            match counter
+                .get()
+                .checked_add(amount)
+            {
+                Some(held) => counter.set(held),
+                None => self.record_imbalance(),
+            }
+        }
+
+        fn release(&self, counter: &Cell<usize>, amount: usize) {
+            match counter
+                .get()
+                .checked_sub(amount)
+            {
+                Some(remaining) => counter.set(remaining),
+                None => {
+                    counter.set(0);
+                    self.record_imbalance();
+                }
+            }
+        }
+
+        fn restate(&self, counter: &Cell<usize>, from: usize, to: usize) {
+            self.release(counter, from);
+            self.hold(counter, to);
+        }
+
+        fn record_imbalance(&self) {
+            self.imbalances
+                .set(
+                    self.imbalances
+                        .get()
+                        .saturating_add(1),
+                );
+        }
     }
 }
 
-#[cfg(test)]
+/// Builds without the probe carry no ledger: every witness is zero-sized, every
+/// operation on one is empty, and nothing is ever counted.
+#[cfg(not(soma_internal_resource_probe))]
+mod ledger {
+    use super::{LiveCounts, Tracked};
+
+    pub(crate) fn live_counts() -> LiveCounts {
+        LiveCounts::default()
+    }
+
+    pub(crate) struct Lifetime(());
+
+    impl Lifetime {
+        pub(crate) fn begin(_tracked: Tracked) -> Self {
+            Self(())
+        }
+    }
+
+    pub(crate) struct JoinDebt(());
+
+    impl JoinDebt {
+        pub(crate) fn incur() -> Self {
+            Self(())
+        }
+
+        pub(crate) fn settle(self) {}
+    }
+
+    #[derive(Debug)]
+    pub(crate) struct Payload(());
+
+    impl Payload {
+        pub(crate) fn hold(_bytes: usize, _storage: usize) -> Self {
+            Self(())
+        }
+
+        pub(crate) fn reshape(&mut self, _bytes: usize, _storage: usize) {}
+    }
+
+    pub(super) struct DescriptorWitness;
+
+    impl DescriptorWitness {
+        pub(super) fn owned() -> Self {
+            Self
+        }
+
+        pub(super) fn registered() -> Self {
+            Self
+        }
+    }
+
+    /// No test can run in this configuration, so the compiler checks the claim
+    /// instead of prose: a carrier is laid out exactly like the value it carries.
+    const _: () = {
+        assert!(size_of::<Lifetime>() == 0);
+        assert!(size_of::<Payload>() == 0);
+        assert!(size_of::<JoinDebt>() == 0);
+        assert!(size_of::<super::Descriptor<std::os::fd::OwnedFd>>() == size_of::<std::os::fd::OwnedFd>());
+    };
+}
+
+#[cfg(all(test, soma_internal_resource_probe))]
 mod tests {
     use std::future::pending;
     use std::io::{ErrorKind, Read, Write};

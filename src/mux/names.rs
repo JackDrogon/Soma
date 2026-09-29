@@ -1,10 +1,11 @@
 use crate::app::log::LogBytes;
 use crate::app::server_fn::{server_redraw_window_borders, server_status_window};
-use crate::app::tmux::clean_name_bytes;
-use crate::command::cmd::cmd_stringify_argv;
-use crate::format::{format_create, format_defaults_pane, format_defaults_window, format_free};
-pub use crate::mux::window::window;
-use crate::mux::window::{window_pane, window_set_name};
+use crate::app::tmux::clean_name;
+use crate::command::cmd::cmd_stringify_words;
+use crate::config::options::{number as option_number, string as option_string};
+use crate::format::FormatTree;
+pub use crate::mux::window::Window;
+use crate::mux::window::window_set_name;
 use crate::platform::bytes::build_c_string_or_fatal;
 use crate::platform::libc_bindings::CTypeMask;
 pub use crate::platform::libc_bindings::NULL;
@@ -12,16 +13,16 @@ pub use crate::platform::libc_bindings::timeval;
 use crate::platform::libc_bindings::{
     __ctype_b_loc, __xpg_basename, free, gettimeofday, strchr, strcspn, strlen, strncmp,
 };
-use crate::platform::xmalloc::{xmemdup, xstrdup};
+use crate::platform::xmalloc::xstrdup;
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use bstr::BString;
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 use std::time::Duration;
 use tokio::time::Instant;
 pub const NAME_INTERVAL: i64 = 500_000;
 pub const FORMAT_WINDOW: u32 = 0x40000000;
-pub(crate) fn names_handle_due(window: &window, due: DueDeadline) {
+pub(crate) fn names_handle_due(window: &Window, due: DueDeadline) {
     let Some(key) = window.key else {
         return;
     };
@@ -35,7 +36,7 @@ pub(crate) fn names_handle_due(window: &window, due: DueDeadline) {
             .get()
     );
 }
-fn name_time_expired(window: &window, now: &timeval) -> i64 {
+fn name_time_expired(window: &Window, now: &timeval) -> i64 {
     let mut offset = timeval {
         tv_sec: now.tv_sec
             - window
@@ -55,7 +56,7 @@ fn name_time_expired(window: &window, now: &timeval) -> i64 {
     }
     NAME_INTERVAL - offset.tv_usec
 }
-pub unsafe fn check_window_name(window_pointer: *mut window) {
+pub unsafe fn check_window_name(window_pointer: *mut Window) {
     let mut now = timeval {
         tv_sec: 0,
         tv_usec: 0,
@@ -67,9 +68,8 @@ pub unsafe fn check_window_name(window_pointer: *mut window) {
     else {
         return;
     };
-    // SAFETY: the registered window owns its option store during the rename check.
-    let options = &mut *window.options;
-    if options.number(b"automatic-rename") == 0 {
+    let model = window.model();
+    if option_number(model.state(), window.option_owner(), b"automatic-rename") == 0 {
         return;
     }
     if !active_pane
@@ -93,22 +93,19 @@ pub unsafe fn check_window_name(window_pointer: *mut window) {
     gettimeofday(&raw mut now, NULL);
     let time_left = name_time_expired(window, &now);
     if time_left != 0 {
-        let model = (*window_pointer)
-            .model
-            .expect("registered window has no model handle");
-        let key = (*window_pointer)
+        let key = window
             .key
             .expect("registered window has no model key");
         let owner = DeadlineOwner::Window(key);
         if !model.is_armed(owner, DeadlineKind::WindowName) {
             crate::log_debug!(
                 "@{} name timer queued ({} left)",
-                (*window_pointer)
+                window
                     .id
                     .get(),
                 time_left
             );
-            let order = (*window_pointer)
+            let order = window
                 .name_deadline_order
                 .expect("registered window has no name deadline order");
             let deadline = Instant::now() + Duration::from_micros(time_left as u64);
@@ -121,7 +118,7 @@ pub unsafe fn check_window_name(window_pointer: *mut window) {
         } else {
             crate::log_debug!(
                 "@{} name timer already queued ({} left)",
-                (*window_pointer)
+                window
                     .id
                     .get(),
                 time_left
@@ -130,9 +127,6 @@ pub unsafe fn check_window_name(window_pointer: *mut window) {
         return;
     }
     (*window_pointer).name_time = now;
-    let model = (*window_pointer)
-        .model
-        .expect("registered window has no model handle");
     let key = (*window_pointer)
         .key
         .expect("registered window has no model key");
@@ -143,15 +137,15 @@ pub unsafe fn check_window_name(window_pointer: *mut window) {
         .flags
         .remove(crate::mux::window::PaneFlags::CHANGED);
     let new_name = format_window_name(window);
-    let current_name = CStr::from_ptr(window.name);
-    if &new_name[..] != current_name.to_bytes() {
+    let current_name = &window.name;
+    if new_name.as_slice() != current_name.as_slice() {
         crate::log_debug!(
             "@{} new name {} (was {})",
             window
                 .id
                 .get(),
             LogBytes::new(&new_name),
-            LogBytes(current_name.to_bytes())
+            LogBytes(current_name)
         );
         window_set_name(window_pointer, build_c_string_or_fatal(|value| value.bytes(&new_name)).as_ptr(), 1);
         server_redraw_window_borders(window_pointer);
@@ -162,65 +156,54 @@ pub unsafe fn check_window_name(window_pointer: *mut window) {
             window
                 .id
                 .get(),
-            LogBytes(current_name.to_bytes())
+            LogBytes(current_name)
         );
     }
 }
-fn pane_command(pane: &window_pane) -> Option<CString> {
-    let mut arguments = pane.argv_pointers();
-    // SAFETY: argv_pointers is valid for the call; the returned C allocation is copied before it is freed.
-    unsafe {
-        let command = cmd_stringify_argv(arguments.len() as i32, arguments.as_mut_ptr());
-        if command.is_null() {
-            return None;
-        }
-        let command_string = CStr::from_ptr(command).to_owned();
-        free(command.cast::<c_void>());
-        Some(command_string)
-    }
-}
-pub fn default_window_name(window: &window) -> *mut c_char {
+pub fn default_window_name(window: &Window) -> BString {
     let active_pane = window.active();
     // SAFETY: selected panes remain registered while their owning window is live.
     let Some(pane) = (unsafe { active_pane.as_ref() }) else {
         return parse_window_name(c"");
     };
-    let command = pane_command(pane);
-    let source = match command.as_deref() {
-        Some(command) if !command.is_empty() => command,
-        _ => pane
-            .shell
-            .as_deref()
-            .expect("active pane has a shell"),
+    let command = cmd_stringify_words(
+        pane.argv
+            .iter()
+            .map(|argument| argument.as_slice()),
+    );
+    let source: &[u8] = if command.is_empty() {
+        pane.shell
+            .as_ref()
+            .expect("active pane has a shell")
+            .as_slice()
+    } else {
+        command.as_slice()
     };
-    parse_window_name(source)
+    let source = build_c_string_or_fatal(|value| value.bytes(source));
+    parse_window_name(source.as_c_str())
 }
-fn format_window_name(window: &window) -> BString {
-    // SAFETY: the context and option store borrow this registered window only until format_free.
+fn format_window_name(window: &Window) -> BString {
+    // SAFETY: the target pointers remain valid during this synchronous expansion.
     unsafe {
-        let format = format_create(
-            window
-                .model
-                .expect("automatic rename window missing model handle"),
+        let model = window.model();
+        let mut format = FormatTree::new(
+            model,
             ptr::null_mut(),
-            ptr::null_mut(),
+            None,
             (FORMAT_WINDOW
                 | window
                     .id
                     .get()) as i32,
             0,
         );
-        format_defaults_window(format, (window as *const window).cast_mut());
-        format_defaults_pane(format, window.active());
-        let options = &mut *window.options;
-        let template = options.string(b"automatic-rename-format");
-        let tree = &mut *format;
-        let name = tree.expand(&template);
-        format_free(format);
+        format.defaults_window(Some(window));
+        format.defaults_pane(&*window.active());
+        let template = option_string(model.state(), window.option_owner(), b"automatic-rename-format");
+        let name = format.expand(&template);
         name
     }
 }
-pub fn parse_window_name(input: &CStr) -> *mut c_char {
+pub fn parse_window_name(input: &CStr) -> BString {
     // SAFETY: all pointer walks stay within the writable duplicate until it is freed.
     unsafe {
         let copy = xstrdup(input.as_ptr());
@@ -256,11 +239,8 @@ pub fn parse_window_name(input: &CStr) -> *mut c_char {
         if *name == b'/' as c_char {
             name = __xpg_basename(name);
         }
-        let cleaned = clean_name_bytes(CStr::from_ptr(name).to_bytes(), false);
+        let cleaned = clean_name(CStr::from_ptr(name).to_bytes(), false);
         free(copy.cast::<c_void>());
-        let Some(cleaned) = cleaned else {
-            return xmemdup(c"".as_ptr() as *const c_void, 1);
-        };
-        xstrdup(build_c_string_or_fatal(|value| value.bytes(&cleaned)).as_ptr())
+        cleaned.unwrap_or_default()
     }
 }

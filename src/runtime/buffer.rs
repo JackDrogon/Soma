@@ -33,7 +33,7 @@
 
 use std::collections::TryReserveError;
 
-use super::evbuffer_eol_style;
+use super::BufferLineEnding;
 
 #[derive(Default)]
 pub(crate) struct Buffer {
@@ -60,7 +60,6 @@ impl Buffer {
 
     /// Storage backing the buffer, including the drained front the buffer has
     /// not compacted away yet.
-    #[cfg(any(test, soma_internal_resource_probe))]
     pub(crate) fn capacity(&self) -> usize {
         self.storage
             .capacity()
@@ -193,7 +192,7 @@ impl Buffer {
     /// leaves both the line and its terminator in the buffer.
     pub(crate) fn take_line_bytes(
         &mut self,
-        style: evbuffer_eol_style,
+        style: BufferLineEnding,
     ) -> Result<Option<Vec<u8>>, TryReserveError> {
         let Some(bounds) = find_line_bounds(self.as_bytes(), style) else {
             return Ok(None);
@@ -248,7 +247,7 @@ struct LineBounds {
     consumed_length: usize,
 }
 
-fn find_line_bounds(bytes: &[u8], style: evbuffer_eol_style) -> Option<LineBounds> {
+fn find_line_bounds(bytes: &[u8], style: BufferLineEnding) -> Option<LineBounds> {
     let (line_length, terminator_length) = find_eol(bytes, style)?;
     Some(LineBounds {
         line_length,
@@ -256,8 +255,8 @@ fn find_line_bounds(bytes: &[u8], style: evbuffer_eol_style) -> Option<LineBound
     })
 }
 
-fn find_eol(bytes: &[u8], style: evbuffer_eol_style) -> Option<(usize, usize)> {
-    if style == evbuffer_eol_style::EVBUFFER_EOL_ANY {
+fn find_eol(bytes: &[u8], style: BufferLineEnding) -> Option<(usize, usize)> {
+    if style == BufferLineEnding::EVBUFFER_EOL_ANY {
         let start = bytes
             .iter()
             .position(|byte| matches!(byte, b'\r' | b'\n'))?;
@@ -267,7 +266,7 @@ fn find_eol(bytes: &[u8], style: evbuffer_eol_style) -> Option<(usize, usize)> {
             .count();
         return Some((start, length));
     }
-    if style == evbuffer_eol_style::EVBUFFER_EOL_CRLF {
+    if style == BufferLineEnding::EVBUFFER_EOL_CRLF {
         let lf = bytes
             .iter()
             .position(|byte| *byte == b'\n')?;
@@ -277,19 +276,19 @@ fn find_eol(bytes: &[u8], style: evbuffer_eol_style) -> Option<(usize, usize)> {
             Some((lf, 1))
         };
     }
-    if style == evbuffer_eol_style::EVBUFFER_EOL_CRLF_STRICT {
+    if style == BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT {
         let start = bytes
             .windows(2)
             .position(|pair| pair == b"\r\n")?;
         return Some((start, 2));
     }
-    if style == evbuffer_eol_style::EVBUFFER_EOL_LF {
+    if style == BufferLineEnding::EVBUFFER_EOL_LF {
         return bytes
             .iter()
             .position(|byte| *byte == b'\n')
             .map(|start| (start, 1));
     }
-    if style == evbuffer_eol_style::EVBUFFER_EOL_NUL {
+    if style == BufferLineEnding::EVBUFFER_EOL_NUL {
         return bytes
             .iter()
             .position(|byte| *byte == 0)
@@ -319,7 +318,7 @@ mod tests {
         }
     }
 
-    fn assert_line_bytes(buffer: &mut Buffer, style: evbuffer_eol_style, expected: Option<&[u8]>) {
+    fn assert_line_bytes(buffer: &mut Buffer, style: BufferLineEnding, expected: Option<&[u8]>) {
         let actual = buffer
             .take_line_bytes(style)
             .expect("line allocation failed");
@@ -372,57 +371,57 @@ mod tests {
         let mut any = Buffer::new();
         any.append(b"a\r")
             .expect("ANY fragment 1 failed");
-        assert_line_bytes(&mut any, evbuffer_eol_style::EVBUFFER_EOL_ANY, Some(b"a"));
+        assert_line_bytes(&mut any, BufferLineEnding::EVBUFFER_EOL_ANY, Some(b"a"));
         any.append(b"\nb")
             .expect("ANY fragment 2 failed");
-        assert_line_bytes(&mut any, evbuffer_eol_style::EVBUFFER_EOL_ANY, Some(b""));
-        assert_line_bytes(&mut any, evbuffer_eol_style::EVBUFFER_EOL_ANY, None);
+        assert_line_bytes(&mut any, BufferLineEnding::EVBUFFER_EOL_ANY, Some(b""));
+        assert_line_bytes(&mut any, BufferLineEnding::EVBUFFER_EOL_ANY, None);
         assert_eq!(logical_bytes(&any), b"b");
 
         let mut crlf = Buffer::new();
         crlf.append(b"a\r")
             .expect("CRLF fragment 1 failed");
-        assert_line_bytes(&mut crlf, evbuffer_eol_style::EVBUFFER_EOL_CRLF, None);
+        assert_line_bytes(&mut crlf, BufferLineEnding::EVBUFFER_EOL_CRLF, None);
         crlf.append(b"\nb\nrest")
             .expect("CRLF fragment 2 failed");
-        assert_line_bytes(&mut crlf, evbuffer_eol_style::EVBUFFER_EOL_CRLF, Some(b"a"));
-        assert_line_bytes(&mut crlf, evbuffer_eol_style::EVBUFFER_EOL_CRLF, Some(b"b"));
-        assert_line_bytes(&mut crlf, evbuffer_eol_style::EVBUFFER_EOL_CRLF, None);
+        assert_line_bytes(&mut crlf, BufferLineEnding::EVBUFFER_EOL_CRLF, Some(b"a"));
+        assert_line_bytes(&mut crlf, BufferLineEnding::EVBUFFER_EOL_CRLF, Some(b"b"));
+        assert_line_bytes(&mut crlf, BufferLineEnding::EVBUFFER_EOL_CRLF, None);
         assert_eq!(logical_bytes(&crlf), b"rest");
 
         let mut strict = Buffer::new();
         strict
             .append(b"a\r")
             .expect("STRICT fragment 1 failed");
-        assert_line_bytes(&mut strict, evbuffer_eol_style::EVBUFFER_EOL_CRLF_STRICT, None);
+        assert_line_bytes(&mut strict, BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT, None);
         strict
             .append(b"\nb\nc\r\nrest")
             .expect("STRICT fragment 2 failed");
-        assert_line_bytes(&mut strict, evbuffer_eol_style::EVBUFFER_EOL_CRLF_STRICT, Some(b"a"));
-        assert_line_bytes(&mut strict, evbuffer_eol_style::EVBUFFER_EOL_CRLF_STRICT, Some(b"b\nc"));
-        assert_line_bytes(&mut strict, evbuffer_eol_style::EVBUFFER_EOL_CRLF_STRICT, None);
+        assert_line_bytes(&mut strict, BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT, Some(b"a"));
+        assert_line_bytes(&mut strict, BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT, Some(b"b\nc"));
+        assert_line_bytes(&mut strict, BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT, None);
         assert_eq!(logical_bytes(&strict), b"rest");
 
         let mut lf = Buffer::new();
         lf.append(b"a\r")
             .expect("LF fragment 1 failed");
-        assert_line_bytes(&mut lf, evbuffer_eol_style::EVBUFFER_EOL_LF, None);
+        assert_line_bytes(&mut lf, BufferLineEnding::EVBUFFER_EOL_LF, None);
         lf.append(b"\nb\nrest")
             .expect("LF fragment 2 failed");
-        assert_line_bytes(&mut lf, evbuffer_eol_style::EVBUFFER_EOL_LF, Some(b"a\r"));
-        assert_line_bytes(&mut lf, evbuffer_eol_style::EVBUFFER_EOL_LF, Some(b"b"));
-        assert_line_bytes(&mut lf, evbuffer_eol_style::EVBUFFER_EOL_LF, None);
+        assert_line_bytes(&mut lf, BufferLineEnding::EVBUFFER_EOL_LF, Some(b"a\r"));
+        assert_line_bytes(&mut lf, BufferLineEnding::EVBUFFER_EOL_LF, Some(b"b"));
+        assert_line_bytes(&mut lf, BufferLineEnding::EVBUFFER_EOL_LF, None);
         assert_eq!(logical_bytes(&lf), b"rest");
 
         let mut nul = Buffer::new();
         nul.append(b"a")
             .expect("NUL fragment 1 failed");
-        assert_line_bytes(&mut nul, evbuffer_eol_style::EVBUFFER_EOL_NUL, None);
+        assert_line_bytes(&mut nul, BufferLineEnding::EVBUFFER_EOL_NUL, None);
         nul.append(&[0, b'b', 0, b'z'])
             .expect("NUL fragment 2 failed");
-        assert_line_bytes(&mut nul, evbuffer_eol_style::EVBUFFER_EOL_NUL, Some(b"a"));
-        assert_line_bytes(&mut nul, evbuffer_eol_style::EVBUFFER_EOL_NUL, Some(b"b"));
-        assert_line_bytes(&mut nul, evbuffer_eol_style::EVBUFFER_EOL_NUL, None);
+        assert_line_bytes(&mut nul, BufferLineEnding::EVBUFFER_EOL_NUL, Some(b"a"));
+        assert_line_bytes(&mut nul, BufferLineEnding::EVBUFFER_EOL_NUL, Some(b"b"));
+        assert_line_bytes(&mut nul, BufferLineEnding::EVBUFFER_EOL_NUL, None);
         assert_eq!(logical_bytes(&nul), b"z");
     }
 
@@ -431,39 +430,39 @@ mod tests {
         let mut any = Buffer::new();
         any.append(b"a\0b\r\nrest")
             .expect("ANY append failed");
-        assert_line_bytes(&mut any, evbuffer_eol_style::EVBUFFER_EOL_ANY, Some(b"a\0b"));
+        assert_line_bytes(&mut any, BufferLineEnding::EVBUFFER_EOL_ANY, Some(b"a\0b"));
         assert_eq!(any.as_bytes(), b"rest");
 
         let mut crlf = Buffer::new();
         crlf.append(b"line\r")
             .expect("CRLF fragment 1 failed");
-        assert_line_bytes(&mut crlf, evbuffer_eol_style::EVBUFFER_EOL_CRLF, None);
+        assert_line_bytes(&mut crlf, BufferLineEnding::EVBUFFER_EOL_CRLF, None);
         crlf.append(b"\nrest")
             .expect("CRLF fragment 2 failed");
-        assert_line_bytes(&mut crlf, evbuffer_eol_style::EVBUFFER_EOL_CRLF, Some(b"line"));
+        assert_line_bytes(&mut crlf, BufferLineEnding::EVBUFFER_EOL_CRLF, Some(b"line"));
         assert_eq!(crlf.as_bytes(), b"rest");
 
         let mut strict = Buffer::new();
         strict
             .append(b"line\r")
             .expect("STRICT fragment 1 failed");
-        assert_line_bytes(&mut strict, evbuffer_eol_style::EVBUFFER_EOL_CRLF_STRICT, None);
+        assert_line_bytes(&mut strict, BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT, None);
         strict
             .append(b"\nrest")
             .expect("STRICT fragment 2 failed");
-        assert_line_bytes(&mut strict, evbuffer_eol_style::EVBUFFER_EOL_CRLF_STRICT, Some(b"line"));
+        assert_line_bytes(&mut strict, BufferLineEnding::EVBUFFER_EOL_CRLF_STRICT, Some(b"line"));
         assert_eq!(strict.as_bytes(), b"rest");
 
         let mut lf = Buffer::new();
         lf.append(b"a\0b\nrest")
             .expect("LF append failed");
-        assert_line_bytes(&mut lf, evbuffer_eol_style::EVBUFFER_EOL_LF, Some(b"a\0b"));
+        assert_line_bytes(&mut lf, BufferLineEnding::EVBUFFER_EOL_LF, Some(b"a\0b"));
         assert_eq!(lf.as_bytes(), b"rest");
 
         let mut nul = Buffer::new();
         nul.append(b"line\0rest")
             .expect("NUL append failed");
-        assert_line_bytes(&mut nul, evbuffer_eol_style::EVBUFFER_EOL_NUL, Some(b"line"));
+        assert_line_bytes(&mut nul, BufferLineEnding::EVBUFFER_EOL_NUL, Some(b"line"));
         assert_eq!(nul.as_bytes(), b"rest");
     }
 
@@ -475,7 +474,7 @@ mod tests {
             .expect("append failed");
 
         let line = buffer
-            .take_line_bytes(evbuffer_eol_style::EVBUFFER_EOL_LF)
+            .take_line_bytes(BufferLineEnding::EVBUFFER_EOL_LF)
             .expect("line allocation failed")
             .expect("empty line was not returned");
 
@@ -497,12 +496,12 @@ mod tests {
         buffer.fail_next_line_allocation_for_test();
         assert!(
             buffer
-                .take_line_bytes(evbuffer_eol_style::EVBUFFER_EOL_LF)
+                .take_line_bytes(BufferLineEnding::EVBUFFER_EOL_LF)
                 .is_err()
         );
         assert_eq!(buffer.as_bytes(), before);
 
-        assert_line_bytes(&mut buffer, evbuffer_eol_style::EVBUFFER_EOL_LF, Some(b"line\0bytes"));
+        assert_line_bytes(&mut buffer, BufferLineEnding::EVBUFFER_EOL_LF, Some(b"line\0bytes"));
         assert_eq!(buffer.as_bytes(), b"rest");
     }
 
@@ -512,9 +511,9 @@ mod tests {
         buffer
             .append(b"line\r\n\n\rrest\n")
             .expect("append failed");
-        assert_line_bytes(&mut buffer, evbuffer_eol_style::EVBUFFER_EOL_ANY, Some(b"line"));
+        assert_line_bytes(&mut buffer, BufferLineEnding::EVBUFFER_EOL_ANY, Some(b"line"));
         assert_eq!(logical_bytes(&buffer), b"rest\n");
-        assert_line_bytes(&mut buffer, evbuffer_eol_style::EVBUFFER_EOL_ANY, Some(b"rest"));
+        assert_line_bytes(&mut buffer, BufferLineEnding::EVBUFFER_EOL_ANY, Some(b"rest"));
         assert_eq!(buffer.len(), 0);
     }
 
@@ -524,7 +523,7 @@ mod tests {
         buffer
             .append(b"line\nrest")
             .expect("append failed");
-        assert_line_bytes(&mut buffer, evbuffer_eol_style(99), None);
+        assert_line_bytes(&mut buffer, BufferLineEnding(99), None);
         assert_eq!(logical_bytes(&buffer), b"line\nrest");
     }
 
@@ -535,7 +534,7 @@ mod tests {
             .append(b"\n")
             .expect("append failed");
         let line = buffer
-            .take_line_bytes(evbuffer_eol_style::EVBUFFER_EOL_LF)
+            .take_line_bytes(BufferLineEnding::EVBUFFER_EOL_LF)
             .expect("line allocation failed")
             .expect("empty line was not returned");
         assert!(line.is_empty());
@@ -544,13 +543,13 @@ mod tests {
     }
 
     #[test]
-    fn raw_line_ownership_can_be_released_with_c_free() {
+    fn raw_line_ownership_is_released_on_drop() {
         let mut buffer = Buffer::new();
         buffer
             .append(&[0xff, 0, 0x80, b'\n'])
             .expect("append failed");
         let line = buffer
-            .take_line_bytes(evbuffer_eol_style::EVBUFFER_EOL_LF)
+            .take_line_bytes(BufferLineEnding::EVBUFFER_EOL_LF)
             .expect("line allocation failed")
             .expect("line was not returned");
         assert_eq!(line.as_slice(), &[0xff, 0, 0x80]);
@@ -605,11 +604,11 @@ mod tests {
         buffer.fail_next_line_allocation_for_test();
         assert!(
             buffer
-                .take_line_bytes(evbuffer_eol_style::EVBUFFER_EOL_LF)
+                .take_line_bytes(BufferLineEnding::EVBUFFER_EOL_LF)
                 .is_err()
         );
         assert_eq!(logical_bytes(&buffer), b"line\nrest");
-        assert_line_bytes(&mut buffer, evbuffer_eol_style::EVBUFFER_EOL_LF, Some(b"line"));
+        assert_line_bytes(&mut buffer, BufferLineEnding::EVBUFFER_EOL_LF, Some(b"line"));
         assert_eq!(logical_bytes(&buffer), b"rest");
     }
 

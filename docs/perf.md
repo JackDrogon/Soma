@@ -115,8 +115,8 @@ task `.await` 也不等于线程阻塞。frame sample 给出的是采样瞬间�
 [Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)、
 [`profile-rustflags`](https://doc.rust-lang.org/cargo/reference/unstable.html#profile-rustflags-option)、
 [`build.rustflags`](https://doc.rust-lang.org/cargo/reference/config.html#buildrustflags)。
-固定工具链 `nightly-2026-03-03`（见 `rust-toolchain.toml`）支持 crate 根
-`cargo-features = ["profile-rustflags"]`。不要设置 `CARGO_TARGET_DIR`。
+固定工具链 `nightly-2026-09-24`（见 `rust-toolchain.toml`）支持 crate 根
+`cargo-features = ["profile-rustflags"]`。性能构建不要设置 `CARGO_TARGET_DIR`（仅并发子代理的检查可用私有目录，见 `AGENTS.md`）。
 
 | 用途 | profile | 符号 / 栈 | 冒充验收？ |
 | --- | --- | --- | --- |
@@ -127,11 +127,11 @@ task `.await` 也不等于线程阻塞。frame sample 给出的是采样瞬间�
 ```bash
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 # 验收
-rustup run nightly-2026-03-03 cargo build --locked --release
+rustup run nightly-2026-09-24 cargo build --locked --release
 # 诊断；产物 target/profiling/tmux
-rustup run nightly-2026-03-03 cargo build --locked --profile profiling
+rustup run nightly-2026-09-24 cargo build --locked --profile profiling
 # 可选 USDT
-rustup run nightly-2026-03-03 cargo build --locked --profile profiling --features usdt-probes
+rustup run nightly-2026-09-24 cargo build --locked --profile profiling --features usdt-probes
 ```
 
 继承的 `RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS` 会干扰 profile 内 `rustflags`，必须显式清空。Cargo.toml 里的选项**不是**完整栈的证明：用 `cargo build -vv` 核对实际 rustc 是否带上 `-C force-frame-pointers=yes` 与 `-C force-unwind-tables=yes`，再用 ELF 核实段。

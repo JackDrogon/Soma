@@ -1,24 +1,27 @@
+use crate::app::core::{CoreHandle, CoreState};
+use crate::app::driver::IoContext;
 use crate::app::file::file_error_fmt;
-use crate::app::server::server_add_message;
-pub use crate::app::server_client::{client, key_event};
+use crate::app::server::{server_add_message, server_proc};
+pub use crate::app::server_client::{Client, KeyEvent};
 use crate::app::server_client::{server_client_print, server_client_unref};
-pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::command::cmd_find::FindState;
 use crate::command::cmd_find::{
     FindFlags, cmd_find_clear_state, cmd_find_client, cmd_find_copy_state, cmd_find_from_client,
     cmd_find_valid_state,
 };
-use crate::config::cfg::{cfg_add_cause, cfg_finished};
+use crate::config::cfg::{ConfigState, cfg_add_cause};
 use crate::config::key_string::Key;
-use crate::control::{control_write_fmt, control_write_guard};
-use crate::events::events_fire;
-use crate::events::payload::{event_payload_create, event_payload_set_target};
+use crate::control::ControlGuard;
+use crate::events::{Notification, NotificationData, events_fire};
 use bstr::{BStr, BString};
 use nix::errno::Errno;
-use std::cell::{Cell, UnsafeCell};
-use std::collections::VecDeque;
+use std::cell::{Cell, RefCell, UnsafeCell};
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{CStr, CString};
+use std::num::NonZeroU64;
 use std::ptr;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::app::log::{LogBytes, log_get_level};
 use crate::platform::bytes::{
@@ -26,7 +29,6 @@ use crate::platform::bytes::{
 };
 use crate::platform::libc_bindings::{free, getpwuid, getuid, time, toupper};
 use crate::process::proc::proc_get_peer_uid;
-use crate::terminal::tty_keys::MouseEvent;
 use crate::terminal::utf8::utf8_sanitize;
 
 use crate::command::arguments::Args;
@@ -35,11 +37,9 @@ use crate::command::cmd::{
     CmdEntryFlags, CmdError, CmdFlow, CmdList, CmdResult, Command, cmd_get_args, cmd_get_entry, cmd_get_group,
     cmd_print,
 };
-pub use crate::command::cmd::{cmd, cmd_list};
-use crate::command::cmd_find::cmd_find_target;
-pub use crate::format::format_tree;
-use crate::format::{format_create_no_jobs, format_free};
-pub use crate::mux::session::session;
+use crate::command::cmd_find::find_target;
+pub use crate::format::FormatTree;
+use crate::mux::model::ClientKey;
 use crate::ui::status::status_message_set;
 
 macro_rules! borrowed_c_str {
@@ -48,28 +48,43 @@ macro_rules! borrowed_c_str {
     };
 }
 
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::cmd_entry_flag;
+pub use crate::command::cmd::CommandTargetSpec;
+
+/// Process-local identity for a queue item, retained after its pointer expires.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[repr(transparent)]
+pub(crate) struct QueueItemId(NonZeroU64);
+
+impl QueueItemId {
+    fn allocate() -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+        let raw = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let Some(id) = NonZeroU64::new(raw) else {
+            crate::fatalx!("queue item ID exhausted");
+        };
+        Self(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_raw(raw: u64) -> Self {
+        Self(NonZeroU64::new(raw).expect("test queue item ID must be nonzero"))
+    }
+}
+
 /// One entry of a command queue: a command from a parsed list, or a callback,
 /// with the clients and target state it runs with.
 ///
-/// Items are handed around as the pointer `Box::into_raw` gave. A batch that
-/// is not queued yet (see [`cmdq_get_command`]) is owned through its first
-/// item and the `batch_next` links; [`cmdq_append`] and [`cmdq_insert_after`]
-/// move each item into its queue, which drops it once it has run or been
-/// cancelled. Handlers and callbacks may keep the pointer only while the item
-/// is still queued, typically while it waits.
+/// A pending batch owns each item until it is queued. [`CommandState`] then
+/// owns it until the queue has finished with it.
 pub struct QueueItem {
+    id: QueueItemId,
     /// `[<name>/<address>]`, as the log shows it.
-    name: CString,
-    /// The queue holding the item; null until it is queued.
-    queue: *mut CommandQueue,
-    /// The next item of a batch that is not queued yet. Queued items keep no
-    /// link: C left stale ones there that nothing read.
-    batch_next: *mut QueueItem,
+    name: BString,
+    queue_owner: Option<QueueOwner>,
     /// The client whose queue holds the item, counted while it is queued.
-    client: *mut client,
-    target_client: *mut client,
+    client: *mut Client,
+    target_client: *mut Client,
     kind: QueueItemKind,
     /// The command list group; 0 for callbacks, which belong to none.
     group: u32,
@@ -77,15 +92,157 @@ pub struct QueueItem {
     time: i64,
     lifecycle: ItemLifecycle,
     /// Set while a lifecycle operation finishes the command later (see
-    /// [`cmdq_defer_completion`]).
+    /// [`CoreState::defer_completion`]).
     deferred_completion: Option<DeferredCompletion>,
     state: Rc<QueueState>,
-    source: cmd_find_state,
-    target: cmd_find_state,
+    source: FindState,
+    target: FindState,
 }
 
-/// The C name, kept until the handler signatures are renamed.
-pub type cmdq_item = QueueItem;
+/// The queue-owned state available while one command handler runs.
+pub(crate) struct CmdCtx<'ctx, 'root> {
+    io: &'ctx mut IoContext<'root>,
+    item: QueueItemId,
+    list: Rc<CmdList>,
+    command_index: usize,
+    client: Option<ClientKey>,
+    target_client: Option<ClientKey>,
+    state: Rc<QueueState>,
+    source: FindState,
+    target: FindState,
+}
+
+impl<'ctx, 'root> CmdCtx<'ctx, 'root> {
+    /// Only the dispatcher builds a context, after snapshotting the live item
+    /// and releasing the command-state borrow.
+    fn new(item: QueueItemId, snapshot: CommandSnapshot, io: &'ctx mut IoContext<'root>) -> Self {
+        Self {
+            io,
+            item,
+            list: snapshot.list,
+            command_index: snapshot.command_index,
+            client: snapshot.client,
+            target_client: snapshot.target_client,
+            state: snapshot.state,
+            source: snapshot.source,
+            target: snapshot.target,
+        }
+    }
+
+    pub(crate) fn io(&mut self) -> &mut IoContext<'root> {
+        self.io
+    }
+
+    pub(crate) fn core(&self) -> &'root CoreState {
+        self.io
+            .core()
+    }
+
+    /// The role core handle, for the many handler calls that take it.
+    pub(crate) fn core_handle(&self) -> CoreHandle {
+        CoreState::handle(self.core())
+    }
+
+    pub(crate) fn item_id(&self) -> QueueItemId {
+        self.item
+    }
+
+    /// Reports an error for this command (tmux `cmdq_error`).
+    pub(crate) fn error_fmt(&self, build: impl FnOnce(&mut ByteWriter)) {
+        // SAFETY: the dispatcher snapshot keeps the command list alive and the
+        // queued item keeps its counted client reference through the handler.
+        unsafe { cmdq_error_fmt_for(self.core(), self.client(), Some(self.command()), build) }
+    }
+
+    /// Prints raw bytes to this command's client.
+    pub(crate) fn print_data(&self, bytes: &[u8]) {
+        unsafe { server_client_print(self.client(), true, bytes) }
+    }
+
+    /// Builds one message and prints it to this command's client.
+    pub(crate) fn print_fmt(&self, build: impl FnOnce(&mut ByteWriter)) {
+        match try_build_bytes(build) {
+            Ok(message) => self.print_data(c_string_bytes(&message)),
+            Err(_) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
+        }
+    }
+
+    pub(crate) fn command(&self) -> &Command {
+        &self
+            .list
+            .commands()[self.command_index]
+    }
+
+    pub(crate) fn client(&self) -> *mut Client {
+        resolve_client(self.core(), self.client)
+    }
+
+    pub(crate) fn client_key(&self) -> Option<ClientKey> {
+        self.client
+    }
+
+    pub(crate) fn target_client(&self) -> *mut Client {
+        resolve_client(self.core(), self.target_client)
+    }
+
+    pub(crate) fn state(&self) -> &QueueState {
+        self.state
+            .as_ref()
+    }
+
+    pub(crate) fn clone_state(&self) -> Rc<QueueState> {
+        Rc::clone(&self.state)
+    }
+
+    pub(crate) fn target(&self) -> &FindState {
+        &self.target
+    }
+
+    pub(crate) fn source(&self) -> &FindState {
+        &self.source
+    }
+
+    pub(crate) fn event(&self) -> *mut KeyEvent {
+        self.state
+            .event
+            .get()
+    }
+
+    pub(crate) fn current(&self) -> *mut FindState {
+        self.state
+            .current
+            .get()
+    }
+
+    pub(crate) fn flags(&self) -> QueueStateFlags {
+        self.state
+            .flags
+    }
+
+    pub(crate) fn defer_completion(&self) -> bool {
+        // SAFETY: the dispatcher keeps this item current while the handler runs.
+        unsafe {
+            self.core()
+                .defer_completion(self.item)
+        }
+    }
+
+    pub(crate) unsafe fn insert_hook(&self, current: Option<&FindState>, build: impl FnOnce(&mut ByteWriter)) {
+        self.core()
+            .queue_item(self.item)
+            .insert_hook(current, build);
+    }
+}
+
+struct CommandSnapshot {
+    list: Rc<CmdList>,
+    command_index: usize,
+    client: Option<ClientKey>,
+    target_client: Option<ClientKey>,
+    state: Rc<QueueState>,
+    source: FindState,
+    target: FindState,
+}
 
 /// What an item runs.
 enum QueueItemKind {
@@ -94,9 +251,27 @@ enum QueueItemKind {
         list: Rc<CmdList>,
         index: usize,
     },
-    Callback(
-        Option<Box<dyn for<'a> FnOnce(*mut cmdq_item, &mut crate::app::driver::IoContext<'a>) -> CmdResult>>,
-    ),
+    Callback(Option<Box<dyn for<'a> FnOnce(QueueItemId, &mut crate::app::driver::IoContext<'a>) -> CmdResult>>),
+}
+
+/// Items created together but not yet attached to a queue.
+pub(crate) struct QueueItemBatch(VecDeque<Box<QueueItem>>);
+
+#[cfg(test)]
+impl QueueItemBatch {
+    fn id(&self) -> QueueItemId {
+        self.0
+            .front()
+            .expect("queue item batch is empty")
+            .id
+    }
+
+    fn set_group(&mut self, group: u32) {
+        self.0
+            .front_mut()
+            .expect("queue item batch is empty")
+            .group = group;
+    }
 }
 
 /// Where an item is in its run.
@@ -107,14 +282,14 @@ enum ItemLifecycle {
     /// Run; the queue drops it when it next reaches it.
     Fired,
     /// Run and returned [`CmdFlow::Wait`]: it holds its queue until
-    /// [`cmdq_continue`].
+    /// [`CoreState::continue_item`].
     Waiting,
 }
 
 /// A command whose lifecycle operation completes it later, and the client it
 /// ran for, counted until then (null when it had none).
 struct DeferredCompletion {
-    client: *mut client,
+    client: *mut Client,
 }
 
 impl Drop for DeferredCompletion {
@@ -132,16 +307,11 @@ impl Drop for DeferredCompletion {
 
 impl QueueItem {
     /// A new unqueued item, named for the log after `name` and its address.
-    unsafe fn allocate(
-        name: *const ::core::ffi::c_char,
-        kind: QueueItemKind,
-        group: u32,
-        state: Rc<QueueState>,
-    ) -> *mut QueueItem {
-        let item = Box::into_raw(Box::new(QueueItem {
-            name: CString::default(),
-            queue: ptr::null_mut(),
-            batch_next: ptr::null_mut(),
+    fn allocate(name: &[u8], kind: QueueItemKind, group: u32, state: Rc<QueueState>) -> Box<QueueItem> {
+        let mut item = Box::new(QueueItem {
+            id: QueueItemId::allocate(),
+            name: BString::default(),
+            queue_owner: None,
             client: ptr::null_mut(),
             target_client: ptr::null_mut(),
             kind,
@@ -151,14 +321,18 @@ impl QueueItem {
             lifecycle: ItemLifecycle::Pending,
             deferred_completion: None,
             state,
-            source: cmd_find_state::default(),
-            target: cmd_find_state::default(),
-        }));
-        (*item).name = build_c_string_or_fatal(|text| {
-            text.bytes(b"[");
-            text.bytes(borrowed_c_str!(name).to_bytes());
-            write!(text, "/{item:p}]");
+            source: FindState::default(),
+            target: FindState::default(),
         });
+        let item_pointer = &raw mut *item;
+        item.name = match try_build_bytes(|text| {
+            text.bytes(b"[");
+            text.bytes(name);
+            write!(text, "/{item_pointer:p}]");
+        }) {
+            Ok(name) => BString::from(name),
+            Err(_) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
+        };
         item
     }
 
@@ -173,9 +347,44 @@ impl QueueItem {
         }
     }
 
+    fn command_snapshot(&self, client: Option<ClientKey>, target_client: Option<ClientKey>) -> CommandSnapshot {
+        let QueueItemKind::Command {
+            list,
+            index,
+        } = &self.kind
+        else {
+            crate::fatalx!("queue callback has no command snapshot")
+        };
+        CommandSnapshot {
+            list: Rc::clone(list),
+            command_index: *index,
+            client,
+            target_client,
+            state: Rc::clone(&self.state),
+            source: self.source,
+            target: self.target,
+        }
+    }
+
+    fn can_defer(&self) -> bool {
+        matches!(self.kind, QueueItemKind::Command { .. })
+            && self.lifecycle == ItemLifecycle::Pending
+            && self
+                .deferred_completion
+                .is_none()
+    }
+
+    fn take_deferred_completion(&mut self) -> Option<DeferredCompletion> {
+        if !matches!(self.kind, QueueItemKind::Command { .. }) || self.lifecycle != ItemLifecycle::Waiting {
+            return None;
+        }
+        self.deferred_completion
+            .take()
+    }
+
     /// tmux's `CMDQ_FIRED`/`CMDQ_WAITING`/`CMDQ_COMPLETION_PENDING` bits and
     /// item type number, which the `-v` log still prints.
-    fn log_flags(&self) -> (i32, i32) {
+    fn log_snapshot(&self) -> (i32, i32, ItemLifecycle, BString) {
         let lifecycle = match self.lifecycle {
             ItemLifecycle::Pending => 0,
             ItemLifecycle::Fired => 0x1,
@@ -189,13 +398,14 @@ impl QueueItem {
         } else {
             0
         };
-        let kind = match self.kind {
-            QueueItemKind::Command {
-                ..
-            } => 0,
-            QueueItemKind::Callback(_) => 1,
-        };
-        (kind, lifecycle | completion)
+        let kind = i32::from(matches!(self.kind, QueueItemKind::Callback(_)));
+        (
+            kind,
+            lifecycle | completion,
+            self.lifecycle,
+            self.name
+                .clone(),
+        )
     }
 }
 
@@ -204,49 +414,430 @@ impl Drop for QueueItem {
         // Released in C's order: the deferred completion's client, then the
         // queue's; the list and state shares go with the fields.
         self.deferred_completion = None;
-        if !self
+        if self
             .client
             .is_null()
         {
-            // SAFETY: a queued item holds a counted reference to its client.
-            unsafe { server_client_unref(self.client) };
+            return;
         }
+        // SAFETY: a queued item holds a counted reference to its client.
+        unsafe { server_client_unref(self.client) };
     }
+}
+
+/// Identifies a command queue without borrowing its storage.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum QueueOwner {
+    Global,
+    Client(ClientKey),
 }
 
 /// A client's command queue, or the global one: items run front to back.
+#[derive(Default)]
 pub struct CommandQueue {
-    /// The item `cmdq_next` is running or waiting on; null otherwise.
-    current: *mut QueueItem,
-    /// Each item is the pointer `Box::into_raw` gave, owned by the queue.
-    items: VecDeque<*mut QueueItem>,
+    /// The item `cmdq_next` is running or waiting on; none otherwise.
+    current: Option<QueueItemId>,
+    items: VecDeque<QueueItemId>,
 }
 
-/// The C name, kept until the client's queue field is converted.
-pub type cmdq_list = CommandQueue;
-
 impl CommandQueue {
-    fn new() -> Self {
-        CommandQueue {
-            current: ptr::null_mut(),
-            items: VecDeque::new(),
+    fn position(&self, item: QueueItemId) -> usize {
+        self.items
+            .iter()
+            .position(|queued| *queued == item)
+            .expect("queued item missing from its queue")
+    }
+}
+
+impl Drop for CommandQueue {
+    fn drop(&mut self) {
+        if !self
+            .items
+            .is_empty()
+        {
+            crate::fatalx!("queue not empty");
+        }
+    }
+}
+
+/// Command-domain state owned by one role root.
+pub(crate) struct CommandState {
+    queues: RefCell<BTreeMap<QueueOwner, CommandQueue>>,
+    items: RefCell<BTreeMap<QueueItemId, Box<QueueItem>>>,
+    next_list_group: Cell<u32>,
+    next_item_number: Cell<u32>,
+    source_file_depth: Cell<usize>,
+}
+
+impl CommandState {
+    pub(crate) fn new() -> Self {
+        Self {
+            queues: RefCell::new(BTreeMap::from([(QueueOwner::Global, CommandQueue::default())])),
+            items: RefCell::new(BTreeMap::new()),
+            next_list_group: Cell::new(1),
+            next_item_number: Cell::new(1),
+            source_file_depth: Cell::new(0),
         }
     }
 
-    /// Where a queued item is. Its `queue` names this queue, so it is here.
-    fn position(&self, item: *mut QueueItem) -> usize {
-        self.items
-            .iter()
-            .position(|&queued| queued == item)
-            .expect("queued item missing from its queue")
+    fn with_item<R>(&self, id: QueueItemId, use_item: impl FnOnce(&QueueItem) -> R) -> R {
+        let items = self
+            .items
+            .borrow();
+        use_item(
+            items
+                .get(&id)
+                .expect("queue item is no longer owned"),
+        )
     }
 
-    /// Takes `item` out of the queue and drops it.
-    unsafe fn remove(&mut self, item: *mut QueueItem) {
-        let position = self.position(item);
+    fn with_item_mut<R>(&self, id: QueueItemId, use_item: impl FnOnce(&mut QueueItem) -> R) -> R {
+        let mut items = self
+            .items
+            .borrow_mut();
+        use_item(
+            items
+                .get_mut(&id)
+                .expect("queue item is no longer owned"),
+        )
+    }
+
+    fn insert_item(&self, item: Box<QueueItem>) {
+        let id = item.id;
+        let previous = self
+            .items
+            .borrow_mut()
+            .insert(id, item);
+        assert!(previous.is_none(), "queue item ID reused");
+    }
+
+    fn remove_item(&self, id: QueueItemId) -> Box<QueueItem> {
         self.items
-            .remove(position);
-        drop(Box::from_raw(item));
+            .borrow_mut()
+            .remove(&id)
+            .expect("queue item is no longer owned")
+    }
+
+    fn with_queue<R>(&self, owner: QueueOwner, use_queue: impl FnOnce(&mut CommandQueue) -> R) -> R {
+        let mut queues = self
+            .queues
+            .borrow_mut();
+        let queue = queues
+            .entry(owner)
+            .or_default();
+        use_queue(queue)
+    }
+
+    fn remove_group(&self, id: QueueItemId) -> Vec<Box<QueueItem>> {
+        let (group, owner) = self.with_item(id, |item| {
+            (
+                item.group,
+                item.queue_owner
+                    .expect("item is not queued"),
+            )
+        });
+        if group == 0 {
+            return Vec::new();
+        }
+        let removed = self.with_queue(owner, |queue| {
+            let items = self
+                .items
+                .borrow();
+            queue
+                .items
+                .iter()
+                .skip(queue.position(id) + 1)
+                .filter(|id| {
+                    items
+                        .get(id)
+                        .expect("queued item is no longer owned")
+                        .group
+                        == group
+                })
+                .copied()
+                .collect::<Vec<_>>()
+        });
+        self.with_queue(owner, |queue| {
+            queue
+                .items
+                .retain(|id| !removed.contains(id))
+        });
+        let mut items = self
+            .items
+            .borrow_mut();
+        removed
+            .into_iter()
+            .map(|id| {
+                items
+                    .remove(&id)
+                    .expect("queue item is no longer owned")
+            })
+            .collect()
+    }
+
+    pub(crate) fn remove_client_queue(&self, client: ClientKey) {
+        let queue = self
+            .queues
+            .borrow_mut()
+            .remove(&QueueOwner::Client(client));
+        drop(queue);
+    }
+
+    pub(crate) fn take_list_group(&self) -> u32 {
+        let group = Cell::get(&self.next_list_group);
+        // A long-lived server can exhaust the u32 list-group serial.
+        Cell::set(&self.next_list_group, group.wrapping_add(1));
+        group
+    }
+
+    pub(crate) fn take_item_number(&self) -> u32 {
+        let number = Cell::get(&self.next_item_number);
+        // A long-lived server can exhaust the u32 queue-item serial.
+        Cell::set(&self.next_item_number, number.wrapping_add(1));
+        number
+    }
+
+    /// Starts one clientless source-file chain and returns its active depth.
+    pub(crate) fn begin_source_file(&self, limit: usize) -> Option<usize> {
+        let depth = Cell::get(&self.source_file_depth);
+        if depth >= limit {
+            return None;
+        }
+        let depth = depth + 1;
+        Cell::set(&self.source_file_depth, depth);
+        Some(depth)
+    }
+
+    /// Finishes the clientless source-file chain begun before asynchronous I/O.
+    pub(crate) fn finish_source_file(&self) -> usize {
+        let depth = Cell::get(&self.source_file_depth) - 1;
+        Cell::set(&self.source_file_depth, depth);
+        depth
+    }
+}
+
+/// A queue item identity paired with its role root. Each method borrows the
+/// command state only for that call, so callbacks never retain a registry guard.
+#[derive(Clone, Copy)]
+pub(crate) struct QueueItemHandle<'root> {
+    core: &'root CoreState,
+    id: QueueItemId,
+}
+
+impl CoreState {
+    pub(crate) fn queue_item(&self, id: QueueItemId) -> QueueItemHandle<'_> {
+        QueueItemHandle {
+            core: self,
+            id,
+        }
+    }
+
+    /// Finds an item only while it is current in the global or a live client's queue.
+    pub(crate) fn find_waiting(&self, id: QueueItemId) -> Option<QueueItemHandle<'_>> {
+        let item = self.queue_item(id);
+        item.is_current()
+            .then_some(item)
+    }
+
+    /// Reports an error without attributing it to a queue item or source command.
+    pub(crate) fn report_queue_error(&self, build: impl FnOnce(&mut ByteWriter)) {
+        // SAFETY: a missing item also means there is no client or command pointer to dereference.
+        unsafe { cmdq_error_fmt_for(self, ptr::null_mut(), None, build) }
+    }
+}
+
+impl QueueItemHandle<'_> {
+    fn with_item<R>(self, use_item: impl FnOnce(&QueueItem) -> R) -> R {
+        self.core
+            .command_state()
+            .with_item(self.id, use_item)
+    }
+
+    pub(crate) fn client(self) -> *mut Client {
+        self.with_item(|item| item.client)
+    }
+
+    pub(crate) fn target_context(self) -> (*mut Client, FindState) {
+        self.with_item(|item| (item.target_client, item.target))
+    }
+
+    pub(crate) fn state(self) -> Rc<QueueState> {
+        self.with_item(|item| Rc::clone(&item.state))
+    }
+
+    pub(crate) fn event(self) -> *mut KeyEvent {
+        self.state()
+            .event
+            .get()
+    }
+
+    pub(crate) fn flags(self) -> QueueStateFlags {
+        self.state()
+            .flags
+    }
+
+    pub(crate) fn target(self) -> FindState {
+        self.with_item(|item| item.target)
+    }
+
+    pub(crate) fn source(self) -> FindState {
+        self.with_item(|item| item.source)
+    }
+
+    /// Clones the command list so the command remains valid after the queue borrow ends.
+    pub(crate) fn command(self) -> Option<(Rc<CmdList>, usize)> {
+        self.with_item(|item| match &item.kind {
+            QueueItemKind::Command {
+                list,
+                index,
+            } => Some((Rc::clone(list), *index)),
+            QueueItemKind::Callback(_) => None,
+        })
+    }
+
+    pub(crate) fn is_current(self) -> bool {
+        let commands = self
+            .core
+            .command_state();
+        let owner = commands
+            .items
+            .borrow()
+            .get(&self.id)
+            .and_then(|item| item.queue_owner);
+        let Some(owner) = owner else {
+            return false;
+        };
+        if let QueueOwner::Client(client) = owner
+            && !self
+                .core
+                .with_registry(|registry| {
+                    registry
+                        .active_client(client)
+                        .is_some()
+                })
+        {
+            return false;
+        }
+        commands.with_queue(owner, |queue| queue.current == Some(self.id))
+    }
+
+    /// Adds the item's command name and collected formats to `tree`.
+    pub(crate) fn merge_formats(self, tree: &mut FormatTree) {
+        let (command_name, state) = self.with_item(|item| {
+            let name = item
+                .command()
+                .map(|command| {
+                    BString::from(
+                        command
+                            .entry()
+                            .name
+                            .to_bytes(),
+                    )
+                });
+            (name, Rc::clone(&item.state))
+        });
+        if let Some(name) = command_name {
+            tree.add_owned(b"command", name);
+        }
+        let formats = state
+            .formats
+            .borrow();
+        for (key, value) in formats.iter() {
+            tree.add_owned(key.as_slice(), value.clone());
+        }
+    }
+
+    pub(crate) fn print_data(self, bytes: &[u8]) {
+        // SAFETY: the queued item keeps its counted client live.
+        unsafe { server_client_print(self.client(), true, bytes) }
+    }
+
+    pub(crate) fn print_fmt(self, build: impl FnOnce(&mut ByteWriter)) {
+        match try_build_bytes(build) {
+            Ok(message) => self.print_data(c_string_bytes(&message)),
+            Err(_) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
+        }
+    }
+
+    pub(crate) fn error_fmt(self, build: impl FnOnce(&mut ByteWriter)) {
+        let client = self.client();
+        let command = self.command();
+        let command = command
+            .as_ref()
+            .map(|(list, index)| &list.commands()[*index]);
+        // SAFETY: the item owns its counted client, and the cloned list owns the command.
+        unsafe { cmdq_error_fmt_for(self.core, client, command, build) }
+    }
+
+    pub(crate) fn guard(self, guard: ControlGuard, flags: i32) {
+        let (client, time, number) = self.with_item(|item| (item.client, item.time, item.number));
+        // SAFETY: a queued item holds a counted client reference.
+        unsafe { cmdq_guard_values(self.core, client, time, number, guard, flags) }
+    }
+
+    /// Fires a command hook after copying every value needed from the queue item.
+    pub(crate) unsafe fn insert_hook(self, current: Option<&FindState>, build: impl FnOnce(&mut ByteWriter)) {
+        let (flags, list, command_index) = self.with_item(|item| {
+            let QueueItemKind::Command {
+                list,
+                index,
+            } = &item.kind
+            else {
+                crate::fatalx!("queue callback cannot fire a command hook")
+            };
+            (
+                item.state
+                    .flags,
+                Rc::clone(list),
+                *index,
+            )
+        });
+        if flags.contains(QueueStateFlags::NO_HOOKS) {
+            return;
+        }
+        let name = build_c_string_or_fatal(build);
+        let command = &list.commands()[command_index];
+        let args: *mut Args = cmd_get_args(ptr::from_ref(command).cast_mut());
+        let mut payload = NotificationData::new();
+        if let Some(current) = current {
+            payload.set_target(current);
+        }
+        {
+            let payload_ref = &mut *payload;
+            payload_ref.set_queue_item(self.id);
+            let printed_arguments = args_print(args);
+            payload_ref.set(b"arguments", borrowed_c_str!(printed_arguments).to_bytes());
+            free(printed_arguments.cast());
+            let arguments = &*args;
+
+            for index in 0..arguments.count() {
+                let key = format!("argument_{index}");
+                let value = arguments
+                    .string(index)
+                    .expect("argument index is in range");
+                payload_ref.set(key.as_bytes(), value);
+            }
+            for flag in arguments.flags() {
+                let flag_key = [b"flag_".as_slice(), &[flag]].concat();
+                match arguments.get(flag) {
+                    Some(value) => payload_ref.set(&flag_key, value),
+                    None => payload_ref.set(&flag_key, b"1"),
+                }
+                for (index, flag_value) in arguments
+                    .flag_values(flag)
+                    .iter()
+                    .enumerate()
+                {
+                    let mut key = flag_key.clone();
+                    key.extend_from_slice(format!("_{index}").as_bytes());
+                    let value = flag_value
+                        .string()
+                        .expect("flag values are strings");
+                    payload_ref.set(&key, value);
+                }
+            }
+        }
+        events_fire(Notification::custom(name.to_bytes(), payload));
     }
 }
 
@@ -254,68 +845,51 @@ impl CommandQueue {
 /// added for them, the key event that queued them, and the current target,
 /// which a command may move for the ones after it.
 ///
-/// Items hold an `Rc`; callers outside the queue hold it as the pointer
-/// `Rc::into_raw` gave, one strong count each (see [`cmdq_new_state`] and
-/// [`cmdq_free_state`]). The accessors hand out pointers into the cells, which
-/// is why the shared parts are cells.
+/// Items and callers that extend the state's lifetime hold an `Rc`. The
+/// mutable parts use interior mutability.
 pub struct QueueState {
     flags: QueueStateFlags,
-    formats: Cell<*mut format_tree>,
-    event: UnsafeCell<key_event>,
-    current: UnsafeCell<cmd_find_state>,
+    formats: RefCell<BTreeMap<BString, BString>>,
+    event: UnsafeCell<KeyEvent>,
+    current: UnsafeCell<FindState>,
 }
 
-/// The C name, kept until the handler signatures are renamed.
-pub type cmdq_state = QueueState;
-
 impl QueueState {
-    /// A copy of `event` (no key when null) and of `current` when it is a
+    /// A copy of `event` (no key when omitted) and of `current` when it is a
     /// valid target; otherwise the current target is cleared.
-    unsafe fn new(current: *const cmd_find_state, event: *mut key_event, flags: QueueStateFlags) -> Self {
-        let event = if event.is_null() {
-            key_event {
-                client: ptr::null_mut(),
-                key: Key::NONE,
-                m: MouseEvent::default(),
-                buf: ptr::null_mut(),
-                len: 0,
-            }
-        } else {
-            *event
+    pub(crate) unsafe fn new(
+        current: Option<&FindState>,
+        event: Option<&KeyEvent>,
+        flags: QueueStateFlags,
+    ) -> Self {
+        let event = match event {
+            Some(event) => event.clone(),
+            None => KeyEvent::default(),
         };
         let mut state = QueueState {
             flags,
-            formats: Cell::new(ptr::null_mut()),
+            formats: RefCell::new(BTreeMap::new()),
             event: UnsafeCell::new(event),
-            current: UnsafeCell::new(cmd_find_state::default()),
+            current: UnsafeCell::new(FindState::default()),
         };
-        let own_current = state
-            .current
-            .get_mut();
-        match current.as_ref() {
+        let own_current = UnsafeCell::get_mut(&mut state.current);
+        match current {
             Some(current) if cmd_find_valid_state(current) != 0 => cmd_find_copy_state(own_current, current),
             _ => cmd_find_clear_state(own_current, FindFlags::empty()),
         }
         state
     }
-}
 
-impl Drop for QueueState {
-    fn drop(&mut self) {
-        let formats = self
-            .formats
-            .get();
-        if !formats.is_null() {
-            // SAFETY: the tree was created for this state and only it owns it.
-            unsafe { format_free(formats) };
-        }
+    /// A new state with this state's event and flags, and `current`, or this
+    /// state's current target when none is supplied.
+    pub(crate) unsafe fn copy(&self, current: Option<&FindState>) -> Self {
+        let current = match current {
+            Some(current) => current,
+            None => &*UnsafeCell::get(&self.current),
+        };
+        let event = &*UnsafeCell::get(&self.event);
+        Self::new(Some(current), Some(event), self.flags)
     }
-}
-
-/// A new share of the state behind a borrowed handle.
-unsafe fn state_from_handle(state: *mut cmdq_state) -> Rc<QueueState> {
-    Rc::increment_strong_count(state);
-    Rc::from_raw(state)
 }
 
 bitflags::bitflags! {
@@ -332,23 +906,21 @@ bitflags::bitflags! {
     }
 }
 
-pub const CLIENT_CONTROL: i32 = 0x2000;
-pub const CLIENT_UTF8: i32 = 0x10000;
 pub const FORMAT_NONE: i32 = 0;
-/// How the log names `c`'s queue: `<name>`, `<address>` for a client without
-/// a name yet, or `<global>`.
-unsafe fn cmdq_name(c: *mut client) -> Vec<u8> {
-    if c.is_null() {
+/// How the log names `client`'s queue: `<name>`, `<address>` for a client
+/// without a name yet, or `<global>`.
+fn cmdq_name(client: Option<&Client>) -> Vec<u8> {
+    let Some(client) = client else {
         return b"<global>".to_vec();
-    }
+    };
     let mut name = b"<".to_vec();
-    if (*c)
+    if client
         .name
-        .is_null()
+        .is_none()
     {
-        name.extend_from_slice(format!("{c:p}").as_bytes());
+        name.extend_from_slice(format!("{client:p}").as_bytes());
     } else {
-        name.extend_from_slice(borrowed_c_str!((*c).name).to_bytes());
+        name.extend_from_slice(client.name());
     }
     name.push(b'>');
     // C formatted this into a 256-byte buffer with `xsnprintf`, which ends
@@ -358,118 +930,44 @@ unsafe fn cmdq_name(c: *mut client) -> Vec<u8> {
     }
     name
 }
-unsafe fn cmdq_get(c: *mut client) -> *mut cmdq_list {
-    // Mutable global state until it becomes a field of the server state.
-    static mut global_queue: *mut cmdq_list = ptr::null_mut();
-    if c.is_null() {
-        if global_queue.is_null() {
-            global_queue = cmdq_new();
-        }
-        return global_queue;
-    }
-    (*c).queue
-}
-/// A new empty queue, owned through the returned pointer until [`cmdq_free`].
-pub fn cmdq_new() -> *mut cmdq_list {
-    Box::into_raw(Box::new(CommandQueue::new()))
-}
-/// Frees an empty queue; one still holding items is a fatal error, as in C.
-pub unsafe fn cmdq_free(queue: *mut cmdq_list) {
-    if !(*queue)
-        .items
-        .is_empty()
-    {
-        crate::fatalx!("queue not empty");
-    }
-    drop(Box::from_raw(queue));
-}
-pub unsafe fn cmdq_get_name(item: *mut cmdq_item) -> *const ::core::ffi::c_char {
-    (*item)
-        .name
-        .as_ptr()
-}
-/// The item's command, null for a callback. Nothing writes through it.
-pub unsafe fn cmdq_get_cmd(item: *mut cmdq_item) -> *mut cmd {
-    (*item)
-        .command()
-        .map_or(ptr::null_mut(), |command| (&raw const *command).cast_mut())
-}
-pub unsafe fn cmdq_get_client(item: *mut cmdq_item) -> *mut client {
-    (*item).client
-}
-pub unsafe fn cmdq_get_target_client(item: *mut cmdq_item) -> *mut client {
-    (*item).target_client
-}
-/// A borrowed handle to the item's state, for [`cmdq_get_command`] and
-/// [`cmdq_copy_state`].
-pub unsafe fn cmdq_get_state(item: *mut cmdq_item) -> *mut cmdq_state {
-    Rc::as_ptr(&(*item).state).cast_mut()
-}
-/// The target the item's command runs against. The queue resolves it before
-/// the command runs and leaves it alone while it runs, so readers share it.
-pub unsafe fn cmdq_get_target<'a>(item: *mut cmdq_item) -> &'a cmd_find_state {
-    // SAFETY: the item outlives its command's run and nothing writes its
-    // target during that run.
-    &(*item).target
-}
-/// The source the item's command runs against; shared as the target is.
-pub unsafe fn cmdq_get_source<'a>(item: *mut cmdq_item) -> &'a cmd_find_state {
-    // SAFETY: as for `cmdq_get_target`.
-    &(*item).source
-}
-pub unsafe fn cmdq_get_event(item: *mut cmdq_item) -> *mut key_event {
-    (*cmdq_get_state(item))
-        .event
-        .get()
-}
-pub unsafe fn cmdq_get_current(item: *mut cmdq_item) -> *mut cmd_find_state {
-    (*cmdq_get_state(item))
-        .current
-        .get()
-}
-pub unsafe fn cmdq_get_flags(item: *mut cmdq_item) -> QueueStateFlags {
-    (*cmdq_get_state(item)).flags
-}
-/// A handle to a new state, owning one count until [`cmdq_free_state`].
-pub unsafe fn cmdq_new_state(
-    current: *const cmd_find_state,
-    event: *mut key_event,
-    flags: QueueStateFlags,
-) -> *mut cmdq_state {
-    Rc::into_raw(Rc::new(QueueState::new(current, event, flags))).cast_mut()
-}
-/// A handle to a new state with `state`'s event and flags, and `current`, or
-/// `state`'s current target when that is null.
-pub unsafe fn cmdq_copy_state(state: *mut cmdq_state, current: *const cmd_find_state) -> *mut cmdq_state {
-    let current = if current.is_null() {
-        (*state)
-            .current
-            .get()
-            .cast_const()
-    } else {
-        current
+
+fn retain_queue_client(client: Option<&Client>, count: usize) {
+    let Some(client) = client else {
+        return;
     };
-    cmdq_new_state(
-        current,
-        (*state)
-            .event
-            .get(),
-        (*state).flags,
+    for _ in 0..count {
+        crate::app::server_client::server_client_add_ref(client);
+    }
+}
+
+unsafe fn queue_owner(client: *mut Client) -> QueueOwner {
+    if client.is_null() {
+        return QueueOwner::Global;
+    }
+    QueueOwner::Client(
+        (*client)
+            .model_key
+            .expect("queued client has no model key"),
     )
 }
-/// Gives back the count one handle owns, freeing the state with the last one.
-pub unsafe fn cmdq_free_state(state: *mut cmdq_state) {
-    Rc::decrement_strong_count(state);
+
+fn resolve_client(core: &CoreState, client: Option<ClientKey>) -> *mut Client {
+    let Some(client) = client else {
+        return ptr::null_mut();
+    };
+    core.with_registry(|registry| match registry.client(client) {
+        Some(client) => ptr::from_ref(client).cast_mut(),
+        None => ptr::null_mut(),
+    })
 }
+
 /// Adds one format value to the command queue state.
 ///
-/// The value is assembled in full before the state's tree is created, the way
-/// `xvasprintf` produced it before `format_create`. A refused allocation is
-/// fatal under that same diagnostic, and the abandoned value never reaches the
-/// tree. Ownership of the finished string is transferred into the tree, so
-/// there is no second copy and no C `free`.
+/// The value is assembled in full before the state is borrowed, the way
+/// `xvasprintf` produced it before `format_add`. A refused allocation is fatal
+/// under that same diagnostic, and the abandoned value never reaches the state.
 pub(crate) unsafe fn cmdq_add_format(
-    state: *mut cmdq_state,
+    state: &QueueState,
     key: *const ::core::ffi::c_char,
     build: impl FnOnce(&mut ByteWriter),
 ) {
@@ -477,276 +975,174 @@ pub(crate) unsafe fn cmdq_add_format(
         Ok(value) => BString::from(c_string_bytes(&value)),
         Err(_) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
     };
-    let tree = &mut *cmdq_state_formats(state);
-    tree.add_owned(borrowed_c_str!(key).to_bytes(), value);
-}
-pub unsafe fn cmdq_add_formats(state: *mut cmdq_state, ft: *mut format_tree) {
-    let tree = &mut *cmdq_state_formats(state);
-    tree.merge(&*ft);
-}
-/// The state's format tree, created on first use.
-unsafe fn cmdq_state_formats(state: *mut cmdq_state) -> *mut format_tree {
-    if (*state)
+    let key = BString::from(borrowed_c_str!(key).to_bytes());
+    state
         .formats
-        .get()
-        .is_null()
-    {
-        (*state)
-            .formats
-            .set(format_create_no_jobs(ptr::null_mut(), ptr::null_mut(), FORMAT_NONE, 0));
-    }
-    (*state)
-        .formats
-        .get()
+        .borrow_mut()
+        .insert(key, value);
 }
-pub unsafe fn cmdq_merge_formats(item: *mut cmdq_item, ft: *mut format_tree) {
-    let tree = &mut *ft;
-    if let Some(command) = (*item).command() {
-        let entry = cmd_get_entry((&raw const *command).cast_mut());
-        let name = (*entry)
-            .name
-            .to_bytes();
-        tree.add(b"command", |value| value.bytes(name));
-    }
-    let formats = (*cmdq_get_state(item))
+pub fn cmdq_add_formats(state: &QueueState, tree: &FormatTree) {
+    let entries = tree
+        .resolved_entries()
+        .map(|(key, value)| (key.clone(), value.clone()));
+    state
         .formats
-        .get();
-    if !formats.is_null() {
-        tree.merge(&*formats);
-    }
+        .borrow_mut()
+        .extend(entries);
 }
-/// Queues the batch starting at `item` at the end of `c`'s queue (the global
-/// one for null) and returns its last item.
-pub unsafe fn cmdq_append(c: *mut client, mut item: *mut cmdq_item) -> *mut cmdq_item {
-    let queue = cmdq_get(c);
-    loop {
-        let next = (*item).batch_next;
-        (*item).batch_next = ptr::null_mut();
-        if !c.is_null() {
-            (*c).references += 1;
-        }
-        (*item).client = c;
-        (*item).queue = queue;
-        (*queue)
-            .items
-            .push_back(item);
-        let queue_name = cmdq_name(c);
-        crate::log_debug!(
-            "cmdq_append {}: {}",
-            LogBytes(&queue_name),
-            LogBytes(
-                (*item)
-                    .name
-                    .as_bytes()
-            ),
+impl CoreState {
+    /// Queues a batch at the end of a client's queue, or the global queue for null.
+    pub(crate) unsafe fn append(&self, client: *mut Client, mut batch: QueueItemBatch) -> QueueItemId {
+        let owner = queue_owner(client);
+        retain_queue_client(
+            client.as_ref(),
+            batch
+                .0
+                .len(),
         );
-        if next.is_null() {
-            return item;
+        let queue_name = cmdq_name(client.as_ref());
+        let commands = self.command_state();
+        let mut last = None;
+        while let Some(mut owned) = batch
+            .0
+            .pop_front()
+        {
+            owned.client = client;
+            owned.queue_owner = Some(owner);
+            let id = owned.id;
+            let name = owned
+                .name
+                .clone();
+            commands.insert_item(owned);
+            commands.with_queue(owner, |queue| {
+                queue
+                    .items
+                    .push_back(id)
+            });
+            crate::log_debug!("cmdq_append {}: {}", LogBytes(&queue_name), LogBytes(name.as_slice()),);
+            last = Some(id);
         }
-        item = next;
-    }
-}
-/// Queues the batch starting at `item` right after `after`, in `after`'s
-/// queue and for its client, and returns its last item, after which a caller
-/// queues whatever should follow the batch.
-pub unsafe fn cmdq_insert_after(mut after: *mut cmdq_item, mut item: *mut cmdq_item) -> *mut cmdq_item {
-    let c = (*after).client;
-    let queue = (*after).queue;
-    let mut position = (*queue).position(after);
-    loop {
-        let next = (*item).batch_next;
-        (*item).batch_next = ptr::null_mut();
-        if !c.is_null() {
-            (*c).references += 1;
-        }
-        (*item).client = c;
-        (*item).queue = queue;
-        position += 1;
-        (*queue)
-            .items
-            .insert(position, item);
-        let queue_name = cmdq_name(c);
-        crate::log_debug!(
-            "cmdq_insert_after {}: {} after {}",
-            LogBytes(&queue_name),
-            LogBytes(
-                (*item)
-                    .name
-                    .as_bytes()
-            ),
-            LogBytes(
-                (*after)
-                    .name
-                    .as_bytes()
-            ),
-        );
-        after = item;
-        if next.is_null() {
-            return after;
-        }
-        item = next;
-    }
-}
-/// Fires a command hook under a built event name.
-///
-/// A queue marked [`QueueStateFlags::NO_HOOKS`] returns before the name is built, the
-/// way the C function returned before `xvasprintf`. The name is assembled in
-/// full first; a refused allocation is fatal under that same diagnostic. The
-/// owned C string is borrowed for the synchronous [`events_fire`] and dropped
-/// afterwards, so there is no C `free` and no second copy.
-pub(crate) unsafe fn cmdq_insert_hook(
-    _s: *mut session,
-    item: *mut cmdq_item,
-    current: Option<&cmd_find_state>,
-    build: impl FnOnce(&mut ByteWriter),
-) {
-    if cmdq_get_flags(item).contains(QueueStateFlags::NO_HOOKS) {
-        return;
-    }
-    let name = build_c_string_or_fatal(build);
-    let args: *mut Args = cmd_get_args(cmdq_get_cmd(item));
-    let payload = event_payload_create();
-    if let Some(current) = current {
-        event_payload_set_target(payload, current);
-    }
-    {
-        let payload_ref = &mut *payload;
-        payload_ref.set_pointer(b"_cmdq_item", item, None);
-        let printed_arguments = args_print(args);
-        payload_ref.set(b"arguments", borrowed_c_str!(printed_arguments).to_bytes());
-        free(printed_arguments.cast());
-        let arguments = &*args;
-
-        // Each argument and flag value under its own key: `argument_<n>`,
-        // `flag_<letter>` and `flag_<letter>_<n>`.
-        for index in 0..arguments.count() {
-            let key = format!("argument_{index}");
-            let value = arguments
-                .string(index)
-                .expect("argument index is in range");
-            payload_ref.set(key.as_bytes(), value);
-        }
-        for flag in arguments.flags() {
-            let flag_key = [b"flag_".as_slice(), &[flag]].concat();
-            // A flag without a value is reported as present, not as empty.
-            match arguments.get(flag) {
-                Some(value) => payload_ref.set(&flag_key, value),
-                None => payload_ref.set(&flag_key, b"1"),
-            }
-            for (index, flag_value) in arguments
-                .flag_values(flag)
-                .iter()
-                .enumerate()
-            {
-                let mut key = flag_key.clone();
-                key.extend_from_slice(format!("_{index}").as_bytes());
-                let value = flag_value
-                    .string()
-                    .expect("flag values are strings");
-                payload_ref.set(&key, value);
-            }
-        }
-    }
-    events_fire(name.as_ptr(), payload);
-}
-/// Lets a waiting item's queue go on: the next `cmdq_next` drops it and runs
-/// what follows. An item that is not waiting is left as it is.
-pub unsafe fn cmdq_continue(item: *mut cmdq_item) {
-    if (*item).lifecycle == ItemLifecycle::Waiting {
-        (*item).lifecycle = ItemLifecycle::Fired;
-    }
-}
-/// Defers command completion effects until [`cmdq_complete_pending`] is called.
-///
-/// The queue continues to own `item`. A caller that receives `true` must return
-/// [`CmdFlow::Wait`] and complete every success, failure, and cancellation path
-/// exactly once before discarding its borrowed item pointer.
-///
-/// # Safety
-/// `item` must be the live command item currently executing in `cmdq_next`.
-pub(crate) unsafe fn cmdq_defer_completion(item: *mut cmdq_item) -> bool {
-    let item_ref = &mut *item;
-    let command = item_ref.command();
-    if command.is_none()
-        || item_ref
-            .queue
-            .is_null()
-    {
-        return false;
-    }
-    let queue = &*item_ref.queue;
-    let already_deferred = item_ref
-        .deferred_completion
-        .is_some();
-    if queue.current != item || item_ref.lifecycle != ItemLifecycle::Pending || already_deferred {
-        return false;
+        last.expect("queue item batch is empty")
     }
 
-    let client = item_ref.client;
-    if !client.is_null() {
-        (*client).references += 1;
-    }
-    item_ref.deferred_completion = Some(DeferredCompletion {
-        client,
-    });
-    true
-}
-/// Cancels the items after `item` in its command list group.
-unsafe fn cmdq_remove_group(item: *mut cmdq_item) {
-    let group = (*item).group;
-    if group == 0 {
-        return;
-    }
-    let queue = (*item).queue;
-    let mut index = (*queue).position(item) + 1;
-    while let Some(&later) = (*queue)
-        .items
-        .get(index)
-    {
-        if (*later).group == group {
-            (*queue)
-                .items
-                .remove(index);
-            drop(Box::from_raw(later));
-        } else {
-            index += 1;
+    /// Queues a batch after `after` and returns the batch's last item.
+    pub(crate) unsafe fn insert_after(&self, after: QueueItemId, mut batch: QueueItemBatch) -> QueueItemId {
+        let commands = self.command_state();
+        let client = commands.with_item(after, |item| item.client);
+        retain_queue_client(
+            client.as_ref(),
+            batch
+                .0
+                .len(),
+        );
+        let queue_name = cmdq_name(client.as_ref());
+        let (owner, mut after_name) = commands.with_item(after, |item| {
+            (
+                item.queue_owner
+                    .expect("item is not queued"),
+                item.name
+                    .clone(),
+            )
+        });
+        let mut position = commands.with_queue(owner, |queue| queue.position(after));
+        let mut last = after;
+        while let Some(mut owned) = batch
+            .0
+            .pop_front()
+        {
+            owned.client = client;
+            owned.queue_owner = Some(owner);
+            let id = owned.id;
+            let name = owned
+                .name
+                .clone();
+            commands.insert_item(owned);
+            position += 1;
+            commands.with_queue(owner, |queue| {
+                queue
+                    .items
+                    .insert(position, id)
+            });
+            crate::log_debug!(
+                "cmdq_insert_after {}: {} after {}",
+                LogBytes(&queue_name),
+                LogBytes(name.as_slice()),
+                LogBytes(after_name.as_slice()),
+            );
+            last = id;
+            after_name = name;
         }
+        last
+    }
+
+    /// Lets a waiting item's queue continue. Other lifecycle states are unchanged.
+    pub(crate) fn continue_item(&self, id: QueueItemId) {
+        self.command_state()
+            .with_item_mut(id, |item| {
+                if item.lifecycle == ItemLifecycle::Waiting {
+                    item.lifecycle = ItemLifecycle::Fired;
+                }
+            });
+    }
+
+    pub(crate) unsafe fn defer_completion(&self, id: QueueItemId) -> bool {
+        let commands = self.command_state();
+        let Some((owner, client)) = commands.with_item(id, |item| {
+            if !item.can_defer() {
+                return None;
+            }
+            Some((
+                item.queue_owner
+                    .expect("item is not queued"),
+                item.client,
+            ))
+        }) else {
+            return false;
+        };
+        if !commands.with_queue(owner, |queue| queue.current == Some(id)) {
+            return false;
+        }
+
+        if !client.is_null() {
+            crate::app::server_client::server_client_add_ref(&*client);
+        }
+        commands.with_item_mut(id, |item| {
+            item.deferred_completion = Some(DeferredCompletion {
+                client,
+            });
+        });
+        true
     }
 }
-fn cmdq_empty_command(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
+
+fn cmdq_empty_command(_item: QueueItemId, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
     Ok(CmdFlow::Normal)
 }
-/// An unqueued batch with one item per command of the list behind the
-/// borrowed `cmdlist` handle, sharing `state` (a new one when null); an empty
-/// list gives a single callback that does nothing.
-pub unsafe fn cmdq_get_command(cmdlist: *mut cmd_list, state: *mut cmdq_state) -> *mut cmdq_item {
-    if (*cmdlist)
+/// An unqueued batch with one item per command, sharing `state` (a new one when
+/// none); an empty list gives a single callback that does nothing.
+pub(crate) unsafe fn cmdq_get_command(list: Rc<CmdList>, state: Option<Rc<QueueState>>) -> QueueItemBatch {
+    if list
         .commands()
         .is_empty()
     {
-        return cmdq_get_callback1(c"cmdq_empty_command".as_ptr(), |item, io| cmdq_empty_command(item, io));
+        return cmdq_get_callback(c"cmdq_empty_command".as_ptr(), cmdq_empty_command);
     }
-    // The caller keeps its handles; each item takes a share of both.
-    Rc::increment_strong_count(cmdlist);
-    let list = Rc::from_raw(cmdlist);
-    let state = if state.is_null() {
-        Rc::new(QueueState::new(ptr::null_mut(), ptr::null_mut(), QueueStateFlags::empty()))
-    } else {
-        state_from_handle(state)
+    let state = match state {
+        Some(state) => state,
+        None => Rc::new(QueueState::new(None, None, QueueStateFlags::empty())),
     };
 
-    let mut first: *mut cmdq_item = ptr::null_mut();
-    let mut last: *mut cmdq_item = ptr::null_mut();
+    let mut batch = QueueItemBatch(VecDeque::new());
     for (index, command) in list
         .commands()
         .iter()
         .enumerate()
     {
-        let command = (&raw const *command).cast_mut();
+        let command = ptr::from_ref(command).cast_mut();
         let item = QueueItem::allocate(
             (*cmd_get_entry(command))
                 .name
-                .as_ptr(),
+                .to_bytes(),
             QueueItemKind::Command {
                 list: Rc::clone(&list),
                 index,
@@ -757,56 +1153,50 @@ pub unsafe fn cmdq_get_command(cmdlist: *mut cmd_list, state: *mut cmdq_state) -
         crate::log_debug!(
             "cmdq_get_command: {} group {}",
             LogBytes(
-                (*item)
-                    .name
-                    .as_bytes()
+                item.name
+                    .as_slice()
             ),
-            (*item).group,
+            item.group,
         );
-        if first.is_null() {
-            first = item;
-        } else {
-            (*last).batch_next = item;
-        }
-        last = item;
+        batch
+            .0
+            .push_back(item);
     }
-    first
+    batch
 }
 /// Resolves the target an entry's `-s`/`-t` flag names into `state`, or the
 /// target client's current state for an entry without that flag.
-unsafe fn cmdq_find_flag(item: *mut cmdq_item, state: *mut cmd_find_state, flag: &cmd_entry_flag) -> CmdResult {
-    // SAFETY: `state` is the item's source or target, which only this
-    // resolution writes, and the lookup below never reaches it through the
-    // item.
-    let state = &mut *state;
+unsafe fn cmdq_find_flag(
+    core: &CoreState,
+    item: QueueItemId,
+    command: &Command,
+    target_client: *mut Client,
+    current: FindState,
+    flag: &CommandTargetSpec,
+) -> Result<FindState, CmdError> {
     let Some(letter) = flag.flag else {
-        cmd_find_from_client(state, (*item).target_client, FindFlags::empty());
-        return Ok(CmdFlow::Normal);
+        let mut state = FindState::default();
+        cmd_find_from_client(&mut state, target_client, FindFlags::empty());
+        return Ok(state);
     };
-    let arguments = &*cmd_get_args(cmdq_get_cmd(item));
-    let found = match arguments.get(letter) {
-        Some(value) => cmd_find_target(
-            state,
+    let arguments = &*cmd_get_args(ptr::from_ref(command).cast_mut());
+    match arguments.get(letter) {
+        Some(value) => find_target(
+            core,
             item,
+            current,
             build_c_string_or_fatal(|output| output.bytes(value)).as_ptr(),
             flag.r#type,
             flag.flags,
         ),
-        None => cmd_find_target(state, item, ptr::null(), flag.r#type, flag.flags),
-    };
-    if found != 0 {
-        cmd_find_clear_state(state, FindFlags::empty());
-        return Err(CmdError);
+        None => find_target(core, item, current, ptr::null(), flag.r#type, flag.flags),
     }
-    Ok(CmdFlow::Normal)
 }
 /// Adds the command an item runs to the server message log, with its client,
 /// the user running that client when it is not ours, and the key that ran it.
-unsafe fn cmdq_add_message(item: *mut cmdq_item) {
-    let c: *mut client = (*item).client;
-    let key = (*cmdq_get_event(item)).key;
-    let printed = cmd_print(cmdq_get_cmd(item));
-    if c.is_null() {
+unsafe fn cmdq_add_message(client: *mut Client, command: &Command, key: Key) {
+    let printed = cmd_print(ptr::from_ref(command).cast_mut());
+    if client.is_null() {
         server_add_message(|message| {
             message.bytes(b"command: ");
             message.bytes(borrowed_c_str!(printed).to_bytes());
@@ -814,7 +1204,10 @@ unsafe fn cmdq_add_message(item: *mut cmdq_item) {
     } else {
         // Another user's client is marked `[<user>]`, or `[unknown]` when
         // that uid has no name; (uid_t)-1 is a peer whose uid is unknown.
-        let uid = proc_get_peer_uid((*c).peer);
+        let peer_id = (*client)
+            .peer_id()
+            .expect("live client is missing its peer");
+        let uid = proc_get_peer_uid(&*server_proc(), peer_id);
         let user = if uid == u32::MAX || uid == getuid() {
             CString::default()
         } else {
@@ -829,14 +1222,14 @@ unsafe fn cmdq_add_message(item: *mut cmdq_item) {
                 })
             }
         };
-        if !(*c)
-            .session
+        if !(*client)
+            .session()
             .is_null()
             && key != Key::NONE
         {
             let key = key.name(false);
             server_add_message(|message| {
-                message.bytes(borrowed_c_str!((*c).name).to_bytes());
+                message.bytes((*client).name());
                 message.bytes(user.as_bytes());
                 message.bytes(b" key ");
                 message.bytes(&key);
@@ -845,7 +1238,7 @@ unsafe fn cmdq_add_message(item: *mut cmdq_item) {
             });
         } else {
             server_add_message(|message| {
-                message.bytes(borrowed_c_str!((*c).name).to_bytes());
+                message.bytes((*client).name());
                 message.bytes(user.as_bytes());
                 message.bytes(b" command: ");
                 message.bytes(borrowed_c_str!(printed).to_bytes());
@@ -855,30 +1248,50 @@ unsafe fn cmdq_add_message(item: *mut cmdq_item) {
     free(printed.cast());
 }
 unsafe fn cmdq_finish_command(
-    item: *mut cmdq_item,
+    core: &CoreState,
+    item: QueueItemId,
     retval: CmdResult,
-    completion_client: *mut client,
+    completion_client: *mut Client,
     use_stored_find_state: bool,
 ) {
-    // SAFETY: the command has returned, so nothing else holds the item's
-    // target or the queue's current state while the hooks are queued.
-    let target = &(*item).target;
-    let current = &*cmdq_get_current(item);
-    let entry = cmd_get_entry(cmdq_get_cmd(item));
-    let flags = cmdq_get_flags(item).contains(QueueStateFlags::CONTROL) as i32;
-    let mut from_client = cmd_find_state::default();
+    let commands = core.command_state();
+    let snapshot = commands.with_item(item, |item| {
+        let client = item
+            .client
+            .as_ref()
+            .and_then(|client| client.model_key);
+        let target_client = item
+            .target_client
+            .as_ref()
+            .and_then(|client| client.model_key);
+        item.command_snapshot(client, target_client)
+    });
+    let command = &snapshot
+        .list
+        .commands()[snapshot.command_index];
+    let entry = command.entry();
+    let target = snapshot.target;
+    let current = *snapshot
+        .state
+        .current
+        .get();
+    let flags = snapshot
+        .state
+        .flags
+        .contains(QueueStateFlags::CONTROL) as i32;
+    let mut from_client = FindState::default();
 
     if retval.is_err() {
-        let client_pointer = (*item).client;
+        let client_pointer = resolve_client(core, snapshot.client);
         let client_has_session = client_pointer.is_null() || {
             let client = &*client_pointer;
-            let session_pointer = client.session;
+            let session_pointer = client.session();
             !session_pointer.is_null()
         };
-        let hook_target = if use_stored_find_state && cmd_find_valid_state(target) != 0 {
-            Some(target)
-        } else if use_stored_find_state && cmd_find_valid_state(current) != 0 {
-            Some(current)
+        let hook_target = if use_stored_find_state && cmd_find_valid_state(&target) != 0 {
+            Some(&target)
+        } else if use_stored_find_state && cmd_find_valid_state(&current) != 0 {
+            Some(&current)
         } else if client_has_session
             && cmd_find_from_client(&mut from_client, client_pointer, FindFlags::empty()) == 0
         {
@@ -886,28 +1299,24 @@ unsafe fn cmdq_finish_command(
         } else {
             None
         };
-        let session = match hook_target {
-            Some(state) => state.session(),
-            None => ptr::null_mut(),
-        };
-        cmdq_insert_hook(session, item, hook_target, |name| name.bytes(b"command-error"));
-        cmdq_guard(item, c"error".as_ptr(), flags);
+        let queue_item = core.queue_item(item);
+        queue_item.insert_hook(hook_target, |name| name.bytes(b"command-error"));
+        queue_item.guard(ControlGuard::Error, flags);
         return;
     }
 
-    if (*entry)
+    if entry
         .flags
         .contains(CmdEntryFlags::AFTER_HOOK)
     {
-        let saved = (*item).client;
-        (*item).client = completion_client;
-        let hook_target = if use_stored_find_state && cmd_find_valid_state(target) != 0 {
-            Some(target)
-        } else if use_stored_find_state && cmd_find_valid_state(current) != 0 {
-            Some(current)
+        let saved = commands.with_item_mut(item, |item| std::mem::replace(&mut item.client, completion_client));
+        let hook_target = if use_stored_find_state && cmd_find_valid_state(&target) != 0 {
+            Some(&target)
+        } else if use_stored_find_state && cmd_find_valid_state(&current) != 0 {
+            Some(&current)
         } else if (completion_client.is_null()
             || !(*completion_client)
-                .session
+                .session()
                 .is_null())
             && cmd_find_from_client(&mut from_client, completion_client, FindFlags::empty()) == 0
         {
@@ -916,102 +1325,153 @@ unsafe fn cmdq_finish_command(
             None
         };
         if let Some(hook_target) = hook_target {
-            cmdq_insert_hook(hook_target.session(), item, Some(hook_target), |name| {
-                name.bytes(b"after-");
-                name.bytes(
-                    (*entry)
-                        .name
-                        .to_bytes(),
-                );
-            });
+            core.queue_item(item)
+                .insert_hook(Some(hook_target), |name| {
+                    name.bytes(b"after-");
+                    name.bytes(
+                        entry
+                            .name
+                            .to_bytes(),
+                    );
+                });
         }
-        (*item).client = saved;
+        commands.with_item_mut(item, |item| item.client = saved);
     }
-    cmdq_guard(item, c"end".as_ptr(), flags);
+    core.queue_item(item)
+        .guard(ControlGuard::End, flags);
 }
-unsafe fn cmdq_fire_command(mut item: *mut cmdq_item, io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
-    let queue_name = cmdq_name((*item).client);
-    let mut cmd: *mut cmd = cmdq_get_cmd(item);
-    let mut args: *mut Args = cmd_get_args(cmd);
-    let mut entry: *const cmd_entry = cmd_get_entry(cmd);
-    let mut tc: *mut client = ptr::null_mut();
-    let mut saved: *mut client = (*item).client;
-    let mut retval: CmdResult = Ok(CmdFlow::Normal);
-    if cfg_finished != 0 {
-        cmdq_add_message(item);
+unsafe fn cmdq_fire_command(item: QueueItemId, io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
+    let core = io.core();
+    let commands = core.command_state();
+    let (snapshot, group, key) = commands.with_item(item, |item| {
+        let client = item
+            .client
+            .as_ref()
+            .and_then(|client| client.model_key);
+        let target_client = item
+            .target_client
+            .as_ref()
+            .and_then(|client| client.model_key);
+        (
+            item.command_snapshot(client, target_client),
+            item.group,
+            (*item
+                .state
+                .event
+                .get())
+            .key,
+        )
+    });
+    let command_list = Rc::clone(&snapshot.list);
+    let command = &command_list.commands()[snapshot.command_index];
+    let entry = command.entry();
+    let arguments = &*cmd_get_args(ptr::from_ref(command).cast_mut());
+    let client = resolve_client(core, snapshot.client);
+    let queue_name = cmdq_name(client.as_ref());
+    let saved = client;
+    if core.with_config_state(ConfigState::is_finished) {
+        cmdq_add_message(client, command, key);
     }
     if log_get_level() > 1 {
-        let printed = cmd_print(cmd);
+        let printed = cmd_print(ptr::from_ref(command).cast_mut());
         crate::log_debug!(
             "cmdq_fire_command {}: ({}) {}",
             LogBytes(&queue_name),
-            (*item).group,
+            group,
             LogBytes::new(borrowed_c_str!(printed).to_bytes()),
         );
         free(printed.cast());
     }
-    let flags = cmdq_get_flags(item).contains(QueueStateFlags::CONTROL) as i32;
-    cmdq_guard(item, c"begin".as_ptr(), flags);
-    if (*item)
-        .client
-        .is_null()
-    {
-        (*item).client = cmd_find_client(item, ptr::null(), true);
-    }
-    let quiet = (*entry)
+    let flags = snapshot
+        .state
+        .flags
+        .contains(QueueStateFlags::CONTROL) as i32;
+    core.queue_item(item)
+        .guard(ControlGuard::Begin, flags);
+
+    let client = if client.is_null() {
+        cmd_find_client(Some((core, item)), ptr::null(), true)
+    } else {
+        client
+    };
+    commands.with_item_mut(item, |item| item.client = client);
+    let quiet = entry
         .flags
         .contains(CmdEntryFlags::CLIENT_CAN_FAIL);
     let find_client = |target: Option<&BStr>| match target {
-        Some(target) => {
-            cmd_find_client(item, build_c_string_or_fatal(|output| output.bytes(target)).as_ptr(), quiet)
-        }
-        None => cmd_find_client(item, ptr::null(), quiet),
+        Some(target) => cmd_find_client(
+            Some((core, item)),
+            build_c_string_or_fatal(|output| output.bytes(target)).as_ptr(),
+            quiet,
+        ),
+        None => cmd_find_client(Some((core, item)), ptr::null(), quiet),
     };
-    '_out: {
-        if (*entry)
-            .flags
-            .contains(CmdEntryFlags::CLIENT_C_FLAG)
-        {
-            tc = find_client((&*args).get(b'c'));
-            if tc.is_null() && !quiet {
-                retval = Err(CmdError);
-                break '_out;
-            }
-        } else if (*entry)
-            .flags
-            .contains(CmdEntryFlags::CLIENT_T_FLAG)
-        {
-            tc = find_client((&*args).get(b't'));
-            if tc.is_null() && !quiet {
-                retval = Err(CmdError);
-                break '_out;
-            }
-        } else {
-            tc = cmd_find_client(item, ptr::null(), true);
-        }
-        (*item).target_client = tc;
-        retval = cmdq_find_flag(item, &raw mut (*item).source, &(*entry).source);
-        if retval.is_ok() {
-            retval = cmdq_find_flag(item, &raw mut (*item).target, &(*entry).target);
-            if retval.is_ok() {
-                retval = ((*entry).exec)(&*cmd, item, io);
-            }
-        }
-    }
-    let completion_client = (*item).client;
-    (*item).client = saved;
-    if retval == Ok(CmdFlow::Wait)
-        && (*item)
-            .deferred_completion
-            .is_some()
+    let has_client_flag = entry
+        .flags
+        .intersects(CmdEntryFlags::CLIENT_C_FLAG | CmdEntryFlags::CLIENT_T_FLAG);
+    let target_client = if entry
+        .flags
+        .contains(CmdEntryFlags::CLIENT_C_FLAG)
     {
+        find_client(arguments.get(b'c'))
+    } else if entry
+        .flags
+        .contains(CmdEntryFlags::CLIENT_T_FLAG)
+    {
+        find_client(arguments.get(b't'))
+    } else {
+        cmd_find_client(Some((core, item)), ptr::null(), true)
+    };
+    let retval = if has_client_flag && target_client.is_null() && !quiet {
+        Err(CmdError)
+    } else {
+        let current = *snapshot
+            .state
+            .current
+            .get();
+        let source = cmdq_find_flag(core, item, command, target_client, current, &entry.source);
+        let target = match source {
+            Ok(_) => cmdq_find_flag(core, item, command, target_client, current, &entry.target),
+            Err(error) => Err(error),
+        };
+        if let (Ok(source), Ok(target)) = (source, target) {
+            let snapshot = commands.with_item_mut(item, |queue_item| {
+                queue_item.target_client = target_client;
+                queue_item.source = source;
+                queue_item.target = target;
+                let client = queue_item
+                    .client
+                    .as_ref()
+                    .and_then(|client| client.model_key);
+                let target_client = queue_item
+                    .target_client
+                    .as_ref()
+                    .and_then(|client| client.model_key);
+                queue_item.command_snapshot(client, target_client)
+            });
+            let mut context = CmdCtx::new(item, snapshot, io);
+            (entry.exec)(command, &mut context)
+        } else {
+            Err(CmdError)
+        }
+    };
+    let (completion_client, deferred) = commands.with_item_mut(item, |queue_item| {
+        let completion_client = std::mem::replace(&mut queue_item.client, saved);
+        (
+            completion_client,
+            queue_item
+                .deferred_completion
+                .is_some(),
+        )
+    });
+    if retval == Ok(CmdFlow::Wait) && deferred {
         return retval;
     }
 
-    cmdq_finish_command(item, retval, completion_client, true);
+    cmdq_finish_command(core, item, retval, completion_client, true);
     // A handler that deferred but finished anyway gives the completion up.
-    (*item).deferred_completion = None;
-    return retval;
+    commands.with_item_mut(item, |item| item.deferred_completion = None);
+    retval
 }
 /// Applies deferred command effects and makes the queue item runnable again.
 ///
@@ -1019,151 +1479,182 @@ unsafe fn cmdq_fire_command(mut item: *mut cmdq_item, io: &mut crate::app::drive
 /// the normal queue drain itself, so `item` is no longer valid after a `true`
 /// return. This also releases an item owned by a client that was lost while the
 /// lifecycle operation was pending.
-///
-/// # Safety
-/// `item` must still be the queue-owned waiting item previously accepted by
-/// `cmdq_defer_completion`, and `io` must belong to the current role driver.
-pub(crate) unsafe fn cmdq_complete_pending(
-    item: *mut cmdq_item,
-    retval: CmdResult,
-    io: &mut crate::app::driver::IoContext<'_>,
-) -> bool {
-    if (*item)
-        .command()
-        .is_none()
-        || retval == Ok(CmdFlow::Wait)
-        || (*item).lifecycle != ItemLifecycle::Waiting
-    {
-        return false;
-    }
-    let Some(completion) = (*item)
-        .deferred_completion
-        .take()
-    else {
-        return false;
-    };
+impl CoreState {
+    pub(crate) unsafe fn complete_pending(
+        &self,
+        item: QueueItemId,
+        retval: CmdResult,
+        io: &mut crate::app::driver::IoContext<'_>,
+    ) -> bool {
+        if retval == Ok(CmdFlow::Wait) {
+            return false;
+        }
+        let commands = self.command_state();
+        let Some((completion, queue_client)) = commands
+            .with_item_mut(item, |queue_item| Some((queue_item.take_deferred_completion()?, queue_item.client)))
+        else {
+            return false;
+        };
 
-    let queue_client = (*item).client;
-    if !queue_client.is_null() {
-        (*queue_client).references += 1;
+        if !queue_client.is_null() {
+            crate::app::server_client::server_client_add_ref(&*queue_client);
+        }
+        // A deferred lifecycle operation may have freed the borrowed model
+        // pointers, so finish by resolving only from the retained client.
+        cmdq_finish_command(self, item, retval, completion.client, false);
+        if retval.is_err() {
+            drop(commands.remove_group(item));
+        }
+        drop(completion);
+        self.continue_item(item);
+        cmdq_next(queue_client, io);
+        io.request_core_turn();
+        if !queue_client.is_null() {
+            server_client_unref(queue_client);
+        }
+        true
     }
-    // The source, target and inherited current state are borrowed model pointers.
-    // A deferred lifecycle operation may have freed them, so resolve only from
-    // the retained client instead of probing the stored pointers.
-    cmdq_finish_command(item, retval, completion.client, false);
-    if retval.is_err() {
-        cmdq_remove_group(item);
-    }
-    drop(completion);
-    cmdq_continue(item);
-    cmdq_next(queue_client, io);
-    io.request_core_turn();
-    if !queue_client.is_null() {
-        server_client_unref(queue_client);
-    }
-    true
 }
+
 /// An unqueued callback item that owns its captures and runs once.
-pub unsafe fn cmdq_get_callback1<F>(name: *const ::core::ffi::c_char, callback: F) -> *mut cmdq_item
+pub(crate) unsafe fn cmdq_get_callback<F>(name: *const ::core::ffi::c_char, callback: F) -> QueueItemBatch
 where
-    F: for<'a> FnOnce(*mut cmdq_item, &mut crate::app::driver::IoContext<'a>) -> CmdResult + 'static,
+    F: for<'a> FnOnce(QueueItemId, &mut crate::app::driver::IoContext<'a>) -> CmdResult + 'static,
 {
-    let state = QueueState::new(ptr::null_mut(), ptr::null_mut(), QueueStateFlags::empty());
-    QueueItem::allocate(name, QueueItemKind::Callback(Some(Box::new(callback))), 0, Rc::new(state))
+    let state = QueueState::new(None, None, QueueStateFlags::empty());
+    let item = QueueItem::allocate(
+        borrowed_c_str!(name).to_bytes(),
+        QueueItemKind::Callback(Some(Box::new(callback))),
+        0,
+        Rc::new(state),
+    );
+    QueueItemBatch(VecDeque::from([item]))
 }
 /// Reports the error captured by [`cmdq_get_error`].
-unsafe fn cmdq_error_callback(
-    item: *mut cmdq_item,
+fn cmdq_error_callback(
+    item: QueueItemId,
     error: &CStr,
-    _io: &mut crate::app::driver::IoContext<'_>,
+    io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    cmdq_error_fmt(item, |message| message.bytes(error.to_bytes()));
+    io.core()
+        .queue_item(item)
+        .error_fmt(|message| message.bytes(error.to_bytes()));
     Ok(CmdFlow::Normal)
 }
 /// An unqueued callback that reports a copy of `error` for its client.
-pub unsafe fn cmdq_get_error(error: *const ::core::ffi::c_char) -> *mut cmdq_item {
+pub(crate) unsafe fn cmdq_get_error(error: *const ::core::ffi::c_char) -> QueueItemBatch {
     let error = borrowed_c_str!(error).to_owned();
-    cmdq_get_callback1(c"cmdq_error_callback".as_ptr(), move |item, io| cmdq_error_callback(item, &error, io))
+    cmdq_get_callback(c"cmdq_error_callback".as_ptr(), move |item, io| cmdq_error_callback(item, &error, io))
 }
 /// Runs `c`'s queue (the global one for null) until it is empty or an item
 /// waits, and returns how many items ran to the end.
-pub unsafe fn cmdq_next(c: *mut client, io: &mut crate::app::driver::IoContext<'_>) -> u32 {
-    let queue = cmdq_get(c);
-    let queue_name = cmdq_name(c);
+pub unsafe fn cmdq_next(client: *mut Client, io: &mut crate::app::driver::IoContext<'_>) -> u32 {
+    let core = io.core();
+    let owner = queue_owner(client);
+    let queue_name = cmdq_name(client.as_ref());
     let name = LogBytes(&queue_name);
     let mut items: u32 = 0;
-    // Mutable global state until it becomes a field of the server state.
-    static mut number: u32 = 0;
-    let Some(&first) = (*queue)
-        .items
-        .front()
+    let Some(first) = core
+        .command_state()
+        .with_queue(owner, |queue| {
+            queue
+                .items
+                .front()
+                .copied()
+        })
     else {
         crate::log_debug!("cmdq_next {name}: empty");
         return 0;
     };
-    if (*first).lifecycle == ItemLifecycle::Waiting {
+    let first_lifecycle = core
+        .command_state()
+        .with_item(first, |item| item.lifecycle);
+    if first_lifecycle == ItemLifecycle::Waiting {
         crate::log_debug!("cmdq_next {name}: waiting");
         return 0;
     }
     crate::log_debug!("cmdq_next {name}: enter");
     'waiting: {
         loop {
-            let item = (*queue)
-                .items
-                .front()
-                .copied()
-                .unwrap_or(ptr::null_mut());
-            (*queue).current = item;
-            if item.is_null() {
+            let Some(id) = core
+                .command_state()
+                .with_queue(owner, |queue| {
+                    let id = queue
+                        .items
+                        .front()
+                        .copied();
+                    queue.current = id;
+                    id
+                })
+            else {
                 break;
-            }
-            let (kind, flags) = (*item).log_flags();
-            crate::log_debug!(
-                "cmdq_next {name}: {} ({kind}), flags {flags:x}",
-                LogBytes(
-                    (*item)
-                        .name
-                        .as_bytes()
-                ),
-            );
-            match (*item).lifecycle {
+            };
+            let (kind, flags, lifecycle, item_name) = core
+                .command_state()
+                .with_item(id, QueueItem::log_snapshot);
+            crate::log_debug!("cmdq_next {name}: {} ({kind}), flags {flags:x}", LogBytes(item_name.as_slice()),);
+            match lifecycle {
                 ItemLifecycle::Waiting => break 'waiting,
                 // Continued after waiting: it has already run.
                 ItemLifecycle::Fired => {}
                 ItemLifecycle::Pending => {
-                    (*item).time = time(ptr::null_mut());
-                    // A long-lived server can exhaust the u32 queue-item serial.
-                    number = number.wrapping_add(1);
-                    (*item).number = number;
-                    let retval = match &mut (*item).kind {
-                        QueueItemKind::Command {
-                            ..
-                        } => {
-                            let retval = cmdq_fire_command(item, io);
-                            if retval.is_err()
-                                && (*item)
-                                    .deferred_completion
-                                    .is_none()
-                            {
-                                cmdq_remove_group(item);
-                            }
-                            retval
+                    let number = core
+                        .command_state()
+                        .take_item_number();
+                    let is_command = core
+                        .command_state()
+                        .with_item_mut(id, |item| {
+                            item.time = time(ptr::null_mut());
+                            item.number = number;
+                            matches!(&item.kind, QueueItemKind::Command { .. })
+                        });
+                    let retval = if is_command {
+                        let retval = cmdq_fire_command(id, io);
+                        let deferred = core
+                            .command_state()
+                            .with_item(id, |item| {
+                                item.deferred_completion
+                                    .is_some()
+                            });
+                        if retval.is_err() && !deferred {
+                            drop(
+                                core.command_state()
+                                    .remove_group(id),
+                            );
                         }
-                        QueueItemKind::Callback(callback) => {
-                            callback
-                                .take()
-                                .expect("pending callback runs once")(item, io)
-                        }
+                        retval
+                    } else {
+                        let callback = core
+                            .command_state()
+                            .with_item_mut(id, |item| match &mut item.kind {
+                                QueueItemKind::Callback(callback) => callback.take(),
+                                QueueItemKind::Command {
+                                    ..
+                                } => unreachable!(),
+                            });
+                        callback.expect("pending callback runs once")(id, io)
                     };
                     if retval == Ok(CmdFlow::Wait) {
-                        (*item).lifecycle = ItemLifecycle::Waiting;
+                        core.command_state()
+                            .with_item_mut(id, |item| item.lifecycle = ItemLifecycle::Waiting);
                         break 'waiting;
                     }
-                    (*item).lifecycle = ItemLifecycle::Fired;
+                    core.command_state()
+                        .with_item_mut(id, |item| item.lifecycle = ItemLifecycle::Fired);
                     items += 1;
                 }
             }
-            (*queue).remove(item);
+            core.command_state()
+                .with_queue(owner, |queue| {
+                    let position = queue.position(id);
+                    queue
+                        .items
+                        .remove(position);
+                });
+            let item = core
+                .command_state()
+                .remove_item(id);
+            drop(item);
         }
         crate::log_debug!("cmdq_next {name}: exit (empty)");
         return items;
@@ -1171,67 +1662,45 @@ pub unsafe fn cmdq_next(c: *mut client, io: &mut crate::app::driver::IoContext<'
     crate::log_debug!("cmdq_next {name}: exit (wait)");
     items
 }
-/// The item `c`'s queue is running now, or null when it is idle or waiting.
-pub unsafe fn cmdq_running(c: *mut client) -> *mut cmdq_item {
-    let queue = cmdq_get(c);
-    let current = (*queue).current;
-    if current.is_null() || (*current).lifecycle == ItemLifecycle::Waiting {
-        return ptr::null_mut();
+impl CoreState {
+    /// The item a client's queue is running, or none while idle or waiting.
+    pub(crate) unsafe fn running(&self, client: *mut Client) -> Option<QueueItemId> {
+        let owner = queue_owner(client);
+        let commands = self.command_state();
+        let current = commands.with_queue(owner, |queue| queue.current)?;
+        let lifecycle = commands.with_item(current, |item| item.lifecycle);
+        (lifecycle != ItemLifecycle::Waiting).then_some(current)
     }
-    current
-}
-pub unsafe fn cmdq_guard(item: *mut cmdq_item, guard: *const ::core::ffi::c_char, flags: i32) {
-    let c: *mut client = (*item).client;
-    let t: i64 = (*item).time;
-    let number: u32 = (*item).number;
-    if !c.is_null() && (*c).flags & CLIENT_CONTROL as u64 != 0 {
-        control_write_guard(c, guard, t, number, flags);
-    }
-}
-/// Sends raw bytes to the item's client, without any C string boundary.
-pub(crate) unsafe fn cmdq_print_data(item: *mut cmdq_item, bytes: &[u8]) {
-    server_client_print((*item).client, 1, bytes);
 }
 
-/// Prints the contents of a NUL-terminated string.
-///
-/// # Safety
-/// `value` must point at a NUL-terminated string valid for this call.
-pub(crate) unsafe fn cmdq_print_c_str(item: *mut cmdq_item, value: *const ::core::ffi::c_char) {
-    cmdq_print_data(item, borrowed_c_str!(value).to_bytes());
-}
-
-/// Builds one message and prints it.
-///
-/// The message is assembled in full before anything is sent, and ends at its
-/// first NUL byte because the `xvasprintf` this replaced produced a C string.
-/// A failed allocation is fatal for the same reason it was there: there is no
-/// partial message to fall back to, and the abandoned message never reaches
-/// `item`.
-///
-/// The failure goes to [`crate::fatal!`], the same sink `xvasprintf` used,
-/// rather than to a second diagnostic writer of its own. It names `ENOMEM`, the
-/// error the only failure this can report in practice (a refused allocation)
-/// left in C. Naming `xvasprintf` keeps the line comparable with the fixed C
-/// tmux, which reported the same failure from there. Like the C path, the line
-/// itself is best effort: writing it allocates, so a truly exhausted process
-/// still only gets the exit status.
-pub(crate) unsafe fn cmdq_print_fmt(item: *mut cmdq_item, build: impl FnOnce(&mut ByteWriter)) {
-    match try_build_bytes(build) {
-        Ok(message) => cmdq_print_data(item, c_string_bytes(&message)),
-        Err(_cause) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
+unsafe fn cmdq_guard_values(
+    core: &CoreState,
+    client: *mut Client,
+    time: i64,
+    number: u32,
+    guard: ControlGuard,
+    flags: i32,
+) {
+    if !client.is_null()
+        && (*client)
+            .flags
+            .intersects(crate::app::server_client::ClientFlags::CONTROL)
+    {
+        let client = (*client)
+            .model_key
+            .expect("control queue client is not registered");
+        core.control(client)
+            .write_guard(guard, time, number, flags);
     }
 }
-/// Builds one error message and reports it to whichever sink the item's client
-/// selects.
-///
-/// Assembly and the fatal-on-failure policy match [`cmdq_print_fmt`]. The
-/// message is NUL-terminated here because the sinks it reaches are still C
-/// variadic formatters, each retired by its own task; the buffer stays owned by
-/// this function, so no allocation is handed across that boundary.
-pub(crate) unsafe fn cmdq_error_fmt(item: *mut cmdq_item, build: impl FnOnce(&mut ByteWriter)) {
+unsafe fn cmdq_error_fmt_for(
+    core: &CoreState,
+    client: *mut Client,
+    command: Option<&Command>,
+    build: impl FnOnce(&mut ByteWriter),
+) {
     match try_build_c_string(build) {
-        Ok(mut message) => cmdq_error_report(item, &mut message),
+        Ok(mut message) => cmdq_error_report(core, client, command, &mut message),
         Err(_cause) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
     }
 }
@@ -1241,21 +1710,26 @@ pub(crate) unsafe fn cmdq_error_fmt(item: *mut cmdq_item, build: impl FnOnce(&mu
 /// An item with no client is reporting about the command source rather than to
 /// a person; a client that cannot show a status line is written to directly;
 /// everything else lands on the status line.
-unsafe fn cmdq_error_report(item: *mut cmdq_item, message: &mut [u8]) {
-    let text = message.as_ptr() as *const ::core::ffi::c_char;
+unsafe fn cmdq_error_report(
+    core: &CoreState,
+    client: *mut Client,
+    command: Option<&Command>,
+    message: &mut [u8],
+) {
     crate::log_debug!("cmdq_error: {}", LogBytes(c_string_bytes(message)));
 
-    let c: *mut client = (*item).client;
-    if c.is_null() {
-        cmdq_error_record_for_source(cmdq_get_cmd(item), text);
+    if client.is_null() {
+        cmdq_error_record_for_source(core, command, c_string_bytes(message));
         return;
     }
-    if (*c)
-        .session
+    if (*client)
+        .session()
         .is_null()
-        || (*c).flags & CLIENT_CONTROL as u64 != 0
+        || (*client)
+            .flags
+            .intersects(crate::app::server_client::ClientFlags::CONTROL)
     {
-        cmdq_error_write_to_client(c, text);
+        cmdq_error_write_to_client(core, &mut *client, c_string_bytes(message));
         return;
     }
 
@@ -1263,39 +1737,38 @@ unsafe fn cmdq_error_report(item: *mut cmdq_item, message: &mut [u8]) {
     // capital. An empty message capitalises its own terminator, which leaves it
     // empty, exactly as the C path did.
     message[0] = toupper(message[0] as i32) as u8;
-    status_message_set(c, -1, 1, 0, 0, |line| line.bytes(c_string_bytes(message)));
+    status_message_set(client, -1, 1, 0, 0, |line| line.bytes(c_string_bytes(message)));
 }
 
 /// Reports an error that has no client to show it to: it becomes a config load
 /// cause while the config is still running, and a server message afterwards.
 /// Either way it is prefixed with the command's source position when there is
 /// one.
-unsafe fn cmdq_error_record_for_source(cmd: *mut cmd, text: *const ::core::ffi::c_char) {
-    let command = &*cmd;
-    let file = command.file();
-    let line = command.line();
+unsafe fn cmdq_error_record_for_source(core: &CoreState, command: Option<&Command>, text: &[u8]) {
+    let file = command.and_then(Command::file);
+    let line = command.map_or(0, Command::line);
 
-    if cfg_finished == 0 {
+    if !core.with_config_state(ConfigState::is_finished) {
         if let Some(file) = file {
             cfg_add_cause(|cause| {
                 cause.bytes(file);
                 write!(cause, ":{line}: ");
-                cause.bytes(borrowed_c_str!(text).to_bytes());
+                cause.bytes(text);
             });
         } else {
-            cfg_add_cause(|cause| cause.bytes(borrowed_c_str!(text).to_bytes()));
+            cfg_add_cause(|cause| cause.bytes(text));
         }
     } else if let Some(file) = file {
         server_add_message(|message| {
             message.bytes(b"message: ");
             message.bytes(file);
             write!(message, ":{line}: ");
-            message.bytes(borrowed_c_str!(text).to_bytes());
+            message.bytes(text);
         });
     } else {
         server_add_message(|message| {
             message.bytes(b"message: ");
-            message.bytes(borrowed_c_str!(text).to_bytes());
+            message.bytes(text);
         });
     }
 }
@@ -1303,71 +1776,132 @@ unsafe fn cmdq_error_record_for_source(cmd: *mut cmd, text: *const ::core::ffi::
 /// Writes an error straight to a client that has no status line to put it on,
 /// and makes that client exit non-zero. The server message log keeps the
 /// message as built, before any sanitizing.
-unsafe fn cmdq_error_write_to_client(c: *mut client, text: *const ::core::ffi::c_char) {
+unsafe fn cmdq_error_write_to_client(core: &CoreState, client: &mut Client, text: &[u8]) {
     server_add_message(|message| {
-        message.bytes(borrowed_c_str!((*c).name).to_bytes());
+        message.bytes(client.name());
         message.bytes(b" message: ");
-        message.bytes(borrowed_c_str!(text).to_bytes());
+        message.bytes(text);
     });
 
-    // A client that never announced UTF-8 support gets a sanitized copy, which
-    // `utf8_sanitize` allocates for us to free.
-    let sanitized = (!(*c).flags & CLIENT_UTF8 as u64 != 0).then(|| utf8_sanitize(text));
-    let text: *const ::core::ffi::c_char = match sanitized {
-        Some(sanitized) => sanitized,
+    // A client that never announced UTF-8 support gets a sanitized copy.
+    let sanitized = (!client
+        .flags
+        .intersects(crate::app::server_client::ClientFlags::UTF8))
+    .then(|| utf8_sanitize(text));
+    let text = match sanitized.as_ref() {
+        Some(sanitized) => sanitized.as_slice(),
         None => text,
     };
 
-    if (*c).flags & CLIENT_CONTROL as u64 != 0 {
-        control_write_fmt(c, |line| line.bytes(borrowed_c_str!(text).to_bytes()));
+    if client
+        .flags
+        .intersects(crate::app::server_client::ClientFlags::CONTROL)
+    {
+        let client = client
+            .model_key
+            .expect("control queue client is not registered");
+        core.control(client)
+            .write_fmt(|line| line.bytes(text));
     } else {
-        file_error_fmt(c, |message| {
-            message.bytes(borrowed_c_str!(text).to_bytes());
+        file_error_fmt(ptr::from_mut(client), |message| {
+            message.bytes(text);
             message.bytes(b"\n");
         });
     }
-    (*c).retval = 1;
-
-    if let Some(sanitized) = sanitized {
-        free(sanitized as *mut ::core::ffi::c_void);
-    }
+    client.retval = 1;
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
+    fn command_state_keeps_global_queue_and_role_counters() {
+        let state = super::CommandState::new();
+        let moved = Box::new(state);
+
+        assert!(moved.with_queue(super::QueueOwner::Global, |queue| {
+            queue
+                .items
+                .is_empty()
+        }));
+        assert_eq!(moved.take_list_group(), 1);
+        assert_eq!(moved.take_list_group(), 2);
+        assert_eq!(moved.take_item_number(), 1);
+        assert_eq!(moved.take_item_number(), 2);
+        assert_eq!(moved.begin_source_file(2), Some(1));
+        assert_eq!(moved.begin_source_file(2), Some(2));
+        assert_eq!(moved.begin_source_file(2), None);
+        assert_eq!(moved.finish_source_file(), 1);
+        assert_eq!(moved.finish_source_file(), 0);
+    }
+
+    /// DIFF.md: each call returns its own name, where C formatted every name into
+    /// one static buffer that a later call overwrote.
+    #[test]
+    fn queue_names_are_independent_values() {
+        use crate::app::server_client::Client;
+        use std::mem::MaybeUninit;
+
+        let mut first = Box::new(MaybeUninit::new(Client::empty()));
+        let mut second = Box::new(MaybeUninit::new(Client::empty()));
+        unsafe {
+            std::ptr::addr_of_mut!((*first.as_mut_ptr()).name).write(Some(bstr::BString::from(b"first")));
+            std::ptr::addr_of_mut!((*second.as_mut_ptr()).name).write(Some(bstr::BString::from(b"second")));
+            let first_name = super::cmdq_name(
+                first
+                    .as_mut_ptr()
+                    .as_ref(),
+            );
+            let second_name = super::cmdq_name(
+                second
+                    .as_mut_ptr()
+                    .as_ref(),
+            );
+            assert_eq!(first_name, b"<first>");
+            assert_eq!(second_name, b"<second>");
+            assert_eq!(super::cmdq_name(None), b"<global>");
+            (*first.as_mut_ptr()).name = None;
+            (*second.as_mut_ptr()).name = None;
+        }
+    }
+
+    #[test]
     fn discarded_callback_drops_its_capture() {
         let capture = std::rc::Rc::new(());
         let owned = std::rc::Rc::clone(&capture);
-        let item = unsafe {
-            super::cmdq_get_callback1(c"discarded".as_ptr(), move |_, _| {
+        let batch = unsafe {
+            super::cmdq_get_callback(c"discarded".as_ptr(), move |_, _| {
                 drop(owned);
                 Ok(super::CmdFlow::Normal)
             })
         };
         assert_eq!(std::rc::Rc::strong_count(&capture), 2);
-        unsafe { drop(Box::from_raw(item)) };
+        drop(batch);
         assert_eq!(std::rc::Rc::strong_count(&capture), 1);
     }
 
     mod completion_behavior_tests {
-        use std::mem::MaybeUninit;
         use std::path::Path;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use super::super::*;
         use crate::app::driver::{RoleDriver, run_role};
-        use crate::command::arguments::args_parse;
-        use crate::command::cmd::{CmdExec, cmd_list_free};
+        use crate::command::arguments::ArgumentParseSpec;
+        use crate::command::cmd::{CmdExec, CommandEntry};
 
         static FOLLOWUP_COUNT: AtomicUsize = AtomicUsize::new(0);
         static PRUNED_COUNT: AtomicUsize = AtomicUsize::new(0);
         static SURVIVOR_COUNT: AtomicUsize = AtomicUsize::new(0);
         static WAIT_COUNT: AtomicUsize = AtomicUsize::new(0);
+        static LATE_COMPLETION_LOG: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
 
         const DEFERRED_COMPLETION_CHILD_ENV: &str = "SOMA_WP7_CMDQ_COMPLETION_CHILD";
         const DEFERRED_COMPLETION_CHILD_TEST: &str =
             "command::cmd_queue::tests::completion_behavior_tests::deferred_completion_queue_transitions_child";
+        const LOST_CLIENT_COMPLETION_CHILD_ENV: &str = "SOMA_CMDQ_LOST_CLIENT_COMPLETION_CHILD";
+        const LOST_CLIENT_COMPLETION_CHILD_TEST: &str = concat!(
+            "command::cmd_queue::tests::completion_behavior_tests::",
+            "lost_client_late_completion_keeps_remaining_queue_order_child"
+        );
 
         fn run_isolated_child(environment: &str, test: &str) {
             let output = isolated_child_output(environment, test);
@@ -1420,93 +1954,121 @@ mod tests {
         }
 
         /// A registry entry for a test command: no arguments, no targets.
-        const fn test_entry(name: &'static CStr, exec: CmdExec) -> cmd_entry {
-            cmd_entry {
+        const fn test_entry(name: &'static CStr, exec: CmdExec) -> CommandEntry {
+            CommandEntry {
                 name,
                 alias: None,
-                args: args_parse {
+                args: ArgumentParseSpec {
                     template: c"",
                     lower: 0,
                     upper: 0,
                     cb: None,
                 },
                 usage: c"",
-                source: cmd_entry_flag::NONE,
-                target: cmd_entry_flag::NONE,
+                source: CommandTargetSpec::NONE,
+                target: CommandTargetSpec::NONE,
                 flags: CmdEntryFlags::empty(),
                 exec,
             }
         }
 
-        static DEFER_ENTRY: cmd_entry = test_entry(c"test-deferred", defer_command);
+        static DEFER_ENTRY: CommandEntry = test_entry(c"test-deferred", defer_command);
+        static LATE_DEFER_ENTRY: CommandEntry = test_entry(c"test-late-deferred", late_defer_command);
 
         unsafe fn defer_command(
             _command: &Command,
-            item: *mut cmdq_item,
-            _io: &mut crate::app::driver::IoContext<'_>,
+            ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
         ) -> CmdResult {
-            assert!(cmdq_defer_completion(item));
+            assert!(ctx.defer_completion());
             Ok(CmdFlow::Wait)
         }
 
-        fn count_followup(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
+        unsafe fn late_defer_command(
+            _command: &Command,
+            ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
+        ) -> CmdResult {
+            LATE_COMPLETION_LOG
+                .lock()
+                .expect("late completion log poisoned")
+                .push("deferred-dispatched");
+            assert!(ctx.defer_completion());
+            Ok(CmdFlow::Wait)
+        }
+
+        fn count_followup(_item: QueueItemId, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
             FOLLOWUP_COUNT.fetch_add(1, Ordering::SeqCst);
             Ok(CmdFlow::Normal)
         }
 
-        fn count_pruned(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
+        fn count_pruned(_item: QueueItemId, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
             PRUNED_COUNT.fetch_add(1, Ordering::SeqCst);
             Ok(CmdFlow::Normal)
         }
 
-        fn count_survivor(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
+        fn count_survivor(_item: QueueItemId, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
             SURVIVOR_COUNT.fetch_add(1, Ordering::SeqCst);
             Ok(CmdFlow::Normal)
         }
 
-        fn wait_once(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
+        fn wait_once(_item: QueueItemId, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
             WAIT_COUNT.fetch_add(1, Ordering::SeqCst);
             Ok(CmdFlow::Wait)
         }
 
-        unsafe fn test_client() -> *mut client {
-            let mut allocation = Box::<MaybeUninit<client>>::new(MaybeUninit::zeroed());
-            let client = Box::into_raw(allocation).cast::<client>();
-            (*client).references = 100;
-            (*client).queue = cmdq_new();
-            (*client).environ = crate::environment::environ_create();
-            client
+        unsafe fn test_client() -> *mut Client {
+            let core = crate::app::core::current_core();
+            let mut owner = Box::new(Client::empty());
+            let client_pointer = owner.as_mut() as *mut Client;
+            let key = core
+                .with_registry(|registry| registry.try_insert_client(owner))
+                .unwrap_or_else(|_| panic!("test client registry is full"));
+            (*client_pointer).core_handle = Some(core);
+            (*client_pointer).model_key = Some(key);
+            client_pointer
         }
 
-        unsafe fn assert_queue_empty(client: &client) {
-            let queue = &*client.queue;
-            let is_empty = queue
-                .items
-                .is_empty();
-            assert!(is_empty);
+        fn assert_queue_empty(core: &CoreState, key: ClientKey) {
+            assert!(
+                core.command_state()
+                    .with_queue(QueueOwner::Client(key), |queue| queue
+                        .items
+                        .is_empty())
+            );
         }
 
-        unsafe fn free_test_client(client_pointer: *mut client) {
+        unsafe fn free_test_client(client_pointer: *mut Client) {
             let client = &*client_pointer;
-            assert_eq!(client.references, 100);
-            assert_queue_empty(client);
-            cmdq_free(client.queue);
-            crate::environment::environ_free(client.environ);
-            drop(Box::from_raw(client_pointer.cast::<MaybeUninit<client>>()));
+            assert_eq!(crate::app::server_client::server_client_reference_count(&*client_pointer), 1);
+            let core = client
+                .core_handle
+                .expect("test client missing core handle");
+            let key = client
+                .model_key
+                .expect("test client missing model key");
+            assert_queue_empty(core.state(), key);
+            assert!(core.with_registry(|registry| registry.detach_client(key)));
+            assert_eq!(core.with_registry(|registry| registry.unpin_client(key)), Ok(0));
+            core.state()
+                .command_state()
+                .remove_client_queue(key);
+            let owner = core
+                .with_registry(|registry| registry.remove_client(key))
+                .expect("test client owner was not removed");
+            drop(owner);
         }
 
         unsafe fn callback(
             name: &'static [u8],
-            cb: unsafe fn(*mut cmdq_item, &mut crate::app::driver::IoContext<'_>) -> CmdResult,
+            cb: unsafe fn(QueueItemId, &mut crate::app::driver::IoContext<'_>) -> CmdResult,
             group: u32,
-        ) -> *mut cmdq_item {
-            let item = cmdq_get_callback1(
+        ) -> QueueItemBatch {
+            let mut batch = cmdq_get_callback(
                 name.as_ptr()
                     .cast(),
                 move |item, io| cb(item, io),
             );
-            (*item).group = group;
-            item
+            batch.set_group(group);
+            batch
         }
 
         fn reset_counts() {
@@ -1528,60 +2090,148 @@ mod tests {
 
             reset_counts();
             run_role(|| async {
-                let mut driver = RoleDriver::start().expect("failed to start cmdq test driver");
+                let mut driver =
+                    RoleDriver::start(crate::app::core::test_core()).expect("failed to start cmdq test driver");
                 unsafe {
                     let client = test_client();
-
+                    let core = (*client)
+                        .core_handle
+                        .expect("test client missing core handle");
+                    let commands = core
+                        .state()
+                        .command_state();
                     let item = command_item(&DEFER_ENTRY, 1);
-                    cmdq_append(client, item);
-                    cmdq_append(client, callback(b"followup\0", count_followup, 0));
-                    assert_eq!((*client).references, 102);
-                    assert!(!cmdq_defer_completion(item), "defer is only valid during dispatch");
-                    assert_eq!((*client).references, 102);
-
-                    assert_eq!(cmdq_next(client, &mut driver.io_context()), 0);
-                    assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 0);
-                    assert_eq!((*item).lifecycle, ItemLifecycle::Waiting);
+                    let item_id = item.id();
+                    core.state()
+                        .append(client, item);
+                    core.state()
+                        .append(client, callback(b"followup\0", count_followup, 0));
                     assert!(
-                        (*item)
-                            .deferred_completion
-                            .is_some()
-                    );
-                    assert_eq!((*client).references, 103);
-                    assert!(!cmdq_complete_pending(item, Ok(CmdFlow::Wait), &mut driver.io_context()));
-                    assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 0);
-                    assert!(cmdq_complete_pending(item, Ok(CmdFlow::Normal), &mut driver.io_context()));
-                    assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 1);
-                    assert_queue_empty(&*client);
-                    assert_eq!((*client).references, 100);
-
-                    let error_item = command_item(&DEFER_ENTRY, 7);
-                    cmdq_append(client, error_item);
-                    cmdq_append(client, callback(b"pruned\0", count_pruned, 7));
-                    cmdq_append(client, callback(b"survivor\0", count_survivor, 8));
-                    assert_eq!(cmdq_next(client, &mut driver.io_context()), 0);
-                    assert!(cmdq_complete_pending(error_item, Err(CmdError), &mut driver.io_context()));
-                    assert_eq!(PRUNED_COUNT.load(Ordering::SeqCst), 0);
-                    assert_eq!(SURVIVOR_COUNT.load(Ordering::SeqCst), 1);
-                    assert_queue_empty(&*client);
-                    assert_eq!((*client).references, 100);
-
-                    let waiting = callback(b"ordinary-wait\0", wait_once, 0);
-                    cmdq_append(client, waiting);
-                    cmdq_append(client, callback(b"wait-followup\0", count_followup, 0));
-                    assert_eq!(cmdq_next(client, &mut driver.io_context()), 0);
-                    assert_eq!(WAIT_COUNT.load(Ordering::SeqCst), 1);
-                    assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 1);
-                    assert_eq!((*waiting).lifecycle, ItemLifecycle::Waiting);
-                    assert!(
-                        (*waiting)
-                            .deferred_completion
+                        core.state()
+                            .find_waiting(item_id)
                             .is_none()
                     );
-                    cmdq_continue(waiting);
+                    assert_eq!(crate::app::server_client::server_client_reference_count(&*client), 3);
+                    assert!(
+                        !core
+                            .state()
+                            .defer_completion(item_id),
+                        "defer is only valid during dispatch"
+                    );
+                    assert_eq!(crate::app::server_client::server_client_reference_count(&*client), 3);
+
+                    assert_eq!(cmdq_next(client, &mut driver.io_context()), 0);
+                    assert!(
+                        core.state()
+                            .find_waiting(item_id)
+                            .is_some()
+                    );
+                    assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 0);
+                    assert_eq!(commands.with_item(item_id, |item| item.lifecycle), ItemLifecycle::Waiting);
+                    assert!(commands.with_item(item_id, |item| {
+                        item.deferred_completion
+                            .is_some()
+                    }));
+                    assert_eq!(crate::app::server_client::server_client_reference_count(&*client), 4);
+                    assert!(
+                        !core
+                            .state()
+                            .complete_pending(item_id, Ok(CmdFlow::Wait), &mut driver.io_context())
+                    );
+                    assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 0);
+                    assert!(
+                        core.state()
+                            .complete_pending(item_id, Ok(CmdFlow::Normal), &mut driver.io_context())
+                    );
+                    assert!(
+                        core.state()
+                            .find_waiting(item_id)
+                            .is_none()
+                    );
+                    assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 1);
+                    let key = (*client)
+                        .model_key
+                        .expect("test client missing model key");
+                    assert_queue_empty(core.state(), key);
+                    assert_eq!(crate::app::server_client::server_client_reference_count(&*client), 1);
+
+                    let error_item = command_item(&DEFER_ENTRY, 7);
+                    let error_id = error_item.id();
+                    core.state()
+                        .append(client, error_item);
+                    core.state()
+                        .append(client, callback(b"pruned\0", count_pruned, 7));
+                    core.state()
+                        .append(client, callback(b"survivor\0", count_survivor, 8));
+                    assert_eq!(cmdq_next(client, &mut driver.io_context()), 0);
+                    assert!(
+                        core.state()
+                            .complete_pending(error_id, Err(CmdError), &mut driver.io_context())
+                    );
+                    assert_eq!(PRUNED_COUNT.load(Ordering::SeqCst), 0);
+                    assert_eq!(SURVIVOR_COUNT.load(Ordering::SeqCst), 1);
+                    assert_queue_empty(core.state(), key);
+                    assert_eq!(crate::app::server_client::server_client_reference_count(&*client), 1);
+
+                    let waiting = callback(b"ordinary-wait\0", wait_once, 0);
+                    let waiting_id = waiting.id();
+                    core.state()
+                        .append(client, waiting);
+                    core.state()
+                        .append(client, callback(b"wait-followup\0", count_followup, 0));
+                    assert_eq!(cmdq_next(client, &mut driver.io_context()), 0);
+                    assert!(
+                        core.state()
+                            .find_waiting(waiting_id)
+                            .is_some()
+                    );
+                    assert_eq!(WAIT_COUNT.load(Ordering::SeqCst), 1);
+                    assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 1);
+                    assert_eq!(commands.with_item(waiting_id, |item| item.lifecycle), ItemLifecycle::Waiting);
+                    assert!(commands.with_item(waiting_id, |item| {
+                        item.deferred_completion
+                            .is_none()
+                    }));
+                    let key = (*client)
+                        .model_key
+                        .expect("test client missing model key");
+                    assert!(core.with_registry(|registry| registry.detach_client(key)));
+                    assert!(
+                        core.state()
+                            .find_waiting(waiting_id)
+                            .is_none()
+                    );
+                    core.with_registry(|registry| registry.restore_client_order_for_test(key));
+                    core.state()
+                        .continue_item(waiting_id);
                     assert_eq!(cmdq_next(client, &mut driver.io_context()), 1);
                     assert_eq!(WAIT_COUNT.load(Ordering::SeqCst), 1);
                     assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 2);
+
+                    let global_waiting = callback(b"global-wait\0", wait_once, 0);
+                    let global_id = global_waiting.id();
+                    assert_ne!(global_id, item_id);
+                    core.state()
+                        .append(ptr::null_mut(), global_waiting);
+                    assert!(
+                        core.state()
+                            .find_waiting(global_id)
+                            .is_none()
+                    );
+                    assert_eq!(cmdq_next(ptr::null_mut(), &mut driver.io_context()), 0);
+                    assert!(
+                        core.state()
+                            .find_waiting(global_id)
+                            .is_some()
+                    );
+                    core.state()
+                        .continue_item(global_id);
+                    assert_eq!(cmdq_next(ptr::null_mut(), &mut driver.io_context()), 0);
+                    assert!(
+                        core.state()
+                            .find_waiting(global_id)
+                            .is_none()
+                    );
 
                     free_test_client(client);
                 }
@@ -1593,23 +2243,165 @@ mod tests {
             .expect("failed to create cmdq test runtime");
         }
 
+        #[test]
+        fn lost_client_late_completion_keeps_remaining_queue_order() {
+            run_isolated_child(LOST_CLIENT_COMPLETION_CHILD_ENV, LOST_CLIENT_COMPLETION_CHILD_TEST);
+        }
+
+        #[test]
+        fn lost_client_late_completion_keeps_remaining_queue_order_child() {
+            if std::env::var_os(LOST_CLIENT_COMPLETION_CHILD_ENV).is_none() {
+                return;
+            }
+            LATE_COMPLETION_LOG
+                .lock()
+                .expect("late completion log poisoned")
+                .clear();
+
+            run_role(|| async {
+                let mut driver =
+                    RoleDriver::start(crate::app::core::test_core()).expect("failed to start cmdq test driver");
+                unsafe {
+                    let lost_client = test_client();
+                    let remaining_client = test_client();
+                    let model = (*lost_client)
+                        .core_handle
+                        .expect("lost test client missing core handle");
+                    let pending = command_item(&LATE_DEFER_ENTRY, 1);
+                    let pending_id = pending.id();
+                    model
+                        .state()
+                        .append(lost_client, pending);
+                    model
+                        .state()
+                        .append(
+                            lost_client,
+                            cmdq_get_callback(c"lost-client-followup".as_ptr(), |_, _| {
+                                LATE_COMPLETION_LOG
+                                    .lock()
+                                    .expect("late completion log poisoned")
+                                    .push("lost-client-followup");
+                                Ok(CmdFlow::Normal)
+                            }),
+                        );
+                    model
+                        .state()
+                        .append(
+                            remaining_client,
+                            cmdq_get_callback(c"other-before-completion".as_ptr(), |_, _| {
+                                LATE_COMPLETION_LOG
+                                    .lock()
+                                    .expect("late completion log poisoned")
+                                    .push("other-before-completion");
+                                Ok(CmdFlow::Normal)
+                            }),
+                        );
+
+                    assert_eq!(cmdq_next(lost_client, &mut driver.io_context()), 0);
+                    let lost_key = (*lost_client)
+                        .model_key
+                        .expect("lost test client has no key");
+                    assert!(model.with_registry(|registry| registry.detach_client(lost_key)));
+                    LATE_COMPLETION_LOG
+                        .lock()
+                        .expect("late completion log poisoned")
+                        .push("client-lost");
+                    assert!(
+                        model
+                            .state()
+                            .find_waiting(pending_id)
+                            .is_none()
+                    );
+
+                    assert_eq!(cmdq_next(remaining_client, &mut driver.io_context()), 1);
+                    LATE_COMPLETION_LOG
+                        .lock()
+                        .expect("late completion log poisoned")
+                        .push("completion-arrived");
+                    assert!(
+                        model
+                            .state()
+                            .complete_pending(pending_id, Ok(CmdFlow::Normal), &mut driver.io_context(),)
+                    );
+                    LATE_COMPLETION_LOG
+                        .lock()
+                        .expect("late completion log poisoned")
+                        .push("completion-returned");
+                    assert!(
+                        model
+                            .state()
+                            .find_waiting(pending_id)
+                            .is_none()
+                    );
+
+                    model
+                        .state()
+                        .append(
+                            remaining_client,
+                            cmdq_get_callback(c"other-after-completion".as_ptr(), |_, _| {
+                                LATE_COMPLETION_LOG
+                                    .lock()
+                                    .expect("late completion log poisoned")
+                                    .push("other-after-completion");
+                                Ok(CmdFlow::Normal)
+                            }),
+                        );
+                    assert_eq!(cmdq_next(remaining_client, &mut driver.io_context()), 1);
+
+                    assert_eq!(crate::app::server_client::server_client_reference_count(&*lost_client), 1);
+                    model
+                        .state()
+                        .command_state()
+                        .remove_client_queue(lost_key);
+                    let lost_owner = model.with_registry(|registry| {
+                        assert_eq!(registry.unpin_client(lost_key), Ok(0));
+                        registry
+                            .remove_client(lost_key)
+                            .expect("lost test client owner was not removed")
+                    });
+                    drop(lost_owner);
+                    free_test_client(remaining_client);
+                }
+
+                driver
+                    .shutdown()
+                    .await
+                    .expect("cmdq test driver shutdown failed");
+            })
+            .expect("failed to create cmdq test runtime");
+
+            assert_eq!(
+                LATE_COMPLETION_LOG
+                    .lock()
+                    .expect("late completion log poisoned")
+                    .as_slice(),
+                [
+                    "deferred-dispatched",
+                    "client-lost",
+                    "other-before-completion",
+                    "completion-arrived",
+                    "lost-client-followup",
+                    "completion-returned",
+                    "other-after-completion",
+                ],
+            );
+        }
+
         const EXEC_RESULT_CHILD_ENV: &str = "SOMA_B5T3_CMDQ_EXEC_RESULT_CHILD";
         const EXEC_RESULT_CHILD_TEST: &str =
             "command::cmd_queue::tests::completion_behavior_tests::exec_results_steer_the_queue_child";
 
-        static NORMAL_ENTRY: cmd_entry = test_entry(c"test-normal", |_, _, _| Ok(CmdFlow::Normal));
-        static STOP_ENTRY: cmd_entry = test_entry(c"test-stop", |_, _, _| Ok(CmdFlow::Stop));
-        static ERROR_ENTRY: cmd_entry = test_entry(c"test-error", |_, _, _| Err(CmdError));
+        static NORMAL_ENTRY: CommandEntry = test_entry(c"test-normal", |_, _| Ok(CmdFlow::Normal));
+        static STOP_ENTRY: CommandEntry = test_entry(c"test-stop", |_, _| Ok(CmdFlow::Stop));
+        static ERROR_ENTRY: CommandEntry = test_entry(c"test-error", |_, _| Err(CmdError));
 
         /// An unqueued item for `entry`, without hooks, in `group`.
-        unsafe fn command_item(entry: &'static cmd_entry, group: u32) -> *mut cmdq_item {
+        unsafe fn command_item(entry: &'static CommandEntry, group: u32) -> QueueItemBatch {
             let list = command_list(&[&[entry]]);
-            let state = cmdq_new_state(ptr::null_mut(), ptr::null_mut(), QueueStateFlags::NO_HOOKS);
-            let item = cmdq_get_command(list, state);
-            cmdq_free_state(state);
-            cmd_list_free(list);
-            (*item).group = group;
-            item
+            let state = Rc::new(QueueState::new(None, None, QueueStateFlags::NO_HOOKS));
+            let mut batch = cmdq_get_command(list, Some(state));
+            batch.set_group(group);
+            batch
         }
 
         /// Normal and stop both let the queue go on; an error drops the rest
@@ -1627,19 +2419,30 @@ mod tests {
 
             reset_counts();
             run_role(|| async {
-                let mut driver = RoleDriver::start().expect("failed to start cmdq test driver");
+                let mut driver =
+                    RoleDriver::start(crate::app::core::test_core()).expect("failed to start cmdq test driver");
                 unsafe {
                     let client = test_client();
+                    let core = (*client)
+                        .core_handle
+                        .expect("test client missing core handle");
                     let normal = command_item(&NORMAL_ENTRY, 1);
                     let error = command_item(&ERROR_ENTRY, 2);
                     let stop = command_item(&STOP_ENTRY, 4);
-                    cmdq_append(client, normal);
-                    cmdq_append(client, callback(b"after-normal\0", count_followup, 1));
-                    cmdq_append(client, error);
-                    cmdq_append(client, callback(b"pruned\0", count_pruned, 2));
-                    cmdq_append(client, callback(b"survivor\0", count_survivor, 3));
-                    cmdq_append(client, stop);
-                    cmdq_append(client, callback(b"after-stop\0", count_followup, 4));
+                    core.state()
+                        .append(client, normal);
+                    core.state()
+                        .append(client, callback(b"after-normal\0", count_followup, 1));
+                    core.state()
+                        .append(client, error);
+                    core.state()
+                        .append(client, callback(b"pruned\0", count_pruned, 2));
+                    core.state()
+                        .append(client, callback(b"survivor\0", count_survivor, 3));
+                    core.state()
+                        .append(client, stop);
+                    core.state()
+                        .append(client, callback(b"after-stop\0", count_followup, 4));
 
                     assert_eq!(cmdq_next(client, &mut driver.io_context()), 6);
                     assert_eq!(FOLLOWUP_COUNT.load(Ordering::SeqCst), 2);
@@ -1663,7 +2466,7 @@ mod tests {
         const REBIND_CHILD_TEST: &str =
             "command::cmd_queue::tests::completion_behavior_tests::rebound_key_commands_run_while_queued_child";
 
-        static BOUND_ENTRY: cmd_entry = test_entry(c"test-bound", |_, _, _| {
+        static BOUND_ENTRY: CommandEntry = test_entry(c"test-bound", |_, _| {
             BOUND_RUNS.fetch_add(1, Ordering::SeqCst);
             Ok(CmdFlow::Normal)
         });
@@ -1680,9 +2483,9 @@ mod tests {
         fn rebound_key_commands_run_while_queued_child() {
             use std::rc::Rc;
 
-            use crate::command::cmd::{CmdList, cmd_list_new};
+            use crate::command::cmd::CmdList;
             use crate::config::key_bindings::{
-                KeyTable, key_bindings_add, key_bindings_dispatch, key_bindings_get, key_bindings_remove_table,
+                KeyTableRef, key_bindings_add, key_bindings_dispatch, key_bindings_remove_table,
             };
 
             if std::env::var_os(REBIND_CHILD_ENV).is_none() {
@@ -1690,30 +2493,37 @@ mod tests {
             }
 
             run_role(|| async {
-                let mut driver = RoleDriver::start().expect("failed to start cmdq test driver");
+                let mut driver =
+                    RoleDriver::start(crate::app::core::test_core()).expect("failed to start cmdq test driver");
                 unsafe {
                     let client = test_client();
                     let table = c"cmdq-rebind";
                     let key = Key::from_char('q');
 
                     let mut list = CmdList::new();
-                    list.append(cmd::new(&*(&raw const BOUND_ENTRY), Box::default(), None, 0, 0));
+                    list.append(Command::new(&*(&raw const BOUND_ENTRY), Box::default(), None, 0, 0));
                     let list = Rc::new(list);
                     let bound = Rc::downgrade(&list);
-                    key_bindings_add(table.as_ptr(), key, ptr::null(), false, Rc::into_raw(list).cast_mut());
-                    let binding = key_bindings_get(KeyTable::lookup(table.to_bytes(), false), key);
-                    key_bindings_dispatch(binding, ptr::null_mut(), client, ptr::null_mut(), ptr::null_mut());
+                    key_bindings_add(table.to_bytes(), key, None, false, Some(list));
+                    let table_reference =
+                        KeyTableRef::lookup(table.to_bytes(), false).expect("bound table exists");
+                    let binding = table_reference
+                        .table()
+                        .binding_cloned(key)
+                        .expect("bound key exists");
+                    key_bindings_dispatch(&binding, None, client, None, ptr::null_mut());
+                    drop(binding);
                     assert_eq!(bound.strong_count(), 2, "the binding and the queued item");
 
                     // Rebinding drops the old binding and its share of the list.
-                    key_bindings_add(table.as_ptr(), key, ptr::null(), false, cmd_list_new());
+                    key_bindings_add(table.to_bytes(), key, None, false, Some(Rc::new(CmdList::new())));
                     assert_eq!(bound.strong_count(), 1, "the queued item keeps the list");
 
                     assert_eq!(cmdq_next(client, &mut driver.io_context()), 1);
                     assert_eq!(BOUND_RUNS.load(Ordering::SeqCst), 1);
                     assert_eq!(bound.strong_count(), 0, "the list went with its last item");
 
-                    key_bindings_remove_table(table.as_ptr());
+                    key_bindings_remove_table(table.to_bytes());
                     free_test_client(client);
                 }
                 driver
@@ -1730,9 +2540,8 @@ mod tests {
 
         /// What the queue ran, in order, as the handlers and callbacks saw it.
         static QUEUE_LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-        /// The state handle the shared-state list was queued with.
-        static SHARED_STATE: std::sync::atomic::AtomicPtr<cmdq_state> =
-            std::sync::atomic::AtomicPtr::new(ptr::null_mut());
+        /// The allocation identity of the state the shared-state list uses.
+        static SHARED_STATE: AtomicUsize = AtomicUsize::new(0);
 
         fn record(event: impl Into<String>) {
             QUEUE_LOG
@@ -1741,34 +2550,34 @@ mod tests {
                 .push(event.into());
         }
 
-        /// An item's name without its address, which changes between runs.
-        unsafe fn item_label(item: *mut cmdq_item) -> String {
-            let name = borrowed_c_str!(cmdq_get_name(item))
-                .to_string_lossy()
-                .into_owned();
+        /// A queued item's name without its address, which changes between runs.
+        fn item_label(core: &CoreState, item: QueueItemId) -> String {
+            let name = core
+                .command_state()
+                .with_item(item, |item| {
+                    item.name
+                        .to_vec()
+                });
+            let name = String::from_utf8(name).expect("test queue item names are UTF-8");
             name.split('/')
                 .next()
                 .unwrap_or_default()
                 .to_owned()
         }
 
-        static Q_B1: cmd_entry = test_entry(c"q-b1", record_command);
-        static Q_B2: cmd_entry = test_entry(c"q-b2", record_command);
-        static Q_OK1: cmd_entry = test_entry(c"q-ok1", record_command);
-        static Q_FAIL: cmd_entry = test_entry(c"q-fail", record_command);
-        static Q_OK2: cmd_entry = test_entry(c"q-ok2", record_command);
-        static Q_OK3: cmd_entry = test_entry(c"q-ok3", record_command);
-        static Q_STOP: cmd_entry = test_entry(c"q-stop", record_command);
-        static Q_AFTER_STOP: cmd_entry = test_entry(c"q-after-stop", record_command);
-        static Q_STATE_FIRST: cmd_entry = test_entry(c"q-state-first", record_state);
-        static Q_STATE_SECOND: cmd_entry = test_entry(c"q-state-second", record_state);
+        static Q_B1: CommandEntry = test_entry(c"q-b1", record_command);
+        static Q_B2: CommandEntry = test_entry(c"q-b2", record_command);
+        static Q_OK1: CommandEntry = test_entry(c"q-ok1", record_command);
+        static Q_FAIL: CommandEntry = test_entry(c"q-fail", record_command);
+        static Q_OK2: CommandEntry = test_entry(c"q-ok2", record_command);
+        static Q_OK3: CommandEntry = test_entry(c"q-ok3", record_command);
+        static Q_STOP: CommandEntry = test_entry(c"q-stop", record_command);
+        static Q_AFTER_STOP: CommandEntry = test_entry(c"q-after-stop", record_command);
+        static Q_STATE_FIRST: CommandEntry = test_entry(c"q-state-first", record_state);
+        static Q_STATE_SECOND: CommandEntry = test_entry(c"q-state-second", record_state);
 
         /// Records the command's name; `q-fail` and `q-stop` end as named.
-        fn record_command(
-            command: &Command,
-            _item: *mut cmdq_item,
-            _io: &mut crate::app::driver::IoContext<'_>,
-        ) -> CmdResult {
+        fn record_command(command: &Command, _ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
             let name = command
                 .entry()
                 .name
@@ -1786,37 +2595,45 @@ mod tests {
         /// its list; the first one moves the shared current target.
         unsafe fn record_state(
             command: &Command,
-            item: *mut cmdq_item,
-            _io: &mut crate::app::driver::IoContext<'_>,
+            ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
         ) -> CmdResult {
             let name = command
                 .entry()
                 .name
                 .to_string_lossy()
                 .into_owned();
-            let current = cmdq_get_current(item);
-            let key = (*cmdq_get_event(item))
+            let current = ctx.current();
+            let key = (*ctx.event())
                 .key
                 .name(false);
-            let formats = format_create_no_jobs(ptr::null_mut(), ptr::null_mut(), FORMAT_NONE, 0);
-            cmdq_merge_formats(item, formats);
-            let command = format_value(formats, b"command");
-            let shared = format_value(formats, b"queue_shared");
-            format_free(formats);
+            let mut formats = FormatTree::new_no_jobs(
+                ctx.core()
+                    .handle(),
+                ptr::null_mut(),
+                None,
+                FORMAT_NONE,
+                0,
+            );
+            ctx.core()
+                .queue_item(ctx.item_id())
+                .merge_formats(&mut *formats);
+            let command = format_value(&mut *formats, b"command");
+            let shared = format_value(&mut *formats, b"queue_shared");
             record(format!(
                 "{name}: idx {} key {} flags {:#x} same-state {} command {command} shared {shared}",
                 (*current).index,
                 String::from_utf8_lossy(&key),
-                cmdq_get_flags(item).bits(),
-                cmdq_get_state(item) == SHARED_STATE.load(Ordering::SeqCst),
+                ctx.flags()
+                    .bits(),
+                ptr::from_ref(ctx.state()).addr() == SHARED_STATE.load(Ordering::SeqCst),
             ));
             (*current).index = 7;
             Ok(CmdFlow::Normal)
         }
 
-        unsafe fn format_value(formats: *mut format_tree, wanted: &[u8]) -> String {
+        fn format_value(formats: &mut FormatTree, wanted: &[u8]) -> String {
             let mut found = String::from("-");
-            (&mut *formats).each(|key, value| {
+            formats.each(|key, value| {
                 if key == wanted {
                     found = value.map_or_else(
                         || String::from("(null)"),
@@ -1833,7 +2650,7 @@ mod tests {
 
         /// Records the label captured by the item.
         fn record_callback(
-            _item: *mut cmdq_item,
+            _item: QueueItemId,
             label: &CStr,
             _io: &mut crate::app::driver::IoContext<'_>,
         ) -> CmdResult {
@@ -1841,7 +2658,7 @@ mod tests {
             Ok(CmdFlow::Normal)
         }
 
-        fn record_and_wait(_item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
+        fn record_and_wait(_item: QueueItemId, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
             record("q-wait");
             Ok(CmdFlow::Wait)
         }
@@ -1849,43 +2666,49 @@ mod tests {
         /// Queues around itself while it runs: a command list after itself,
         /// a callback after that list's last item, one at the end of the
         /// queue and one straight after itself.
-        unsafe fn spawn_nested(item: *mut cmdq_item, _io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
+        unsafe fn spawn_nested(item: QueueItemId, io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
             record("q-spawn");
-            record(format!("running is self {}", cmdq_running(cmdq_get_client(item)) == item));
+            let core = io.core();
+            let client = core
+                .queue_item(item)
+                .client();
+            record(format!("running is self {}", core.running(client) == Some(item)));
             let list = command_list(&[&[&Q_B1, &Q_B2]]);
-            let state = cmdq_new_state(ptr::null_mut(), ptr::null_mut(), QueueStateFlags::NO_HOOKS);
-            let last = cmdq_insert_after(item, cmdq_get_command(list, state));
-            cmdq_free_state(state);
-            cmd_list_free(list);
-            record(format!("insert_after returned {}", item_label(last)));
-            cmdq_insert_after(last, recorded(c"q-d"));
-            let appended = cmdq_append(cmdq_get_client(item), recorded(c"q-c"));
-            record(format!("append returned {}", item_label(appended)));
-            cmdq_insert_after(item, recorded(c"q-e"));
+            let state = Rc::new(QueueState::new(None, None, QueueStateFlags::NO_HOOKS));
+            let last = core.insert_after(item, cmdq_get_command(list, Some(state)));
+            record(format!("insert_after returned {}", item_label(core, last)));
+            core.insert_after(last, recorded(c"q-d"));
+            let appended = core.append(client, recorded(c"q-c"));
+            record(format!("append returned {}", item_label(core, appended)));
+            core.insert_after(item, recorded(c"q-e"));
             Ok(CmdFlow::Normal)
         }
 
-        unsafe fn recorded(label: &'static CStr) -> *mut cmdq_item {
-            cmdq_get_callback1(label.as_ptr(), move |item, io| record_callback(item, label, io))
+        unsafe fn recorded(label: &'static CStr) -> QueueItemBatch {
+            cmdq_get_callback(label.as_ptr(), move |item, io| record_callback(item, label, io))
         }
 
-        /// A list handle with one group per slice.
-        fn command_list(groups: &[&[&'static cmd_entry]]) -> *mut cmd_list {
+        /// A shared list with one group per slice.
+        fn command_list(groups: &[&[&'static CommandEntry]]) -> Rc<CmdList> {
             let mut list = crate::command::cmd::CmdList::new();
             for group in groups {
                 let mut part = crate::command::cmd::CmdList::new();
                 for &entry in *group {
-                    part.append(cmd::new(entry, Box::default(), None, 0, 0));
+                    part.append(Command::new(entry, Box::default(), None, 0, 0));
                 }
                 list.move_from(&mut part);
             }
-            std::rc::Rc::into_raw(std::rc::Rc::new(list)).cast_mut()
+            Rc::new(list)
         }
 
-        unsafe fn queue_list(client: *mut client, groups: &[&[&'static cmd_entry]], state: *mut cmdq_state) {
+        unsafe fn queue_list(
+            core: &CoreState,
+            client: *mut Client,
+            groups: &[&[&'static CommandEntry]],
+            state: Rc<QueueState>,
+        ) {
             let list = command_list(groups);
-            cmdq_append(client, cmdq_get_command(list, state));
-            cmd_list_free(list);
+            core.append(client, cmdq_get_command(list, Some(state)));
         }
 
         /// The order the queue runs items in, how waiting, stopping and a
@@ -1903,69 +2726,99 @@ mod tests {
             }
 
             run_role(|| async {
-                let mut driver = RoleDriver::start().expect("failed to start cmdq test driver");
+                let mut driver =
+                    RoleDriver::start(crate::app::core::test_core()).expect("failed to start cmdq test driver");
                 unsafe {
                     // The format tree walks the builtin table, which reads this.
-                    crate::app::tmux::socket_path = c"/nonexistent/soma-cmdq-order".as_ptr();
+                    let core = driver
+                        .io_context()
+                        .core_handle();
+                    core.state()
+                        .set_socket_path(
+                            b"/nonexistent/soma-cmdq-order"
+                                .as_slice()
+                                .into(),
+                        );
                     let client = test_client();
                     let other = test_client();
-                    let no_hooks =
-                        || cmdq_new_state(ptr::null_mut(), ptr::null_mut(), QueueStateFlags::NO_HOOKS);
-                    let mut next = |client: *mut client| {
+                    let no_hooks = || Rc::new(QueueState::new(None, None, QueueStateFlags::NO_HOOKS));
+                    let mut next = |client: *mut Client| {
                         let ran = cmdq_next(client, &mut driver.io_context());
                         record(format!("next -> {ran}"));
                     };
 
                     // Nested insertion around the running item.
-                    cmdq_append(
-                        client,
-                        cmdq_get_callback1(c"q-spawn".as_ptr(), |item, io| spawn_nested(item, io)),
-                    );
-                    let appended = cmdq_append(client, recorded(c"q-x"));
-                    record(format!("append returned {}", item_label(appended)));
+                    core.state()
+                        .append(
+                            client,
+                            cmdq_get_callback(c"q-spawn".as_ptr(), |item, io| spawn_nested(item, io)),
+                        );
+                    let appended = core
+                        .state()
+                        .append(client, recorded(c"q-x"));
+                    record(format!("append returned {}", item_label(core.state(), appended)));
                     next(client);
 
                     // A failure drops the rest of its group only.
                     let state = no_hooks();
-                    queue_list(client, &[&[&Q_OK1, &Q_FAIL, &Q_OK2], &[&Q_OK3]], state);
-                    cmdq_free_state(state);
+                    queue_list(core.state(), client, &[&[&Q_OK1, &Q_FAIL, &Q_OK2], &[&Q_OK3]], state);
                     next(client);
 
                     // A waiting item holds the queue until it is continued.
-                    let waiting = cmdq_get_callback1(c"q-wait".as_ptr(), |item, io| record_and_wait(item, io));
-                    cmdq_append(client, waiting);
-                    cmdq_append(client, recorded(c"q-after-wait"));
+                    let waiting = cmdq_get_callback(c"q-wait".as_ptr(), record_and_wait);
+                    let waiting_id = waiting.id();
+                    core.state()
+                        .append(client, waiting);
+                    core.state()
+                        .append(client, recorded(c"q-after-wait"));
                     next(client);
-                    record(format!("running while waiting {}", !cmdq_running(client).is_null()));
+                    record(format!(
+                        "running while waiting {}",
+                        core.state()
+                            .running(client)
+                            .is_some()
+                    ));
                     next(client);
-                    cmdq_continue(waiting);
+                    core.state()
+                        .continue_item(waiting_id);
                     next(client);
 
                     // Stop lets the queue go on.
                     let state = no_hooks();
-                    queue_list(client, &[&[&Q_STOP, &Q_AFTER_STOP]], state);
-                    cmdq_free_state(state);
+                    queue_list(core.state(), client, &[&[&Q_STOP, &Q_AFTER_STOP]], state);
                     next(client);
 
-                    // One state for every item of a list, outliving its creator's handle.
-                    let mut event: key_event = core::mem::zeroed();
-                    event.key = Key::from_char('x');
-                    let state = cmdq_new_state(ptr::null_mut(), &raw mut event, QueueStateFlags::NO_HOOKS);
-                    cmdq_add_format(state, c"queue_shared".as_ptr(), |value| value.bytes(b"yes"));
-                    SHARED_STATE.store(state, Ordering::SeqCst);
-                    queue_list(client, &[&[&Q_STATE_FIRST], &[&Q_STATE_SECOND]], state);
-                    cmdq_free_state(state);
+                    // One state for every item of a list, outliving the queueing scope.
+                    let event = KeyEvent {
+                        key: Key::from_char('x'),
+                        ..KeyEvent::default()
+                    };
+                    let state = Rc::new(QueueState::new(None, Some(&event), QueueStateFlags::NO_HOOKS));
+                    cmdq_add_format(&state, c"queue_shared".as_ptr(), |value| value.bytes(b"yes"));
+                    SHARED_STATE.store(Rc::as_ptr(&state).addr(), Ordering::SeqCst);
+                    queue_list(core.state(), client, &[&[&Q_STATE_FIRST], &[&Q_STATE_SECOND]], state);
                     next(client);
 
                     // Each client, and the global queue, runs on its own.
-                    cmdq_append(other, recorded(c"q-other"));
-                    cmdq_append(client, recorded(c"q-mine"));
-                    cmdq_append(ptr::null_mut(), recorded(c"q-global"));
-                    record(format!("references {} {}", (*client).references, (*other).references));
+                    core.state()
+                        .append(other, recorded(c"q-other"));
+                    core.state()
+                        .append(client, recorded(c"q-mine"));
+                    core.state()
+                        .append(ptr::null_mut(), recorded(c"q-global"));
+                    record(format!(
+                        "references {} {}",
+                        crate::app::server_client::server_client_reference_count(&*client),
+                        crate::app::server_client::server_client_reference_count(&*other)
+                    ));
                     next(other);
                     next(client);
                     next(ptr::null_mut());
-                    record(format!("references {} {}", (*client).references, (*other).references));
+                    record(format!(
+                        "references {} {}",
+                        crate::app::server_client::server_client_reference_count(&*client),
+                        crate::app::server_client::server_client_reference_count(&*other)
+                    ));
 
                     free_test_client(other);
                     free_test_client(client);
@@ -2011,14 +2864,14 @@ mod tests {
                 "q-state-first: idx -1 key x flags 0x4 same-state true command q-state-first shared yes",
                 "q-state-second: idx 7 key x flags 0x4 same-state true command q-state-second shared yes",
                 "next -> 2",
-                "references 101 101",
+                "references 2 2",
                 "q-other",
                 "next -> 1",
                 "q-mine",
                 "next -> 1",
                 "q-global",
                 "next -> 1",
-                "references 100 100",
+                "references 1 1",
             ];
             assert_eq!(log, expected);
         }
@@ -2049,124 +2902,117 @@ mod tests {
             if std::env::var_os(PENDING_FREE_CHILD_ENV).is_none() {
                 return;
             }
+            let _core = crate::app::core::test_core();
             unsafe {
                 let client = test_client();
-                cmdq_append(client, recorded(c"q-pending"));
-                cmdq_free((*client).queue);
+                let core = (*client)
+                    .core_handle
+                    .expect("test client missing core handle");
+                core.state()
+                    .append(client, recorded(c"q-pending"));
+                let key = (*client)
+                    .model_key
+                    .expect("test client missing model key");
+                core.state()
+                    .with_command_state(|state| state.remove_client_queue(key));
             }
             println!("{PENDING_FREE_SURVIVED}");
         }
     }
 
     mod add_format_tests {
-        use std::sync::Once;
-
         use super::super::*;
-        /// One `(key, value)` pair as format iteration reported it.
-        type Reported = (Vec<u8>, Option<Vec<u8>>);
-
-        /// Makes the builtin table safe to walk on a bare tree. `socket_path` is
-        /// the only global a tree with no client, session or window still reaches.
-        fn arm_builtin_table() {
-            static ARMED: Once = Once::new();
-            ARMED.call_once(|| unsafe {
-                crate::app::tmux::socket_path = c"/nonexistent/soma-cmdq-add-format-tests".as_ptr();
-            });
-        }
-
-        fn stored_value(ft: *mut format_tree, key: &[u8]) -> Option<Vec<u8>> {
-            let mut collected: Vec<Reported> = Vec::new();
-            unsafe {
-                (&mut *ft).each(|key, value| {
-                    collected.push((key.to_vec(), value.map(|value| value.to_vec())));
-                });
-            }
-            collected
-                .into_iter()
-                .find_map(|(k, v)| if k.as_slice() == key { v } else { None })
+        fn stored_value(state: &QueueState, key: &[u8]) -> Option<Vec<u8>> {
+            state
+                .formats
+                .borrow()
+                .iter()
+                .find_map(|(stored_key, value)| (stored_key.as_slice() == key).then(|| value.to_vec()))
         }
 
         #[test]
-        fn cmdq_add_format_builds_the_value_before_creating_the_tree() {
-            arm_builtin_table();
+        fn cmdq_add_format_builds_the_value_before_borrowing_the_state() {
             unsafe {
-                let state = cmdq_new_state(ptr::null_mut(), ptr::null_mut(), QueueStateFlags::empty());
+                let state = Rc::new(QueueState::new(None, None, QueueStateFlags::empty()));
                 assert!(
-                    (*state)
+                    state
                         .formats
-                        .get()
-                        .is_null()
+                        .borrow()
+                        .is_empty()
                 );
-                cmdq_add_format(state, c"cmdq_add_format_test_key".as_ptr(), |value| {
+                cmdq_add_format(&state, c"cmdq_add_format_test_key".as_ptr(), |value| {
                     assert!(
-                        (*state)
+                        state
                             .formats
-                            .get()
-                            .is_null(),
-                        "the tree must not exist until the value is built",
+                            .borrow()
+                            .is_empty(),
+                        "the state must not be borrowed or changed until the value is built",
                     );
                     value.bytes(b"payload");
                 });
-                let ft = (*state)
-                    .formats
-                    .get();
-                assert!(!ft.is_null());
-                assert_eq!(stored_value(ft, b"cmdq_add_format_test_key"), Some(b"payload".to_vec()),);
-                cmdq_free_state(state);
+                assert_eq!(stored_value(&state, b"cmdq_add_format_test_key"), Some(b"payload".to_vec()),);
             }
         }
 
         #[test]
         fn cmdq_add_format_keeps_raw_bytes_and_stops_at_the_first_nul() {
-            arm_builtin_table();
             unsafe {
-                let state = cmdq_new_state(ptr::null_mut(), ptr::null_mut(), QueueStateFlags::empty());
-                cmdq_add_format(state, c"cmdq_add_format_raw".as_ptr(), |value| value.bytes(b"raw \xff\xfe"));
-                cmdq_add_format(state, c"cmdq_add_format_nul".as_ptr(), |value| value.bytes(b"visible\0hidden"));
-                let ft = (*state)
-                    .formats
-                    .get();
-                assert_eq!(stored_value(ft, b"cmdq_add_format_raw"), Some(b"raw \xff\xfe".to_vec()),);
-                assert_eq!(stored_value(ft, b"cmdq_add_format_nul"), Some(b"visible".to_vec()),);
-                cmdq_free_state(state);
+                let state = Rc::new(QueueState::new(None, None, QueueStateFlags::empty()));
+                cmdq_add_format(&state, c"cmdq_add_format_raw".as_ptr(), |value| value.bytes(b"raw \xff\xfe"));
+                cmdq_add_format(&state, c"cmdq_add_format_nul".as_ptr(), |value| {
+                    value.bytes(b"visible\0hidden")
+                });
+                assert_eq!(stored_value(&state, b"cmdq_add_format_raw"), Some(b"raw \xff\xfe".to_vec()),);
+                assert_eq!(stored_value(&state, b"cmdq_add_format_nul"), Some(b"visible".to_vec()),);
             }
         }
 
         #[test]
-        fn cmdq_add_format_reuses_the_tree_for_later_keys() {
-            arm_builtin_table();
+        fn later_format_entries_replace_matching_keys() {
             unsafe {
-                let state = cmdq_new_state(ptr::null_mut(), ptr::null_mut(), QueueStateFlags::empty());
-                cmdq_add_format(state, c"cmdq_add_format_first".as_ptr(), |value| value.bytes(b"one"));
-                let first = (*state)
-                    .formats
-                    .get();
-                cmdq_add_format(state, c"cmdq_add_format_second".as_ptr(), |value| value.bytes(b"two"));
+                let state = Rc::new(QueueState::new(None, None, QueueStateFlags::empty()));
+                cmdq_add_format(&state, c"cmdq_add_format_first".as_ptr(), |value| value.bytes(b"one"));
+                cmdq_add_format(&state, c"cmdq_add_format_second".as_ptr(), |value| value.bytes(b"two"));
+                cmdq_add_format(&state, c"cmdq_add_format_first".as_ptr(), |value| value.bytes(b"updated"));
                 assert_eq!(
-                    (*state)
+                    state
                         .formats
-                        .get(),
-                    first
+                        .borrow()
+                        .len(),
+                    2
                 );
-                assert_eq!(stored_value(first, b"cmdq_add_format_first"), Some(b"one".to_vec()),);
-                assert_eq!(stored_value(first, b"cmdq_add_format_second"), Some(b"two".to_vec()),);
-                cmdq_free_state(state);
+                assert_eq!(stored_value(&state, b"cmdq_add_format_first"), Some(b"updated".to_vec()),);
+                assert_eq!(stored_value(&state, b"cmdq_add_format_second"), Some(b"two".to_vec()),);
+            }
+        }
+
+        #[test]
+        fn adding_a_tree_copies_resolved_values_and_overrides_existing_entries() {
+            let core = crate::app::core::test_core();
+            unsafe {
+                let state = Rc::new(QueueState::new(None, None, QueueStateFlags::empty()));
+                cmdq_add_format(&state, c"shared".as_ptr(), |value| value.bytes(b"old"));
+                let mut source = FormatTree::new_no_jobs(core.handle(), ptr::null_mut(), None, FORMAT_NONE, 0);
+                source.add(b"other", |value| value.bytes(b"copied"));
+                source.add(b"shared", |value| value.bytes(b"new"));
+
+                cmdq_add_formats(&state, &source);
+
+                assert_eq!(stored_value(&state, b"other"), Some(b"copied".to_vec()));
+                assert_eq!(stored_value(&state, b"shared"), Some(b"new".to_vec()));
             }
         }
     }
 
     mod insert_hook_tests {
-        use std::cell::Cell;
-        use std::ffi::{CStr, c_char};
-
         use super::super::*;
         use crate::app::log::{log_add_level, log_open};
         use crate::command::arguments::Args;
-        use crate::events::payload::event_payload;
-        use crate::events::{events_add_sink, events_remove_sink};
+        use crate::events::{Notification, events_add_sink, events_remove_sink};
         use crate::platform::alloc_failure_harness::{
             arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
         };
+        use std::cell::Cell;
 
         /// Bytes the child's hook name carries. Odd and unused by other allocation
         /// cases so the interposer cannot match an unrelated reservation.
@@ -2177,43 +3023,53 @@ mod tests {
         const LOG_PREFIX: &str = "tmux-cmdq-insert-hook-allocation-";
         const PROCEEDED: &str = "proceeded";
 
-        /// An unqueued item with state `flags`, which the caller frees.
-        unsafe fn hook_item(flags: QueueStateFlags) -> *mut cmdq_item {
+        unsafe fn hook_item(flags: QueueStateFlags) -> QueueItemId {
             // The hook only reads the arguments; any real entry will do.
             let entry = &*(&raw const crate::command::cmd_new_session::cmd_new_session_entry);
             let mut list = CmdList::new();
-            list.append(cmd::new(entry, Box::<Args>::default(), None, 0, 0));
-            let list = Rc::into_raw(Rc::new(list)).cast_mut();
-            let state = cmdq_new_state(ptr::null_mut(), ptr::null_mut(), flags);
-            let item = cmdq_get_command(list, state);
-            cmdq_free_state(state);
-            crate::command::cmd::cmd_list_free(list);
-            item
+            list.append(Command::new(entry, Box::<Args>::default(), None, 0, 0));
+            let state = Rc::new(QueueState::new(None, None, flags));
+            let item = cmdq_get_command(Rc::new(list), Some(state));
+            crate::app::core::current_core()
+                .state()
+                .append(ptr::null_mut(), item)
         }
 
-        unsafe fn free_hook_item(item: *mut cmdq_item) {
-            drop(Box::from_raw(item));
+        fn free_hook_item(core: &CoreState, item: QueueItemId) {
+            core.command_state()
+                .with_queue(QueueOwner::Global, |queue| {
+                    let position = queue.position(item);
+                    queue
+                        .items
+                        .remove(position);
+                });
+            drop(
+                core.command_state()
+                    .remove_item(item),
+            );
         }
 
-        unsafe fn capture_name(name: *const c_char, _ep: *mut event_payload, captured: *mut Vec<Vec<u8>>) {
+        unsafe fn capture_name(notification: &Notification, captured: *mut Vec<Vec<u8>>) {
             let captured = unsafe { &mut *captured };
             captured.push(
-                unsafe { borrowed_c_str!(name) }
-                    .to_bytes()
+                notification
+                    .name()
                     .to_vec(),
             );
         }
 
         #[test]
         fn cmdq_insert_hook_skips_the_name_when_hooks_are_disabled() {
+            let core = crate::app::core::test_core();
             let built = Cell::new(false);
             unsafe {
                 let item = hook_item(QueueStateFlags::NO_HOOKS);
-                cmdq_insert_hook(ptr::null_mut(), item, None, |name| {
-                    built.set(true);
-                    name.bytes(b"command-error");
-                });
-                free_hook_item(item);
+                core.queue_item(item)
+                    .insert_hook(None, |name| {
+                        built.set(true);
+                        name.bytes(b"command-error");
+                    });
+                free_hook_item(&core, item);
             }
             assert!(!built.get(), "NO_HOOKS must return before the name is built",);
         }
@@ -2224,31 +3080,39 @@ mod tests {
             let mut captured: Vec<Vec<u8>> = Vec::new();
             unsafe {
                 let item = hook_item(QueueStateFlags::empty());
+                let core = crate::app::core::current_core();
                 let captured_ptr = &raw mut captured;
                 let raw = events_add_sink(
                     b"cmdq-hook-\xff\0"
                         .as_ptr()
                         .cast(),
-                    move |name, ep| capture_name(name, ep, captured_ptr),
+                    move |notification| capture_name(notification, captured_ptr),
                 );
-                let dynamic = events_add_sink(c"after-new-session".as_ptr(), move |name, ep| {
-                    capture_name(name, ep, captured_ptr)
+                let dynamic = events_add_sink(c"after-new-session".as_ptr(), move |notification| {
+                    capture_name(notification, captured_ptr)
                 });
-                let truncated =
-                    events_add_sink(c"visible".as_ptr(), move |name, ep| capture_name(name, ep, captured_ptr));
+                let truncated = events_add_sink(c"visible".as_ptr(), move |notification| {
+                    capture_name(notification, captured_ptr)
+                });
 
-                cmdq_insert_hook(ptr::null_mut(), item, None, |name| name.bytes(b"cmdq-hook-\xff"));
+                core.state()
+                    .queue_item(item)
+                    .insert_hook(None, |name| name.bytes(b"cmdq-hook-\xff"));
                 let entry_name = b"new-session\0";
-                cmdq_insert_hook(ptr::null_mut(), item, None, |name| {
-                    name.bytes(b"after-");
-                    name.bytes(c_string_bytes(entry_name));
-                });
-                cmdq_insert_hook(ptr::null_mut(), item, None, |name| name.bytes(b"visible\0hidden"));
+                core.state()
+                    .queue_item(item)
+                    .insert_hook(None, |name| {
+                        name.bytes(b"after-");
+                        name.bytes(c_string_bytes(entry_name));
+                    });
+                core.state()
+                    .queue_item(item)
+                    .insert_hook(None, |name| name.bytes(b"visible\0hidden"));
 
                 events_remove_sink(raw);
                 events_remove_sink(dynamic);
                 events_remove_sink(truncated);
-                free_hook_item(item);
+                free_hook_item(core.state(), item);
             }
             assert_eq!(
                 captured,
@@ -2330,10 +3194,9 @@ mod tests {
             if std::env::var_os(CHILD_ENV).is_none() {
                 return;
             }
-            unsafe {
-                log_add_level();
-                log_open(c"cmdq-insert-hook-allocation".as_ptr());
-            }
+            let core = crate::app::core::test_core();
+            log_add_level();
+            log_open(b"cmdq-insert-hook-allocation");
 
             let mut text = Vec::with_capacity(2 * MESSAGE_SIZE);
             text.resize(MESSAGE_SIZE, b'x');
@@ -2341,9 +3204,10 @@ mod tests {
             unsafe {
                 let item = hook_item(QueueStateFlags::empty());
                 arm_interposer();
-                cmdq_insert_hook(ptr::null_mut(), item, None, |name| name.bytes(&text));
+                core.queue_item(item)
+                    .insert_hook(None, |name| name.bytes(&text));
                 std::fs::write(PROCEEDED, b"1").expect("failed to record insert-hook allocation progress");
-                free_hook_item(item);
+                free_hook_item(&core, item);
             }
         }
     }
@@ -2375,7 +3239,7 @@ mod tests {
 
         use crate::app::log::{log_add_level, log_open};
         use crate::app::server_client::server_client_print;
-        use crate::command::cmd_queue::{cmdq_empty_command, cmdq_get_callback1, cmdq_print_fmt};
+        use crate::command::cmd_queue::{QueueOwner, cmdq_empty_command, cmdq_get_callback};
 
         /// Byte count of the single reservation the interposer refuses. Both sites are
         /// driven to request exactly this many bytes; it is odd and unusual so that no
@@ -2578,10 +3442,8 @@ mod tests {
         /// Gives the child somewhere to write, since `fatal` and the sink's own log line
         /// both go to the log file rather than to a standard stream.
         fn open_child_log() {
-            unsafe {
-                log_add_level();
-                log_open(c"print-allocation".as_ptr());
-            }
+            log_add_level();
+            log_open(b"print-allocation");
         }
 
         /// Builds a payload of `length` bytes that starts with [`MARKER`].
@@ -2606,15 +3468,24 @@ mod tests {
             // payload goes in first to make the refused size predictable. The appends
             // after it must be dropped rather than resurrect a partial message.
             let message = payload(FAILURE_SIZE);
-            // An unqueued item has no client, which keeps the case to the print path.
+            // A global queue item has no client, which keeps the case to the print path.
             unsafe {
-                let item =
-                    cmdq_get_callback1(c"print-allocation".as_ptr(), |item, io| cmdq_empty_command(item, io));
-                cmdq_print_fmt(item, |writer| {
-                    writer.bytes(&message);
-                    write!(writer, " [{FAILURE_SIZE}]");
+                let core = crate::app::core::test_core();
+                let commands = core.command_state();
+                let batch = cmdq_get_callback(c"print-allocation".as_ptr(), cmdq_empty_command);
+                let item = core.append(ptr::null_mut(), batch);
+                core.queue_item(item)
+                    .print_fmt(|writer| {
+                        writer.bytes(&message);
+                        write!(writer, " [{FAILURE_SIZE}]");
+                    });
+                let removed = commands.with_queue(QueueOwner::Global, |queue| {
+                    queue
+                        .items
+                        .pop_front()
                 });
-                drop(Box::from_raw(item));
+                assert_eq!(removed, Some(item));
+                drop(commands.remove_item(item));
             }
         }
 
@@ -2628,7 +3499,7 @@ mod tests {
             // The copy carries a terminator, so it reserves one byte more than the
             // message it was handed. A null client keeps the case to the copy itself.
             let message = payload(FAILURE_SIZE - 1);
-            unsafe { server_client_print(ptr::null_mut(), 1, &message) };
+            unsafe { server_client_print(ptr::null_mut(), true, &message) };
         }
     }
 }

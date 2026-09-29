@@ -364,8 +364,8 @@ impl ResourceCensus {
 /// must visit each endpoint once rather than once per handle.
 fn census_endpoints(io: &mut IoContext<'_>, census: &mut ResourceCensus) {
     let mut visited: Vec<*mut crate::app::endpoint::NativeEndpoint> = Vec::new();
-    // SAFETY: model owners keep their endpoint allocations until close
-    // completes, and the census runs on the role thread between turns.
+    // SAFETY: the role thread is the sole mutator during traversal; owners retain
+    // endpoints through close, and the callback only reads each deduplicated allocation.
     unsafe {
         crate::app::endpoint::visit_owned_endpoints(io, |endpoint| {
             if !visited.contains(&endpoint) {
@@ -399,12 +399,12 @@ pub(crate) fn collect(io: &mut IoContext<'_>) -> NativeResourceSnapshot {
     io.resources()
         .census(&mut census);
     census_endpoints(io, &mut census);
-    crate::control::census(io, &mut census);
+    io.census_control_clients(&mut census);
     io.jobs
         .census(&mut census);
-    crate::app::file::census(io, &mut census);
+    io.census_client_files(&mut census);
     crate::process::proc::census(&mut census);
-    crate::terminal::tty::census(io, &mut census);
+    io.census_ttys(&mut census);
     census.cover(OwnerFamily::Transit);
     census.cover(OwnerFamily::TransportLocals);
     census.cover(OwnerFamily::ScmRights);
@@ -514,6 +514,7 @@ mod tests {
         ResourceCensus::new().finish()
     }
 
+    #[cfg(soma_internal_resource_probe)]
     mod owner {
         //! Negative controls for the native census.
         //!

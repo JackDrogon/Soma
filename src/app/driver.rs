@@ -9,16 +9,14 @@ use tokio::runtime::Runtime;
 use tokio::task::{AbortHandle, JoinError, JoinSet, LocalSet};
 use tokio::time::{Instant, timeout_at};
 
-use crate::app::core::{CoreHandle, CoreState, DeferredFree, FormatStartRequest};
+use crate::app::core::{CoreHandle, CoreOwner, CoreState, DeferredFree, FormatStartRequest};
 use crate::app::endpoint::EndpointReadyQueue;
 use crate::app::file::{file_dispatch, file_shutdown_begin};
 use crate::app::file_driver::{FileDriverEvent, FileEventReceiver, FileEventSender, file_event_channel};
 use crate::format::{format_job_dispatch, format_shutdown_jobs};
 use crate::ipc::transport::{AcceptedInput, AcceptedInputReceiver, AcceptedInputSender, accepted_input_channel};
-#[cfg(test)]
-use crate::mux::model::ModelRegistry;
 use crate::mux::model::{ClientFileKey, ModelHandle};
-use crate::process::job::{JobRegistry, job_dispatch, job_kill_all};
+use crate::process::job::{JobRegistry, JobRequest, job_dispatch, job_kill_all, job_request_dispatch};
 use crate::process::job_driver::{JobDriverEvent, JobEventReceiver, JobEventSender, job_event_channel};
 use crate::runtime::RoleSignalReceivers;
 use crate::runtime::deadline::DueDeadline;
@@ -56,16 +54,17 @@ fn build_role_runtime(builder: impl FnOnce() -> io::Result<Runtime>) -> io::Resu
 }
 
 pub(crate) struct RoleDriver {
-    io: IoState,
+    // Signals and every I/O owner drop before `io` releases the role root.
     signals: RoleSignalReceivers,
+    io: IoState,
 }
 
 impl RoleDriver {
     /// Called once after the last non-exec fork, with role signals still blocked.
-    pub(crate) fn start() -> io::Result<Self> {
+    pub(crate) fn start(core: CoreOwner) -> io::Result<Self> {
         Ok(Self {
-            io: IoState::default(),
             signals: RoleSignalReceivers::install()?,
+            io: IoState::new(core),
         })
     }
 
@@ -85,6 +84,9 @@ impl RoleDriver {
             || io
                 .core
                 .has_format_start()
+            || io
+                .core
+                .has_job_request()
         {
             io.core_turn_requested = false;
             return Ok(());
@@ -405,6 +407,24 @@ impl RoleDriver {
             .has_format_start()
     }
 
+    pub(crate) fn job_request_turn_cutoff(&self) -> usize {
+        self.io
+            .core
+            .job_request_turn_cutoff(PENDING_WORK_DISPATCH_QUANTUM)
+    }
+
+    pub(crate) fn pop_job_request(&mut self, remaining: &mut usize) -> Option<JobRequest> {
+        self.io
+            .core
+            .pop_job_request(remaining)
+    }
+
+    pub(crate) fn has_pending_job_request(&self) -> bool {
+        self.io
+            .core
+            .has_job_request()
+    }
+
     #[cfg(test)]
     fn signal_count_for_test(&self, signum: i32) -> usize {
         self.signals
@@ -463,12 +483,11 @@ impl RoleDriver {
     }
 
     pub(crate) async unsafe fn close_pending_owners(&mut self) -> io::Result<()> {
-        let core = self
+        let core: &CoreState = &self
             .io
-            .core
-            .handle();
+            .core;
         core.begin_shutdown();
-        format_shutdown_jobs(core);
+        format_shutdown_jobs(core.handle());
         file_shutdown_begin(
             &mut self
                 .io
@@ -484,21 +503,17 @@ impl RoleDriver {
         loop {
             let mut format_remaining = self.format_start_turn_cutoff();
             let mut file_remaining = self.file_done_turn_cutoff();
+            let mut job_remaining = self.job_request_turn_cutoff();
             self.dispatch_io_turn()?;
+            job_request_dispatch(self, &mut job_remaining);
             job_dispatch(self);
             format_job_dispatch(self, &mut format_remaining);
             file_dispatch(self, &mut file_remaining);
 
-            let model_empty = core.with_registry(|registry| {
-                registry
-                    .client_file_keys_all()
-                    .next()
-                    .is_none()
-                    && registry
-                        .format_job_keys_all()
-                        .next()
-                        .is_none()
-            });
+            let core: &CoreState = &self
+                .io
+                .core;
+            let model_empty = core.file_and_format_owners_empty();
             if model_empty
                 && self
                     .io
@@ -506,6 +521,7 @@ impl RoleDriver {
                     .is_empty()
                 && !self.has_pending_file_done()
                 && !self.has_pending_format_start()
+                && !self.has_pending_job_request()
             {
                 return Ok(());
             }
@@ -536,15 +552,12 @@ impl RoleDriver {
     /// the role itself once this driver and the role process are gone: asking
     /// "did shutdown release everything" from inside the driver would
     /// photograph the role while it is still holding the answer.
-    pub(crate) async fn shutdown(mut self) -> io::Result<()> {
-        #[cfg(soma_internal_resource_probe)]
+    pub(crate) async fn shutdown(&mut self) -> io::Result<()> {
         crate::runtime::probe::record_shutdown_phase(
             "before",
-            crate::runtime::census::collect(
-                &mut self
-                    .io
-                    .context(),
-            ),
+            &mut self
+                .io
+                .context(),
         );
         self.io
             .tasks
@@ -578,28 +591,14 @@ impl RoleDriver {
         {
             return Err(io::Error::other("task metadata remained after JoinSet shutdown"));
         }
-        #[cfg(soma_internal_resource_probe)]
         crate::runtime::probe::record_shutdown_phase(
             "joined",
-            crate::runtime::census::collect(
-                &mut self
-                    .io
-                    .context(),
-            ),
+            &mut self
+                .io
+                .context(),
         );
         Ok(())
     }
-}
-
-/// Record what the role still owns once its driver and its process are gone.
-///
-/// This is the other half of the `before` record taken inside
-/// `RoleDriver::shutdown`. It has to run from the role epilogue: the driver
-/// owns the resource table, so "did shutdown release everything" cannot be
-/// answered until the driver itself has been dropped.
-pub(crate) fn record_shutdown_completed() {
-    #[cfg(soma_internal_resource_probe)]
-    crate::runtime::probe::record_shutdown_phase("after", crate::runtime::census::collect_after_owners());
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -837,15 +836,23 @@ pub(crate) struct IoState {
     peer_ready: Arc<EndpointReadyQueue>,
     jobs: JobRegistry,
     tasks: JoinSet<IoTaskExit>,
-    // Dropped after JoinSet so task futures cannot outlive their core handle.
-    core: Box<CoreState>,
     continuations: Vec<PendingContinuation>,
     next_continuation_id: u64,
     core_turn_requested: bool,
+    // Dropped last so every task, resource, channel, and continuation is gone
+    // before its binding is removed and the role root is destroyed.
+    core: CoreOwner,
 }
 
+#[cfg(test)]
 impl Default for IoState {
     fn default() -> Self {
+        Self::new(crate::app::core::test_core())
+    }
+}
+
+impl IoState {
+    fn new(core: CoreOwner) -> Self {
         let (data_sender, data_receiver) = data_entry();
         let (accepted_input_sender, accepted_input_receiver) = accepted_input_channel();
         let (tty_event_sender, tty_event_receiver) = tty_event_channel();
@@ -871,23 +878,18 @@ impl Default for IoState {
             peer_ready: Arc::default(),
             jobs: JobRegistry::default(),
             tasks: JoinSet::new(),
-            core: Box::new(CoreState::new()),
             continuations: Vec::new(),
             next_continuation_id: u64::MAX,
             core_turn_requested: false,
+            core,
         }
     }
-}
 
-impl IoState {
     pub(crate) fn context(&mut self) -> IoContext<'_> {
         IoContext {
             resources: &mut self.resources,
-            core: self
-                .core
-                .handle(),
+            core: &self.core,
             data_sender: &self.data_sender,
-            #[cfg(any(test, soma_internal_resource_probe))]
             data_receiver: &self.data_receiver,
             accepted_input_sender: &self.accepted_input_sender,
             tty_event_sender: &self.tty_event_sender,
@@ -1293,38 +1295,41 @@ impl IoState {
     }
 }
 
-pub(crate) struct IoContext<'a> {
-    resources: &'a mut IoResources,
-    core: CoreHandle,
-    data_sender: &'a DataEntrySender,
+pub(crate) struct IoContext<'root> {
+    resources: &'root mut IoResources,
+    core: &'root CoreState,
+    data_sender: &'root DataEntrySender,
     /// Read only for the resource census, which needs the queue depth the
     /// sender cannot distinguish from an outstanding reservation.
-    #[cfg(any(test, soma_internal_resource_probe))]
-    data_receiver: &'a DataEntryReceiver,
-    accepted_input_sender: &'a AcceptedInputSender,
-    tty_event_sender: &'a TtyEventSender,
-    job_event_sender: &'a JobEventSender,
-    file_event_sender: &'a FileEventSender,
-    endpoint_ready: &'a Arc<EndpointReadyQueue>,
-    peer_ready: &'a Arc<EndpointReadyQueue>,
-    pub(crate) jobs: &'a mut JobRegistry,
-    tasks: &'a mut JoinSet<IoTaskExit>,
-    continuations: &'a mut Vec<PendingContinuation>,
-    next_continuation_id: &'a mut u64,
-    core_turn_requested: &'a mut bool,
+    data_receiver: &'root DataEntryReceiver,
+    accepted_input_sender: &'root AcceptedInputSender,
+    tty_event_sender: &'root TtyEventSender,
+    job_event_sender: &'root JobEventSender,
+    file_event_sender: &'root FileEventSender,
+    endpoint_ready: &'root Arc<EndpointReadyQueue>,
+    peer_ready: &'root Arc<EndpointReadyQueue>,
+    pub(crate) jobs: &'root mut JobRegistry,
+    tasks: &'root mut JoinSet<IoTaskExit>,
+    continuations: &'root mut Vec<PendingContinuation>,
+    next_continuation_id: &'root mut u64,
+    core_turn_requested: &'root mut bool,
 }
 
-impl IoContext<'_> {
+impl<'root> IoContext<'root> {
     pub(crate) fn request_core_turn(&mut self) {
         *self.core_turn_requested = true;
     }
 
     pub(crate) fn model_handle(&mut self) -> ModelHandle {
+        CoreState::handle(self.core)
+    }
+
+    pub(crate) fn core(&self) -> &'root CoreState {
         self.core
     }
 
-    pub(crate) const fn core_handle(&self) -> CoreHandle {
-        self.core
+    pub(crate) fn core_handle(&self) -> CoreHandle {
+        CoreState::handle(self.core())
     }
 
     pub(crate) const fn resources(&self) -> &IoResources {
@@ -1338,7 +1343,6 @@ impl IoContext<'_> {
     /// slots, and a task that has finished has already dropped its future, so
     /// the length would call a settled task live; the task witnesses answer
     /// that question instead.
-    #[cfg(any(test, soma_internal_resource_probe))]
     pub(crate) fn census_flow(&self, census: &mut crate::runtime::census::ResourceCensus) {
         use crate::runtime::census::OwnerFamily;
 
@@ -1811,7 +1815,10 @@ mod tests {
                 SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH, getpid, kill,
             };
 
-            let mut driver = RoleDriver::start()?;
+            let owner = crate::app::core::test_core();
+            let expected_core = owner.handle();
+            let mut driver = RoleDriver::start(owner)?;
+            assert_eq!(crate::app::core::current_core(), expected_core);
             crate::runtime::bootstrap::restore_signals()?;
 
             let deliveries = [
@@ -2028,7 +2035,7 @@ mod tests {
 
         crate::runtime::bootstrap::block_signals()?;
         run_role(|| async {
-            let mut driver = RoleDriver::start()?;
+            let mut driver = RoleDriver::start(crate::app::core::test_core())?;
             crate::runtime::bootstrap::restore_signals()?;
 
             assert!(
@@ -2462,7 +2469,7 @@ mod tests {
             let model = driver
                 .io_context()
                 .model_handle();
-            let model_address = unsafe { model.with_registry(|registry| registry as *mut ModelRegistry) };
+            let model_address = unsafe { model.with_registry(|registry| std::ptr::from_mut(registry)) };
             driver = std::hint::black_box(driver);
             let moved_model = driver
                 .io_context()
@@ -2470,7 +2477,7 @@ mod tests {
             assert_eq!(model, moved_model, "driver move changed the model handle");
             assert_eq!(
                 model_address,
-                unsafe { moved_model.with_registry(|registry| registry as *mut ModelRegistry) },
+                unsafe { moved_model.with_registry(|registry| std::ptr::from_mut(registry)) },
                 "driver move changed the boxed registry address"
             );
             for model_id in [94, 95] {
@@ -2581,7 +2588,8 @@ mod tests {
             }
 
             run_role(|| async {
-                let mut driver = RoleDriver::start().expect("failed to start role driver");
+                let mut driver =
+                    RoleDriver::start(crate::app::core::test_core()).expect("failed to start role driver");
                 driver
                     .io_context()
                     .request_core_turn();

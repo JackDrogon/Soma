@@ -1,8 +1,7 @@
 use crate::platform::bytes::c_string_bytes;
-use crate::terminal::grid::utf8_char;
-use crate::terminal::utf8::{Utf8Char, utf8_append, utf8_from_data, utf8_open, utf8_state, utf8_to_data};
+use crate::terminal::grid::PackedUtf8Char;
+use crate::terminal::utf8::{Utf8Char, Utf8DecodeStatus, utf8_from_data, utf8_to_data};
 use bstr::BString;
-use std::ffi::CString;
 /// A key as tmux encodes it: the key itself in the low 40 bits (a value in bits
 /// 0-31 and its [`KeyType`] in bits 32-39), modifiers in bits 40-47 and
 /// flags in bits 48-55.
@@ -301,8 +300,8 @@ impl TryFrom<u32> for MouseLocation {
 /// instead of restating the table.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct c0_control(pub u32);
-impl c0_control {
+pub struct C0Control(pub u32);
+impl C0Control {
     pub const C0_NUL: Self = Self(0);
     pub const C0_SOH: Self = Self(1);
     pub const C0_STX: Self = Self(2);
@@ -2440,38 +2439,38 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
     (b"BTab", Key::BTAB),
     (b"Space", Key::from_char(' ')),
     (b"BSpace", Key::BSPACE),
-    (b"[NUL]", c0_control::C0_NUL.key()),
-    (b"[SOH]", c0_control::C0_SOH.key()),
-    (b"[STX]", c0_control::C0_STX.key()),
-    (b"[ETX]", c0_control::C0_ETX.key()),
-    (b"[EOT]", c0_control::C0_EOT.key()),
-    (b"[ENQ]", c0_control::C0_ENQ.key()),
-    (b"[ASC]", c0_control::C0_ASC.key()),
-    (b"[BEL]", c0_control::C0_BEL.key()),
-    (b"[BS]", c0_control::C0_BS.key()),
-    (b"Tab", c0_control::C0_HT.key()),
-    (b"[LF]", c0_control::C0_LF.key()),
-    (b"[VT]", c0_control::C0_VT.key()),
-    (b"[FF]", c0_control::C0_FF.key()),
-    (b"Enter", c0_control::C0_CR.key()),
-    (b"[SO]", c0_control::C0_SO.key()),
-    (b"[SI]", c0_control::C0_SI.key()),
-    (b"[DLE]", c0_control::C0_DLE.key()),
-    (b"[DC1]", c0_control::C0_DC1.key()),
-    (b"[DC2]", c0_control::C0_DC2.key()),
-    (b"[DC3]", c0_control::C0_DC3.key()),
-    (b"[DC4]", c0_control::C0_DC4.key()),
-    (b"[NAK]", c0_control::C0_NAK.key()),
-    (b"[SYN]", c0_control::C0_SYN.key()),
-    (b"[ETB]", c0_control::C0_ETB.key()),
-    (b"[CAN]", c0_control::C0_CAN.key()),
-    (b"[EM]", c0_control::C0_EM.key()),
-    (b"[SUB]", c0_control::C0_SUB.key()),
-    (b"Escape", c0_control::C0_ESC.key()),
-    (b"[FS]", c0_control::C0_FS.key()),
-    (b"[GS]", c0_control::C0_GS.key()),
-    (b"[RS]", c0_control::C0_RS.key()),
-    (b"[US]", c0_control::C0_US.key()),
+    (b"[NUL]", C0Control::C0_NUL.key()),
+    (b"[SOH]", C0Control::C0_SOH.key()),
+    (b"[STX]", C0Control::C0_STX.key()),
+    (b"[ETX]", C0Control::C0_ETX.key()),
+    (b"[EOT]", C0Control::C0_EOT.key()),
+    (b"[ENQ]", C0Control::C0_ENQ.key()),
+    (b"[ASC]", C0Control::C0_ASC.key()),
+    (b"[BEL]", C0Control::C0_BEL.key()),
+    (b"[BS]", C0Control::C0_BS.key()),
+    (b"Tab", C0Control::C0_HT.key()),
+    (b"[LF]", C0Control::C0_LF.key()),
+    (b"[VT]", C0Control::C0_VT.key()),
+    (b"[FF]", C0Control::C0_FF.key()),
+    (b"Enter", C0Control::C0_CR.key()),
+    (b"[SO]", C0Control::C0_SO.key()),
+    (b"[SI]", C0Control::C0_SI.key()),
+    (b"[DLE]", C0Control::C0_DLE.key()),
+    (b"[DC1]", C0Control::C0_DC1.key()),
+    (b"[DC2]", C0Control::C0_DC2.key()),
+    (b"[DC3]", C0Control::C0_DC3.key()),
+    (b"[DC4]", C0Control::C0_DC4.key()),
+    (b"[NAK]", C0Control::C0_NAK.key()),
+    (b"[SYN]", C0Control::C0_SYN.key()),
+    (b"[ETB]", C0Control::C0_ETB.key()),
+    (b"[CAN]", C0Control::C0_CAN.key()),
+    (b"[EM]", C0Control::C0_EM.key()),
+    (b"[SUB]", C0Control::C0_SUB.key()),
+    (b"Escape", C0Control::C0_ESC.key()),
+    (b"[FS]", C0Control::C0_FS.key()),
+    (b"[GS]", C0Control::C0_GS.key()),
+    (b"[RS]", C0Control::C0_RS.key()),
+    (b"[US]", C0Control::C0_US.key()),
     (b"Up", Key::UP.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::IMPLIED_META))),
     (b"Down", Key::DOWN.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::IMPLIED_META))),
     (b"Left", Key::LEFT.with_modifiers(KeyModifiers::CURSOR.union(KeyModifiers::IMPLIED_META))),
@@ -3795,7 +3794,7 @@ static KEY_NAMES: [(&[u8], Key); 1379] = [
 ];
 
 /// Keys printed by a fixed name before [`KEY_NAMES`] is searched. Apart from
-/// `None` and `Any`, [`parse_key`] does not accept these names.
+/// `None` and `Any`, [`Key::from_name`] does not accept these names.
 static SPECIAL_KEY_NAMES: [(&[u8], Key); 16] = [
     (b"None", Key::NONE),
     (b"Unknown", Key::UNKNOWN),
@@ -3830,28 +3829,21 @@ const FLAG_LETTERS: [(KeyModifiers, u8); 6] = [
     (KeyModifiers::SENT, b'S'),
 ];
 
-/// Parses a key name as `bind-key`, `send-keys` and key options read it
-/// (upstream `key_string_lookup_string`); `None` if `name` is not a key.
-#[must_use]
-pub fn parse_key(name: &[u8]) -> Option<Key> {
-    Key::from_name(name)
-}
-
 impl Key {
     /// Parses a key name, ending it at the first NUL as the old C lookup did.
     #[must_use]
     pub fn from_name(name: &[u8]) -> Option<Key> {
-        parse_key_bytes(c_string_bytes(name))
+        parse_key(c_string_bytes(name))
     }
 
     /// Prints this key as tmux shows it, with optional flag letters.
     #[must_use]
     pub fn name(self, with_flags: bool) -> BString {
-        key_name_bytes(self, with_flags)
+        key_name(self, with_flags)
     }
 }
 
-fn parse_key_bytes(name: &[u8]) -> Option<Key> {
+fn parse_key(name: &[u8]) -> Option<Key> {
     // Whole-name forms come before any modifier prefix.
     if name.eq_ignore_ascii_case(b"None") {
         return Some(Key::NONE);
@@ -4004,48 +3996,33 @@ fn scan_c_unsigned(text: &[u8], radix: u32) -> Option<u32> {
 /// start one.
 fn open_character(first: u8) -> Option<Utf8Char> {
     let mut character = Utf8Char::EMPTY;
-    // SAFETY: `character` is a live local that the call only writes.
-    let state = unsafe { utf8_open(&mut character, first) };
-    (state == utf8_state::UTF8_MORE).then_some(character)
+    let state = character.open(first);
+    (state == Utf8DecodeStatus::UTF8_MORE).then_some(character)
 }
 
 /// Completes `character`, opened on `bytes[0]`, with the rest of `bytes`, which
 /// must be exactly one character, and packs it.
-fn finish_character(mut character: Utf8Char, bytes: &[u8]) -> Option<utf8_char> {
+fn finish_character(mut character: Utf8Char, bytes: &[u8]) -> Option<PackedUtf8Char> {
     if bytes.len() != character.len() {
         return None;
     }
-    let mut state = utf8_state::UTF8_MORE;
+    let mut state = Utf8DecodeStatus::UTF8_MORE;
     for &byte in &bytes[1..] {
-        // SAFETY: `character` is a live local opened by `utf8_open`, and it
-        // receives exactly the bytes it expects, so it cannot overflow.
-        state = unsafe { utf8_append(&mut character, byte) };
+        state = character.append(byte);
     }
-    if state != utf8_state::UTF8_DONE {
+    if state != Utf8DecodeStatus::UTF8_DONE {
         return None;
     }
     pack_character(&character)
 }
 
-/// The packed `utf8_char` a Unicode key holds.
-fn pack_character(character: &Utf8Char) -> Option<utf8_char> {
-    let mut code = 0;
-    // SAFETY: both pointers are to live locals.
-    let state = unsafe { utf8_from_data(character, &mut code) };
-    (state == utf8_state::UTF8_DONE).then_some(code)
+/// The packed `PackedUtf8Char` a Unicode key holds.
+fn pack_character(character: &Utf8Char) -> Option<PackedUtf8Char> {
+    let (state, code) = utf8_from_data(character);
+    (state == Utf8DecodeStatus::UTF8_DONE).then_some(code)
 }
 
-/// Prints `key` as tmux shows keys (upstream `key_string_lookup_key`); with
-/// `with_flags`, any flags follow in brackets.
-///
-/// The name is bytes because a literal key prints its raw byte. Like the C
-/// string it replaces, it never contains NUL.
-#[must_use]
-pub fn key_to_string(key: Key, with_flags: bool) -> Vec<u8> {
-    Vec::from(key.name(with_flags))
-}
-
-fn key_name_bytes(key: Key, with_flags: bool) -> BString {
+fn key_name(key: Key, with_flags: bool) -> BString {
     let mut name = if key.has(KeyModifiers::LITERAL) {
         // A literal key is its low byte; C printed it into a C string, so NUL
         // printed nothing.
@@ -4068,13 +4045,6 @@ fn key_name_bytes(key: Key, with_flags: bool) -> BString {
         name.push(b']');
     }
     name
-}
-
-/// [`key_to_string`] as a C string, for callers that still hand names to C
-/// string APIs.
-#[must_use]
-pub fn key_to_cstring(key: Key, with_flags: bool) -> CString {
-    CString::new(key.name(with_flags)).expect("key names contain no NUL")
 }
 
 /// A non-literal key's modifier prefixes and name.
@@ -4123,26 +4093,29 @@ fn modified_key_name(key: Key) -> BString {
 
 /// The character a Unicode key packs.
 fn unicode_character(key: Key) -> Utf8Char {
-    let mut character = Utf8Char::EMPTY;
     // A Unicode key's type bits are zero, so its value fits the packed form.
-    let code = key.bits() as utf8_char;
-    // SAFETY: `character` is a live local that the call only writes.
-    unsafe { utf8_to_data(code, &mut character) };
-    character
+    let code = key.bits() as PackedUtf8Char;
+    utf8_to_data(code)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::core::CoreOwner;
     use crate::app::server::tests::message::global_options_guard;
     use crate::platform::libc_bindings::{LC_CTYPE, setlocale};
     use std::sync::MutexGuard;
 
-    /// Takes the process-wide test lock (Unicode keys go through the shared
-    /// UTF-8 tables) and selects a UTF-8 `LC_CTYPE`, since Unicode key names
-    /// decode through `mbtowc`/`wcwidth`.
-    fn key_name_guard() -> MutexGuard<'static, ()> {
+    struct KeyNameFixture {
+        _core: CoreOwner,
+        _guard: MutexGuard<'static, ()>,
+    }
+
+    /// Installs the role-local UTF-8 stores, takes the process-wide locale lock,
+    /// and selects a UTF-8 `LC_CTYPE` for Unicode key names.
+    fn key_name_guard() -> KeyNameFixture {
         let guard = global_options_guard();
+        let core = crate::app::core::test_core();
         let chosen = unsafe { setlocale(LC_CTYPE, c"en_US.UTF-8".as_ptr()) };
         if chosen.is_null() {
             assert!(
@@ -4150,7 +4123,10 @@ mod tests {
                 "no UTF-8 LC_CTYPE is available, so Unicode keys cannot be decoded",
             );
         }
-        guard
+        KeyNameFixture {
+            _core: core,
+            _guard: guard,
+        }
     }
 
     fn parse(name: &str) -> Key {

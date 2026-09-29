@@ -8,7 +8,7 @@
 | job 生命周期：环境变体、shell 选择、`fork`/`fdforkpty`、回收 | `job.rs` |
 | job I/O 驱动：读写配额、`JobControl`（Running/Close/Handoff）、背压与终止原因 | `job_driver.rs` |
 | pane 子进程：termios 继承、`closefrom`、exec 或 `_exit` | `pane.rs` |
-| peer 进程与信号掩码：`tmuxproc`、`tmuxpeer`、`proc_send`、census | `proc.rs` |
+| peer 进程与信号掩码：`Process`、`Peer`、`Peer::send`、census | `proc.rs` |
 | exec 一致性、OOM 矩阵、多线程 fork 测试 | `mod.rs` 的 `tests` |
 
 ## fork/exec 边界

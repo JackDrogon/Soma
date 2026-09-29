@@ -1,612 +1,436 @@
-pub use crate::app::server_client::client;
 use std::ptr;
 
-pub use crate::format::format_tree;
-use crate::format::{format_create, format_defaults, format_free};
-pub use crate::mux::session::session;
+use bstr::BString;
 
-pub use crate::mux::window::winlink;
-use crate::mux::window::winlink_find_by_window_id;
+use crate::app::server_client::{Client, ClientFlags};
+use crate::format::FormatTree;
+use crate::mux::model::ClientKey;
+use crate::mux::{PaneId, SessionId, WindowId};
 
-use crate::app::server::clients as server_clients;
-use crate::control::control_notify_fmt;
-use crate::events::events_add_sink;
-pub use crate::events::payload::event_payload;
+use crate::app::core::CoreState;
+use crate::control::notification::{ControlNotification, WindowScope};
+use crate::events::payload::{Notification, NotificationData};
+use crate::events::{EventContext, events_add_sink};
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2Rust_Unnamed_35 {
-    pub name: *const ::core::ffi::c_char,
-    pub cb: unsafe fn(*const ::core::ffi::c_char, *mut event_payload),
+fn should_notify(client: &Client) -> bool {
+    client
+        .flags
+        .contains(ClientFlags::CONTROL)
+        && !client
+            .flags
+            .contains(ClientFlags::EXIT)
+        && client
+            .control_state
+            .is_some()
 }
-pub const CLIENT_EXIT: u64 = 0x4;
-pub const CLIENT_CONTROL: u64 = 0x2000;
+
+fn control_clients(core: &CoreState) -> Vec<ClientKey> {
+    core.with_registry(|registry| registry.client_keys())
+}
+
+fn client_should_notify(core: &CoreState, client: ClientKey) -> bool {
+    core.with_registry(|registry| {
+        registry
+            .active_client(client)
+            .is_some_and(should_notify)
+    })
+}
+
+fn notify_client(core: &CoreState, client: ClientKey, notification: ControlNotification<'_>) {
+    core.control(client)
+        .notify_fmt(|line| notification.write_to(line));
+}
+
+fn public_value(data: &NotificationData, wanted: &[u8]) -> Option<BString> {
+    let mut value = None;
+    data.visit_public(|name, bytes| {
+        if name == wanted {
+            value = Some(BString::from(bytes));
+        }
+    });
+    value
+}
+
+fn public_number(data: &NotificationData, name: &[u8], prefix: u8) -> Option<u32> {
+    let value = public_value(data, name)?;
+    let digits = value.strip_prefix(&[prefix])?;
+    std::str::from_utf8(digits)
+        .ok()?
+        .parse()
+        .ok()
+}
+
+fn pane_id(data: &NotificationData, name: &[u8]) -> Option<PaneId> {
+    public_number(data, name, b'%').map(PaneId::new)
+}
+
+fn window_id(data: &NotificationData, name: &[u8]) -> Option<WindowId> {
+    public_number(data, name, b'@').map(WindowId::new)
+}
+
+fn session_id(data: &NotificationData, name: &[u8]) -> Option<SessionId> {
+    public_number(data, name, b'$').map(SessionId::new)
+}
+
+fn payload_client_key(core: &CoreState, data: &NotificationData, name: &[u8]) -> Option<ClientKey> {
+    let pointer = data.client(name)?;
+    core.with_registry(|registry| {
+        registry
+            .client_keys()
+            .into_iter()
+            .find(|key| {
+                registry
+                    .client(*key)
+                    .is_some_and(|client| ptr::eq(client, pointer))
+            })
+    })
+}
+
+fn window_scope(core: &CoreState, client: ClientKey, window: WindowId) -> Option<WindowScope> {
+    core.with_registry(|registry| {
+        let session = registry.client_session(client)?;
+        let window = registry.window_key_by_id(window)?;
+        let linked = session
+            .windows
+            .values()
+            .any(|winlink| {
+                registry
+                    .winlink(*winlink)
+                    .is_some_and(|winlink| winlink.window_key() == Some(window))
+            });
+        Some(if linked {
+            WindowScope::Linked
+        } else {
+            WindowScope::Unlinked
+        })
+    })
+}
+
+fn expand_layout_change(core: &CoreState, client: ClientKey, window: WindowId) -> Option<BString> {
+    let objects = core.with_registry(|registry| {
+        let client = registry.active_client(client)?;
+        let session = registry.client_session(client.model_key?)?;
+        let window = registry.window_key_by_id(window)?;
+        let winlink = session
+            .windows
+            .values()
+            .find_map(|key| {
+                let winlink = registry.winlink(*key)?;
+                (winlink.window_key() == Some(window)).then_some(winlink)
+            })?;
+        Some((
+            ptr::from_ref(client).cast_mut(),
+            ptr::from_ref(session).cast_mut(),
+            ptr::from_ref(winlink).cast_mut(),
+        ))
+    })?;
+
+    // SAFETY: registry owners keep these objects at stable addresses. The registry borrow ended
+    // before format expansion, and FormatTree pins its client for callback re-entry.
+    let mut tree = unsafe { FormatTree::new(core.handle(), objects.0, None, FORMAT_NONE, 0) };
+    // SAFETY: all defaults belong to the same revalidated client session and linked window.
+    unsafe { tree.defaults(objects.0, objects.1, objects.2, ptr::null_mut()) };
+    Some(
+        tree.expand(
+            b"%layout-change #{window_id} #{window_layout} #{window_visible_layout} #{window_raw_flags}",
+        )
+        .into(),
+    )
+}
+
 pub const FORMAT_NONE: i32 = 0;
-unsafe fn control_pane_mode_changed_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
-    let pane = (&*ep).pane(b"pane");
-    let mut c: *mut client = ptr::null_mut();
-    if let Some(pane) = pane {
-        c = server_clients.tqh_first;
-        while !c.is_null() {
-            if !c.is_null()
-                && (*c).flags & CLIENT_CONTROL != 0
-                && !(*c).flags & CLIENT_EXIT != 0
-                && !(*c)
-                    .control_state
-                    .is_null()
-            {
-                control_notify_fmt(c, |line| {
-                    write!(
-                        line,
-                        "%pane-mode-changed %{}",
-                        (*pane)
-                            .id
-                            .get()
-                    )
-                });
+fn control_pane_mode_changed(core: &CoreState, data: &NotificationData) {
+    let Some(pane) = pane_id(data, b"pane") else {
+        return;
+    };
+    for client in control_clients(core) {
+        if client_should_notify(core, client) {
+            notify_client(core, client, ControlNotification::PaneModeChanged(pane));
+        }
+    }
+}
+fn control_window_layout_changed(core: &CoreState, data: &NotificationData) {
+    let Some(window) = window_id(data, b"window") else {
+        return;
+    };
+    let ready = core.with_registry(|registry| {
+        let Some(window) = registry
+            .window_key_by_id(window)
+            .and_then(|key| registry.window(key))
+        else {
+            return false;
+        };
+        !window
+            .winlinks
+            .is_empty()
+            && window
+                .layout_root()
+                .is_some()
+    });
+    if !ready {
+        return;
+    }
+    for client in control_clients(core) {
+        if !client_should_notify(core, client) {
+            continue;
+        }
+        let Some(expanded) = expand_layout_change(core, client, window) else {
+            continue;
+        };
+        notify_client(core, client, ControlNotification::LayoutChanged(&expanded));
+    }
+}
+fn control_window_pane_changed(core: &CoreState, data: &NotificationData) {
+    let Some(window) = window_id(data, b"window") else {
+        return;
+    };
+    let Some(pane) = pane_id(data, b"pane") else {
+        return;
+    };
+    for client in control_clients(core) {
+        if client_should_notify(core, client) {
+            notify_client(
+                core,
+                client,
+                ControlNotification::WindowPaneChanged {
+                    window,
+                    pane,
+                },
+            );
+        }
+    }
+}
+fn control_window_unlinked(core: &CoreState, data: &NotificationData) {
+    let Some(window) = window_id(data, b"window") else {
+        return;
+    };
+    for client in control_clients(core) {
+        if !client_should_notify(core, client) {
+            continue;
+        }
+        let Some(scope) = window_scope(core, client, window) else {
+            continue;
+        };
+        notify_client(
+            core,
+            client,
+            ControlNotification::WindowClosed {
+                scope,
+                window,
+            },
+        );
+    }
+}
+fn control_window_linked(core: &CoreState, data: &NotificationData) {
+    let Some(window) = window_id(data, b"window") else {
+        return;
+    };
+    for client in control_clients(core) {
+        if !client_should_notify(core, client) {
+            continue;
+        }
+        let Some(scope) = window_scope(core, client, window) else {
+            continue;
+        };
+        notify_client(
+            core,
+            client,
+            ControlNotification::WindowAdded {
+                scope,
+                window,
+            },
+        );
+    }
+}
+fn control_window_renamed(core: &CoreState, data: &NotificationData) {
+    let Some(window) = window_id(data, b"window") else {
+        return;
+    };
+    let Some(window_name) = public_value(data, b"new_name") else {
+        return;
+    };
+    for client in control_clients(core) {
+        if !client_should_notify(core, client) {
+            continue;
+        }
+        let Some(scope) = window_scope(core, client, window) else {
+            continue;
+        };
+        notify_client(
+            core,
+            client,
+            ControlNotification::WindowRenamed {
+                scope,
+                window,
+                name: &window_name,
+            },
+        );
+    }
+}
+fn control_client_session_changed(core: &CoreState, data: &NotificationData) {
+    let Some(changed_key) = payload_client_key(core, data, b"client") else {
+        return;
+    };
+    let Some(changed_name) = public_value(data, b"client") else {
+        return;
+    };
+    let Some((session, session_name)) = core.with_registry(|registry| {
+        let session = registry.client_session(changed_key)?;
+        Some((
+            session.id,
+            session
+                .name
+                .clone(),
+        ))
+    }) else {
+        return;
+    };
+    for client in control_clients(core) {
+        if !client_should_notify(core, client)
+            || core.with_registry(|registry| {
+                registry
+                    .client_session(client)
+                    .is_none()
+            })
+        {
+            continue;
+        }
+        let notification = if client == changed_key {
+            ControlNotification::SessionChanged {
+                session,
+                name: &session_name,
             }
-            c = (*c)
-                .entry
-                .tqe_next;
-        }
-        return;
-    }
-    // Without a pane item there is nothing to report; an item that prints as
-    // nothing is still reported, as an empty pane.
-    let Some(value) = (&*ep).printed(b"pane") else {
-        return;
-    };
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL != 0
-            && !(*c).flags & CLIENT_EXIT != 0
-            && !(*c)
-                .control_state
-                .is_null()
-        {
-            control_notify_fmt(c, |line| {
-                line.bytes(b"%pane-mode-changed ");
-                line.bytes(&value);
-            });
-        }
-        c = (*c)
-            .entry
-            .tqe_next;
-    }
-}
-unsafe fn control_window_layout_changed_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
-    let mut c: *mut client = ptr::null_mut();
-    let mut s: *mut session = ptr::null_mut();
-    let mut wl: *mut winlink = ptr::null_mut();
-    let Some(w) = (&*ep).window(b"window") else {
-        return;
-    };
-    let mut ft: *mut format_tree = ptr::null_mut();
-    if (*w)
-        .winlinks
-        .is_empty()
-        || (*w)
-            .layout_root()
-            .is_none()
-    {
-        return;
-    }
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if !(!(!c.is_null()
-            && (*c).flags & CLIENT_CONTROL != 0
-            && !(*c).flags & CLIENT_EXIT != 0
-            && !(*c)
-                .control_state
-                .is_null())
-            || (*c)
-                .session
-                .is_null())
-        {
-            s = (*c).session;
-            wl = winlink_find_by_window_id(&raw mut (*s).windows, (*w).id);
-            if !wl.is_null() {
-                ft = format_create(
-                    (*c).core_handle
-                        .expect("control notification client missing core handle"),
-                    c,
-                    ptr::null_mut(),
-                    FORMAT_NONE,
-                    0,
-                );
-                format_defaults(ft, c, s, wl, ptr::null_mut());
-                let expanded = (&mut *ft).expand(
-                    b"%layout-change #{window_id} #{window_layout} #{window_visible_layout} #{window_raw_flags}",
-                );
-                format_free(ft);
-                control_notify_fmt(c, |line| line.bytes(&expanded));
+        } else {
+            ControlNotification::ClientSessionChanged {
+                client_name: &changed_name,
+                session,
+                session_name: &session_name,
             }
-        }
-        c = (*c)
-            .entry
-            .tqe_next;
+        };
+        notify_client(core, client, notification);
     }
 }
-unsafe fn control_window_pane_changed_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
-    let mut c: *mut client = ptr::null_mut();
-    let Some(w) = (&*ep).window(b"window") else {
+fn control_client_detached(core: &CoreState, data: &NotificationData) {
+    let Some(name) = public_value(data, b"client") else {
         return;
     };
-    // SAFETY: the payload retains the window, and the registry keeps its active pane alive; notifying
-    // control clients mutates neither.
-    let window = &*w;
-    let Some(active_pane) = window
-        .active()
-        .as_ref()
-    else {
-        return;
-    };
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL != 0
-            && !(*c).flags & CLIENT_EXIT != 0
-            && !(*c)
-                .control_state
-                .is_null()
-        {
-            control_notify_fmt(c, |line| {
-                write!(
-                    line,
-                    "%window-pane-changed @{} %{}",
-                    window
-                        .id
-                        .get(),
-                    active_pane
-                        .id
-                        .get()
-                )
-            });
+    for client in control_clients(core) {
+        if client_should_notify(core, client) {
+            notify_client(core, client, ControlNotification::ClientDetached(&name));
         }
-        c = (*c)
-            .entry
-            .tqe_next;
     }
 }
-unsafe fn control_window_unlinked_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
-    let mut c: *mut client = ptr::null_mut();
-    let mut cs: *mut session = ptr::null_mut();
-    let Some(w) = (&*ep).window(b"window") else {
+fn control_session_renamed(core: &CoreState, data: &NotificationData) {
+    let Some(session) = session_id(data, b"session") else {
         return;
     };
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if !(!(!c.is_null()
-            && (*c).flags & CLIENT_CONTROL != 0
-            && !(*c).flags & CLIENT_EXIT != 0
-            && !(*c)
-                .control_state
-                .is_null())
-            || (*c)
-                .session
-                .is_null())
-        {
-            cs = (*c).session;
-            if !winlink_find_by_window_id(&raw mut (*cs).windows, (*w).id).is_null() {
-                control_notify_fmt(c, |line| {
-                    write!(
-                        line,
-                        "%window-close @{}",
-                        (*w).id
-                            .get()
-                    )
-                });
-            } else {
-                control_notify_fmt(c, |line| {
-                    write!(
-                        line,
-                        "%unlinked-window-close @{}",
-                        (*w).id
-                            .get()
-                    )
-                });
-            }
-        }
-        c = (*c)
-            .entry
-            .tqe_next;
-    }
-}
-unsafe fn control_window_linked_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
-    let mut c: *mut client = ptr::null_mut();
-    let mut cs: *mut session = ptr::null_mut();
-    let Some(w) = (&*ep).window(b"window") else {
+    let Some(session_name) = public_value(data, b"new_name") else {
         return;
     };
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if !(!(!c.is_null()
-            && (*c).flags & CLIENT_CONTROL != 0
-            && !(*c).flags & CLIENT_EXIT != 0
-            && !(*c)
-                .control_state
-                .is_null())
-            || (*c)
-                .session
-                .is_null())
-        {
-            cs = (*c).session;
-            if !winlink_find_by_window_id(&raw mut (*cs).windows, (*w).id).is_null() {
-                control_notify_fmt(c, |line| {
-                    write!(
-                        line,
-                        "%window-add @{}",
-                        (*w).id
-                            .get()
-                    )
-                });
-            } else {
-                control_notify_fmt(c, |line| {
-                    write!(
-                        line,
-                        "%unlinked-window-add @{}",
-                        (*w).id
-                            .get()
-                    )
-                });
-            }
+    for client in control_clients(core) {
+        if client_should_notify(core, client) {
+            notify_client(
+                core,
+                client,
+                ControlNotification::SessionRenamed {
+                    session,
+                    name: &session_name,
+                },
+            );
         }
-        c = (*c)
-            .entry
-            .tqe_next;
     }
 }
-unsafe fn control_window_renamed_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
-    let mut c: *mut client = ptr::null_mut();
-    let mut cs: *mut session = ptr::null_mut();
-    let Some(w) = (&*ep).window(b"window") else {
+fn control_session_created(core: &CoreState) {
+    for client in control_clients(core) {
+        if client_should_notify(core, client) {
+            notify_client(core, client, ControlNotification::SessionsChanged);
+        }
+    }
+}
+fn control_session_closed(core: &CoreState) {
+    control_session_created(core);
+}
+fn control_session_window_changed(core: &CoreState, data: &NotificationData) {
+    let Some(session) = session_id(data, b"session") else {
         return;
     };
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if !(!(!c.is_null()
-            && (*c).flags & CLIENT_CONTROL != 0
-            && !(*c).flags & CLIENT_EXIT != 0
-            && !(*c)
-                .control_state
-                .is_null())
-            || (*c)
-                .session
-                .is_null())
-        {
-            cs = (*c).session;
-            if !winlink_find_by_window_id(&raw mut (*cs).windows, (*w).id).is_null() {
-                control_notify_fmt(c, |line| {
-                    write!(
-                        line,
-                        "%window-renamed @{} ",
-                        (*w).id
-                            .get()
-                    );
-                    line.c_str((*w).name);
-                });
-            } else {
-                control_notify_fmt(c, |line| {
-                    write!(
-                        line,
-                        "%unlinked-window-renamed @{} ",
-                        (*w).id
-                            .get()
-                    );
-                    line.c_str((*w).name);
-                });
-            }
-        }
-        c = (*c)
-            .entry
-            .tqe_next;
-    }
-}
-unsafe fn control_client_session_changed_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
-    let Some(cc) = (&*ep).client(b"client") else {
+    let Some(window) = window_id(data, b"window") else {
         return;
     };
-    let mut c: *mut client = ptr::null_mut();
-    let mut s: *mut session = ptr::null_mut();
-    if (*cc)
-        .session
-        .is_null()
-    {
-        return;
-    }
-    s = (*cc).session;
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if !(!(!c.is_null()
-            && (*c).flags & CLIENT_CONTROL != 0
-            && !(*c).flags & CLIENT_EXIT != 0
-            && !(*c)
-                .control_state
-                .is_null())
-            || (*c)
-                .session
-                .is_null())
-        {
-            if cc == c {
-                control_notify_fmt(c, |line| {
-                    write!(
-                        line,
-                        "%session-changed ${} ",
-                        (*s).id
-                            .get()
-                    );
-                    line.bytes(
-                        (*s).name
-                            .as_bytes(),
-                    );
-                });
-            } else {
-                control_notify_fmt(c, |line| {
-                    line.bytes(b"%client-session-changed ");
-                    line.c_str((*cc).name);
-                    write!(
-                        line,
-                        " ${} ",
-                        (*s).id
-                            .get()
-                    );
-                    line.bytes(
-                        (*s).name
-                            .as_bytes(),
-                    );
-                });
-            }
+    for client in control_clients(core) {
+        if client_should_notify(core, client) {
+            notify_client(
+                core,
+                client,
+                ControlNotification::SessionWindowChanged {
+                    session,
+                    window,
+                },
+            );
         }
-        c = (*c)
-            .entry
-            .tqe_next;
     }
 }
-unsafe fn control_client_detached_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
-    let Some(cc) = (&*ep).client(b"client") else {
+fn control_paste_buffer_changed(core: &CoreState, data: &NotificationData) {
+    let Some(buffer_name) = data.get(b"paste_buffer") else {
         return;
     };
-    let mut c: *mut client = ptr::null_mut();
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL != 0
-            && !(*c).flags & CLIENT_EXIT != 0
-            && !(*c)
-                .control_state
-                .is_null()
-        {
-            control_notify_fmt(c, |line| {
-                line.bytes(b"%client-detached ");
-                line.c_str((*cc).name);
-            });
+    let buffer_name = BString::from(buffer_name);
+    for client in control_clients(core) {
+        if client_should_notify(core, client) {
+            notify_client(core, client, ControlNotification::PasteBufferChanged(&buffer_name));
         }
-        c = (*c)
-            .entry
-            .tqe_next;
     }
 }
-unsafe fn control_session_renamed_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
-    let Some(s) = (&*ep).session(b"session") else {
+fn control_paste_buffer_deleted(core: &CoreState, data: &NotificationData) {
+    let Some(buffer_name) = data.get(b"paste_buffer") else {
         return;
     };
-    let mut c: *mut client = ptr::null_mut();
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL != 0
-            && !(*c).flags & CLIENT_EXIT != 0
-            && !(*c)
-                .control_state
-                .is_null()
-        {
-            control_notify_fmt(c, |line| {
-                write!(
-                    line,
-                    "%session-renamed ${} ",
-                    (*s).id
-                        .get()
-                );
-                line.bytes(
-                    (*s).name
-                        .as_bytes(),
-                );
-            });
+    let buffer_name = BString::from(buffer_name);
+    for client in control_clients(core) {
+        if client_should_notify(core, client) {
+            notify_client(core, client, ControlNotification::PasteBufferDeleted(&buffer_name));
         }
-        c = (*c)
-            .entry
-            .tqe_next;
     }
 }
-unsafe fn control_session_created_cb(_name: *const ::core::ffi::c_char, _ep: *mut event_payload) {
-    let mut c: *mut client = ptr::null_mut();
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL != 0
-            && !(*c).flags & CLIENT_EXIT != 0
-            && !(*c)
-                .control_state
-                .is_null()
-        {
-            control_notify_fmt(c, |line| line.bytes(b"%sessions-changed"));
-        }
-        c = (*c)
-            .entry
-            .tqe_next;
+fn control_notification(context: &EventContext<'_>) {
+    let core = context.core();
+    match &**context {
+        Notification::PaneModeChanged(data) => control_pane_mode_changed(core, data),
+        Notification::WindowLayoutChanged(data) => control_window_layout_changed(core, data),
+        Notification::WindowPaneChanged(data) => control_window_pane_changed(core, data),
+        Notification::WindowUnlinked(data) => control_window_unlinked(core, data),
+        Notification::WindowLinked(data) => control_window_linked(core, data),
+        Notification::WindowRenamed(data) => control_window_renamed(core, data),
+        Notification::ClientSessionChanged(data) => control_client_session_changed(core, data),
+        Notification::ClientDetached(data) => control_client_detached(core, data),
+        Notification::SessionRenamed(data) => control_session_renamed(core, data),
+        Notification::SessionCreated(_) => control_session_created(core),
+        Notification::SessionClosed(_) => control_session_closed(core),
+        Notification::SessionWindowChanged(data) => control_session_window_changed(core, data),
+        Notification::PasteBufferChanged(data) => control_paste_buffer_changed(core, data),
+        Notification::PasteBufferDeleted(data) => control_paste_buffer_deleted(core, data),
+        _ => {}
     }
 }
-unsafe fn control_session_closed_cb(_name: *const ::core::ffi::c_char, _ep: *mut event_payload) {
-    let mut c: *mut client = ptr::null_mut();
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL != 0
-            && !(*c).flags & CLIENT_EXIT != 0
-            && !(*c)
-                .control_state
-                .is_null()
-        {
-            control_notify_fmt(c, |line| line.bytes(b"%sessions-changed"));
-        }
-        c = (*c)
-            .entry
-            .tqe_next;
-    }
-}
-unsafe fn control_session_window_changed_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
-    let Some(s) = (&*ep).session(b"session") else {
-        return;
-    };
-    let mut c: *mut client = ptr::null_mut();
-    // SAFETY: the payload retains the session, and the registry keeps its current link and window alive;
-    // notifying control clients mutates neither.
-    let Some(session) = s.as_ref() else {
-        return;
-    };
-    let Some(current) = session
-        .current()
-        .as_ref()
-    else {
-        return;
-    };
-    let window = &*current.window();
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL != 0
-            && !(*c).flags & CLIENT_EXIT != 0
-            && !(*c)
-                .control_state
-                .is_null()
-        {
-            control_notify_fmt(c, |line| {
-                write!(
-                    line,
-                    "%session-window-changed ${} @{}",
-                    session
-                        .id
-                        .get(),
-                    window
-                        .id
-                        .get()
-                )
-            });
-        }
-        c = (*c)
-            .entry
-            .tqe_next;
-    }
-}
-unsafe fn control_paste_buffer_changed_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
-    let Some(buffer_name) = (&*ep).get(b"paste_buffer") else {
-        return;
-    };
-    let mut c: *mut client = ptr::null_mut();
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL != 0
-            && !(*c).flags & CLIENT_EXIT != 0
-            && !(*c)
-                .control_state
-                .is_null()
-        {
-            control_notify_fmt(c, |line| {
-                line.bytes(b"%paste-buffer-changed ");
-                line.bytes(buffer_name);
-            });
-        }
-        c = (*c)
-            .entry
-            .tqe_next;
-    }
-}
-unsafe fn control_paste_buffer_deleted_cb(_name: *const ::core::ffi::c_char, mut ep: *mut event_payload) {
-    let Some(buffer_name) = (&*ep).get(b"paste_buffer") else {
-        return;
-    };
-    let mut c: *mut client = ptr::null_mut();
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if !c.is_null()
-            && (*c).flags & CLIENT_CONTROL != 0
-            && !(*c).flags & CLIENT_EXIT != 0
-            && !(*c)
-                .control_state
-                .is_null()
-        {
-            control_notify_fmt(c, |line| {
-                line.bytes(b"%paste-buffer-deleted ");
-                line.bytes(buffer_name);
-            });
-        }
-        c = (*c)
-            .entry
-            .tqe_next;
-    }
-}
+
 pub unsafe fn control_build_events() {
-    const EVENTS: [C2Rust_Unnamed_35; 14] = [
-        C2Rust_Unnamed_35 {
-            name: b"pane-mode-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: control_pane_mode_changed_cb,
-        },
-        C2Rust_Unnamed_35 {
-            name: b"window-layout-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: control_window_layout_changed_cb,
-        },
-        C2Rust_Unnamed_35 {
-            name: b"window-pane-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: control_window_pane_changed_cb,
-        },
-        C2Rust_Unnamed_35 {
-            name: b"window-unlinked\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: control_window_unlinked_cb,
-        },
-        C2Rust_Unnamed_35 {
-            name: b"window-linked\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: control_window_linked_cb,
-        },
-        C2Rust_Unnamed_35 {
-            name: b"window-renamed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: control_window_renamed_cb,
-        },
-        C2Rust_Unnamed_35 {
-            name: b"client-session-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: control_client_session_changed_cb,
-        },
-        C2Rust_Unnamed_35 {
-            name: b"client-detached\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: control_client_detached_cb,
-        },
-        C2Rust_Unnamed_35 {
-            name: b"session-renamed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: control_session_renamed_cb,
-        },
-        C2Rust_Unnamed_35 {
-            name: b"session-created\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: control_session_created_cb,
-        },
-        C2Rust_Unnamed_35 {
-            name: b"session-closed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: control_session_closed_cb,
-        },
-        C2Rust_Unnamed_35 {
-            name: b"session-window-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: control_session_window_changed_cb,
-        },
-        C2Rust_Unnamed_35 {
-            name: b"paste-buffer-changed\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: control_paste_buffer_changed_cb,
-        },
-        C2Rust_Unnamed_35 {
-            name: b"paste-buffer-deleted\0".as_ptr() as *const ::core::ffi::c_char,
-            cb: control_paste_buffer_deleted_cb,
-        },
+    let names = [
+        c"pane-mode-changed",
+        c"window-layout-changed",
+        c"window-pane-changed",
+        c"window-unlinked",
+        c"window-linked",
+        c"window-renamed",
+        c"client-session-changed",
+        c"client-detached",
+        c"session-renamed",
+        c"session-created",
+        c"session-closed",
+        c"session-window-changed",
+        c"paste-buffer-changed",
+        c"paste-buffer-deleted",
     ];
-    for event in EVENTS {
-        events_add_sink(event.name, move |name, ep| (event.cb)(name, ep));
+    for name in names {
+        events_add_sink(name.as_ptr(), control_notification);
     }
 }

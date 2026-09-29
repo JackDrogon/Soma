@@ -4,9 +4,8 @@ use tokio::runtime::{Builder, Runtime};
 
 pub(crate) mod bootstrap;
 pub(crate) mod buffer;
-/// Native resource accounting. Ordinary builds compile it out; test builds keep
-/// it so the negative controls can run without a probe binary.
-#[cfg(any(test, soma_internal_resource_probe))]
+/// Native resource accounting. Every build compiles the walk; only the internal
+/// resource probe calls it, and only the probe's ledgers have anything to count.
 pub(crate) mod census;
 /// Bounded owner channels that report their own slots and queued payload.
 pub(crate) mod channel;
@@ -15,7 +14,7 @@ pub(crate) mod fd;
 pub(crate) mod flow;
 pub(crate) mod identity;
 pub(crate) mod io;
-#[cfg(soma_internal_resource_probe)]
+/// The internal resource probe; ordinary builds get its empty twin.
 pub(crate) mod probe;
 mod signal;
 pub(crate) mod slots;
@@ -31,9 +30,9 @@ pub(crate) use signal::RoleSignalReceivers;
 /// peer protocols still need the exact upstream end-of-line semantics.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(transparent)]
-pub struct evbuffer_eol_style(pub u32);
+pub struct BufferLineEnding(pub u32);
 
-impl evbuffer_eol_style {
+impl BufferLineEnding {
     pub const EVBUFFER_EOL_ANY: Self = Self(0);
     pub const EVBUFFER_EOL_CRLF: Self = Self(1);
     pub const EVBUFFER_EOL_CRLF_STRICT: Self = Self(2);

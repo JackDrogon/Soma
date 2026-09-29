@@ -1,29 +1,26 @@
-use crate::app::tmux::global_environ;
 use crate::command::arguments::Args;
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target, cmdq_print_fmt};
+use crate::command::cmd_queue::CmdCtx;
 use crate::environment::{Environment, EnvironmentEntryView};
-use std::ptr;
 
-pub use crate::command::arguments::args_parse;
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+pub use crate::command::arguments::ArgumentParseSpec;
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_show_environment_entry: cmd_entry = cmd_entry {
+pub static cmd_show_environment_entry: CommandEntry = CommandEntry {
     name: c"show-environment",
     alias: Some(c"showenv"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"hgst:",
         lower: 0,
         upper: 1,
         cb: None,
     },
     usage: c"[-hgs] [-t target-session] [variable]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Session,
         flags: FindFlags::CAN_FAIL,
@@ -41,39 +38,39 @@ fn cmd_show_environment_escape(value: &[u8]) -> Vec<u8> {
     }
     escaped
 }
-unsafe fn cmd_show_environment_print(arguments: &Args, item: *mut cmdq_item, entry: EnvironmentEntryView) {
+fn cmd_show_environment_print(arguments: &Args, ctx: &CmdCtx<'_, '_>, entry: EnvironmentEntryView) {
     if (arguments.flag_count(b'h') != 0) != entry.is_hidden() {
         return;
     }
-    match (arguments.flag_count(b's') != 0, entry.value_bytes()) {
+    match (arguments.flag_count(b's') != 0, entry.value()) {
         (false, Some(value)) => {
-            cmdq_print_fmt(item, |message| {
-                message.bytes(entry.name_bytes());
+            ctx.print_fmt(|message| {
+                message.bytes(entry.name());
                 message.bytes(b"=");
                 message.bytes(&value);
             });
         }
         (false, None) => {
-            cmdq_print_fmt(item, |message| {
+            ctx.print_fmt(|message| {
                 message.bytes(b"-");
-                message.bytes(entry.name_bytes());
+                message.bytes(entry.name());
             });
         }
         (true, Some(value)) => {
             let escaped = cmd_show_environment_escape(&value);
-            cmdq_print_fmt(item, |message| {
-                message.bytes(entry.name_bytes());
+            ctx.print_fmt(|message| {
+                message.bytes(entry.name());
                 message.bytes(b"=\"");
                 message.bytes(&escaped);
                 message.bytes(b"\"; export ");
-                message.bytes(entry.name_bytes());
+                message.bytes(entry.name());
                 message.bytes(b";");
             });
         }
         (true, None) => {
-            cmdq_print_fmt(item, |message| {
+            ctx.print_fmt(|message| {
                 message.bytes(b"unset ");
-                message.bytes(entry.name_bytes());
+                message.bytes(entry.name());
                 message.bytes(b";");
             });
         }
@@ -81,13 +78,11 @@ unsafe fn cmd_show_environment_print(arguments: &Args, item: *mut cmdq_item, ent
 }
 unsafe fn cmd_show_environment_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    _io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     // SAFETY: command arguments remain live for the command execution.
     let arguments = &*cmd_get_args((command as *const Command).cast_mut());
-    let target = cmdq_get_target(item);
-    let mut env: *mut Environment = ptr::null_mut();
+    let target = ctx.target();
     let target_flag = arguments.get(b't');
     let name = arguments.string(0);
     if let Some(target_flag) = target_flag {
@@ -95,49 +90,50 @@ unsafe fn cmd_show_environment_exec(
             .session()
             .is_null()
         {
-            cmdq_error_fmt(item, |message| {
+            ctx.error_fmt(|message| {
                 message.bytes(b"no such session: ");
                 message.bytes(target_flag);
             });
             return Err(CmdError);
         }
     }
-    if arguments.flag_count(b'g') != 0 {
-        env = global_environ;
-    } else {
-        if target
-            .session()
-            .is_null()
-        {
-            if let Some(target_flag) = target_flag {
-                cmdq_error_fmt(item, |message| {
-                    message.bytes(b"no such session: ");
-                    message.bytes(target_flag);
-                });
-            } else {
-                cmdq_error_fmt(item, |message| message.bytes(b"no current session"));
-            }
-            return Err(CmdError);
+    let environment = if arguments.flag_count(b'g') != 0 {
+        let core = ctx.core_handle();
+        let state = core.state();
+        state
+            .global_environment()
+            .borrow()
+            .clone()
+    } else if target
+        .session()
+        .is_null()
+    {
+        if let Some(target_flag) = target_flag {
+            ctx.error_fmt(|message| {
+                message.bytes(b"no such session: ");
+                message.bytes(target_flag);
+            });
+        } else {
+            ctx.error_fmt(|message| message.bytes(b"no current session"));
         }
-        env = (*target.session())
-            .environ
-            .as_mut();
-    }
-    // SAFETY: the selected environment remains live throughout synchronous printing.
-    let environment = &*env;
+        return Err(CmdError);
+    } else {
+        let session = &*target.session();
+        Environment::clone(&session.environ)
+    };
     if let Some(name) = name {
-        let Some(entry) = environment.find_bytes(name) else {
-            cmdq_error_fmt(item, |message| {
+        let Some(entry) = environment.find(name) else {
+            ctx.error_fmt(|message| {
                 message.bytes(b"unknown variable: ");
                 message.bytes(name);
             });
             return Err(CmdError);
         };
-        cmd_show_environment_print(arguments, item, entry);
+        cmd_show_environment_print(arguments, ctx, entry);
         return Ok(CmdFlow::Normal);
     }
-    for entry in environment.entries_bytes() {
-        cmd_show_environment_print(arguments, item, entry);
+    for entry in environment.entries() {
+        cmd_show_environment_print(arguments, ctx, entry);
     }
     Ok(CmdFlow::Normal)
 }

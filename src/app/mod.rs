@@ -5,6 +5,7 @@ pub(crate) mod endpoint;
 pub mod file;
 pub(crate) mod file_driver;
 pub mod log;
+pub mod option_changes;
 pub mod paste;
 pub mod server;
 pub mod server_acl;

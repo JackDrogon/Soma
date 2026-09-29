@@ -1,9 +1,10 @@
-pub use crate::app::server_client::{client, client_theme};
+pub use crate::app::server_client::{Client, ClientTheme};
 
-use crate::config::options::{OptionStore, options_array_first};
+use crate::app::core::CoreState;
+use crate::config::options::OptionOwner;
 
 use crate::app::log::LogBytes;
-use crate::platform::compat::strtonum::strtonum_bytes;
+use crate::platform::compat::strtonum::strtonum;
 use crate::platform::is_c_space;
 use crate::terminal::tty::TtyFlags;
 use crate::terminal::tty_term::TermFlags;
@@ -172,7 +173,7 @@ impl ThemeColour {
         Self::Magenta,
     ];
 
-    /// Position in a client's resolved theme colours (`client::theme_colours`).
+    /// Position in a client's resolved theme colours (`Client::theme_colours`).
     #[inline]
     #[must_use]
     pub const fn index(self) -> usize {
@@ -187,8 +188,8 @@ impl ThemeColour {
     /// The option holding this colour's value under `theme`; an unknown theme reads the dark one.
     #[inline]
     #[must_use]
-    pub fn option_name(self, theme: client_theme) -> &'static CStr {
-        if theme == client_theme::THEME_LIGHT {
+    pub fn option_name(self, theme: ClientTheme) -> &'static CStr {
+        if theme == ClientTheme::THEME_LIGHT {
             self.entry()
                 .light_option
         } else {
@@ -303,8 +304,8 @@ impl TryFrom<i32> for Colour {
     }
 }
 
-/// The name `colour_tostring` gives: `red`, `brightred`, `colour123`, `#rrggbb`,
-/// `themered`, `default` or `terminal`, which `colour_fromstring` accepts back,
+/// The canonical name: `red`, `brightred`, `colour123`, `#rrggbb`, `themered`,
+/// `default` or `terminal`, which `colour_fromstring` accepts back,
 /// or `none` for [`Unset`](Colour::Unset), which it does not.
 impl fmt::Display for Colour {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -346,7 +347,7 @@ impl TryFrom<&[u8]> for Colour {
         // "colour" is tried before "color", and either prefix commits to a number.
         for prefix in [&b"colour"[..], b"color"] {
             if name.len() >= prefix.len() && name[..prefix.len()].eq_ignore_ascii_case(prefix) {
-                let index = strtonum_bytes(&name[prefix.len()..], 0, 255).map_err(|_| InvalidColour)?;
+                let index = strtonum(&name[prefix.len()..], 0, 255).map_err(|_| InvalidColour)?;
                 return Ok(Colour::Palette(index as u8));
             }
         }
@@ -394,21 +395,25 @@ impl TryFrom<&[u8]> for Colour {
     }
 }
 
-/// The colour's [`Display`](fmt::Display) name for C-string consumers (`colour_tostring`).
+impl Colour {
+    /// Parses option text into the encoded number stored by an option tree.
+    pub(crate) fn parse_option(text: &[u8]) -> Result<i64, InvalidColour> {
+        let number = Self::try_from(text).map_or(-1, |colour| i64::from(i32::from(colour)));
+        // C could not tell an encoding of -1 from a failed parse, so it refuses both.
+        if number == -1 {
+            return Err(InvalidColour);
+        }
+        Ok(number)
+    }
+}
+
+/// The colour's [`Display`](fmt::Display) name for C-string consumers.
 impl From<Colour> for CString {
     fn from(colour: Colour) -> CString {
         CString::new(colour.to_string()).expect("colour names have no NUL")
     }
 }
 
-/// `colour_tostring` for colours still held in the C integer encoding: an
-/// integer that encodes no colour prints as `invalid`.
-///
-/// Transitional adapter: retire once every colour field holds `Colour`.
-#[must_use]
-pub fn colour_tostring(encoded: i32) -> CString {
-    Colour::try_from(encoded).map_or_else(|InvalidColour| c"invalid".to_owned(), CString::from)
-}
 /// Squared distance between two colours in RGB space.
 fn distance_squared(first: (i32, i32, i32), second: (i32, i32, i32)) -> i32 {
     let (red, green, blue) = (first.0 - second.0, first.1 - second.1, first.2 - second.2);
@@ -499,7 +504,7 @@ impl Colour {
 ///
 /// # Safety
 /// `client` is null or points at a live client.
-pub unsafe fn colour_toescape(client: *mut client, colour: Colour, background: bool) -> Option<String> {
+pub unsafe fn colour_toescape(client: *mut Client, colour: Colour, background: bool) -> Option<String> {
     let base: u32 = if background { 40 } else { 30 };
     let mut term_flags = TermFlags::COLOURS_256 | TermFlags::RGB_COLOURS;
     if !client.is_null()
@@ -507,15 +512,12 @@ pub unsafe fn colour_toescape(client: *mut client, colour: Colour, background: b
             .tty
             .flags
             .contains(TtyFlags::OPENED)
-        && !(*client)
+        && let Some(term) = (*client)
             .tty
             .term
-            .is_null()
+            .as_deref()
     {
-        term_flags = (*(*client)
-            .tty
-            .term)
-            .flags;
+        term_flags = term.flags;
     }
 
     // Step 1: resolve a theme colour. tmux's -1 carries the theme flag with an
@@ -560,16 +562,16 @@ impl Colour {
     /// Whether this colour as a background means a light or dark theme
     /// (`colour_totheme`); unknown for colours without a fixed value.
     #[must_use]
-    pub fn background_theme(self) -> client_theme {
+    pub fn background_theme(self) -> ClientTheme {
         match self {
-            Colour::Basic(AnsiColour::Black) | Colour::Bright(AnsiColour::Black) => client_theme::THEME_DARK,
-            Colour::Basic(AnsiColour::White) | Colour::Bright(AnsiColour::White) => client_theme::THEME_LIGHT,
+            Colour::Basic(AnsiColour::Black) | Colour::Bright(AnsiColour::Black) => ClientTheme::THEME_DARK,
+            Colour::Basic(AnsiColour::White) | Colour::Bright(AnsiColour::White) => ClientTheme::THEME_LIGHT,
             _ => match self.to_rgb() {
                 Some((red, green, blue)) if u32::from(red) + u32::from(green) + u32::from(blue) > 382 => {
-                    client_theme::THEME_LIGHT
+                    ClientTheme::THEME_LIGHT
                 }
-                Some(_) => client_theme::THEME_DARK,
-                None => client_theme::THEME_UNKNOWN,
+                Some(_) => ClientTheme::THEME_DARK,
+                None => ClientTheme::THEME_UNKNOWN,
             },
         }
     }
@@ -642,7 +644,7 @@ impl Colour {
             if name.len() == 4 {
                 return Some(Colour::Rgb(0xbe, 0xbe, 0xbe));
             }
-            let percent = strtonum_bytes(&name[4..], 0, 100).ok()?;
+            let percent = strtonum(&name[4..], 0, 100).ok()?;
             // f64::round matches C round: halves round away from zero.
             let level = (2.55f64 * percent as f64).round() as u8;
             return Some(Colour::Rgb(level, level, level));
@@ -1611,7 +1613,7 @@ fn round_to_f64(significand: u64, exponent: i64, inexact: bool) -> f64 {
 ///
 /// An absent table means "nothing set", which differs from a table of `None`
 /// only in that clearing an entry of an absent table reports no change.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ColourPalette {
     pub foreground: Colour,
     pub background: Colour,
@@ -1666,28 +1668,28 @@ impl ColourPalette {
     }
 
     /// Reloads the `pane-colours` entries (`colour_palette_from_option`).
-    ///
-    /// # Safety
-    /// `options` points at a live options tree that defines `pane-colours`.
-    pub unsafe fn update_from_options(&mut self, options: *mut OptionStore) {
-        // SAFETY: the function contract guarantees a live, exclusively accessed option store.
-        let option = (&mut *options).get(b"pane-colours");
-        if options_array_first(option).is_null() {
-            self.option_entries = None;
-            return;
-        }
-        let table = self
-            .option_entries
-            .get_or_insert_with(|| Box::new([None; 256]));
-        for (index, entry) in (0..).zip(table.iter_mut()) {
-            let item = (&mut *option).array_item_at(index);
-            *entry = if item.is_null() {
-                None
-            } else {
-                // The option only accepts parsed colours, so the number decodes.
-                Colour::try_from((&*item).number() as i32).ok()
-            };
-        }
+    pub fn update_from_options(&mut self, core: &CoreState, owner: OptionOwner) {
+        self.option_entries = core
+            .options(owner)
+            .with_entry(b"pane-colours", |option| {
+                let option = option.expect("pane-colours has a global default");
+                if option
+                    .array_items()
+                    .next()
+                    .is_none()
+                {
+                    return None;
+                }
+                let mut table = Box::new([None; 256]);
+                for (index, entry) in (0..).zip(table.iter_mut()) {
+                    let item = option.array_item_at(index);
+                    *entry = item.and_then(|item| {
+                        // The option only accepts parsed colours, so the number decodes.
+                        Colour::try_from(item.number() as i32).ok()
+                    });
+                }
+                Some(table)
+            });
     }
 }
 
@@ -1785,7 +1787,7 @@ mod tests {
         }
 
         #[test]
-        fn display_matches_colour_tostring() {
+        fn display_matches_tmux_names() {
             let expected = [
                 (Colour::Basic(AnsiColour::Red), "red"),
                 (Colour::Bright(AnsiColour::Magenta), "brightmagenta"),
@@ -1799,10 +1801,6 @@ mod tests {
             for (colour, name) in expected {
                 assert_eq!(colour.to_string(), name);
             }
-            assert_eq!(colour_tostring(-1).as_bytes(), b"none");
-            assert_eq!(colour_tostring(10).as_bytes(), b"invalid");
-            assert_eq!(colour_tostring(0x400000a).as_bytes(), b"invalid");
-            assert_eq!(colour_tostring(92).as_bytes(), b"brightgreen");
         }
 
         #[test]
@@ -1987,20 +1985,20 @@ mod tests {
 
         #[test]
         fn background_brightness_picks_the_theme() {
-            // client_theme has no Debug, so compare the raw values.
+            // ClientTheme has no Debug, so compare the raw values.
             let theme = |colour: Colour| {
                 colour
                     .background_theme()
                     .0
             };
-            let (dark, light) = (client_theme::THEME_DARK.0, client_theme::THEME_LIGHT.0);
+            let (dark, light) = (ClientTheme::THEME_DARK.0, ClientTheme::THEME_LIGHT.0);
             assert_eq!(theme(Colour::Basic(AnsiColour::Black)), dark);
             assert_eq!(theme(Colour::Bright(AnsiColour::Black)), dark);
             assert_eq!(theme(Colour::Basic(AnsiColour::White)), light);
             assert_eq!(theme(Colour::Rgb(127, 127, 128)), dark);
             assert_eq!(theme(Colour::Rgb(128, 128, 128)), light);
             assert_eq!(theme(Colour::Palette(231)), light);
-            assert_eq!(theme(Colour::Default), client_theme::THEME_UNKNOWN.0);
+            assert_eq!(theme(Colour::Default), ClientTheme::THEME_UNKNOWN.0);
         }
 
         #[test]

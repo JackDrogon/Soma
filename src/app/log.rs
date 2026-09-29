@@ -1,4 +1,5 @@
 use core::cell::RefCell;
+use core::ffi::{CStr, c_char};
 use core::fmt;
 use std::collections::TryReserveError;
 use std::ffi::OsString;
@@ -8,35 +9,54 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::ptr;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 
-use crate::app::tmux::c_bytes;
 use crate::platform::bytes::try_build_bytes;
 use crate::platform::compat::vis::strvisx_into;
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::timeval;
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
-use crate::platform::libc_bindings::{free, getpid, gettimeofday, strerror, vasprintf};
-static mut LOG_FILE: Option<File> = None;
-static mut log_level: i32 = 0;
-pub unsafe fn log_add_level() {
-    log_level += 1;
+use crate::platform::libc_bindings::{gettimeofday, strerror};
+
+struct LoggerState {
+    file: Option<File>,
+    level: i32,
 }
-pub unsafe fn log_get_level() -> i32 {
-    return log_level;
+
+static LOGGER: Mutex<LoggerState> = Mutex::new(LoggerState {
+    file: None,
+    level: 0,
+});
+
+fn lock_logger() -> MutexGuard<'static, LoggerState> {
+    LOGGER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
-pub unsafe fn log_open(mut name: *const ::core::ffi::c_char) {
-    if log_level == 0 as i32 {
+
+pub fn log_add_level() {
+    lock_logger().level += 1;
+}
+
+pub fn log_get_level() -> i32 {
+    lock_logger().level
+}
+
+pub fn log_open(name: &[u8]) {
+    if log_get_level() == 0 {
         return;
     }
     log_close();
     // Failing to open the debug log stays silent: diagnostics must never
     // become the reason a session cannot start.
     if let Ok(file) = log_file_open(&log_file_path(name)) {
-        (*(&raw mut LOG_FILE)) = Some(file);
+        let old_file = lock_logger()
+            .file
+            .replace(file);
+        drop(old_file);
     }
 }
 
@@ -45,13 +65,13 @@ pub unsafe fn log_open(mut name: *const ::core::ffi::c_char) {
 ///
 /// A refused allocation is the old `xasprintf` failure. `log_open` has already
 /// closed the logfile, so `fatal` exits 1 and its own line may be absent.
-unsafe fn log_file_path(name: *const ::core::ffi::c_char) -> PathBuf {
+fn log_file_path(name: &[u8]) -> PathBuf {
     let path = try_build_bytes(|message| {
         message.bytes(b"tmux-");
-        message.bytes(c_bytes!(name));
-        write!(message, "-{}.log", getpid() as i64);
+        message.bytes(name);
+        write!(message, "-{}.log", std::process::id());
     })
-    .unwrap_or_else(|_| unsafe { fatal(b"xvasprintf\0".as_ptr() as *const ::core::ffi::c_char) });
+    .unwrap_or_else(|_| crate::fatal!(Errno::ENOMEM, "xvasprintf"));
     PathBuf::from(OsString::from_vec(path))
 }
 
@@ -68,31 +88,35 @@ fn log_file_open(path: &Path) -> std::io::Result<File> {
     fcntl(file.as_fd(), FcntlArg::F_SETFD(FdFlag::empty()))?;
     Ok(file)
 }
-pub unsafe fn log_toggle(mut name: *const ::core::ffi::c_char) {
-    if log_level == 0 as i32 {
-        log_level = 1 as i32;
+pub fn log_toggle(name: &[u8]) {
+    if log_get_level() == 0 {
+        lock_logger().level = 1;
         log_open(name);
-        log_debug(b"log opened\0".as_ptr() as *const ::core::ffi::c_char);
+        crate::log_debug!("log opened");
     } else {
-        log_debug(b"log closed\0".as_ptr() as *const ::core::ffi::c_char);
-        log_level = 0 as i32;
+        crate::log_debug!("log closed");
+        lock_logger().level = 0;
         log_close();
     };
 }
-pub unsafe fn log_close() {
+
+pub fn log_close() {
     // Dropping the owner closes the descriptor exactly once; every record was
     // already written whole, so there is no buffered tail to flush.
-    (*(&raw mut LOG_FILE)) = None;
+    let file = lock_logger()
+        .file
+        .take();
+    drop(file);
 }
 /// Flags the log has always escaped messages with.
 const LOG_VIS_FLAGS: i32 = VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL;
 
-/// Whether a logfile is open. Log macros test this before formatting anything,
-/// so a disabled log costs one load on the hot path.
+/// Whether a logfile is open. Log macros test this before formatting anything.
 #[inline]
 pub(crate) fn log_enabled() -> bool {
-    // SAFETY: the log is owned by the single role thread; this is a plain read.
-    unsafe { (*(&raw const LOG_FILE)).is_some() }
+    lock_logger()
+        .file
+        .is_some()
 }
 
 /// Raw bytes for a log argument, the old `%s` of a C string.
@@ -115,12 +139,12 @@ impl<'a> LogBytes<'a> {
     /// # Safety
     /// `value` must be null or point at a NUL-terminated string that outlives the log call.
     #[inline]
-    pub(crate) unsafe fn c_str(value: *const ::core::ffi::c_char) -> Self {
+    pub(crate) unsafe fn c_str(value: *const c_char) -> Self {
         if value.is_null() {
             return Self::new(b"(null)");
         }
         // SAFETY: guaranteed by the caller.
-        Self::new(unsafe { ::core::ffi::CStr::from_ptr(value) }.to_bytes())
+        Self::new(unsafe { CStr::from_ptr(value) }.to_bytes())
     }
 }
 
@@ -205,24 +229,12 @@ fn log_write_bytes(prefix: &[u8], message: &[u8]) {
     // The record is one complete buffer, so a prefix is not split from its
     // body on purpose. write_all may still issue more than one syscall and is
     // not atomic; a short or failed write stays best effort, as fprintf was.
-    // SAFETY: the log is owned by the single role thread.
-    if let Some(file) = unsafe { (*(&raw mut LOG_FILE)).as_mut() } {
+    if let Some(file) = lock_logger()
+        .file
+        .as_mut()
+    {
         let _ = file.write_all(&record);
     }
-}
-
-/// C variadic entry kept for callers not yet on the macros (adapter
-/// `log-variadic`). Formatting stays with `vasprintf`.
-unsafe fn log_vwrite(mut msg: *const ::core::ffi::c_char, mut ap: ::core::ffi::VaList, prefix: &[u8]) {
-    let mut s: *mut ::core::ffi::c_char = ptr::null_mut();
-    if !log_enabled() {
-        return;
-    }
-    if vasprintf(&raw mut s, msg, ap.clone()) == -1 as i32 {
-        return;
-    }
-    log_write_bytes(prefix, ::core::ffi::CStr::from_ptr(s).to_bytes());
-    free(s as *mut ::core::ffi::c_void);
 }
 
 /// `"%lld.%06d %s%s\n"` with the message vis-escaped. A refused allocation
@@ -234,7 +246,7 @@ fn log_record(tv: &timeval, prefix: &[u8], message: &[u8]) -> Result<Vec<u8>, Tr
     escaped.try_reserve(message.len() * 4)?;
     strvisx_into(&mut escaped, message, LOG_VIS_FLAGS);
     try_build_bytes(|record| {
-        write!(record, "{}.{:06} ", tv.tv_sec as i64, tv.tv_usec as i32,);
+        write!(record, "{}.{:06} ", tv.tv_sec, tv.tv_usec);
         record.bytes(prefix);
         record.bytes(&escaped);
         record.bytes(b"\n");
@@ -244,8 +256,7 @@ fn log_record(tv: &timeval, prefix: &[u8], message: &[u8]) -> Result<Vec<u8>, Tr
 /// Logs a debug message; arguments use `format!` syntax, raw bytes go through
 /// [`LogBytes`]. Nothing is formatted while the log is closed.
 ///
-/// Exported at the crate root (`crate::log_debug!`) because this module still
-/// defines the C variadic `log_debug` of the same name.
+/// Exported at the crate root as `crate::log_debug!`.
 #[macro_export]
 macro_rules! log_debug {
     ($($arg:tt)*) => {
@@ -254,13 +265,6 @@ macro_rules! log_debug {
         }
     };
 }
-pub unsafe extern "C" fn log_debug(mut msg: *const ::core::ffi::c_char, mut c2rust_args: ...) {
-    if !log_enabled() {
-        return;
-    }
-    log_vwrite(msg, c2rust_args.clone(), b"");
-}
-
 const FATALX_PREFIX: &[u8] = b"fatal: ";
 
 /// `"fatal: %s: "` with the glibc text for `error`. C used a 256-byte buffer;
@@ -268,7 +272,7 @@ const FATALX_PREFIX: &[u8] = b"fatal: ";
 fn fatal_prefix(error: Errno) -> Vec<u8> {
     // SAFETY: `strerror` returns a NUL-terminated string valid until the next
     // call on this thread.
-    let reason = unsafe { ::core::ffi::CStr::from_ptr(strerror(error as i32)) };
+    let reason = unsafe { CStr::from_ptr(strerror(error as i32)) };
     let mut prefix = FATALX_PREFIX.to_vec();
     prefix.extend_from_slice(reason.to_bytes());
     prefix.extend_from_slice(b": ");
@@ -318,25 +322,12 @@ macro_rules! fatalx {
     };
 }
 
-#[cold]
-pub unsafe extern "C" fn fatal(mut msg: *const ::core::ffi::c_char, mut c2rust_args: ...) -> ! {
-    // The C callers still report through `errno`; read it once, here.
-    let prefix = fatal_prefix(Errno::last());
-    log_vwrite(msg, c2rust_args.clone(), &prefix);
-    exit_fatal()
-}
-#[cold]
-pub unsafe extern "C" fn fatalx(mut msg: *const ::core::ffi::c_char, mut c2rust_args: ...) -> ! {
-    log_vwrite(msg, c2rust_args.clone(), FATALX_PREFIX);
-    exit_fatal()
-}
-
 #[cfg(test)]
 mod tests {
     //! The logger is process-global, so most cases re-run this test binary as a
     //! child in a private directory under `_ref/tmp` and inspect what it wrote.
 
-    use crate::app::log::LogBytes;
+    use crate::app::log::{LOGGER, LogBytes, log_enabled, log_get_level};
 
     #[test]
     fn byte_argument_borrows_all_input_bytes() {
@@ -348,6 +339,19 @@ mod tests {
     #[test]
     fn old_null_c_string_entry_keeps_its_placeholder() {
         assert_eq!(unsafe { LogBytes::c_str(core::ptr::null()) }.0, b"(null)");
+    }
+
+    #[test]
+    fn a_poisoned_mutex_does_not_panic_the_logger() {
+        let panic = std::panic::catch_unwind(|| {
+            let _logger = LOGGER
+                .lock()
+                .expect("the logger should start unpoisoned");
+            panic!("poison the logger");
+        });
+        assert!(panic.is_err());
+        let _ = log_get_level();
+        let _ = log_enabled();
     }
 
     /// Allocation failure of the logfile path and record builders.
@@ -373,10 +377,9 @@ mod tests {
         const PATH_NAME_LEN: usize = 230;
         const PATH_GROWTH: usize = 5 + PATH_NAME_LEN;
 
-        /// Message body. glibc `vasprintf` asks for `len + 1` at or below 200
-        /// bytes; escaping reserves `4 * len`. The record growth is the 18-byte
-        /// `"%lld.%06d "` prefix (10-digit seconds) plus the body, which is none of
-        /// those sizes.
+        /// Message body. Escaping reserves `4 * len`. The record growth is the
+        /// 18-byte `"%lld.%06d "` prefix (10-digit seconds) plus the body, which is
+        /// a different size.
         const MESSAGE_LEN: usize = 181;
         const RECORD_PREFIX_LEN: usize = 18;
         const RECORD_GROWTH: usize = RECORD_PREFIX_LEN + MESSAGE_LEN;
@@ -384,7 +387,6 @@ mod tests {
         const _: () = assert!(PATH_GROWTH > 16);
         const _: () = assert!(PATH_GROWTH != 5 && PATH_GROWTH != 8);
         const _: () = assert!(MESSAGE_LEN <= 200);
-        const _: () = assert!(RECORD_GROWTH != MESSAGE_LEN + 1);
         const _: () = assert!(RECORD_GROWTH != 4 * MESSAGE_LEN);
 
         const PATH_ENV: &str = "SOMA_LOG_ALLOC_PATH_CHILD";
@@ -530,14 +532,12 @@ mod tests {
                 return;
             }
             let name = CString::new(vec![b'n'; PATH_NAME_LEN]).unwrap();
-            unsafe {
-                log_add_level();
-                log_open(c"path-seed".as_ptr());
-                log_debug(c"seed-open".as_ptr());
-                arm_interposer();
-                log_open(name.as_ptr());
-                log_debug(c"path-opened".as_ptr());
-            }
+            log_add_level();
+            log_open(b"path-seed");
+            crate::log_debug!("seed-open");
+            arm_interposer();
+            log_open(name.as_bytes());
+            crate::log_debug!("path-opened");
             std::fs::write(PROCEEDED, b"1").expect("failed to record path allocation progress");
         }
 
@@ -546,14 +546,12 @@ mod tests {
             if std::env::var_os(RECORD_ENV).is_none() {
                 return;
             }
-            let payload = CString::new(vec![b'x'; MESSAGE_LEN]).unwrap();
-            unsafe {
-                log_add_level();
-                log_open(c"record-alloc".as_ptr());
-                arm_interposer();
-                log_debug(c"%s".as_ptr(), payload.as_ptr());
-                log_debug(c"next-record-ok".as_ptr());
-            }
+            let payload = vec![b'x'; MESSAGE_LEN];
+            log_add_level();
+            log_open(b"record-alloc");
+            arm_interposer();
+            crate::log_debug!("{}", LogBytes(&payload));
+            crate::log_debug!("next-record-ok");
             std::fs::write(PROCEEDED, b"1").expect("failed to record record allocation progress");
         }
 
@@ -675,20 +673,21 @@ mod tests {
     }
 
     /// Ownership of the logfile (who opens it, how it is written, when its
-    /// descriptor goes away) and the output of the variadic and macro entries.
+    /// descriptor goes away) and the output of the native macro entries.
     mod ownership {
-        use std::ffi::{CStr, CString};
+        use std::ffi::CStr;
         use std::fs;
         use std::os::fd::AsRawFd;
         use std::os::unix::ffi::OsStrExt;
         use std::path::{Path, PathBuf};
         use std::process::{Command, Output};
+        use std::ptr;
 
         use nix::errno::Errno;
         use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 
         use crate::app::log::*;
-        use crate::platform::libc_bindings::{__errno_location, ENOENT, strerror};
+        use crate::platform::libc_bindings::{ENOENT, strerror};
 
         const CHILD_ENV: &str = "SOMA_LOG_OWNERSHIP_CHILD";
         const CHILD_TEST: &str = "app::log::tests::ownership::scenario_child";
@@ -793,7 +792,7 @@ mod tests {
         fn log_macro_keeps_raw_argument_bytes_for_escaping() {
             let run = Scenario::run("macro-raw-bytes");
             run.assert_success();
-            // Same escaping as the variadic path: raw bytes reach vis unchanged.
+            // Raw bytes reach vis unchanged.
             assert_eq!(run.log_messages(), vec![b"raw \\377 tail 42\\tx".to_vec()]);
         }
 
@@ -839,47 +838,45 @@ mod tests {
             let Some(scenario) = std::env::var_os(CHILD_ENV) else {
                 return;
             };
-            unsafe {
-                match scenario
-                    .as_os_str()
-                    .as_bytes()
-                {
-                    b"reopen" => child_reopen(),
-                    b"append" => child_append(),
-                    b"cloexec" => child_cloexec(),
-                    b"disabled" => child_disabled(),
-                    b"failed-open" => child_failed_open(),
-                    b"raw-bytes" => child_raw_bytes(),
-                    b"fatal" => child_fatal(),
-                    b"macro-raw-bytes" => child_macro_raw_bytes(),
-                    b"macro-disabled" => child_macro_disabled(),
-                    b"macro-fatal" => child_macro_fatal(),
-                    b"macro-fatalx" => child_macro_fatalx(),
-                    other => panic!("unknown scenario {}", String::from_utf8_lossy(other)),
-                }
+            match scenario
+                .as_os_str()
+                .as_bytes()
+            {
+                b"reopen" => child_reopen(),
+                b"append" => child_append(),
+                b"cloexec" => child_cloexec(),
+                b"disabled" => child_disabled(),
+                b"failed-open" => child_failed_open(),
+                b"raw-bytes" => child_raw_bytes(),
+                b"fatal" => child_fatal(),
+                b"macro-raw-bytes" => child_macro_raw_bytes(),
+                b"macro-disabled" => child_macro_disabled(),
+                b"macro-fatal" => child_macro_fatal(),
+                b"macro-fatalx" => child_macro_fatalx(),
+                other => panic!("unknown scenario {}", String::from_utf8_lossy(other)),
             }
         }
 
-        unsafe fn child_reopen() {
-            let name = c"reopen";
-            let path = log_file_path(name.as_ptr());
+        fn child_reopen() {
+            let name = b"reopen";
+            let path = log_file_path(name);
 
             log_add_level();
-            log_open(name.as_ptr());
+            log_open(name);
             assert_eq!(
                 open_descriptors_for(&path),
                 vec![log_descriptor()],
                 "the first open should leave exactly one descriptor on the logfile",
             );
-            log_debug(c"before reopen".as_ptr());
+            crate::log_debug!("before reopen");
 
-            log_open(name.as_ptr());
+            log_open(name);
             assert_eq!(
                 open_descriptors_for(&path),
                 vec![log_descriptor()],
                 "reopening should have closed the previous descriptor",
             );
-            log_debug(c"after reopen".as_ptr());
+            crate::log_debug!("after reopen");
 
             log_close();
             assert!(!log_enabled(), "closing should drop the owner");
@@ -893,20 +890,22 @@ mod tests {
             log_close();
         }
 
-        unsafe fn child_append() {
-            let name = c"append";
-            fs::write(log_file_path(name.as_ptr()), b"seed line\n").expect("failed to seed the logfile");
+        fn child_append() {
+            let name = b"append";
+            fs::write(log_file_path(name), b"seed line\n").expect("failed to seed the logfile");
 
             log_add_level();
-            log_open(name.as_ptr());
-            log_debug(c"appended".as_ptr());
+            log_open(name);
+            crate::log_debug!("appended");
         }
 
-        unsafe fn child_cloexec() {
+        fn child_cloexec() {
             log_add_level();
-            log_open(c"cloexec".as_ptr());
+            log_open(b"cloexec");
 
-            let file = (*(&raw const LOG_FILE))
+            let logger = lock_logger();
+            let file = logger
+                .file
                 .as_ref()
                 .expect("the logfile should be open");
             let flags = FdFlag::from_bits_retain(
@@ -918,48 +917,41 @@ mod tests {
             );
         }
 
-        unsafe fn child_disabled() {
-            log_open(c"disabled".as_ptr());
+        fn child_disabled() {
+            log_open(b"disabled");
             assert!(!log_enabled(), "log level 0 must not open a logfile");
-            log_debug(c"dropped".as_ptr());
+            crate::log_debug!("dropped");
         }
 
-        unsafe fn child_failed_open() {
-            let name = c"failed-open";
-            fs::create_dir(log_file_path(name.as_ptr())).expect("failed to block the logfile path");
+        fn child_failed_open() {
+            let name = b"failed-open";
+            fs::create_dir(log_file_path(name)).expect("failed to block the logfile path");
 
             log_add_level();
-            log_open(name.as_ptr());
+            log_open(name);
             assert!(!log_enabled(), "a failed open must leave no owner");
-            log_debug(c"dropped".as_ptr());
+            crate::log_debug!("dropped");
         }
 
-        unsafe fn child_raw_bytes() {
-            let name = CString::new(b"raw-caf\xe9".as_slice()).unwrap();
+        fn child_raw_bytes() {
             log_add_level();
-            log_open(name.as_ptr());
-            log_debug(
-                c"raw %s tail".as_ptr(),
-                CString::new(b"\xff".as_slice())
-                    .unwrap()
-                    .as_ptr(),
-            );
+            log_open(b"raw-caf\xe9");
+            crate::log_debug!("raw {} tail", LogBytes(b"\xff"));
         }
 
-        unsafe fn child_fatal() {
+        fn child_fatal() {
             log_add_level();
-            log_open(c"fatal".as_ptr());
-            *__errno_location() = ENOENT;
-            fatal(c"boom".as_ptr());
+            log_open(b"fatal");
+            crate::fatal!(Errno::ENOENT, "boom");
         }
 
-        unsafe fn child_macro_raw_bytes() {
+        fn child_macro_raw_bytes() {
             log_add_level();
-            log_open(c"macro".as_ptr());
+            log_open(b"macro");
             crate::log_debug!("raw {} tail {}\t{}", LogBytes::new(b"\xff"), 42, LogBytes::new(b"x"));
         }
 
-        unsafe fn child_macro_disabled() {
+        fn child_macro_disabled() {
             struct Panics;
             impl fmt::Display for Panics {
                 fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -970,25 +962,27 @@ mod tests {
             // Outside a log message the wrapper falls back to a lossy rendering.
             assert_eq!(LogBytes::new(b"a\xffb").to_string(), "a\u{fffd}b");
             // A null C string prints like glibc's `%s`: an unidentified client has no name yet.
-            assert_eq!(LogBytes::c_str(ptr::null()).to_string(), "(null)");
+            assert_eq!(unsafe { LogBytes::c_str(ptr::null()) }.to_string(), "(null)");
         }
 
-        unsafe fn child_macro_fatal() {
+        fn child_macro_fatal() {
             log_add_level();
-            log_open(c"macro-fatal".as_ptr());
+            log_open(b"macro-fatal");
             crate::fatal!(Errno::ENOENT, "boom {}", 7);
         }
 
-        unsafe fn child_macro_fatalx() {
+        fn child_macro_fatalx() {
             log_add_level();
-            log_open(c"macro-fatalx".as_ptr());
+            log_open(b"macro-fatalx");
             crate::fatalx!("bad {}", LogBytes::new(b"\xff"));
         }
 
         // -- Child observation --------------------------------------------
 
-        unsafe fn log_descriptor() -> i32 {
-            (*(&raw const LOG_FILE))
+        fn log_descriptor() -> i32 {
+            let logger = lock_logger();
+            logger
+                .file
                 .as_ref()
                 .expect("the logfile should be open")
                 .as_raw_fd()

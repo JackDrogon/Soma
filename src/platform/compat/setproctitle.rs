@@ -1,3 +1,4 @@
+use crate::platform::bytes::build_c_string_or_fatal;
 pub use crate::platform::libc_bindings::PR_SET_NAME;
 use crate::platform::libc_bindings::{getprogname, prctl, snprintf, strrchr, vsnprintf};
 use std::ptr;
@@ -8,6 +9,8 @@ pub unsafe extern "C" fn setproctitle(mut fmt: *const ::core::ffi::c_char, mut c
     let mut cp: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut ap: ::core::ffi::VaList;
     let mut used: i32 = 0;
+    let program_name = getprogname();
+    let program_name = build_c_string_or_fatal(|writer| writer.bytes(&program_name));
     ap = c2rust_args.clone();
     vsnprintf(
         &raw mut title as *mut ::core::ffi::c_char,
@@ -19,7 +22,7 @@ pub unsafe extern "C" fn setproctitle(mut fmt: *const ::core::ffi::c_char, mut c
         &raw mut name as *mut ::core::ffi::c_char,
         size_of::<[::core::ffi::c_char; 16]>(),
         b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
-        getprogname(),
+        program_name.as_ptr(),
         &raw mut title as *mut ::core::ffi::c_char,
     );
     if used >= size_of::<[::core::ffi::c_char; 16]>() as i32 {

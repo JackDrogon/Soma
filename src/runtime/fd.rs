@@ -1,5 +1,5 @@
 use std::io;
-use std::os::fd::{BorrowedFd, RawFd};
+use std::os::fd::BorrowedFd;
 
 use nix::sys::stat::{SFlag, fstat, major, minor};
 
@@ -22,12 +22,7 @@ pub(crate) enum ImmediateKind {
     Zero,
 }
 
-pub(crate) fn classify(fd: RawFd) -> io::Result<FdClass> {
-    if fd < 0 {
-        return Err(io::Error::from_raw_os_error(nix::errno::Errno::EBADF as i32));
-    }
-    // SAFETY: callers keep the descriptor open for this borrowed fstat call.
-    let descriptor = unsafe { BorrowedFd::borrow_raw(fd) };
+pub(crate) fn classify(descriptor: BorrowedFd<'_>) -> io::Result<FdClass> {
     let metadata = fstat(descriptor).map_err(io::Error::from)?;
     let file_type = SFlag::from_bits_truncate(metadata.st_mode) & SFlag::S_IFMT;
 
@@ -59,24 +54,22 @@ mod tests {
 
     use std::fs::{File, OpenOptions};
     use std::io::{self, Read, Write};
-    use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+    use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd};
     use std::os::unix::net::UnixStream;
     use std::process::{Command, Stdio};
 
-    use crate::platform::libc_bindings::{_exit, EBADF, F_GETFL, fcntl, forkpty, waitpid};
+    use nix::fcntl::{FcntlArg, fcntl};
 
-    fn assert_class_preserves_status_flags(fd: RawFd, expected: FdClass) {
-        // SAFETY: the caller keeps fd owned and open for this complete observation.
-        let before = unsafe { fcntl(fd, F_GETFL) };
-        assert!(before >= 0, "F_GETFL before classify failed: {}", io::Error::last_os_error());
+    use crate::platform::libc_bindings::{_exit, forkpty, waitpid};
 
-        assert_eq!(classify(fd).expect("descriptor classification failed"), expected);
+    fn assert_class_preserves_status_flags(descriptor: BorrowedFd<'_>, expected: FdClass) {
+        let before = fcntl(descriptor, FcntlArg::F_GETFL).expect("F_GETFL before classify failed");
 
-        // SAFETY: classify only borrowed fd, so the caller still owns an open descriptor.
-        let after = unsafe { fcntl(fd, F_GETFL) };
-        assert!(after >= 0, "F_GETFL after classify failed: {}", io::Error::last_os_error());
+        assert_eq!(classify(descriptor).expect("descriptor classification failed"), expected);
+
+        let after = fcntl(descriptor, FcntlArg::F_GETFL).expect("F_GETFL after classify failed");
         assert_eq!(after, before, "classification changed descriptor status flags");
-        eprintln!("TRACE class={expected:?} fd={fd} flags={after:#x}");
+        eprintln!("TRACE class={expected:?} fd={} flags={after:#x}", descriptor.as_raw_fd());
     }
 
     fn regular_file_is_immediate_and_remains_owned_by_the_caller() -> io::Result<()> {
@@ -87,7 +80,7 @@ mod tests {
             .write(true)
             .open(&path)?;
 
-        assert_class_preserves_status_flags(file.as_raw_fd(), FdClass::Immediate(ImmediateKind::RegularFile));
+        assert_class_preserves_status_flags(file.as_fd(), FdClass::Immediate(ImmediateKind::RegularFile));
         file.write_all(b"owned")?;
         assert_eq!(
             file.metadata()?
@@ -107,7 +100,7 @@ mod tests {
             .stdout
             .take()
             .expect("child stdout was not piped");
-        assert_class_preserves_status_flags(pipe.as_raw_fd(), FdClass::Pollable);
+        assert_class_preserves_status_flags(pipe.as_fd(), FdClass::Pollable);
         let mut pipe_bytes = [0; 4];
         pipe.read_exact(&mut pipe_bytes)?;
         assert_eq!(&pipe_bytes, b"pipe");
@@ -118,8 +111,8 @@ mod tests {
         );
 
         let (mut left, mut right) = UnixStream::pair()?;
-        assert_class_preserves_status_flags(left.as_raw_fd(), FdClass::Pollable);
-        assert_class_preserves_status_flags(right.as_raw_fd(), FdClass::Pollable);
+        assert_class_preserves_status_flags(left.as_fd(), FdClass::Pollable);
+        assert_class_preserves_status_flags(right.as_fd(), FdClass::Pollable);
         left.write_all(b"socket")?;
         let mut socket_bytes = [0; 6];
         right.read_exact(&mut socket_bytes)?;
@@ -142,7 +135,7 @@ mod tests {
 
         // SAFETY: only the parent reaches this point and it exclusively owns master.
         let master = unsafe { File::from_raw_fd(master) };
-        assert_class_preserves_status_flags(master.as_raw_fd(), FdClass::Pollable);
+        assert_class_preserves_status_flags(master.as_fd(), FdClass::Pollable);
 
         let mut status = 0;
         // SAFETY: pid is the unreaped child returned by forkpty.
@@ -158,7 +151,7 @@ mod tests {
             .read(true)
             .write(true)
             .open("/dev/null")?;
-        assert_class_preserves_status_flags(null.as_raw_fd(), FdClass::Immediate(ImmediateKind::Null));
+        assert_class_preserves_status_flags(null.as_fd(), FdClass::Immediate(ImmediateKind::Null));
         null.write_all(b"null0000")?;
         let mut null_bytes = [0; 4];
         let null_read = null.read(&mut null_bytes)?;
@@ -169,7 +162,7 @@ mod tests {
             .read(true)
             .write(true)
             .open("/dev/full")?;
-        assert_class_preserves_status_flags(full.as_raw_fd(), FdClass::Immediate(ImmediateKind::Full));
+        assert_class_preserves_status_flags(full.as_fd(), FdClass::Immediate(ImmediateKind::Full));
         let mut full_bytes = [1; 4];
         full.read_exact(&mut full_bytes)?;
         assert_eq!(full_bytes, [0; 4]);
@@ -187,19 +180,13 @@ mod tests {
             .read(true)
             .write(true)
             .open("/dev/zero")?;
-        assert_class_preserves_status_flags(zero.as_raw_fd(), FdClass::Immediate(ImmediateKind::Zero));
+        assert_class_preserves_status_flags(zero.as_fd(), FdClass::Immediate(ImmediateKind::Zero));
         zero.write_all(b"zeroprob")?;
         let mut zero_bytes = [1; 8];
         zero.read_exact(&mut zero_bytes)?;
         eprintln!("TRACE device=zero write=8 read=8 bytes={zero_bytes:?}");
         assert_eq!(zero_bytes, [0; 8]);
         Ok(())
-    }
-
-    fn invalid_descriptor_reports_ebadf() {
-        let error = classify(-1).expect_err("invalid descriptor was classified");
-        eprintln!("TRACE invalid_fd=-1 error_kind={:?} errno={:?}", error.kind(), error.raw_os_error());
-        assert_eq!(error.raw_os_error(), Some(EBADF));
     }
 
     #[test]
@@ -209,7 +196,7 @@ mod tests {
             .split_once("::")
             .expect("test module has no crate prefix")
             .1;
-        for case in ["regular", "pipe-socket", "pty", "memory-devices", "invalid"] {
+        for case in ["regular", "pipe-socket", "pty", "memory-devices"] {
             let status = Command::new("/usr/bin/prlimit")
                 .args([
                     "--core=0",
@@ -254,10 +241,6 @@ exec "${SANDBOX_BWRAP[@]}" --setenv SOMA_FD_CLASS_CASE "$3" \
             "pipe-socket" => pipe_and_socketpair_remain_pollable_and_usable(),
             "pty" => owned_pty_remains_pollable(),
             "memory-devices" => linux_memory_devices_are_explicit_immediate_classes_with_real_io(),
-            "invalid" => {
-                invalid_descriptor_reports_ebadf();
-                Ok(())
-            }
             other => panic!("unknown descriptor case: {other}"),
         }
     }

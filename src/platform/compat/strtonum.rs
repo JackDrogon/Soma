@@ -5,9 +5,6 @@
 //! whitespace, an optional sign) but rejects trailing bytes and out-of-range
 //! values instead of truncating or clamping.
 
-use core::ffi::{CStr, c_char};
-use std::ptr;
-
 use crate::platform::is_c_space;
 
 /// Why a string is not a number within the requested range.
@@ -28,20 +25,10 @@ impl StrtonumError {
             Self::TooLarge => b"too large",
         }
     }
-
-    /// The message tmux prints after the offending value.
-    #[inline]
-    pub(crate) const fn as_cstr(self) -> &'static CStr {
-        match self {
-            Self::Invalid => c"invalid",
-            Self::TooSmall => c"too small",
-            Self::TooLarge => c"too large",
-        }
-    }
 }
 
 /// Parses `src` as a decimal number in `min..=max`.
-pub(crate) fn strtonum_bytes(src: &[u8], min: i64, max: i64) -> Result<i64, StrtonumError> {
+pub(crate) fn strtonum(src: &[u8], min: i64, max: i64) -> Result<i64, StrtonumError> {
     if min > max {
         return Err(StrtonumError::Invalid);
     }
@@ -97,41 +84,11 @@ pub(crate) fn strtonum_bytes(src: &[u8], min: i64, max: i64) -> Result<i64, Strt
     }
 }
 
-/// C adapter for `strtonum(3)`: returns 0 and points `*errstrp` at the reason on
-/// failure, or stores null on success. Unlike libc it does not set `errno`: no
-/// caller reads it, every one checks `errstr`.
-///
-/// # Safety
-/// `numstr` must be a C string; `errstrp` must be null or writable.
-pub(crate) unsafe fn strtonum(
-    numstr: *const c_char,
-    minval: i64,
-    maxval: i64,
-    errstrp: *mut *const c_char,
-) -> i64 {
-    // SAFETY: the caller guarantees `numstr` is a C string.
-    let src = unsafe { CStr::from_ptr(numstr) }.to_bytes();
-    let result = strtonum_bytes(src, minval, maxval);
-    let errstr = result
-        .err()
-        .map_or(ptr::null(), |error| {
-            error
-                .as_cstr()
-                .as_ptr()
-        });
-    if !errstrp.is_null() {
-        // SAFETY: the caller guarantees a non-null `errstrp` is writable.
-        unsafe { *errstrp = errstr };
-    }
-    result.unwrap_or(0)
-}
-
 // The byte parser replaced the C2Rust translation (over libc `strtoll`) after a
 // differential run over every string of up to four bytes from digits, signs,
 // C spaces, `x` and 0xa0, the i64 edges and 100,000 random strings, each against
-// seven bound pairs (812,798 calls; identical value, errstr and errno). The
-// adapter has since stopped writing errno, which no caller reads. These cases
-// pin each rule.
+// seven bound pairs (812,798 calls; identical values and error classifications).
+// These cases pin each rule.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,40 +96,27 @@ mod tests {
 
     #[test]
     fn accepts_leading_c_space_and_a_sign() {
-        assert_eq!(strtonum_bytes(b"42", 0, 100), Ok(42));
-        assert_eq!(strtonum_bytes(b" \t\x0b+007", 0, 100), Ok(7));
-        assert_eq!(strtonum_bytes(b"-5", -5, 5), Ok(-5));
+        assert_eq!(strtonum(b"42", 0, 100), Ok(42));
+        assert_eq!(strtonum(b" \t\x0b+007", 0, 100), Ok(7));
+        assert_eq!(strtonum(b"-5", -5, 5), Ok(-5));
     }
 
     #[test]
     fn rejects_empty_trailing_and_non_c_space() {
         for src in [&b""[..], b"-", b" ", b"12x", b"1 ", b"\xa012", b"0x1", b"12\0ignored"] {
-            assert_eq!(strtonum_bytes(src, i64::MIN, i64::MAX), Err(Invalid), "{src:?}");
+            assert_eq!(strtonum(src, i64::MIN, i64::MAX), Err(Invalid), "{src:?}");
         }
-        assert_eq!(strtonum_bytes(b"1", 5, 1), Err(Invalid));
+        assert_eq!(strtonum(b"1", 5, 1), Err(Invalid));
     }
 
     #[test]
     fn range_errors_follow_the_side_even_on_overflow() {
-        assert_eq!(strtonum_bytes(b"9223372036854775807", i64::MIN, i64::MAX), Ok(i64::MAX));
-        assert_eq!(strtonum_bytes(b"-9223372036854775808", i64::MIN, i64::MAX), Ok(i64::MIN));
-        assert_eq!(strtonum_bytes(b"9223372036854775808", i64::MIN, i64::MAX), Err(TooLarge));
-        assert_eq!(strtonum_bytes(b"-9223372036854775809", 0, 1), Err(TooSmall));
-        assert_eq!(strtonum_bytes(b"101", 0, 100), Err(TooLarge));
-        assert_eq!(strtonum_bytes(b"0", 1, i64::MAX), Err(TooSmall));
-    }
-
-    #[test]
-    fn c_adapter_reports_through_errstr() {
-        let mut errstr: *const c_char = c"sentinel".as_ptr();
-        let value = unsafe { strtonum(c"12".as_ptr(), 0, 100, &raw mut errstr) };
-        assert_eq!((value, errstr.is_null()), (12, true));
-
-        let value = unsafe { strtonum(c"200".as_ptr(), 0, 100, &raw mut errstr) };
-        assert_eq!((value, unsafe { CStr::from_ptr(errstr) }), (0, c"too large"));
-
-        let value = unsafe { strtonum(c"x".as_ptr(), 0, 100, ptr::null_mut()) };
-        assert_eq!(value, 0);
+        assert_eq!(strtonum(b"9223372036854775807", i64::MIN, i64::MAX), Ok(i64::MAX));
+        assert_eq!(strtonum(b"-9223372036854775808", i64::MIN, i64::MAX), Ok(i64::MIN));
+        assert_eq!(strtonum(b"9223372036854775808", i64::MIN, i64::MAX), Err(TooLarge));
+        assert_eq!(strtonum(b"-9223372036854775809", 0, 1), Err(TooSmall));
+        assert_eq!(strtonum(b"101", 0, 100), Err(TooLarge));
+        assert_eq!(strtonum(b"0", 1, i64::MAX), Err(TooSmall));
     }
 
     #[test]

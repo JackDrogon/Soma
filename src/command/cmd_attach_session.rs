@@ -1,64 +1,58 @@
-use crate::app::core::CoreHandle;
-use crate::app::server::clients as server_clients;
-pub use crate::app::server_client::client;
+use crate::app::server::{server_clients, server_proc};
+pub use crate::app::server_client::Client;
 use crate::app::server_client::{
     server_client_check_nested, server_client_detach, server_client_open, server_client_set_flags,
     server_client_set_key_table, server_client_set_session,
 };
-pub use crate::command::cmd_find::cmd_find_state;
+use crate::app::tmux::c_bytes;
+pub use crate::command::cmd_find::FindState;
 use std::ptr;
 
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::command::cmd_queue::cmdq_get_client;
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::events::events_fire_client;
-use crate::format::format_single_bytes;
-pub use crate::mux::session::session;
+use crate::events::{Notification, NotificationData, events_fire};
+use crate::format::format_single;
+pub use crate::mux::session::Session;
 
-pub use crate::mux::window::{window_pane, winlink};
-pub use crate::process::proc::msgtype;
-use crate::process::proc::proc_send;
+pub use crate::mux::window::{Pane, WinLink};
+pub use crate::process::proc::MessageType;
 use std::ffi::{CStr, CString};
 
-pub use crate::command::arguments::args_parse;
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+pub use crate::command::arguments::ArgumentParseSpec;
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
 use crate::command::cmd::cmd_get_args;
-use crate::command::cmd_find::{cmd_find_from_winlink, cmd_find_from_winlink_pane, cmd_find_target};
-use crate::command::cmd_queue::{QueueStateFlags, cmdq_error_fmt, cmdq_get_current, cmdq_get_flags};
-use crate::config::cfg::{cfg_finished, cfg_show_causes};
+use crate::command::cmd_find::{cmd_find_from_winlink, cmd_find_from_winlink_pane, find_target};
+use crate::command::cmd_queue::{CmdCtx, QueueStateFlags};
+use crate::config::cfg::{ConfigState, cfg_show_causes};
 use crate::environment::environ_update;
 use crate::mux::session::{session_set_current, sessions_empty};
 use crate::mux::window::window_set_active_pane;
-use crate::platform::bytes::build_c_string_or_fatal;
-use crate::platform::libc_bindings::{free, getuid, strcspn};
+use crate::platform::bytes::{build_c_string_or_fatal, c_string_bytes};
+use crate::platform::libc_bindings::{getuid, strcspn};
+use bstr::BString;
 
 use crate::process::proc::proc_get_peer_uid;
-pub const CLIENT_ATTACHED: i32 = 0x80 as i32;
-pub const CLIENT_READONLY: i32 = 0x800 as i32;
-pub const CLIENT_CONTROL: i32 = 0x2000 as i32;
-pub const CLIENT_IGNORESIZE: i32 = 0x20000 as i32;
-pub static cmd_attach_session_entry: cmd_entry = cmd_entry {
+
+pub static cmd_attach_session_entry: CommandEntry = CommandEntry {
     name: c"attach-session",
     alias: Some(c"attach"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"c:dEf:rt:x",
         lower: 0,
         upper: 0,
         cb: None,
     },
     usage: c"[-dErx] [-c working-directory] [-f flags] [-t target-session]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag::NONE,
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec::NONE,
     flags: CmdEntryFlags::START_SERVER.union(CmdEntryFlags::READ_ONLY),
     exec: cmd_attach_session_exec,
 };
 /// Attach either an explicit client or a new-session command's existing target.
 pub(crate) unsafe fn cmd_attach_session(
-    core: CoreHandle,
-    mut item: *mut cmdq_item,
+    ctx: &CmdCtx<'_, '_>,
     mut tflag: *const ::core::ffi::c_char,
     mut dflag: i32,
     mut xflag: i32,
@@ -67,29 +61,26 @@ pub(crate) unsafe fn cmd_attach_session(
     mut Eflag: i32,
     mut fflag: *const ::core::ffi::c_char,
 ) -> CmdResult {
-    let mut current: *mut cmd_find_state = cmdq_get_current(item);
-    let mut target = cmd_find_state::default();
+    let core = ctx.core_handle();
+    let current = ctx.current();
+    let mut target = FindState::default();
     let mut r#type: TargetKind = TargetKind::Pane;
     let mut flags: FindFlags = FindFlags::empty();
-    let mut c: *mut client = cmdq_get_client(item);
-    let mut c_loop: *mut client = ptr::null_mut();
-    let mut s: *mut session = ptr::null_mut();
-    let mut wl: *mut winlink = ptr::null_mut();
-    let mut wp: *mut window_pane = ptr::null_mut();
-    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut msgtype_0: msgtype = msgtype(0);
+    let mut c: *mut Client = ctx.client();
+    let mut s: *mut Session = ptr::null_mut();
+    let mut wl: *mut WinLink = ptr::null_mut();
+    let mut wp: *mut Pane = ptr::null_mut();
+    let mut msgtype_0: MessageType = MessageType(0);
     let mut uid: u32 = 0;
     if sessions_empty() != 0 {
-        cmdq_error_fmt(item, |message| message.bytes(b"no sessions"));
+        ctx.error_fmt(|message| message.bytes(b"no sessions"));
         return Err(CmdError);
     }
     if c.is_null() {
         return Ok(CmdFlow::Normal);
     }
-    if server_client_check_nested(c) != 0 {
-        cmdq_error_fmt(item, |message| {
-            message.bytes(b"sessions should be nested with care, unset $TMUX to force")
-        });
+    if server_client_check_nested(c) {
+        ctx.error_fmt(|message| message.bytes(b"sessions should be nested with care, unset $TMUX to force"));
         return Err(CmdError);
     }
     if !tflag.is_null()
@@ -102,9 +93,7 @@ pub(crate) unsafe fn cmd_attach_session(
         r#type = TargetKind::Session;
         flags = FindFlags::PREFER_UNATTACHED;
     }
-    if cmd_find_target(&mut target, item, tflag, r#type, flags) != 0 as i32 {
-        return Err(CmdError);
-    }
+    target = find_target(ctx.core(), ctx.item_id(), *current, tflag, r#type, flags)?;
     s = target.session();
     wl = target.winlink();
     wp = target.pane();
@@ -121,105 +110,118 @@ pub(crate) unsafe fn cmd_attach_session(
         }
     }
     if !cflag.is_null() {
-        let cwd = format_single_bytes(core, item, CStr::from_ptr(cflag).to_bytes(), c, s, wl, wp);
-        (*s).cwd = Some(build_c_string_or_fatal(|value| value.bytes(&cwd)));
+        let cwd = format_single(core, ctx.item_id(), CStr::from_ptr(cflag).to_bytes(), c, s, wl, wp);
+        (*s).cwd = Some(BString::from(c_string_bytes(&cwd)));
     }
     if !fflag.is_null() {
-        server_client_set_flags(c, fflag);
+        server_client_set_flags(c, c_bytes!(fflag));
     }
     if rflag != 0 {
-        if (*c).flags & CLIENT_READONLY as u64 != 0 {
-            uid = proc_get_peer_uid((*c).peer);
+        if (*c)
+            .flags
+            .intersects(crate::app::server_client::ClientFlags::READ_ONLY)
+        {
+            let peer_id = (*c)
+                .peer_id()
+                .expect("live client is missing its peer");
+            uid = proc_get_peer_uid(&*server_proc(), peer_id);
             if uid != getuid() {
-                cmdq_error_fmt(item, |message| message.bytes(b"client is read-only"));
+                ctx.error_fmt(|message| message.bytes(b"client is read-only"));
                 return Err(CmdError);
             }
         }
-        (*c).flags |= (CLIENT_READONLY | CLIENT_IGNORESIZE) as u64;
+        (*c).flags
+            .insert(
+                crate::app::server_client::ClientFlags::READ_ONLY
+                    | crate::app::server_client::ClientFlags::IGNORE_SIZE,
+            );
     }
-    (*c).last_session = (*c).session;
+    let previous_session = (&*c).session();
+    (&mut *c).set_last_session(previous_session.as_ref());
     if !(*c)
-        .session
+        .session()
         .is_null()
     {
         if dflag != 0 || xflag != 0 {
             if xflag != 0 {
-                msgtype_0 = msgtype::MSG_DETACHKILL;
+                msgtype_0 = MessageType::MSG_DETACHKILL;
             } else {
-                msgtype_0 = msgtype::MSG_DETACH;
+                msgtype_0 = MessageType::MSG_DETACH;
             }
-            c_loop = server_clients.tqh_first;
-            while !c_loop.is_null() {
-                if !((*c_loop).session != s || c == c_loop) {
+            for c_loop in server_clients!(snapshot) {
+                if !((*c_loop).session() != s || c == c_loop) {
                     server_client_detach(c_loop, msgtype_0);
                 }
-                c_loop = (*c_loop)
-                    .entry
-                    .tqe_next;
             }
         }
         if Eflag == 0 {
             environ_update(
-                (*s).options,
-                (*c).environ,
+                ctx.core()
+                    .options((*s).option_owner()),
+                &(*c).environ,
                 (*s).environ
                     .as_mut(),
             );
         }
         server_client_set_session(c, s);
-        if !cmdq_get_flags(item).contains(QueueStateFlags::REPEAT) {
+        if !ctx
+            .flags()
+            .contains(QueueStateFlags::REPEAT)
+        {
             server_client_set_key_table(c, ptr::null());
         }
     } else {
-        if server_client_open(c, &raw mut cause) != 0 as i32 {
-            cmdq_error_fmt(item, |message| {
+        if let Err(cause) = server_client_open(c) {
+            ctx.error_fmt(|message| {
                 message.bytes(b"open terminal failed: ");
-                message.c_str(cause);
+                message.bytes(&cause);
             });
-            free(cause as *mut ::core::ffi::c_void);
             return Err(CmdError);
         }
         if dflag != 0 || xflag != 0 {
             if xflag != 0 {
-                msgtype_0 = msgtype::MSG_DETACHKILL;
+                msgtype_0 = MessageType::MSG_DETACHKILL;
             } else {
-                msgtype_0 = msgtype::MSG_DETACH;
+                msgtype_0 = MessageType::MSG_DETACH;
             }
-            c_loop = server_clients.tqh_first;
-            while !c_loop.is_null() {
-                if !((*c_loop).session != s || c == c_loop) {
+            for c_loop in server_clients!(snapshot) {
+                if !((*c_loop).session() != s || c == c_loop) {
                     server_client_detach(c_loop, msgtype_0);
                 }
-                c_loop = (*c_loop)
-                    .entry
-                    .tqe_next;
             }
         }
         if Eflag == 0 {
             environ_update(
-                (*s).options,
-                (*c).environ,
+                ctx.core()
+                    .options((*s).option_owner()),
+                &(*c).environ,
                 (*s).environ
                     .as_mut(),
             );
         }
         server_client_set_session(c, s);
         server_client_set_key_table(c, ptr::null());
-        if !(*c).flags & CLIENT_CONTROL as u64 != 0 {
-            proc_send((*c).peer, msgtype::MSG_READY, -1 as i32, ptr::null(), 0 as usize);
+        if !(*c)
+            .flags
+            .intersects(crate::app::server_client::ClientFlags::CONTROL)
+        {
+            let _ = (*c).send(&mut *server_proc(), MessageType::MSG_READY, &[]);
         }
-        events_fire_client(b"client-attached\0".as_ptr() as *const ::core::ffi::c_char, c);
-        (*c).flags |= CLIENT_ATTACHED as u64;
+        events_fire(Notification::ClientAttached(NotificationData::for_client(&mut *c)));
+        (*c).flags
+            .insert(crate::app::server_client::ClientFlags::ATTACHED);
     }
-    if cfg_finished != 0 {
+    if core
+        .state()
+        .with_config_state(ConfigState::is_finished)
+    {
         cfg_show_causes(s);
     }
     Ok(CmdFlow::Normal)
 }
 unsafe fn cmd_attach_session_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     // SAFETY: command arguments remain alive and immutable for this synchronous call.
     let arguments = &*cmd_get_args((command as *const Command).cast_mut());
@@ -236,8 +238,7 @@ unsafe fn cmd_attach_session_exec(
     let cwd = c_argument(b'c');
     let flags = c_argument(b'f');
     cmd_attach_session(
-        io.core_handle(),
-        item,
+        ctx,
         c_pointer(&target),
         arguments.flag_count(b'd') as i32,
         arguments.flag_count(b'x') as i32,

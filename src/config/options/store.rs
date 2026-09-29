@@ -1,0 +1,1282 @@
+use super::entry::OptionEntry;
+use super::error::OptionError;
+use super::name::OptionName;
+use super::value::{ArrayKey, OptionValue, text_or_fatal};
+use crate::app::log::LogBytes;
+use crate::command::cmd::CmdList;
+use crate::config::options::{OptionDef, OptionFlags, OptionKind, OptionScope};
+use crate::platform::bytes::{c_string_bytes, try_build_bytes};
+use crate::terminal::style::Style;
+use bstr::BString;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+/// One option tree: the options set at one scope, and the scope a name that is
+/// not set here is looked up in.
+pub struct OptionStore {
+    /// Ordered by name bytes, the order C's `strcmp` tree listed them in.
+    entries: BTreeMap<BString, Box<OptionEntry>>,
+    /// The global schema scope this local tree inherits when creating an entry.
+    inherits: Option<OptionScope>,
+    global: bool,
+}
+
+impl OptionStore {
+    /// Creates an empty option tree with its inherited schema scope.
+    pub fn new(inherits: Option<OptionScope>) -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            inherits,
+            global: false,
+        }
+    }
+
+    pub(crate) fn new_global() -> Self {
+        let mut options = Self::new(None);
+        options.global = true;
+        options
+    }
+
+    /// Entries set directly in this tree, in C `strcmp` name order.
+    pub fn entries(&self) -> impl Iterator<Item = &OptionEntry> {
+        self.entries
+            .values()
+            .map(Box::as_ref)
+    }
+
+    /// Finds this tree's entry for a byte name, including an accepted old name.
+    pub fn get_only(&self, name: &[u8]) -> Option<&OptionEntry> {
+        let name = c_string_bytes(name);
+        if let Some(entry) = self
+            .entries
+            .get(name)
+        {
+            return Some(entry);
+        }
+        self.entries
+            .get(OptionDef::canonical_name(name))
+            .map(Box::as_ref)
+    }
+
+    /// Finds this tree's entry mutably, including an accepted old name.
+    pub fn get_only_mut(&mut self, name: &[u8]) -> Option<&mut OptionEntry> {
+        let name = c_string_bytes(name);
+        let name = if self
+            .entries
+            .contains_key(name)
+        {
+            name
+        } else {
+            OptionDef::canonical_name(name)
+        };
+        self.entries
+            .get_mut(name)
+            .map(Box::as_mut)
+    }
+
+    /// Snapshots the string items set directly on an array option in key order.
+    pub(crate) fn array_items(&self, name: &[u8]) -> Vec<(ArrayKey, BString)> {
+        let Some(entry) = self.get_only(name) else {
+            return Vec::new();
+        };
+        if !entry.is_array() {
+            return Vec::new();
+        }
+        entry
+            .value
+            .array()
+            .iter()
+            .map(|(key, item)| (key.clone(), item.string()))
+            .collect()
+    }
+
+    /// Sets a string from raw bytes, preserving the existing append and cache path.
+    pub fn set_string(&mut self, name: &[u8], value: impl AsRef<[u8]>, append: bool) -> &mut OptionEntry {
+        let name = c_string_bytes(name);
+        let value = c_string_bytes(value.as_ref());
+        let existing = self.get_only(name);
+        let text = if let Some(existing) = existing.filter(|entry| append && entry.is_string()) {
+            let separator = existing
+                .definition
+                .and_then(|definition| definition.separator)
+                .unwrap_or("")
+                .as_bytes();
+            text_or_fatal(
+                try_build_bytes(|message| {
+                    message.bytes(
+                        existing
+                            .value
+                            .string(),
+                    );
+                    message.bytes(separator);
+                    message.bytes(value);
+                }),
+                "xvasprintf",
+            )
+        } else {
+            BString::from(value)
+        };
+        if existing.is_none() {
+            if OptionName::is_user(name) {
+                self.insert_entry(name, None);
+            } else {
+                self.own_entry(name);
+            }
+        }
+        let entry = self
+            .get_only_mut(name)
+            .expect("the string setter created its entry");
+        if !entry.is_string() {
+            crate::fatalx!("option {} is not a string", LogBytes(name));
+        }
+        entry.value = OptionValue::String(text);
+        entry.cached = false;
+        entry
+    }
+
+    /// Sets a number through the same entry-creation path as the legacy setter.
+    pub fn set_number(&mut self, name: &[u8], value: i64) -> &mut OptionEntry {
+        let name = c_string_bytes(name);
+        Self::refuse_user_option(name);
+        let entry = self.own_entry(name);
+        if !entry.is_number() {
+            crate::fatalx!("option {} is not a number", LogBytes(name));
+        }
+        entry.value = OptionValue::Number(value);
+        entry
+    }
+
+    /// Inserts a fresh schema entry without assigning a value.
+    pub fn insert_empty(&mut self, definition: &'static OptionDef) -> &mut OptionEntry {
+        let name = definition
+            .name
+            .as_bytes();
+        self.insert_entry(name, Some(definition))
+    }
+
+    /// Inserts a fresh schema entry holding its default value.
+    pub fn set_default(&mut self, definition: &'static OptionDef) -> &mut OptionEntry {
+        let command = definition.default_command();
+        self.set_default_prepared(definition, command)
+    }
+
+    /// Inserts a default after any reentrant parsing has completed.
+    pub(crate) fn set_default_prepared(
+        &mut self,
+        definition: &'static OptionDef,
+        command: Option<Rc<CmdList>>,
+    ) -> &mut OptionEntry {
+        let name = definition
+            .name
+            .as_bytes();
+        let option = self.insert_entry(name, Some(definition));
+        // Defaults that do not parse leave the value empty; C ignored those errors too.
+        if definition
+            .flags
+            .contains(OptionFlags::ARRAY)
+        {
+            if definition
+                .default_array
+                .is_empty()
+            {
+                let _ = option.array_assign(
+                    definition
+                        .default_text()
+                        .as_bytes(),
+                );
+            } else {
+                for (index, item) in (0u32..).zip(definition.default_array) {
+                    let _ = option.set_item_text(ArrayKey::Index(index), item.as_bytes(), false);
+                }
+            }
+            return option;
+        }
+        match definition.kind {
+            OptionKind::String => {
+                option.value = OptionValue::String(BString::from(definition.default_text()));
+            }
+            OptionKind::Command => {
+                option.value = OptionValue::Command(command);
+            }
+            _ => {
+                option.value = OptionValue::Number(definition.default_number);
+            }
+        }
+        option
+    }
+
+    /// Only strings can be user options; setting one to anything else is a bug.
+    fn refuse_user_option(name: &[u8]) {
+        if OptionName::is_user(name) {
+            crate::fatalx!("user option {} must be a string", LogBytes(name));
+        }
+    }
+
+    pub(super) fn own_entry(&mut self, name: &[u8]) -> &mut OptionEntry {
+        if self
+            .get_only(name)
+            .is_some()
+        {
+            return self
+                .get_only_mut(name)
+                .expect("the existing entry remains in this store");
+        }
+        let definition = self.parent_definition(name);
+        self.set_default(definition)
+    }
+
+    /// Inserts a fresh entry for `name`, replacing an existing canonical or aliased entry.
+    fn insert_entry(&mut self, name: &[u8], definition: Option<&'static OptionDef>) -> &mut OptionEntry {
+        if self
+            .entries
+            .remove(name)
+            .is_none()
+        {
+            drop(
+                self.entries
+                    .remove(OptionDef::canonical_name(name)),
+            );
+        }
+        let name = BString::from(name);
+        self.entries
+            .insert(
+                name.clone(),
+                Box::new(OptionEntry {
+                    name: name.clone(),
+                    definition,
+                    value: OptionValue::empty(definition),
+                    cached: false,
+                    style: Style::default(),
+                    monitor: None,
+                    fire_count: 0,
+                    fire_time: 0,
+                }),
+            );
+        self.entries
+            .get_mut(&name)
+            .expect("the entry was just inserted")
+    }
+
+    fn parent_definition(&self, name: &[u8]) -> &'static OptionDef {
+        let Some(scope) = self.inherits else {
+            crate::fatalx!("no parent options for {}", LogBytes(name));
+        };
+        let Some(definition) = OptionDef::find(name).filter(|definition| {
+            definition
+                .scope
+                .contains(scope)
+        }) else {
+            crate::fatalx!("{} not in parent options", LogBytes(name));
+        };
+        definition
+    }
+
+    /// Returns the entry for `definition`, creating an empty one when absent.
+    pub(crate) fn entry_or_insert(&mut self, definition: &'static OptionDef) -> &mut OptionEntry {
+        let name = definition
+            .name
+            .as_bytes();
+        if self
+            .get_only(name)
+            .is_none()
+        {
+            self.insert_entry(name, Some(definition));
+        }
+        self.get_only_mut(name)
+            .expect("the array entry exists")
+    }
+
+    /// Removes this tree's entry for `name`, including an accepted old name.
+    pub fn remove(&mut self, name: &[u8]) {
+        let name = c_string_bytes(name);
+        let name = if self
+            .entries
+            .contains_key(name)
+        {
+            name
+        } else {
+            OptionDef::canonical_name(name)
+        };
+        drop(
+            self.entries
+                .remove(name),
+        );
+    }
+
+    /// Stores a parsed command list in a scalar command option.
+    pub fn set_command(&mut self, name: &[u8], value: Rc<CmdList>) -> &mut OptionEntry {
+        let name = c_string_bytes(name);
+        Self::refuse_user_option(name);
+        let option = self.own_entry(name);
+        if !option.is_command() {
+            crate::fatalx!("option {} is not a command", LogBytes(name));
+        }
+        option.value = OptionValue::Command(Some(value));
+        option
+    }
+
+    /// Unsets an option or one array item, restoring a global schema default when required.
+    pub fn unset(
+        &mut self,
+        name: &[u8],
+        key: Option<&[u8]>,
+        prepared_default: Option<Option<Rc<CmdList>>>,
+    ) -> Result<(), OptionError> {
+        let name = c_string_bytes(name);
+        if let Some(key) = key {
+            let Some(option) = self.get_only_mut(name) else {
+                return Ok(());
+            };
+            return option.array_unset(key);
+        }
+        let definition = self
+            .get_only(name)
+            .and_then(OptionEntry::definition);
+        if self.global
+            && let Some(definition) = definition
+        {
+            let command = prepared_default.unwrap_or_else(|| definition.default_command());
+            self.set_default_prepared(definition, command);
+        } else {
+            self.remove(name);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    mod byte_api {
+        use crate::app::core::CoreState;
+        use crate::app::server::tests::message::global_options_guard;
+        use crate::config::options::*;
+        use crate::mux::model::{PaneKey, WindowKey};
+        use crate::mux::window::Pane;
+
+        use super::super::*;
+
+        fn store(inherits: Option<OptionScope>) -> OptionStore {
+            OptionStore {
+                entries: BTreeMap::new(),
+                inherits,
+                global: false,
+            }
+        }
+
+        fn add_definition(options: &mut OptionStore, definition: OptionDef) -> &mut OptionEntry {
+            let definition = Box::leak(Box::new(definition));
+            options.insert_entry(
+                definition
+                    .name
+                    .as_bytes(),
+                Some(definition),
+            )
+        }
+
+        fn bytes(value: &BString) -> &[u8] {
+            value.as_ref()
+        }
+
+        #[test]
+        fn methods_preserve_byte_names_values_parent_lookup_and_item_ownership() {
+            let _guard = global_options_guard();
+            let core = crate::app::core::test_core();
+            let mut options = store(None);
+            let raw_name = [b'@', 0xff, b'n', 0, b'x'];
+            let entry = options.set_string(&raw_name, [0xfe, b'v', 0, b'x'], false);
+            assert_eq!(entry.name(), &[b'@', 0xff, b'n']);
+            assert_eq!(bytes(&entry.to_bytes(None, false)), &[0xfe, b'v']);
+            let initial_name = BString::from(entry.name());
+            let initial_value = entry.to_bytes(None, false);
+            assert_eq!(
+                options
+                    .get_only(&raw_name)
+                    .map(|entry| (BString::from(entry.name()), entry.to_bytes(None, false))),
+                Some((initial_name, initial_value))
+            );
+            assert!(
+                options
+                    .get_only(b"@missing")
+                    .is_none()
+            );
+            assert!(
+                options
+                    .get_only(b"")
+                    .is_none()
+            );
+
+            options
+                .get_only_mut(&raw_name)
+                .expect("raw option is present")
+                .cached = true;
+            options.set_string(&raw_name, b"tail", true);
+            let entry = options
+                .get_only(&raw_name)
+                .expect("raw option is still present");
+            assert_eq!(bytes(&entry.to_bytes(None, false)), &[0xfe, b'v', b't', b'a', b'i', b'l']);
+            assert!(!entry.cached, "the shared setter path must invalidate the style cache");
+            options.set_string(b"@empty", b"", false);
+            assert_eq!(
+                options
+                    .get_only(b"@empty")
+                    .expect("empty option is present")
+                    .to_bytes(None, false),
+                b""
+            );
+
+            {
+                let mut parent = core
+                    .global_window_options()
+                    .borrow_mut();
+                parent.set_string(b"@parent", b"inherited", false);
+                add_definition(
+                    &mut parent,
+                    OptionDef {
+                        name: "test-number",
+                        kind: OptionKind::Number,
+                        ..OptionDef::UNSPECIFIED
+                    },
+                );
+                parent.set_number(b"test-number\0ignored", -42);
+                add_definition(
+                    &mut parent,
+                    OptionDef {
+                        name: "test-command",
+                        kind: OptionKind::Command,
+                        ..OptionDef::UNSPECIFIED
+                    },
+                );
+            }
+            let view = core.options(OptionOwner::GlobalWindow);
+            assert_eq!(view.string(b"@parent"), b"inherited");
+            assert_eq!(view.number(b"test-number"), -42);
+            assert!(
+                view.command(b"test-command")
+                    .is_none()
+            );
+            view.with_entry(b"test-number", |entry| {
+                let entry = entry.expect("number entry is present");
+                assert_eq!(entry.name(), b"test-number");
+                assert_eq!(entry.required_number(b"test-number"), -42);
+            });
+            view.with_entry(b"test-command", |entry| {
+                let entry = entry.expect("command entry is present");
+                assert_eq!(entry.name(), b"test-command");
+                assert!(
+                    entry
+                        .required_command(b"test-command")
+                        .is_none()
+                );
+            });
+
+            let array = add_definition(
+                &mut options,
+                OptionDef {
+                    name: "test-array",
+                    flags: OptionFlags::ARRAY,
+                    ..OptionDef::UNSPECIFIED
+                },
+            );
+            let raw_key = [0xff, b'k'];
+            let raw_value = [0xfe, b'v'];
+            array
+                .array_set(&raw_key, &raw_value, false)
+                .expect("raw array item");
+            array
+                .array_set(b"0", b"zero", false)
+                .expect("indexed array item");
+            array
+                .array_set(b"empty", b"", false)
+                .expect("empty array value");
+
+            let snapshot = options.array_items(b"test-array");
+            assert!(matches!(snapshot[0].0, ArrayKey::Index(0)));
+            assert_eq!(snapshot[0].1, b"zero");
+            assert_eq!(snapshot[1].1, b"");
+            assert_eq!(snapshot[2].1, [0xfe, b'v']);
+            assert!(
+                options
+                    .array_items(b"missing")
+                    .is_empty()
+            );
+
+            let array = options
+                .get_only_mut(b"test-array")
+                .expect("array entry is present");
+            let item = array.array_item(&[0xff, b'k', 0, b'x']);
+            let item = item.expect("raw array item");
+            let owned_key = item.key();
+            let owned_value = item.string();
+            assert_eq!(bytes(&owned_key), &[0xff, b'k']);
+            assert_eq!(bytes(&owned_value), &[0xfe, b'v']);
+            let indexed_item = array
+                .array_item_at(0)
+                .expect("indexed item");
+            let numeric_key_item = array
+                .array_item(b"0")
+                .expect("numeric key item");
+            assert_eq!(indexed_item.key(), numeric_key_item.key());
+            assert_eq!(indexed_item.string(), numeric_key_item.string());
+            let empty_item = array.array_item(b"empty");
+            assert!(
+                bytes(
+                    &empty_item
+                        .expect("empty item")
+                        .string()
+                )
+                .is_empty()
+            );
+            assert!(
+                array
+                    .array_item(b"")
+                    .is_none()
+            );
+            assert!(
+                array
+                    .array_item(b"missing")
+                    .is_none()
+            );
+            assert!(
+                array
+                    .array_item_at(1)
+                    .is_none()
+            );
+            array
+                .array_set(&raw_key, b"changed", false)
+                .expect("replace raw array item");
+            assert_eq!(bytes(&owned_key), &[0xff, b'k']);
+            assert_eq!(bytes(&owned_value), &[0xfe, b'v']);
+
+            let number_array = add_definition(
+                &mut options,
+                OptionDef {
+                    name: "number-array",
+                    kind: OptionKind::Colour,
+                    flags: OptionFlags::ARRAY,
+                    ..OptionDef::UNSPECIFIED
+                },
+            );
+            number_array.store_item(ArrayKey::Index(0), OptionValue::Number(7));
+            let number_item = number_array.array_item_at(0);
+            assert_eq!(
+                number_item
+                    .expect("number item")
+                    .number(),
+                7
+            );
+
+            let command_array = add_definition(
+                &mut options,
+                OptionDef {
+                    name: "command-array",
+                    kind: OptionKind::Command,
+                    flags: OptionFlags::ARRAY,
+                    ..OptionDef::UNSPECIFIED
+                },
+            );
+            command_array.store_item(ArrayKey::Index(0), OptionValue::Command(None));
+            let command_item = command_array.array_item_at(0);
+            assert!(
+                command_item
+                    .expect("command item")
+                    .command()
+                    .is_none()
+            );
+        }
+
+        #[test]
+        fn owner_lookup_releases_each_store_before_resolving_the_next_owner() {
+            let _guard = global_options_guard();
+            let core = crate::app::core::test_core();
+
+            core.global_options()
+                .borrow_mut()
+                .set_string(b"@server", b"global", false);
+            core.global_session_options()
+                .borrow_mut()
+                .set_string(b"@session", b"global-session", false);
+
+            let definition = Box::leak(Box::new(OptionDef {
+                name: "owner-number",
+                kind: OptionKind::Number,
+                ..OptionDef::UNSPECIFIED
+            }));
+            let command_definition = Box::leak(Box::new(OptionDef {
+                name: "owner-command",
+                kind: OptionKind::Command,
+                ..OptionDef::UNSPECIFIED
+            }));
+            {
+                let mut global_window = core
+                    .global_window_options()
+                    .borrow_mut();
+                global_window.insert_entry(b"owner-number", Some(definition));
+                global_window.set_number(b"owner-number", 42);
+                global_window.insert_entry(b"owner-command", Some(command_definition));
+            }
+
+            let first_window = register_window(&core, b"first");
+            let second_window = register_window(&core, b"second");
+            let pane = register_pane(&core, first_window);
+
+            assert_eq!(string(&core, OptionOwner::Global, b"@server"), b"global");
+            assert_eq!(string(&core, OptionOwner::GlobalSession, b"@session"), b"global-session");
+            assert_eq!(string(&core, OptionOwner::Pane(pane), b"@window"), b"first");
+            assert_eq!(number(&core, OptionOwner::Pane(pane), b"owner-number"), 42);
+            assert!(command(&core, OptionOwner::Pane(pane), b"owner-command").is_none());
+
+            core.with_registry_mut(|registry| {
+                registry
+                    .pane_mut(pane)
+                    .expect("registered pane exists")
+                    .window = Some(second_window);
+            });
+            assert_eq!(string(&core, OptionOwner::Pane(pane), b"@window"), b"second");
+        }
+
+        fn register_window(core: &CoreState, value: &[u8]) -> WindowKey {
+            let mut window = Box::new(crate::mux::window::window_empty());
+            window
+                .options
+                .set_string(b"@window", value, false);
+            core.with_registry_mut(|registry| {
+                let Ok(key) = registry.try_insert_window(window) else {
+                    panic!("test window registry is full");
+                };
+                registry
+                    .window_mut(key)
+                    .expect("registered window exists")
+                    .key = Some(key);
+                key
+            })
+        }
+
+        fn register_pane(core: &CoreState, window: WindowKey) -> PaneKey {
+            let mut pane = Box::new(Pane::empty());
+            pane.window = Some(window);
+            core.with_registry_mut(|registry| {
+                let Ok(key) = registry.try_insert_pane(pane) else {
+                    panic!("test pane registry is full");
+                };
+                registry
+                    .pane_mut(key)
+                    .expect("registered pane exists")
+                    .key = Some(key);
+                key
+            })
+        }
+    }
+
+    mod option_store_snapshot {
+        //! One pass over real option trees built from the whole schema, pinned by a hash
+        //! of its rendered text.
+
+        use crate::app::core::CoreState;
+        use crate::app::server::tests::message::global_options_guard;
+        use crate::config::options::*;
+        use crate::environment::Environment;
+        use crate::mux::SessionId;
+        use crate::mux::session::{Session, SessionFlags, SessionTime};
+        use crate::mux::window::{Pane, WinLinkMap, WinLinkStack, window_empty};
+        use crate::platform::bytes::build_c_string_or_fatal;
+        use std::ffi::CStr;
+        use std::io::Write as _;
+
+        use super::super::*;
+
+        const LABELS: [&str; 6] = ["server", "global-session", "global-window", "session", "window", "pane"];
+        const SESSION: usize = 3;
+        const WINDOW: usize = 4;
+        const PANE: usize = 5;
+
+        /// FNV-1a over the transcript; stable across toolchains, unlike `DefaultHasher`.
+        /// Recorded against the C-shaped storage (global side maps and a union)
+        /// before it was replaced.
+        const TRANSCRIPT_HASH: u64 = 16_937_469_333_577_967_902;
+
+        fn fnv1a(bytes: &[u8]) -> u64 {
+            // Wraps like C: FNV-1a multiplies modulo 2^64.
+            bytes
+                .iter()
+                .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                    (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+                })
+        }
+
+        /// The trees a server builds from the schema, installed as the process globals
+        /// so unset-to-default behaves as it does for real global options.
+        fn build_trees(core: &CoreState) -> [OptionOwner; 6] {
+            // Installed first, as tmux does: parsing command defaults reads
+            // `command-alias` from the server options.
+            for oe in OPTIONS_TABLE {
+                if oe
+                    .scope
+                    .contains(OptionScope::SERVER)
+                {
+                    let prepared = oe.default_command();
+                    let mut options = core
+                        .global_options()
+                        .borrow_mut();
+                    options.set_default_prepared(oe, prepared);
+                }
+                if oe
+                    .scope
+                    .contains(OptionScope::SESSION)
+                {
+                    let prepared = oe.default_command();
+                    let mut options = core
+                        .global_session_options()
+                        .borrow_mut();
+                    options.set_default_prepared(oe, prepared);
+                }
+                if oe
+                    .scope
+                    .contains(OptionScope::WINDOW)
+                {
+                    let prepared = oe.default_command();
+                    let mut options = core
+                        .global_window_options()
+                        .borrow_mut();
+                    options.set_default_prepared(oe, prepared);
+                }
+            }
+
+            let session = core.with_registry_mut(|registry| {
+                let Ok(key) = registry.try_insert_session(Box::new(test_session())) else {
+                    panic!("session fixture insertion failed");
+                };
+                registry
+                    .session_mut(key)
+                    .expect("registered session exists")
+                    .key = Some(key);
+                key
+            });
+            let window = core.with_registry_mut(|registry| {
+                let mut window = Box::new(window_empty());
+                window.options = Box::new(OptionStore::new(Some(OptionScope::WINDOW)));
+                let Ok(key) = registry.try_insert_window(window) else {
+                    panic!("window fixture insertion failed");
+                };
+                registry
+                    .window_mut(key)
+                    .expect("registered window exists")
+                    .key = Some(key);
+                key
+            });
+            let pane = core.with_registry_mut(|registry| {
+                let mut pane = Box::new(Pane::empty());
+                pane.window = Some(window);
+                pane.options = Box::new(OptionStore::new(Some(OptionScope::WINDOW)));
+                let Ok(key) = registry.try_insert_pane(pane) else {
+                    panic!("pane fixture insertion failed");
+                };
+                registry
+                    .pane_mut(key)
+                    .expect("registered pane exists")
+                    .key = Some(key);
+                key
+            });
+            [
+                OptionOwner::Global,
+                OptionOwner::GlobalSession,
+                OptionOwner::GlobalWindow,
+                OptionOwner::Session(session),
+                OptionOwner::Window(window),
+                OptionOwner::Pane(pane),
+            ]
+        }
+
+        fn test_session() -> Session {
+            Session {
+                id: SessionId::default(),
+                model: None,
+                key: None,
+                name: BString::default(),
+                cwd: None,
+                creation_time: SessionTime::default(),
+                last_attached_time: SessionTime::default(),
+                activity_time: SessionTime::default(),
+                last_activity_time: SessionTime::default(),
+                lock_deadline_order: None,
+                curw: None,
+                lastw: WinLinkStack::new(),
+                windows: WinLinkMap::new(),
+                statusat: 0,
+                statuslines: 0,
+                options: Box::new(OptionStore::new(Some(OptionScope::SESSION))),
+                flags: SessionFlags::empty(),
+                attached: 0,
+                tio: None,
+                environ: Box::new(Environment::default()),
+            }
+        }
+
+        fn with_store<R>(core: &CoreState, owner: OptionOwner, read: impl FnOnce(&OptionStore) -> R) -> R {
+            match owner {
+                OptionOwner::Global => read(
+                    &core
+                        .global_options()
+                        .borrow(),
+                ),
+                OptionOwner::GlobalSession => read(
+                    &core
+                        .global_session_options()
+                        .borrow(),
+                ),
+                OptionOwner::GlobalWindow => read(
+                    &core
+                        .global_window_options()
+                        .borrow(),
+                ),
+                OptionOwner::Session(key) => core.with_registry(|registry| {
+                    read(
+                        &registry
+                            .session(key)
+                            .expect("registered session exists")
+                            .options,
+                    )
+                }),
+                OptionOwner::Window(key) => core.with_registry(|registry| {
+                    read(
+                        &registry
+                            .window_storage(key)
+                            .expect("registered window exists")
+                            .options,
+                    )
+                }),
+                OptionOwner::Pane(key) => core.with_registry(|registry| {
+                    read(
+                        &registry
+                            .pane(key)
+                            .expect("registered pane exists")
+                            .options,
+                    )
+                }),
+            }
+        }
+
+        fn with_store_mut<R>(
+            core: &CoreState,
+            owner: OptionOwner,
+            update: impl FnOnce(&mut OptionStore) -> R,
+        ) -> R {
+            match owner {
+                OptionOwner::Global => update(
+                    &mut core
+                        .global_options()
+                        .borrow_mut(),
+                ),
+                OptionOwner::GlobalSession => update(
+                    &mut core
+                        .global_session_options()
+                        .borrow_mut(),
+                ),
+                OptionOwner::GlobalWindow => update(
+                    &mut core
+                        .global_window_options()
+                        .borrow_mut(),
+                ),
+                OptionOwner::Session(key) => core.with_registry_mut(|registry| {
+                    update(
+                        &mut registry
+                            .session_mut(key)
+                            .expect("registered session exists")
+                            .options,
+                    )
+                }),
+                OptionOwner::Window(key) => core.with_registry_mut(|registry| {
+                    update(
+                        &mut registry
+                            .window_mut(key)
+                            .expect("registered window exists")
+                            .options,
+                    )
+                }),
+                OptionOwner::Pane(key) => core.with_registry_mut(|registry| {
+                    update(
+                        &mut registry
+                            .pane_mut(key)
+                            .expect("registered pane exists")
+                            .options,
+                    )
+                }),
+            }
+        }
+
+        fn label(trees: &[OptionOwner; 6], owner: OptionOwner) -> &'static str {
+            trees
+                .iter()
+                .position(|tree| *tree == owner)
+                .map_or("unknown", |index| LABELS[index])
+        }
+
+        fn owner_chain(trees: &[OptionOwner; 6], from: usize) -> [Option<OptionOwner>; 3] {
+            match from {
+                SESSION => [Some(trees[SESSION]), Some(trees[1]), None],
+                WINDOW => [Some(trees[WINDOW]), Some(trees[2]), None],
+                PANE => [Some(trees[PANE]), Some(trees[WINDOW]), Some(trees[2])],
+                _ => [Some(trees[from]), None, None],
+            }
+        }
+
+        fn entry_owner(
+            core: &CoreState,
+            trees: &[OptionOwner; 6],
+            from: usize,
+            name: &[u8],
+        ) -> Option<OptionOwner> {
+            owner_chain(trees, from)
+                .into_iter()
+                .flatten()
+                .find(|owner| {
+                    with_store(core, *owner, |store| {
+                        store
+                            .get_only(name)
+                            .is_some()
+                    })
+                })
+        }
+
+        /// A `Result` recorded in the same shape as a C return code and cause.
+        fn record_result(out: &mut Vec<u8>, operation: &str, subject: &CStr, result: Result<(), OptionError>) {
+            match result {
+                Ok(()) => writeln!(out, "{operation} {subject:?} -> 0").unwrap(),
+                Err(error) => {
+                    writeln!(out, "{operation} {subject:?} -> -1 cause={:?}", error.message()).unwrap()
+                }
+            }
+        }
+
+        fn set(
+            out: &mut Vec<u8>,
+            core: &CoreState,
+            owner: OptionOwner,
+            name: &CStr,
+            value: Option<&CStr>,
+            append: bool,
+        ) {
+            let definition = OptionDef::find(name.to_bytes());
+            let result = core.with_style_hyperlinks(|links| {
+                with_store_mut(core, owner, |options| {
+                    options.set_from_text(
+                        links,
+                        definition,
+                        name.to_bytes(),
+                        value.map(CStr::to_bytes),
+                        append,
+                        None,
+                    )
+                })
+            });
+            record_result(out, "set", name, result);
+        }
+
+        /// The entry `set-option` writes an array item into: this tree's own, created
+        /// empty when only a parent holds the option.
+        fn own_array<'a>(options: &'a mut OptionStore, name: &CStr) -> &'a mut OptionEntry {
+            if options
+                .get_only(name.to_bytes())
+                .is_none()
+            {
+                let definition = OptionDef::find(name.to_bytes()).expect("array option is in the schema");
+                options.insert_empty(definition);
+            }
+            options
+                .get_only_mut(name.to_bytes())
+                .expect("the array entry exists")
+        }
+
+        fn array_set(
+            out: &mut Vec<u8>,
+            core: &CoreState,
+            owner: OptionOwner,
+            name: &CStr,
+            key: &CStr,
+            value: Option<&CStr>,
+            append: bool,
+        ) {
+            let result = with_store_mut(core, owner, |options| {
+                let option = own_array(options, name);
+                match value {
+                    Some(value) => option.array_set(key.to_bytes(), value.to_bytes(), append),
+                    None => option.array_unset(key.to_bytes()),
+                }
+            });
+            record_result(out, "array-set", key, result);
+        }
+
+        fn array_assign(out: &mut Vec<u8>, core: &CoreState, owner: OptionOwner, name: &CStr, value: &CStr) {
+            let result =
+                with_store_mut(core, owner, |options| own_array(options, name).array_assign(value.to_bytes()));
+            record_result(out, "array-assign", value, result);
+        }
+
+        fn unset(out: &mut Vec<u8>, core: &CoreState, owner: OptionOwner, name: &CStr, key: Option<&CStr>) {
+            let is_set = with_store(core, owner, |options| {
+                options
+                    .get_only(name.to_bytes())
+                    .is_some()
+            });
+            if !is_set {
+                writeln!(out, "unset {name:?} -> not set here").unwrap();
+                return;
+            }
+            let result = with_store_mut(core, owner, |options| {
+                options.unset(name.to_bytes(), key.map(CStr::to_bytes), None)
+            });
+            record_result(out, "unset", name, result);
+        }
+
+        fn style(out: &mut Vec<u8>, core: &CoreState, trees: &[OptionOwner; 6], from: usize, name: &CStr) {
+            let style = core
+                .options(trees[from])
+                .with_entry(name.to_bytes(), |entry| {
+                    entry.and_then(|entry| {
+                        if !entry.is_string() {
+                            return None;
+                        }
+                        let colour_only = entry
+                            .definition()
+                            .is_some_and(|definition| {
+                                definition
+                                    .flags
+                                    .contains(OptionFlags::COLOUR)
+                            });
+                        let mut style = Style::from(crate::terminal::grid::grid_default_cell);
+                        core.with_style_hyperlinks(|links| {
+                            style
+                                .parse_option(
+                                    links,
+                                    entry
+                                        .value
+                                        .string(),
+                                    colour_only,
+                                )
+                                .ok()
+                                .map(|()| style)
+                        })
+                    })
+                });
+            if let Some(style) = style {
+                let text = core.with_style_hyperlinks(|links| style.to_bytes(links));
+                writeln!(out, "style {name:?} -> {:?}", String::from_utf8_lossy(&text)).unwrap();
+            } else {
+                writeln!(out, "style {name:?} -> invalid").unwrap();
+            }
+        }
+
+        /// Every entry in name order; arrays item by item in key order, then joined.
+        fn dump_tree(out: &mut Vec<u8>, core: &CoreState, name: &str, owner: OptionOwner) {
+            writeln!(out, "[{name}]").unwrap();
+            with_store(core, owner, |options| {
+                for entry in options.entries() {
+                    let option = entry.name();
+                    if entry.is_array() {
+                        for item in entry.array_items() {
+                            let key = item.key();
+                            let key_c = build_c_string_or_fatal(|value| value.bytes(&key));
+                            let value = entry.to_bytes(Some(key_c.to_bytes()), false);
+                            writeln!(out, "{option:?}[{key:?}] = {value:?}").unwrap();
+                        }
+                        let joined = entry.to_bytes(None, false);
+                        writeln!(out, "{option:?} = {joined:?}").unwrap();
+                    } else {
+                        let plain = entry.to_bytes(None, false);
+                        let numeric = entry.to_bytes(None, true);
+                        writeln!(out, "{option:?} = {plain:?} / {numeric:?}").unwrap();
+                    }
+                }
+            });
+        }
+
+        fn lookups(out: &mut Vec<u8>, core: &CoreState, trees: &[OptionOwner; 6], from: usize) {
+            for name in [
+                c"base-index",
+                c"status-left",
+                c"@user",
+                c"automatic-rename",
+                c"pane-colours",
+                c"update-environment",
+                c"history-limit",
+                c"window-status-style",
+                c"no-such-option",
+            ] {
+                let value = core
+                    .options(trees[from])
+                    .with_entry(name.to_bytes(), |option| option.map(|option| option.to_bytes(None, false)));
+                let Some(value) = value else {
+                    writeln!(out, "get {} {name:?} -> missing", LABELS[from]).unwrap();
+                    continue;
+                };
+                let owner =
+                    entry_owner(core, trees, from, name.to_bytes()).expect("resolved entry has an owner");
+                writeln!(out, "get {} {name:?} -> {} {value:?}", LABELS[from], label(trees, owner)).unwrap();
+            }
+        }
+
+        fn matches(out: &mut Vec<u8>, core: &CoreState, trees: &[OptionOwner; 6], from: usize) {
+            for text in [
+                c"automatic-ren",
+                c"status-l",
+                c"pane-colours[3]",
+                c"pane-colours[003]",
+                c"update-environment[name]",
+                c"pane-colours[]",
+                c"@user",
+                c"nope",
+            ] {
+                let found = OptionName::resolve(text.to_bytes()).map(|name| {
+                    let option_name = core
+                        .options(trees[from])
+                        .with_entry(&name.name, |option| option.map(|option| BString::from(option.name())));
+                    option_name.map(|option_name| (option_name, name.name, name.key))
+                });
+                let ambiguous = matches!(found, Err(OptionMatchError::Ambiguous));
+                write!(out, "match {} {text:?} -> ambiguous={}", LABELS[from], u8::from(ambiguous)).unwrap();
+                if let Ok(Some((option_name, resolved_name, key))) = found {
+                    let owner =
+                        entry_owner(core, trees, from, &resolved_name).expect("resolved entry has an owner");
+                    write!(out, " {option_name:?} in {}", label(trees, owner)).unwrap();
+                    if let Some(key) = key {
+                        write!(out, " key={key:?}").unwrap();
+                    }
+                }
+                out.push(b'\n');
+            }
+        }
+
+        fn run_corpus(out: &mut Vec<u8>, core: &CoreState, trees: &[OptionOwner; 6]) {
+            let [server, global_session, global_window, session, window, pane] = *trees;
+
+            // Scalars of every kind, their appends, toggles and rejected values.
+            set(out, core, global_session, c"status-left", Some(c"[#S] x"), false);
+            set(out, core, global_session, c"status-left", Some(c" more"), true);
+            set(out, core, session, c"status-left", Some(c"mine"), false);
+            set(out, core, session, c"base-index", Some(c"3"), false);
+            set(out, core, session, c"base-index", Some(c"-5"), false);
+            set(out, core, session, c"base-index", Some(c"x"), false);
+            set(out, core, session, c"status", Some(c"2"), false);
+            set(out, core, session, c"status", Some(c"sometimes"), false);
+            set(out, core, window, c"mode-keys", None, false);
+            set(out, core, global_session, c"prefix", Some(c"C-a"), false);
+            set(out, core, global_session, c"prefix", Some(c"Nope-Nope"), false);
+            set(out, core, global_session, c"status-bg", Some(c"colour123"), false);
+            set(out, core, global_session, c"status-bg", Some(c"mauve"), false);
+            set(out, core, global_window, c"display-panes-colour", Some(c"red"), false);
+            set(out, core, global_window, c"display-panes-colour", Some(c"mauve"), false);
+            set(out, core, window, c"automatic-rename", None, false);
+            set(out, core, pane, c"automatic-rename", Some(c"yes"), false);
+            set(out, core, pane, c"automatic-rename", Some(c"maybe"), false);
+            set(out, core, server, c"buffer-limit", Some(c"1"), false);
+            set(out, core, server, c"buffer-limit", Some(c"0"), false);
+            set(out, core, global_window, c"window-status-style", Some(c"fg=red,bold"), false);
+            set(out, core, window, c"window-status-style", Some(c"bg=blue"), false);
+            set(out, core, window, c"window-status-style", Some(c"fg=nope"), false);
+            set(out, core, global_session, c"status-left", None, false);
+            set(out, core, pane, c"not-an-option", Some(c"x"), false);
+
+            // User options are strings that append without a separator.
+            with_store_mut(core, pane, |options| {
+                options.set_string(b"@user", b"v1", false);
+                options.set_string(b"@user", b"v2", true);
+            });
+            with_store_mut(core, session, |options| {
+                options.set_string(b"@user", b"s", false);
+            });
+
+            // Styles, including the cached second read and a format that cannot be
+            // expanded without a tree.
+            style(out, core, trees, WINDOW, c"window-status-style");
+            style(out, core, trees, WINDOW, c"window-status-style");
+            style(out, core, trees, PANE, c"window-status-style");
+            with_store_mut(core, window, |options| {
+                options.set_string(b"window-status-style", b"#{?pane_active,fg=red,}", false);
+            });
+            style(out, core, trees, WINDOW, c"window-status-style");
+            style(out, core, trees, WINDOW, c"status-left");
+            style(out, core, trees, WINDOW, c"no-such-option");
+
+            // A string array: assignment splits on the separator into the first free
+            // indexes, and named keys sort after every number.
+            with_store_mut(core, session, |options| {
+                own_array(options, c"update-environment").array_clear();
+            });
+            array_assign(out, core, session, c"update-environment", c"FOO BAR,,BAZ");
+            array_set(out, core, session, c"update-environment", c"7", Some(c"seven"), false);
+            array_set(out, core, session, c"update-environment", c"7", Some(c"+"), true);
+            array_set(out, core, session, c"update-environment", c"8", Some(c"eight"), true);
+            array_set(out, core, session, c"update-environment", c"name", Some(c"named"), false);
+            array_set(out, core, session, c"update-environment", c"Name", Some(c"Named"), false);
+            array_set(out, core, session, c"update-environment", c"010", Some(c"ten"), false);
+            array_set(out, core, session, c"update-environment", c"", Some(c"empty-key"), false);
+            array_set(out, core, session, c"update-environment", c"99999999999", Some(c"too-big"), false);
+            array_set(out, core, session, c"update-environment", c"4294967295", Some(c"max"), false);
+            array_set(out, core, session, c"update-environment", c"1", None, false);
+            array_assign(out, core, session, c"update-environment", c"FILL");
+            array_assign(out, core, session, c"update-environment", c"");
+            unset(out, core, session, c"update-environment", Some(c"8"));
+            unset(out, core, session, c"update-environment", Some(c"x!"));
+            unset(out, core, session, c"update-environment", Some(c""));
+
+            // A colour array and its rejected values.
+            array_set(out, core, window, c"pane-colours", c"3", Some(c"red"), false);
+            array_set(out, core, window, c"pane-colours", c"0", Some(c"colour7"), false);
+            array_set(out, core, window, c"pane-colours", c"1", Some(c"mauve"), false);
+            array_set(out, core, window, c"pane-colours", c"1", Some(c"blue"), true);
+            array_assign(out, core, window, c"pane-colours", c"green,yellow");
+
+            // A hook: an array of commands whose separator is empty, so assignment
+            // takes the whole text as one command.
+            array_assign(
+                out,
+                core,
+                global_session,
+                c"after-bind-key",
+                c"display-message hi; display-message there",
+            );
+            array_set(out, core, global_session, c"after-bind-key", c"4", Some(c"list-keys"), false);
+            array_set(
+                out,
+                core,
+                global_session,
+                c"after-bind-key",
+                c"5",
+                Some(c"display-message \"unterminated"),
+                false,
+            );
+            array_set(out, core, global_session, c"after-bind-key", c"4", Some(c"list-keys"), true);
+
+            // A scalar option is not an array.
+            array_set(out, core, session, c"base-index", c"0", Some(c"x"), false);
+
+            // Unsetting removes a local value and resets a global one to its default.
+            unset(out, core, session, c"base-index", None);
+            unset(out, core, session, c"base-index", None);
+            unset(out, core, global_session, c"status-left", None);
+            unset(out, core, window, c"window-status-style", None);
+            unset(out, core, pane, c"@user", None);
+            unset(out, core, global_window, c"pane-colours", None);
+        }
+
+        #[test]
+        fn listings_lookups_and_errors_are_unchanged() {
+            let _guard = global_options_guard();
+            let mut out = Vec::new();
+            let core = crate::app::core::test_core();
+            let trees = build_trees(&core);
+            run_corpus(&mut out, &core, &trees);
+            for (index, name) in LABELS
+                .iter()
+                .enumerate()
+            {
+                dump_tree(&mut out, &core, name, trees[index]);
+            }
+            for from in [SESSION, WINDOW, PANE] {
+                lookups(&mut out, &core, &trees, from);
+                matches(&mut out, &core, &trees, from);
+            }
+            let hash = fnv1a(&out);
+            assert_eq!(hash, TRANSCRIPT_HASH, "option transcript changed:\n{}", String::from_utf8_lossy(&out));
+        }
+    }
+}

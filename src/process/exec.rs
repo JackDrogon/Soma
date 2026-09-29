@@ -134,26 +134,22 @@ impl<'a> PreparedExec<'a> {
                 .len(),
         )?;
         for pathname in &prepared_path.candidates {
-            let tail_count = raw_pointer_count(argv.pointers(), 1)?;
+            let pointers = argv
+                .entries()
+                .ok_or(PreparationError)?;
+            let tail = pointers[1..]
+                .iter()
+                .copied()
+                .take_while(|pointer| !pointer.is_null());
+            let tail_count = tail
+                .clone()
+                .count();
             let pointer_count = tail_count + 3;
             let mut shell_argv = Vec::new();
             try_reserve(&mut shell_argv, pointer_count)?;
             shell_argv.push(shell.as_ptr());
             shell_argv.push(pathname.as_ptr());
-            let mut index = 1;
-            while !(*argv
-                .pointers()
-                .add(index))
-            .is_null()
-            {
-                shell_argv.push(
-                    (*argv
-                        .pointers()
-                        .add(index))
-                    .cast_const(),
-                );
-                index += 1;
-            }
+            shell_argv.extend(tail);
             shell_argv.push(ptr::null());
             candidates.push(PreparedCandidate {
                 pathname: pathname.as_c_str(),
@@ -174,17 +170,12 @@ impl<'a> PreparedExec<'a> {
         argv: ChildArgv<'_>,
         envp: ChildEnvp<'_>,
     ) -> Result<PreparedPath, PreparationError> {
-        if argv.prep_failed()
-            || argv
-                .pointers()
-                .is_null()
-        {
+        if argv.prep_failed() {
             return Err(PreparationError);
         }
-        let program = *argv.pointers();
-        if program.is_null() {
-            return Err(PreparationError);
-        }
+        let program = argv
+            .first()
+            .ok_or(PreparationError)?;
         PreparedPath::prepare(CStr::from_ptr(program), envp)
     }
 
@@ -211,7 +202,7 @@ impl<'a> PreparedExec<'a> {
         let incoming_errno = *__errno_location();
         let mut saw_eacces = false;
         for candidate in &self.candidates {
-            let error = execve(
+            let error = execve_direct(
                 candidate.pathname,
                 self.argv
                     .pointers()
@@ -221,7 +212,7 @@ impl<'a> PreparedExec<'a> {
                     .cast(),
             );
             if error == EXEC_ENOEXEC {
-                return execve(
+                return execve_direct(
                     self.shell,
                     candidate
                         .shell_argv
@@ -246,29 +237,27 @@ impl<'a> PreparedExec<'a> {
     }
 }
 
+/// Borrows one fully prepared exec attempt for the post-fork child path.
 #[derive(Clone, Copy)]
-pub(crate) struct ChildExec {
-    prepared: *const PreparedExec<'static>,
+pub(crate) struct ChildExec<'a> {
+    prepared: Option<&'a PreparedExec<'a>>,
 }
 
-impl ChildExec {
-    pub(crate) fn borrowed(prepared: &PreparedExec<'_>) -> Self {
+impl<'a> ChildExec<'a> {
+    pub(crate) fn borrowed(prepared: &'a PreparedExec<'a>) -> Self {
         Self {
-            prepared: prepared as *const PreparedExec<'_> as *const PreparedExec<'static>,
+            prepared: Some(prepared),
         }
     }
 
     pub(crate) fn failed() -> Self {
         Self {
-            prepared: ptr::null(),
+            prepared: None,
         }
     }
 
     pub(crate) unsafe fn exec_in_child(self) -> bool {
-        let Some(prepared) = self
-            .prepared
-            .as_ref()
-        else {
+        let Some(prepared) = self.prepared else {
             return false;
         };
         prepared.exec_in_child();
@@ -280,9 +269,11 @@ unsafe fn selected_path<'a>(envp: ChildEnvp<'a>) -> Option<&'a CStr> {
     if envp.prep_failed() {
         return None;
     }
-    let mut pointer = envp.pointers();
-    while !(*pointer).is_null() {
-        let entry = CStr::from_ptr(*pointer);
+    for &pointer in envp.entries()? {
+        if pointer.is_null() {
+            break;
+        }
+        let entry = CStr::from_ptr(pointer);
         if let Some(value) = entry
             .to_bytes()
             .strip_prefix(b"PATH=")
@@ -294,20 +285,8 @@ unsafe fn selected_path<'a>(envp: ChildEnvp<'a>) -> Option<&'a CStr> {
                     - value.len()..],
             ));
         }
-        pointer = pointer.add(1);
     }
     None
-}
-
-unsafe fn raw_pointer_count(pointers: *const *mut c_char, skip: usize) -> Result<usize, PreparationError> {
-    if pointers.is_null() {
-        return Err(PreparationError);
-    }
-    let mut index = skip;
-    while !(*pointers.add(index)).is_null() {
-        index += 1;
-    }
-    Ok(index - skip)
 }
 
 fn try_copy_cstr(value: &CStr) -> Result<CString, PreparationError> {
@@ -336,15 +315,19 @@ fn try_join_path(directory: &[u8], program: &[u8]) -> Result<CString, Preparatio
     CString::from_vec_with_nul(bytes).map_err(|_| PreparationError)
 }
 
-/// Calls the one raw OS primitive needed after fork.
+/// Calls the one raw OS primitive after argv and envp are fully prepared.
 ///
 /// # Safety
 ///
 /// `pathname` must be NUL-terminated. `argv` and `envp` must point to
 /// immutable, NUL-terminated pointer tables whose strings remain alive for the
-/// call. The parent establishes those invariants before fork, and the child
-/// must call this without allocating and then immediately exec or `_exit`.
-unsafe fn execve(pathname: &CStr, argv: *const *const c_char, envp: *const *const c_char) -> i32 {
+/// call. A post-fork caller must not allocate and must immediately `_exit` when
+/// this returns; an in-process replacement may report the returned errno.
+pub(crate) unsafe fn execve_direct(
+    pathname: &CStr,
+    argv: *const *const c_char,
+    envp: *const *const c_char,
+) -> i32 {
     if nix::libc::execve(pathname.as_ptr(), argv, envp) == -1 {
         *__errno_location()
     } else {
@@ -374,13 +357,13 @@ mod tests {
             let mut path_entry = b"PATH=".to_vec();
             path_entry.extend(std::iter::repeat_n(b'x', 4096));
             let path_entry = CString::new(path_entry).unwrap();
-            let mut raw_envp = [
+            let raw_envp = [
                 path_entry
                     .as_ptr()
-                    .cast_mut(),
-                ptr::null_mut(),
+                    .cast(),
+                ptr::null(),
             ];
-            let envp = ChildEnvp::borrowed(raw_envp.as_mut_ptr());
+            let envp = ChildEnvp::borrowed(&raw_envp);
 
             let path = PreparedExec::prepare_path(argv.child_view(), envp).unwrap();
             let prepared =

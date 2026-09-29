@@ -9,17 +9,17 @@ use crate::process::exec::ChildExec;
 use std::mem;
 
 #[derive(Clone, Copy)]
-pub(crate) struct PaneSpawnData {
-    pub(crate) exec: ChildExec,
+pub(crate) struct PaneSpawnData<'a> {
+    pub(crate) exec: ChildExec<'a>,
     pub(crate) session_cc: Option<[cc_t; 32]>,
     pub(crate) backspace: cc_t,
     pub(crate) signal_state: ExecSignalState,
 }
 
-// Every pointer borrows storage held by spawn_pane across fdforkpty. The child
-// only reads its COW copy, and reaches exec or _exit before any owner can drop.
+// Every view borrows storage held by spawn_pane across fdforkpty. The child only
+// reads its COW copy, and reaches exec or _exit before any owner can drop.
 #[inline(never)]
-pub(crate) unsafe fn pane_child_exec(spawn: &PaneSpawnData) -> ! {
+pub(crate) unsafe fn pane_child_exec(spawn: &PaneSpawnData<'_>) -> ! {
     let mut now = mem::zeroed::<termios>();
     if tcgetattr(STDIN_FILENO, &raw mut now) != 0 {
         _exit(1);
@@ -59,7 +59,7 @@ mod tests {
 
     use core::ffi::c_int;
 
-    use crate::environment::{environ_create, environ_free};
+    use crate::environment::Environment;
     use crate::platform::libc_bindings::{
         __sighandler_t, __sigset_t, _PATH_BSHELL, EAGAIN, EBADF, ECHILD, EIO, F_GETFL, F_SETFL, IUTF8,
         O_NONBLOCK, SA_RESTART, SIG_DFL, SIG_SETMASK, SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGPIPE, SIGQUIT,
@@ -68,14 +68,16 @@ mod tests {
         waitpid, winsize,
     };
     use crate::process::exec::{ChildExec, PreparedExec};
+    use crate::process::preparation_faults::{
+        clear_preparation_allocation_failure, fail_preparation_allocation_at, preparation_allocation_count,
+    };
     use crate::process::tests::{
         ALLOCATOR_FAILURE, CHILD_DEADLINE, ForkAllocatorTrapGuard, OwnedChild, SignalMaskGuard,
         assert_parent_environment_unchanged, fork_allocator_trap_state, last_errno, parent_environment_snapshot,
         set_environment_entry,
     };
     use crate::process::{
-        ChildEnvp, ExecSignalState, PreparedArgv, PreparedEnvironment, PreparedShellArgv0, PwdMode,
-        clear_preparation_allocation_failure, fail_preparation_allocation_at, preparation_allocation_count,
+        ExecSignalState, PreparedArgv, PreparedEnvironment, PreparedShellArgv0, ProcessEnvironment, PwdMode,
     };
 
     use super::{PaneSpawnData, pane_child_exec};
@@ -164,11 +166,11 @@ mod tests {
         }
     }
 
-    unsafe fn inherited_environment() -> ChildEnvp<'static> {
-        ChildEnvp::from_raw_for_test(crate::platform::libc_bindings::environ)
+    fn inherited_environment() -> ProcessEnvironment {
+        ProcessEnvironment::capture()
     }
 
-    fn base_spawn(exec: ChildExec) -> PaneSpawnData {
+    fn base_spawn<'a>(exec: ChildExec<'a>) -> PaneSpawnData<'a> {
         PaneSpawnData {
             exec,
             session_cc: None,
@@ -182,7 +184,7 @@ mod tests {
     // The full spawn_pane object graph is source-guarded below; runtime probes use
     // its exact preparers, fdforkpty boundary, and private child trampoline.
     unsafe fn fork_in_pty<F>(
-        mut spawn: PaneSpawnData,
+        mut spawn: PaneSpawnData<'_>,
         action: PaneChildAction,
         after_fork: F,
     ) -> (OwnedChild, File)
@@ -204,7 +206,7 @@ mod tests {
             ws_ypixel: 0,
         };
         let pid = crate::platform::compat::fdforkpty::fdforkpty(
-            -1,
+            crate::platform::compat::fdforkpty::INT_MAX,
             &raw mut master,
             ptr::null_mut(),
             ptr::null_mut(),
@@ -247,7 +249,7 @@ mod tests {
         (child, file)
     }
 
-    unsafe fn run_in_pty(spawn: PaneSpawnData) -> PtyResult {
+    unsafe fn run_in_pty(spawn: PaneSpawnData<'_>) -> PtyResult {
         let (mut child, mut file) = fork_in_pty(spawn, PaneChildAction::Exec, |_, _| {});
         let status = child.wait_exited();
         let deadline = Instant::now() + CHILD_DEADLINE;
@@ -310,10 +312,11 @@ mod tests {
                 .cast_mut()];
             let argv = PreparedArgv::prepare(1, raw.as_mut_ptr()).unwrap();
             let environment = inherited_environment();
-            let prepared_path = PreparedExec::prepare_path_for(path_c.as_c_str(), environment).unwrap();
+            let environment_view = environment.child_view();
+            let prepared_path = PreparedExec::prepare_path_for(path_c.as_c_str(), environment_view).unwrap();
             let prepared_exec = PreparedExec::prepare(
                 argv.child_view(),
-                environment,
+                environment_view,
                 &prepared_path,
                 CStr::from_ptr(_PATH_BSHELL.as_ptr()),
             )
@@ -347,11 +350,12 @@ mod tests {
             ];
             let argv = PreparedArgv::prepare(raw.len() as c_int, raw.as_mut_ptr()).unwrap();
             let environment = inherited_environment();
+            let environment_view = environment.child_view();
             let prepared_path =
-                PreparedExec::prepare_path_for(CStr::from_ptr(c"/bin/sh".as_ptr()), environment).unwrap();
+                PreparedExec::prepare_path_for(CStr::from_ptr(c"/bin/sh".as_ptr()), environment_view).unwrap();
             let prepared_exec = PreparedExec::prepare(
                 argv.child_view(),
-                environment,
+                environment_view,
                 &prepared_path,
                 CStr::from_ptr(_PATH_BSHELL.as_ptr()),
             )
@@ -367,10 +371,10 @@ mod tests {
     fn argc_one_prepared_environment_exec() {
         unsafe {
             let parent_environment = parent_environment_snapshot();
-            let environment = environ_create();
-            set_environment_entry(environment, b"PANE_PREPARED_RAW", Some(b"prepared-\xff"), false);
+            let mut environment = Environment::default();
+            set_environment_entry(&mut environment, b"PANE_PREPARED_RAW", Some(b"prepared-\xff"), false);
             let prepared_environment =
-                PreparedEnvironment::prepare(environment).expect("base pane environment preparation failed");
+                PreparedEnvironment::prepare(&environment).expect("base pane environment preparation failed");
             let selected_environment = prepared_environment
                 .variant(PwdMode::Preserve)
                 .expect("pane environment variant preparation failed");
@@ -406,7 +410,6 @@ mod tests {
             assert_eq!(exit_code(result.status), Some(0));
             assert_eq!(result.output, b"prepared-\xff");
             assert_parent_environment_unchanged(parent_environment);
-            environ_free(environment);
         }
     }
 
@@ -430,11 +433,12 @@ mod tests {
             let argv = PreparedArgv::prepare(raw.len() as c_int, raw.as_mut_ptr())
                 .expect("failed to prepare many argv");
             let environment = inherited_environment();
+            let environment_view = environment.child_view();
             let prepared_path =
-                PreparedExec::prepare_path_for(CStr::from_ptr(c"/bin/sh".as_ptr()), environment).unwrap();
+                PreparedExec::prepare_path_for(CStr::from_ptr(c"/bin/sh".as_ptr()), environment_view).unwrap();
             let prepared_exec = PreparedExec::prepare(
                 argv.child_view(),
-                environment,
+                environment_view,
                 &prepared_path,
                 CStr::from_ptr(_PATH_BSHELL.as_ptr()),
             )
@@ -479,10 +483,11 @@ mod tests {
             let argv = PreparedArgv::prepare(raw.len() as c_int, raw.as_mut_ptr())
                 .expect("failed to prepare probe argv");
             let environment = inherited_environment();
-            let prepared_path = PreparedExec::prepare_path(argv.child_view(), environment).unwrap();
+            let environment_view = environment.child_view();
+            let prepared_path = PreparedExec::prepare_path(argv.child_view(), environment_view).unwrap();
             let prepared_exec = PreparedExec::prepare(
                 argv.child_view(),
-                environment,
+                environment_view,
                 &prepared_path,
                 CStr::from_ptr(_PATH_BSHELL.as_ptr()),
             )
@@ -595,10 +600,10 @@ mod tests {
     fn preparation_failures_exit_one() {
         unsafe {
             let parent_environment = parent_environment_snapshot();
-            let environment = environ_create();
-            set_environment_entry(environment, b"PANE_OOM", Some(b"selected"), false);
+            let mut environment = Environment::default();
+            set_environment_entry(&mut environment, b"PANE_OOM", Some(b"selected"), false);
             let prepared_environment =
-                PreparedEnvironment::prepare(environment).expect("base pane environment preparation failed");
+                PreparedEnvironment::prepare(&environment).expect("base pane environment preparation failed");
             fail_preparation_allocation_at(0);
             let selected_environment = prepared_environment
                 .variant(PwdMode::Set(c"/".as_ptr()))
@@ -647,7 +652,6 @@ mod tests {
             assert_async_exit_one(login_argv0_failure);
 
             assert_parent_environment_unchanged(parent_environment);
-            environ_free(environment);
         }
     }
 
@@ -669,11 +673,12 @@ mod tests {
             ];
             let argv = PreparedArgv::prepare(raw.len() as c_int, raw.as_mut_ptr()).unwrap();
             let environment = inherited_environment();
+            let environment_view = environment.child_view();
             let prepared_path =
-                PreparedExec::prepare_path_for(CStr::from_ptr(c"/bin/sh".as_ptr()), environment).unwrap();
+                PreparedExec::prepare_path_for(CStr::from_ptr(c"/bin/sh".as_ptr()), environment_view).unwrap();
             let prepared_exec = PreparedExec::prepare(
                 argv.child_view(),
-                environment,
+                environment_view,
                 &prepared_path,
                 CStr::from_ptr(_PATH_BSHELL.as_ptr()),
             )
@@ -760,7 +765,7 @@ mod tests {
         }
     }
 
-    unsafe fn assert_async_exit_one(spawn: PaneSpawnData) {
+    unsafe fn assert_async_exit_one(spawn: PaneSpawnData<'_>) {
         let result = run_in_pty(spawn);
         assert_eq!(exit_code(result.status), Some(1));
         assert_ne!(exit_code(result.status), Some(ALLOCATOR_FAILURE));

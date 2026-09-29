@@ -9,7 +9,7 @@ Soma 以固定 tmux 基线的 1:1 C2Rust 翻译为底座，其余生成模块仍
 ```text
 Cargo.toml                 soma package，tmux binary
 Cargo.lock                 已锁定的生成代码依赖
-rust-toolchain.toml         nightly-2026-03-03，default profile
+rust-toolchain.toml         nightly-2026-09-24，default profile 加 rust-analyzer、rust-src
 build.rs                   固定仍需使用的系统原生库链接
 src/lib.rs                 单库入口、生成模块清单及保留的 starter 测试
 src/main.rs                tmux 薄入口
@@ -57,16 +57,17 @@ Cargo 直接依赖为 `c2rust-bitfields`、`nix`（仅 `fs`、`ioctl`、`term`�
 just b
 ```
 
-版本由 `rust-toolchain.toml` 固定为 `nightly-2026-03-03`；项目不覆盖
+版本由 `rust-toolchain.toml` 固定为 `nightly-2026-09-24`，并声明 `rust-analyzer`、`rust-src`
+组件（rust-analyzer 不在 default profile 中，缺少时编辑器与 agent 的 LSP 无法启动）；项目不覆盖
 `RUSTUP_HOME` 或 `CARGO_HOME`，继续使用调用者的全局 Rust 与 Cargo 配置。
 其他 Cargo 检查也可显式运行：
 
 ```bash
-rustup run nightly-2026-03-03 cargo check --workspace --locked
-rustup run nightly-2026-03-03 cargo build --workspace --locked
-rustup run nightly-2026-03-03 cargo build --workspace --locked --release
-rustup run nightly-2026-03-03 cargo test --workspace --locked --lib
-rustup run nightly-2026-03-03 cargo nextest run --workspace --locked --all-targets
+rustup run nightly-2026-09-24 cargo check --workspace --locked
+rustup run nightly-2026-09-24 cargo build --workspace --locked
+rustup run nightly-2026-09-24 cargo build --workspace --locked --release
+rustup run nightly-2026-09-24 cargo test --workspace --locked --lib
+rustup run nightly-2026-09-24 cargo nextest run --workspace --locked --all-targets
 ./target/debug/tmux -V
 ./target/release/tmux -V
 ```

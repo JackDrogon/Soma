@@ -459,27 +459,6 @@ impl DataEntrySender {
         })
     }
 
-    /// Report the shared data entry's message slots and byte credits.
-    ///
-    /// `queued` comes from the receiver because the sender cannot tell a
-    /// message already in the queue from a permit a producer still holds; the
-    /// difference is what makes an unreleased reservation visible.
-    #[cfg(any(test, soma_internal_resource_probe))]
-    pub(crate) fn census(&self, census: &mut super::census::ResourceCensus, queued: usize) {
-        census.add_message_slots(
-            self.sender
-                .max_capacity(),
-            self.sender
-                .capacity(),
-            queued,
-        );
-        census.add_byte_credits(
-            self.byte_capacity,
-            self.byte_credits
-                .available_permits(),
-        );
-    }
-
     #[cfg(test)]
     fn fail_next_storage_allocation(&self) {
         self.storage_test_state
@@ -505,12 +484,6 @@ impl DataEntryReceiver {
             .poll_recv(cx)
     }
 
-    #[cfg(any(test, soma_internal_resource_probe))]
-    pub(crate) fn queued(&self) -> usize {
-        self.receiver
-            .len()
-    }
-
     pub(crate) fn try_recv_entry(&mut self) -> TryDataEntry {
         match self
             .receiver
@@ -532,6 +505,35 @@ impl DataEntryReceiver {
     fn close(&mut self) {
         self.receiver
             .close();
+    }
+}
+
+impl DataEntrySender {
+    /// Report the shared data entry's message slots and byte credits.
+    ///
+    /// `queued` comes from the receiver because the sender cannot tell a
+    /// message already in the queue from a permit a producer still holds; the
+    /// difference is what makes an unreleased reservation visible.
+    pub(crate) fn census(&self, census: &mut super::census::ResourceCensus, queued: usize) {
+        census.add_message_slots(
+            self.sender
+                .max_capacity(),
+            self.sender
+                .capacity(),
+            queued,
+        );
+        census.add_byte_credits(
+            self.byte_capacity,
+            self.byte_credits
+                .available_permits(),
+        );
+    }
+}
+
+impl DataEntryReceiver {
+    pub(crate) fn queued(&self) -> usize {
+        self.receiver
+            .len()
     }
 }
 
@@ -2210,6 +2212,7 @@ mod tests {
         (now.payload_bytes - baseline.payload_bytes, now.payload_storage - baseline.payload_storage)
     }
 
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn a_partial_write_shortens_the_pending_payload_without_returning_its_storage() {
         let baseline = live_counts();
@@ -2240,6 +2243,7 @@ mod tests {
 
     /// Coalescing drops the prefix the descriptor already took, so the count has to
     /// follow the buffer that is really left rather than the one it started with.
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn coalescing_a_queued_chunk_recounts_the_buffer_it_leaves_behind() {
         let baseline = live_counts();

@@ -1,26 +1,20 @@
-use crate::app::server_client::client;
-use crate::app::{core::CoreHandle, driver::IoContext};
-pub use crate::format::format_tree;
-use crate::format::{format_create_no_jobs, format_defaults, format_free, format_true_bytes};
-use crate::mux::model::{ModelRegistry, MonitorKey, PaneKey, SessionKey, WinLinkKey};
-pub use crate::mux::session::session;
-use crate::mux::session::{session_add_ref, session_find_by_id, session_remove_ref, sessions_first};
-
-pub use crate::mux::window::{window, window_pane, winlink};
-use crate::mux::window::{
-    window_find_by_id, window_pane_find_by_id, window_winlinks_first, window_winlinks_next, winlinks_first,
-    winlinks_next,
+use crate::app::server_client::Client;
+use crate::app::{
+    core::{CoreHandle, CoreState},
+    driver::IoContext,
 };
+pub use crate::format::FormatTree;
+use crate::format::format_true;
+use crate::mux::model::{ClientKey, ModelRegistry, MonitorKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
+pub use crate::mux::session::Session;
+use crate::mux::session::{session_add_ref, session_remove_ref};
+
 use crate::mux::{PaneId, WindowId};
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 use bstr::{BStr, BString, ByteSlice};
 use std::{mem, ptr};
 
-use crate::app::log::{fatalx, log_debug};
-use crate::app::server::current_time;
-use crate::platform::bytes::build_c_string_or_fatal;
-use crate::platform::libc_bindings::{free, sscanf, strchr, strcmp};
-use crate::platform::xmalloc::xstrdup;
+use crate::platform::bytes::c_string_bytes;
 use std::rc::Rc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -28,7 +22,7 @@ use tokio::time::Instant;
 // This domain's allocation-failure policy, kept where the rest of the events
 // domain keeps it so a refused monitor allocation ends the way a refused sink
 // allocation does.
-use super::{events_out_of_memory, events_own_bytes, hooks::event_c_bytes};
+use super::{events_out_of_memory, events_own};
 
 /// Resolves one monitor relation without letting a registry reference escape.
 fn monitor_lookup<K, T>(
@@ -49,85 +43,67 @@ fn monitor_lookup<K, T>(
     }
 }
 
-fn monitor_out_of_memory(bytes: usize) -> ! {
-    events_out_of_memory(bytes)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct monitor_type(pub u32);
-impl monitor_type {
+pub struct MonitorTargetKind(pub u32);
+impl MonitorTargetKind {
     pub const MONITOR_SESSION: Self = Self(0);
     pub const MONITOR_PANE: Self = Self(1);
     pub const MONITOR_ALL_PANES: Self = Self(2);
     pub const MONITOR_WINDOW: Self = Self(3);
     pub const MONITOR_ALL_WINDOWS: Self = Self(4);
 }
-#[derive(Copy, Clone)]
-pub struct monitor_change {
-    pub name: *const ::core::ffi::c_char,
-    pub value: *const ::core::ffi::c_char,
-    pub last: *const ::core::ffi::c_char,
-    pub client: *mut client,
-    model: CoreHandle,
+pub struct MonitorChange {
+    name: BString,
+    value: BString,
+    last: Option<BString>,
+    client: Option<ClientKey>,
     session: Option<SessionKey>,
     winlink: Option<WinLinkKey>,
     pane: Option<PaneKey>,
 }
 
-impl monitor_change {
-    fn report_bytes(&self, value: *const ::core::ffi::c_char) -> &BStr {
-        // SAFETY: a report owns these C strings for the entire callback.
-        unsafe { event_c_bytes!(value) }.as_bstr()
-    }
-
+impl MonitorChange {
     /// The event name for this report.
     pub(crate) fn name(&self) -> &BStr {
-        self.report_bytes(self.name)
+        self.name
+            .as_bstr()
     }
 
     /// The current expanded value.
     pub(crate) fn value(&self) -> &BStr {
-        self.report_bytes(self.value)
+        self.value
+            .as_bstr()
     }
 
     /// The previous expanded value, if this is not the first report.
     pub(crate) fn last(&self) -> Option<&BStr> {
-        if self
-            .last
-            .is_null()
-        {
-            None
-        } else {
-            Some(self.report_bytes(self.last))
-        }
+        self.last
+            .as_ref()
+            .map(|last| {
+                last.as_slice()
+                    .as_bstr()
+            })
     }
 
-    /// The reported session, or null once its registry storage is released.
-    pub(crate) fn session(&self) -> *mut session {
-        monitor_lookup(self.model, self.session, ModelRegistry::session)
+    /// The subscribed client identity, if this set belongs to a client.
+    pub(crate) fn client_key(&self) -> Option<ClientKey> {
+        self.client
     }
 
-    fn set_session(&mut self, session: Option<&session>) {
-        self.session = session.and_then(|session| session.key);
+    /// The reported session identity.
+    pub(crate) fn session_key(&self) -> Option<SessionKey> {
+        self.session
     }
 
-    /// The reported winlink, or null once it leaves the registry.
-    pub(crate) fn winlink(&self) -> *mut winlink {
-        monitor_lookup(self.model, self.winlink, ModelRegistry::winlink)
+    /// The reported winlink identity.
+    pub(crate) fn winlink_key(&self) -> Option<WinLinkKey> {
+        self.winlink
     }
 
-    fn set_winlink(&mut self, winlink: Option<&winlink>) {
-        self.winlink = winlink.and_then(|winlink| winlink.key);
-    }
-
-    /// The reported pane, or null once it leaves the registry.
-    pub(crate) fn pane(&self) -> *mut window_pane {
-        monitor_lookup(self.model, self.pane, ModelRegistry::pane)
-    }
-
-    fn set_pane(&mut self, pane: Option<&window_pane>) {
-        self.pane = pane.and_then(|pane| pane.key);
+    /// The reported pane identity.
+    pub(crate) fn pane_key(&self) -> Option<PaneKey> {
+        self.pane
     }
 }
 /// One client's or session's subscriptions, and the timer that checks them.
@@ -137,39 +113,41 @@ impl monitor_change {
 /// and [`monitor_destroy`] is the only way to get it back.
 ///
 /// [`ModelRegistry`]: crate::mux::model::ModelRegistry
-pub struct monitor_set {
-    model: CoreHandle,
-    pub client: *mut client,
+pub struct MonitorSet {
+    client: Option<ClientKey>,
     session: Option<SessionKey>,
-    cb: Rc<dyn Fn(*mut monitor_change)>,
+    cb: Rc<dyn for<'a> Fn(&'a CoreState, &MonitorChange)>,
     items: MonitorItems,
     pub(crate) deadline_order: DeadlineDispatchOrder,
     pub generation: u32,
 }
 
-impl monitor_set {
-    /// The retained session, or null once its registry storage is released.
-    fn session(&self) -> *mut session {
-        monitor_lookup(self.model, self.session, ModelRegistry::session)
-    }
+#[derive(Clone, Copy)]
+struct MonitorRef {
+    core: CoreHandle,
+    key: MonitorKey,
 }
 
-/// The set `key` names, or `None` once it has been destroyed.
-/// The pointer deliberately leaves the registry borrow: a check expands
-/// formats and runs the subscriber's callback, and both reach back into the
-/// registry, so nothing may still be holding it borrowed when they run.
-///
-/// A key that no longer resolves is not an error. Owners destroy their set
-/// while their own teardown is still unwinding, so every operation here is a
-/// no-op once the set is gone.
-fn monitor_resolve(core: CoreHandle, key: MonitorKey) -> Option<*mut monitor_set> {
-    // SAFETY: the pointer stays in this owner turn, with no registry borrow across callbacks.
-    unsafe {
-        core.with_registry(|registry| {
-            registry
-                .monitor_mut(key)
-                .map(|ms| &raw mut *ms)
-        })
+impl MonitorRef {
+    const fn new(core: CoreHandle, key: MonitorKey) -> Self {
+        Self {
+            core,
+            key,
+        }
+    }
+
+    /// Borrows this registered set for a non-reentrant state change.
+    fn with<R>(self, use_monitor: impl FnOnce(&mut MonitorSet) -> R) -> Option<R> {
+        // SAFETY: the role thread owns the registry. Callers finish this closure
+        // before format expansion, callbacks, destruction, or any other re-entry.
+        unsafe {
+            self.core
+                .with_registry(|registry| {
+                    registry
+                        .monitor_mut(self.key)
+                        .map(use_monitor)
+                })
+        }
     }
 }
 
@@ -178,8 +156,8 @@ fn monitor_resolve(core: CoreHandle, key: MonitorKey) -> Option<*mut monitor_set
 struct MonitorItem {
     name: BString,
     format: BString,
-    r#type: monitor_type,
-    id: u32,
+    r#type: MonitorTargetKind,
+    id: i32,
     flags: i32,
     /// Value a session subscription last reported. The pane and window kinds
     /// keep one of these per target instead, because they expand the format
@@ -189,6 +167,14 @@ struct MonitorItem {
     windows: MonitorTargets,
     fire_count: u32,
     fire_time: i64,
+}
+
+#[derive(Clone)]
+pub struct MonitorSubscription {
+    pub name: BString,
+    pub format: BString,
+    pub r#type: MonitorTargetKind,
+    pub id: i32,
 }
 
 /// Which pane or window, in which winlink, a value was observed for.
@@ -201,6 +187,27 @@ struct MonitorTargetKey {
     idx: u32,
 }
 
+#[derive(Clone, Copy)]
+enum MonitorObservation {
+    Session,
+    Pane(MonitorTargetKey, Option<u32>),
+    Window(MonitorTargetKey, Option<u32>),
+}
+
+#[derive(Clone, Copy)]
+enum MonitorEntity {
+    Pane(PaneKey),
+    Window,
+}
+
+#[derive(Clone, Copy)]
+struct MonitorContext {
+    client: Option<ClientKey>,
+    session: SessionKey,
+}
+
+type MonitorReportTarget = (Option<SessionKey>, Option<WinLinkKey>, Option<PaneKey>);
+
 /// One target a subscription is observing.
 struct MonitorTarget {
     key: MonitorTargetKey,
@@ -210,172 +217,141 @@ struct MonitorTarget {
     generation: u32,
 }
 
-pub const MONITOR_NOTIFY_INITIAL: i32 = 0x1 as i32;
-pub const MONITOR_NOTIFY_TRUE: i32 = 0x2 as i32;
-pub const FORMAT_NOJOBS: i32 = 0x4 as i32;
-unsafe fn monitor_get_session(mut ms: *mut monitor_set) -> *mut session {
-    let monitor = &*ms;
-    if !monitor
-        .client
-        .is_null()
-    {
-        let client = &*monitor.client;
-        return client.session;
+pub const MONITOR_NOTIFY_INITIAL: i32 = 0x1;
+pub const MONITOR_NOTIFY_TRUE: i32 = 0x2;
+pub const FORMAT_NOJOBS: i32 = 0x4;
+
+fn monitor_context(monitor: MonitorRef) -> Option<MonitorContext> {
+    let core = monitor.core;
+    let (client, retained_session) = monitor.with(|monitor| (monitor.client, monitor.session))?;
+    let session = if let Some(client_key) = client {
+        // SAFETY: no callback runs between this lookup and copying the session key.
+        // A stale key is rejected by the live-session check below.
+        unsafe {
+            core.with_registry(|registry| {
+                registry
+                    .client(client_key)?
+                    .session_key()
+            })?
+        }
+    } else if let Some(session_key) = retained_session {
+        session_key
+    } else {
+        // SAFETY: the lookup returns a key value and keeps no registry borrow.
+        unsafe { core.with_registry(|registry| registry.first_session_key())? }
+    };
+
+    // A retained session can remain allocated after it stops being a public
+    // session. C checked its id index here, so the keyed form does the same.
+    unsafe {
+        core.with_registry(|registry| {
+            let stored = registry.session(session)?;
+            (registry.session_key_by_id(stored.id) == Some(session)).then_some(MonitorContext {
+                client,
+                session,
+            })
+        })
     }
-    if monitor
-        .session
-        .is_none()
-    {
-        return sessions_first();
-    }
-    let session = monitor.session();
-    if session.is_null() || session_find_by_id((*session).id) != session {
-        return ptr::null_mut();
-    }
-    return session;
 }
-unsafe fn monitor_create_formats(
-    mut c: *mut client,
-    mut s: *mut session,
-    mut wl: *mut winlink,
-    mut wp: *mut window_pane,
-) -> *mut format_tree {
-    let mut ft: *mut format_tree = ptr::null_mut();
-    ft = format_create_no_jobs(ptr::null_mut(), ptr::null_mut(), 0 as i32, FORMAT_NOJOBS);
-    format_defaults(ft, c, s, wl, wp);
-    return ft;
+
+fn monitor_create_formats(
+    core: CoreHandle,
+    context: MonitorContext,
+    winlink: Option<WinLinkKey>,
+    pane: Option<PaneKey>,
+) -> Box<FormatTree> {
+    let client = monitor_lookup(core, context.client, ModelRegistry::client);
+    let session = monitor_lookup(core, Some(context.session), ModelRegistry::session);
+    let winlink = monitor_lookup(core, winlink, ModelRegistry::winlink);
+    let pane = monitor_lookup(core, pane, ModelRegistry::pane);
+    let mut tree = unsafe { FormatTree::new_no_jobs(core, ptr::null_mut(), None, 0, FORMAT_NOJOBS) };
+    unsafe { tree.defaults(client, session, winlink, pane) };
+    tree
 }
-/// The targets one subscription is observing, in `(id, idx)` order.
-///
-/// That order is the one upstream's btree gave the sweep and teardown walks,
-/// and keeping the entries sorted also keeps a lookup logarithmic. Each target
-/// is boxed so the `last` slot handed to [`monitor_check_value`] keeps its
-/// address while the report callback runs.
+
+fn monitor_expand(
+    core: CoreHandle,
+    context: MonitorContext,
+    winlink: Option<WinLinkKey>,
+    pane: Option<PaneKey>,
+    format: &[u8],
+) -> BString {
+    monitor_create_formats(core, context, winlink, pane).expand(format)
+}
+/// The targets one subscription observes, in `(id, idx)` order.
+#[derive(Default)]
 struct MonitorTargets {
-    entries: Vec<Box<MonitorTarget>>,
+    entries: Vec<MonitorTarget>,
 }
 
 impl MonitorTargets {
-    const fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-        }
-    }
-
-    /// The target for `key`, registering one that has not been seen before.
-    ///
-    /// The pointer borrows from the registry, which owns the target until the
-    /// subscription is dropped or a sweep drops it.
-    fn observe(&mut self, key: MonitorTargetKey) -> *mut MonitorTarget {
+    fn observe(&mut self, key: MonitorTargetKey) -> &mut MonitorTarget {
         let slot = match self
             .entries
             .binary_search_by_key(&key, |target| target.key)
         {
             Ok(slot) => slot,
             Err(slot) => {
-                if self
-                    .entries
-                    .try_reserve(1)
-                    .is_err()
-                {
-                    monitor_out_of_memory(size_of::<Box<MonitorTarget>>());
-                }
-                let target = Box::try_new(MonitorTarget {
-                    key,
-                    last: None,
-                    generation: 0,
-                })
-                .unwrap_or_else(|_| monitor_out_of_memory(size_of::<MonitorTarget>()));
                 self.entries
-                    .insert(slot, target);
+                    .try_reserve(1)
+                    .unwrap_or_else(|_| events_out_of_memory(size_of::<MonitorTarget>()));
+                self.entries
+                    .insert(
+                        slot,
+                        MonitorTarget {
+                            key,
+                            last: None,
+                            generation: 0,
+                        },
+                    );
                 slot
             }
         };
-        &raw mut *self.entries[slot]
+        &mut self.entries[slot]
     }
 
-    /// Drops every target the scan `generation` did not refresh, which is how
-    /// the all-panes and all-windows kinds forget what has gone away.
     fn sweep(&mut self, generation: u32) {
         self.entries
             .retain(|target| target.generation == generation);
     }
 }
 
-/// The subscriptions one monitor set owns, in name order.
-///
-/// Upstream keyed the btree on `strcmp` of the name, so the order is
-/// bytewise and every walk in this file reads it. Each subscription is boxed so
-/// the `*mut MonitorItem` a walk hands on keeps its address for as long as the
-/// registry holds it.
+/// The subscriptions one monitor set owns, in bytewise name order.
+#[derive(Default)]
 struct MonitorItems {
-    entries: Vec<Box<MonitorItem>>,
+    entries: Vec<MonitorItem>,
 }
 
 impl MonitorItems {
-    const fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-        }
-    }
-
     fn slot(&self, name: &[u8]) -> Result<usize, usize> {
         self.entries
-            .binary_search_by(|item| {
-                item.name
-                    .as_slice()
-                    .cmp(name)
-            })
+            .binary_search_by(|item| item.name[..].cmp(name))
     }
 
-    fn find(&mut self, name: &[u8]) -> Option<*mut MonitorItem> {
+    fn find(&mut self, name: &[u8]) -> Option<&mut MonitorItem> {
         let slot = self
             .slot(name)
             .ok()?;
-        Some(&raw mut *self.entries[slot])
+        Some(&mut self.entries[slot])
     }
 
-    /// The subscription in `index` position, in name order.
-    ///
-    /// Walking by position rather than by borrow leaves the registry free
-    /// while a check runs, which is what upstream bought by precomputing the
-    /// successor in its safe btree walk.
-    fn nth(&mut self, index: usize) -> Option<*mut MonitorItem> {
-        self.entries
-            .get_mut(index)
-            .map(|item| &raw mut **item)
-    }
-
-    /// Takes ownership of `item`. A name that is already subscribed loses its
-    /// old subscription, which is released here along with everything it
-    /// observed.
-    fn replace(&mut self, item: Box<MonitorItem>) {
-        match self.slot(
-            item.name
-                .as_slice(),
-        ) {
+    fn replace(&mut self, item: MonitorItem) {
+        match self.slot(&item.name) {
             Ok(slot) => self.entries[slot] = item,
             Err(slot) => {
-                if self
-                    .entries
+                self.entries
                     .try_reserve(1)
-                    .is_err()
-                {
-                    monitor_out_of_memory(size_of::<Box<MonitorItem>>());
-                }
+                    .unwrap_or_else(|_| events_out_of_memory(size_of::<MonitorItem>()));
                 self.entries
                     .insert(slot, item);
             }
         }
     }
 
-    /// Releases the subscription held under `name`, if there is one.
     fn forget(&mut self, name: &[u8]) {
         if let Ok(slot) = self.slot(name) {
-            drop(
-                self.entries
-                    .remove(slot),
-            );
+            self.entries
+                .remove(slot);
         }
     }
 
@@ -384,466 +360,559 @@ impl MonitorItems {
             .is_empty()
     }
 
-    /// Hands every subscription to the caller and leaves the registry empty,
-    /// so teardown can release them before the set around them goes.
-    fn take_all(&mut self) -> Vec<Box<MonitorItem>> {
+    fn has_type(&self, kind: MonitorTargetKind) -> bool {
+        self.entries
+            .iter()
+            .any(|item| item.r#type == kind)
+    }
+
+    fn take_all(&mut self) -> Vec<MonitorItem> {
         mem::take(&mut self.entries)
     }
 }
 
-/// Runs `body` on every subscription of `ms`, in name order.
-unsafe fn monitor_for_each_item(ms: *mut monitor_set, mut body: impl FnMut(*mut MonitorItem)) {
-    let mut index = 0;
-    while let Some(me) = (*ms)
-        .items
-        .nth(index)
-    {
-        body(me);
-        index += 1;
+fn monitor_next_item(
+    monitor: MonitorRef,
+    name: Option<&[u8]>,
+    accepts: impl Fn(MonitorTargetKind) -> bool,
+) -> Option<MonitorSubscription> {
+    monitor.with(|monitor| {
+        for item in &monitor
+            .items
+            .entries
+        {
+            let follows = match name {
+                Some(name) => &item.name[..] > name,
+                None => true,
+            };
+            if follows && accepts(item.r#type) {
+                return Some(MonitorSubscription {
+                    name: Clone::clone(&item.name),
+                    format: Clone::clone(&item.format),
+                    r#type: item.r#type,
+                    id: item.id,
+                });
+            }
+        }
+        None
+    })?
+}
+
+fn monitor_for_each_item(
+    monitor: MonitorRef,
+    accepts: impl Fn(MonitorTargetKind) -> bool + Copy,
+    mut use_item: impl FnMut(MonitorSubscription),
+) {
+    let mut previous: Option<BString> = None;
+    while let Some(item) = monitor_next_item(
+        monitor,
+        previous
+            .as_ref()
+            .map(|name| name.as_slice()),
+        accepts,
+    ) {
+        previous = Some(Clone::clone(&item.name));
+        use_item(item);
     }
 }
 
-// Legacy monitor adapters already require their input pointer to be a valid C string.
-macro_rules! monitor_bytes {
-    ($value:expr) => {
-        event_c_bytes!($value)
-    };
-}
-
-unsafe fn monitor_report(
-    mut ms: *mut monitor_set,
-    mut me: *mut MonitorItem,
-    mut s: *mut session,
-    mut wl: *mut winlink,
-    mut wp: *mut window_pane,
-    value: &BStr,
-    last: Option<&BStr>,
-) {
-    let mut change: monitor_change = monitor_change {
-        name: ptr::null(),
-        value: ptr::null(),
-        last: ptr::null(),
-        client: ptr::null_mut(),
-        model: (*ms).model,
-        session: None,
-        winlink: None,
-        pane: None,
-    };
-    let name = build_c_string_or_fatal(|out| out.bytes(&(*me).name));
-    let value = build_c_string_or_fatal(|out| out.bytes(value));
-    let last = match last {
-        Some(last) => Some(build_c_string_or_fatal(|out| out.bytes(last))),
-        None => None,
-    };
-    log_debug(
-        b"%s: %s changed to %s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"monitor_report\0".as_ptr() as *const ::core::ffi::c_char,
-        name.as_ptr(),
-        value.as_ptr(),
-    );
-    (*me).fire_count += 1;
-    (*me).fire_time = current_time;
-    change.name = name.as_ptr();
-    change.value = value.as_ptr();
-    change.last = match &last {
-        Some(last) => last.as_ptr(),
-        None => ptr::null(),
-    };
-    change.client = (*ms).client;
-    change.set_session(s.as_ref());
-    change.set_winlink(wl.as_ref());
-    change.set_pane(wp.as_ref());
-    // A report can remove its own subscription; keep the callback alive until it returns.
-    let callback = Rc::clone(&(*ms).cb);
-    callback(&raw mut change);
-}
-/// Records one expansion against the value `last` holds and reports a change.
-///
-/// `last` names the slot this observation belongs to: the subscription's own
-/// for a session, or the observed pane's or window's for the other kinds.
-unsafe fn monitor_check_value(
-    ms: *mut monitor_set,
-    me: *mut MonitorItem,
-    s: *mut session,
-    wl: *mut winlink,
-    wp: *mut window_pane,
+fn monitor_check_value(
+    monitor: MonitorRef,
+    name: &[u8],
+    observation: MonitorObservation,
+    target: MonitorReportTarget,
     value: BString,
-    last: *mut Option<BString>,
 ) {
-    if (*last)
-        .as_ref()
-        .map(|last| last.as_slice())
-        == Some(value.as_slice())
-    {
-        return;
-    }
-
-    // The value being replaced is what the report quotes as "last", so it is
-    // held until the callback has read it and released when this returns.
-    let previous = (*last).replace(value);
-    let current = (*last)
-        .as_ref()
-        .expect("the expansion was just stored");
-
-    // A first value is only reported when the subscription asked to hear one.
-    if previous.is_none() && (*me).flags & MONITOR_NOTIFY_INITIAL == 0 {
-        return;
-    }
-    if !(*me).flags & MONITOR_NOTIFY_TRUE != 0 || format_true_bytes(current) {
-        monitor_report(
-            ms,
-            me,
-            s,
-            wl,
-            wp,
-            current
-                .as_slice()
-                .as_bstr(),
-            previous
+    let core = monitor.core;
+    let core_state = unsafe { core.state() };
+    let fire_time = core_state.with_server_state(|state| state.current_time());
+    let report = monitor
+        .with(|set| {
+            let callback = Rc::clone(&set.cb);
+            let client = set.client;
+            let item = set
+                .items
+                .find(name)?;
+            let flags = item.flags;
+            let last = match observation {
+                MonitorObservation::Session => &mut item.last,
+                MonitorObservation::Pane(target, generation) => {
+                    let observed = item
+                        .panes
+                        .observe(target);
+                    if let Some(generation) = generation {
+                        observed.generation = generation;
+                    }
+                    &mut observed.last
+                }
+                MonitorObservation::Window(target, generation) => {
+                    let observed = item
+                        .windows
+                        .observe(target);
+                    if let Some(generation) = generation {
+                        observed.generation = generation;
+                    }
+                    &mut observed.last
+                }
+            };
+            if last
                 .as_ref()
-                .map(|last| {
-                    last.as_slice()
-                        .as_bstr()
-                }),
-        );
+                .map(|last| last.as_slice())
+                == Some(value.as_slice())
+            {
+                return None;
+            }
+
+            let previous = last.replace(value);
+            let current = last
+                .as_ref()
+                .expect("the expansion was just stored");
+            if previous.is_none() && flags & MONITOR_NOTIFY_INITIAL == 0 {
+                return None;
+            }
+            if flags & MONITOR_NOTIFY_TRUE != 0 && !format_true(current) {
+                return None;
+            }
+
+            crate::log_debug!(
+                "monitor_report: {} changed to {}",
+                crate::app::log::LogBytes::new(name),
+                crate::app::log::LogBytes::new(current),
+            );
+            item.fire_count += 1;
+            item.fire_time = fire_time;
+            let (session, winlink, pane) = target;
+            Some((
+                callback,
+                MonitorChange {
+                    name: events_own(name),
+                    value: Clone::clone(current),
+                    last: previous,
+                    client,
+                    session,
+                    winlink,
+                    pane,
+                },
+            ))
+        })
+        .flatten();
+
+    if let Some((callback, change)) = report {
+        callback(core_state, &change);
     }
 }
-unsafe fn monitor_check_session(mut ms: *mut monitor_set, mut me: *mut MonitorItem, mut ft: *mut format_tree) {
-    let mut s: *mut session = monitor_get_session(ms);
-    // SAFETY: the caller lends this tree exclusively for the current expansion.
-    let tree = &mut *ft;
-    let value = tree.expand(&(*me).format);
-    monitor_check_value(ms, me, s, ptr::null_mut(), ptr::null_mut(), value, &raw mut (*me).last);
+
+#[derive(Clone, Copy)]
+struct MonitorLink {
+    key: WinLinkKey,
+    window: WindowKey,
+    index: u32,
 }
-unsafe fn monitor_check_pane(mut ms: *mut monitor_set, mut me: *mut MonitorItem) {
-    let mut c: *mut client = (*ms).client;
-    let mut s: *mut session = monitor_get_session(ms);
-    let mut wp: *mut window_pane = ptr::null_mut();
-    let mut w: *mut window = ptr::null_mut();
-    let mut wl: *mut winlink = ptr::null_mut();
-    let mut ft: *mut format_tree = ptr::null_mut();
-    let mut mp: *mut MonitorTarget = ptr::null_mut();
-    wp = window_pane_find_by_id(PaneId::new((*me).id));
-    if wp.is_null() || crate::mux::window::window_pane_fd(wp).is_none() {
+
+fn monitor_link(core: CoreHandle, key: WinLinkKey, session: SessionKey) -> Option<MonitorLink> {
+    let link = monitor_lookup(core, Some(key), ModelRegistry::winlink);
+    // SAFETY: only keys and scalar values leave this non-reentrant lookup.
+    unsafe {
+        let link = link.as_ref()?;
+        let link_session = link.session_key()?;
+        if link_session != session {
+            return None;
+        }
+        let window = link.window_key()?;
+        Some(MonitorLink {
+            key,
+            window,
+            index: link.idx as u32,
+        })
+    }
+}
+
+fn monitor_session_links(core: CoreHandle, session: SessionKey) -> Option<Vec<WinLinkKey>> {
+    // SAFETY: copying keys ends the registry borrow before any format expansion or callback.
+    unsafe { core.with_registry(|registry| registry.session_winlink_keys(session)) }
+}
+
+fn monitor_window_links(core: CoreHandle, window: WindowKey) -> Option<Vec<WinLinkKey>> {
+    // SAFETY: copying keys ends the registry borrow before any format expansion or callback.
+    unsafe {
+        core.with_registry(|registry| {
+            let window = registry.window_storage(window)?;
+            Some(Clone::clone(&window.winlinks))
+        })
+    }
+}
+
+fn monitor_window_panes(core: CoreHandle, window: WindowKey) -> Option<Vec<PaneKey>> {
+    // SAFETY: copying keys ends the registry borrow before any format expansion or callback.
+    unsafe { core.with_registry(|registry| registry.window_pane_keys(window)) }
+}
+
+fn monitor_pane(core: CoreHandle, key: PaneKey) -> Option<(u32, WindowKey)> {
+    let pane = monitor_lookup(core, Some(key), ModelRegistry::pane);
+    // SAFETY: no callback runs while these scalar values and keys are copied.
+    unsafe {
+        let pane = pane.as_ref()?;
+        if crate::mux::window::window_pane_fd(ptr::from_ref(pane).cast_mut()).is_none() {
+            return None;
+        }
+        let window = pane.window_key()?;
+        Some((
+            pane.id
+                .get(),
+            window,
+        ))
+    }
+}
+
+fn monitor_window(core: CoreHandle, key: WindowKey) -> Option<u32> {
+    // SAFETY: only the public id value leaves this registry borrow.
+    unsafe {
+        core.with_registry(|registry| {
+            let window = registry.window_storage(key)?;
+            Some(
+                window
+                    .id
+                    .get(),
+            )
+        })
+    }
+}
+
+fn monitor_check_session(monitor: MonitorRef, item: &MonitorSubscription) {
+    let Some(context) = monitor_context(monitor) else {
+        return;
+    };
+    let value = monitor_expand(monitor.core, context, None, None, &item.format);
+    monitor_check_value(
+        monitor,
+        &item.name,
+        MonitorObservation::Session,
+        (Some(context.session), None, None),
+        value,
+    );
+}
+
+fn monitor_check_item(
+    monitor: MonitorRef,
+    item: &MonitorSubscription,
+    context: MonitorContext,
+    link: MonitorLink,
+    entity: MonitorEntity,
+    generation: Option<u32>,
+) {
+    let (observation, pane) = match entity {
+        MonitorEntity::Pane(pane) => {
+            let Some((pane_id, pane_window)) = monitor_pane(monitor.core, pane) else {
+                return;
+            };
+            if pane_window != link.window {
+                return;
+            }
+            (
+                MonitorObservation::Pane(
+                    MonitorTargetKey {
+                        id: pane_id,
+                        idx: link.index,
+                    },
+                    generation,
+                ),
+                Some(pane),
+            )
+        }
+        MonitorEntity::Window => {
+            let Some(window_id) = monitor_window(monitor.core, link.window) else {
+                return;
+            };
+            (
+                MonitorObservation::Window(
+                    MonitorTargetKey {
+                        id: window_id,
+                        idx: link.index,
+                    },
+                    generation,
+                ),
+                None,
+            )
+        }
+    };
+    let value = monitor_expand(monitor.core, context, Some(link.key), pane, &item.format);
+    let target = (Some(context.session), Some(link.key), pane);
+    monitor_check_value(monitor, &item.name, observation, target, value);
+}
+
+fn monitor_check_pane(monitor: MonitorRef, item: &MonitorSubscription) {
+    let core = monitor.core;
+    if item.id < 0 {
         return;
     }
-    let pane = &*wp;
-    w = pane.window();
-    wl = window_winlinks_first(w);
-    while !wl.is_null() {
-        let winlink = &*wl;
-        if winlink.session() == s {
-            ft = monitor_create_formats(c, s, wl, wp);
-            // SAFETY: this newly created tree is exclusively owned until `format_free` below.
-            let tree = &mut *ft;
-            let value = tree.expand(&(*me).format);
-            format_free(ft);
-            mp = (*me)
-                .panes
-                .observe(MonitorTargetKey {
-                    id: (*wp)
-                        .id
-                        .get(),
-                    idx: (*wl).idx as u32,
-                });
-            monitor_check_value(ms, me, s, wl, wp, value, &raw mut (*mp).last);
-        }
-        wl = window_winlinks_next(w, wl);
+    let pane_id = PaneId::new(item.id as u32);
+    let Some(pane_key) = (unsafe { core.with_registry(|registry| registry.pane_key_by_id(pane_id)) }) else {
+        return;
+    };
+    let Some((_, window_key)) = monitor_pane(core, pane_key) else {
+        return;
+    };
+    let Some(links) = monitor_window_links(core, window_key) else {
+        return;
+    };
+    for link_key in links {
+        let Some(context) = monitor_context(monitor) else {
+            return;
+        };
+        let Some(link) = monitor_link(core, link_key, context.session) else {
+            continue;
+        };
+        monitor_check_item(monitor, item, context, link, MonitorEntity::Pane(pane_key), None);
     }
 }
-unsafe fn monitor_check_all_panes_one(
-    mut ms: *mut monitor_set,
-    mut me: *mut MonitorItem,
-    mut ft: *mut format_tree,
-    mut wl: *mut winlink,
-    mut wp: *mut window_pane,
-) {
-    let mut s: *mut session = monitor_get_session(ms);
-    // SAFETY: the caller lends this tree exclusively for the current expansion.
-    let tree = &mut *ft;
-    let value = tree.expand(&(*me).format);
-    let mp = (*me)
-        .panes
-        .observe(MonitorTargetKey {
-            id: (*wp)
-                .id
-                .get(),
-            idx: (*wl).idx as u32,
-        });
-    (*mp).generation = (*ms).generation;
-    monitor_check_value(ms, me, s, wl, wp, value, &raw mut (*mp).last);
-}
-unsafe fn monitor_check_window(mut ms: *mut monitor_set, mut me: *mut MonitorItem) {
-    let mut c: *mut client = (*ms).client;
-    let mut s: *mut session = monitor_get_session(ms);
-    let mut w: *mut window = ptr::null_mut();
-    let mut wl: *mut winlink = ptr::null_mut();
-    let mut ft: *mut format_tree = ptr::null_mut();
-    let mut mw: *mut MonitorTarget = ptr::null_mut();
-    w = window_find_by_id(WindowId::new((*me).id));
-    if w.is_null() {
+
+fn monitor_check_window(monitor: MonitorRef, item: &MonitorSubscription) {
+    let core = monitor.core;
+    if item.id < 0 {
         return;
     }
-    wl = window_winlinks_first(w);
-    while !wl.is_null() {
-        let winlink = &*wl;
-        if winlink.session() == s {
-            ft = monitor_create_formats(c, s, wl, ptr::null_mut());
-            // SAFETY: this newly created tree is exclusively owned until `format_free` below.
-            let tree = &mut *ft;
-            let value = tree.expand(&(*me).format);
-            format_free(ft);
-            mw = (*me)
-                .windows
-                .observe(MonitorTargetKey {
-                    id: (*w)
-                        .id
-                        .get(),
-                    idx: (*wl).idx as u32,
-                });
-            monitor_check_value(ms, me, s, wl, ptr::null_mut(), value, &raw mut (*mw).last);
-        }
-        wl = window_winlinks_next(w, wl);
+    let window_id = WindowId::new(item.id as u32);
+    let Some(window_key) = (unsafe { core.with_registry(|registry| registry.window_key_by_id(window_id)) })
+    else {
+        return;
+    };
+    if monitor_window(core, window_key).is_none() {
+        return;
+    }
+    let Some(links) = monitor_window_links(core, window_key) else {
+        return;
+    };
+    for link_key in links {
+        let Some(context) = monitor_context(monitor) else {
+            return;
+        };
+        let Some(link) = monitor_link(core, link_key, context.session) else {
+            continue;
+        };
+        monitor_check_item(monitor, item, context, link, MonitorEntity::Window, None);
     }
 }
-unsafe fn monitor_check_all_windows_one(
-    mut ms: *mut monitor_set,
-    mut me: *mut MonitorItem,
-    mut ft: *mut format_tree,
-    mut wl: *mut winlink,
-) {
-    let mut s: *mut session = monitor_get_session(ms);
-    let winlink = &*wl;
-    let window = &*winlink.window();
-    // SAFETY: the caller lends this tree exclusively for the current expansion.
-    let tree = &mut *ft;
-    let value = tree.expand(&(*me).format);
-    let mw = (*me)
-        .windows
-        .observe(MonitorTargetKey {
-            id: window
-                .id
-                .get(),
-            idx: winlink.idx as u32,
-        });
-    (*mw).generation = (*ms).generation;
-    monitor_check_value(ms, me, s, wl, ptr::null_mut(), value, &raw mut (*mw).last);
+
+fn monitor_check_sessions(monitor: MonitorRef) {
+    monitor_for_each_item(
+        monitor,
+        |kind| kind == MonitorTargetKind::MONITOR_SESSION,
+        |item| {
+            monitor_check_session(monitor, &item);
+        },
+    );
 }
-unsafe fn monitor_check_sessions(mut ms: *mut monitor_set) {
-    let mut c: *mut client = (*ms).client;
-    let mut s: *mut session = monitor_get_session(ms);
-    let mut ft: *mut format_tree = ptr::null_mut();
-    ft = monitor_create_formats(c, s, ptr::null_mut(), ptr::null_mut());
-    monitor_for_each_item(ms, |me| unsafe {
-        if (*me).r#type == monitor_type::MONITOR_SESSION {
-            monitor_check_session(ms, me, ft);
-        }
-    });
-    format_free(ft);
-}
-unsafe fn monitor_check_panes_windows(mut ms: *mut monitor_set) {
-    monitor_for_each_item(ms, |me| unsafe {
-        match (*me).r#type {
-            monitor_type::MONITOR_PANE => {
-                monitor_check_pane(ms, me);
-            }
-            monitor_type::MONITOR_WINDOW => {
-                monitor_check_window(ms, me);
-            }
-            monitor_type::MONITOR_SESSION
-            | monitor_type::MONITOR_ALL_PANES
-            | monitor_type::MONITOR_ALL_WINDOWS
-            | _ => {}
-        }
+
+fn monitor_check_panes_windows(monitor: MonitorRef) {
+    let accepts = |kind| kind == MonitorTargetKind::MONITOR_PANE || kind == MonitorTargetKind::MONITOR_WINDOW;
+    monitor_for_each_item(monitor, accepts, |item| match item.r#type {
+        MonitorTargetKind::MONITOR_PANE => monitor_check_pane(monitor, &item),
+        MonitorTargetKind::MONITOR_WINDOW => monitor_check_window(monitor, &item),
+        _ => unreachable!(),
     });
 }
 /// The scan every all-panes and all-windows subscription is stamped with next.
 ///
 /// A long-lived all-panes/all-windows monitor can exhaust u32 scans; zero is
 /// reserved for targets that no scan has reached yet.
-unsafe fn monitor_next_generation(ms: *mut monitor_set) -> u32 {
-    (*ms).generation = (*ms)
-        .generation
-        .wrapping_add(1);
-    if (*ms).generation == 0 {
-        (*ms).generation = 1;
-    }
-    (*ms).generation
-}
-unsafe fn monitor_check_all_panes(mut ms: *mut monitor_set) {
-    let mut c: *mut client = (*ms).client;
-    let mut s: *mut session = monitor_get_session(ms);
-    let mut wp: *mut window_pane = ptr::null_mut();
-    let mut ft: *mut format_tree = ptr::null_mut();
-    let mut wl: *mut winlink = ptr::null_mut();
-    let generation = monitor_next_generation(ms);
-    wl = winlinks_first(&raw mut (*s).windows);
-    while !wl.is_null() {
-        let winlink = &*wl;
-        let window = winlink.window();
-        wp = crate::mux::window::window_pane_first(window);
-        while !wp.is_null() {
-            ft = monitor_create_formats(c, s, wl, wp);
-            monitor_for_each_item(ms, |me| unsafe {
-                if (*me).r#type == monitor_type::MONITOR_ALL_PANES {
-                    monitor_check_all_panes_one(ms, me, ft, wl, wp);
-                }
-            });
-            format_free(ft);
-            wp = crate::mux::window::window_pane_next(window, wp);
+fn monitor_next_generation(monitor: MonitorRef) -> Option<u32> {
+    monitor.with(|monitor| {
+        // A set may scan more than u32 times; zero remains the unseen marker.
+        let generation = monitor.generation;
+        monitor.generation = generation.wrapping_add(1);
+        if monitor.generation == 0 {
+            monitor.generation = 1;
         }
-        wl = winlinks_next(wl);
-    }
-    monitor_for_each_item(ms, |me| unsafe {
-        if (*me).r#type == monitor_type::MONITOR_ALL_PANES {
-            (*me)
-                .panes
-                .sweep(generation);
-        }
-    });
+        monitor.generation
+    })
 }
-unsafe fn monitor_check_all_windows(mut ms: *mut monitor_set) {
-    let mut c: *mut client = (*ms).client;
-    let mut s: *mut session = monitor_get_session(ms);
-    let mut ft: *mut format_tree = ptr::null_mut();
-    let mut wl: *mut winlink = ptr::null_mut();
-    let generation = monitor_next_generation(ms);
-    wl = winlinks_first(&raw mut (*s).windows);
-    while !wl.is_null() {
-        ft = monitor_create_formats(c, s, wl, ptr::null_mut());
-        monitor_for_each_item(ms, |me| unsafe {
-            if (*me).r#type == monitor_type::MONITOR_ALL_WINDOWS {
-                monitor_check_all_windows_one(ms, me, ft, wl);
-            }
-        });
-        format_free(ft);
-        wl = winlinks_next(wl);
-    }
-    monitor_for_each_item(ms, |me| unsafe {
-        if (*me).r#type == monitor_type::MONITOR_ALL_WINDOWS {
-            (*me)
-                .windows
-                .sweep(generation);
+
+fn monitor_sweep(monitor: MonitorRef, item: MonitorSubscription, generation: u32) {
+    monitor.with(|monitor| {
+        let items = &mut monitor.items;
+        let Some(current) = items.find(&item.name) else {
+            return;
+        };
+        match item.r#type {
+            MonitorTargetKind::MONITOR_ALL_PANES => MonitorTargets::sweep(&mut current.panes, generation),
+            MonitorTargetKind::MONITOR_ALL_WINDOWS => MonitorTargets::sweep(&mut current.windows, generation),
+            _ => unreachable!(),
         }
-    });
-}
-unsafe fn monitor_arm(core: CoreHandle, key: MonitorKey, ms: *mut monitor_set) {
-    let owner = DeadlineOwner::Monitor(key);
-    if core.is_armed(owner, DeadlineKind::MonitorSubscriptions) {
-        return;
-    }
-    core.try_arm(
-        owner,
-        DeadlineKind::MonitorSubscriptions,
-        (*ms).deadline_order,
-        Instant::now() + Duration::from_secs(1),
-    )
-    .unwrap_or_else(|_| {
-        fatalx(
-            b"out of memory\0"
-                .as_ptr()
-                .cast(),
-        )
     });
 }
 
-unsafe fn monitor_timer(core: CoreHandle, key: MonitorKey, mut ms: *mut monitor_set) {
-    let mut have_session = false;
-    let mut have_all_panes = false;
-    let mut have_all_windows = false;
-    log_debug(
-        b"%s: timer fired\0".as_ptr() as *const ::core::ffi::c_char,
-        b"monitor_timer\0".as_ptr() as *const ::core::ffi::c_char,
+fn monitor_check_all(monitor: MonitorRef, kind: MonitorTargetKind) {
+    let core = monitor.core;
+    let Some(context) = monitor_context(monitor) else {
+        return;
+    };
+    let Some(generation) = monitor_next_generation(monitor) else {
+        return;
+    };
+    let Some(links) = monitor_session_links(core, context.session) else {
+        return;
+    };
+    for link_key in links {
+        let Some(link) = monitor_link(core, link_key, context.session) else {
+            continue;
+        };
+        match kind {
+            MonitorTargetKind::MONITOR_ALL_PANES => {
+                let Some(panes) = monitor_window_panes(core, link.window) else {
+                    continue;
+                };
+                for pane_key in panes {
+                    monitor_for_each_item(
+                        monitor,
+                        |candidate| candidate == kind,
+                        |item| {
+                            let Some(context) = monitor_context(monitor) else {
+                                return;
+                            };
+                            let Some(link) = monitor_link(core, link_key, context.session) else {
+                                return;
+                            };
+                            monitor_check_item(
+                                monitor,
+                                &item,
+                                context,
+                                link,
+                                MonitorEntity::Pane(pane_key),
+                                Some(generation),
+                            );
+                        },
+                    );
+                }
+            }
+            MonitorTargetKind::MONITOR_ALL_WINDOWS => {
+                monitor_for_each_item(
+                    monitor,
+                    |candidate| candidate == kind,
+                    |item| {
+                        let Some(context) = monitor_context(monitor) else {
+                            return;
+                        };
+                        let Some(link) = monitor_link(core, link_key, context.session) else {
+                            return;
+                        };
+                        monitor_check_item(
+                            monitor,
+                            &item,
+                            context,
+                            link,
+                            MonitorEntity::Window,
+                            Some(generation),
+                        );
+                    },
+                );
+            }
+            _ => unreachable!(),
+        }
+    }
+    monitor_for_each_item(
+        monitor,
+        |candidate| candidate == kind,
+        |item| {
+            monitor_sweep(monitor, item, generation);
+        },
     );
-    monitor_arm(core, key, ms);
-    if monitor_get_session(ms).is_null() {
+}
+
+fn monitor_arm(monitor: MonitorRef) {
+    let core = monitor.core;
+    let owner = DeadlineOwner::Monitor(monitor.key);
+    // SAFETY: the monitor key and its deadline belong to this role core.
+    if unsafe { core.is_armed(owner, DeadlineKind::MonitorSubscriptions) } {
         return;
     }
-    monitor_for_each_item(ms, |me| unsafe {
-        match (*me).r#type {
-            monitor_type::MONITOR_SESSION => {
-                have_session = true;
-            }
-            monitor_type::MONITOR_ALL_PANES => {
-                have_all_panes = true;
-            }
-            monitor_type::MONITOR_ALL_WINDOWS => {
-                have_all_windows = true;
-            }
-            monitor_type::MONITOR_PANE | monitor_type::MONITOR_WINDOW | _ => {}
-        }
-    });
-    if have_session {
-        monitor_check_sessions(ms);
+    let Some(order) = monitor.with(|monitor| monitor.deadline_order) else {
+        return;
+    };
+    unsafe {
+        core.try_arm(owner, DeadlineKind::MonitorSubscriptions, order, Instant::now() + Duration::from_secs(1))
     }
-    monitor_check_panes_windows(ms);
+    .unwrap_or_else(|_| crate::fatalx!("out of memory"));
+}
+
+fn monitor_timer(monitor: MonitorRef) {
+    crate::log_debug!("monitor_timer: timer fired");
+    monitor_arm(monitor);
+    if monitor_context(monitor).is_none() {
+        return;
+    }
+    let kinds = monitor.with(|monitor| {
+        let items = &monitor.items;
+        (
+            items.has_type(MonitorTargetKind::MONITOR_SESSION),
+            items.has_type(MonitorTargetKind::MONITOR_ALL_PANES),
+            items.has_type(MonitorTargetKind::MONITOR_ALL_WINDOWS),
+        )
+    });
+    let Some((have_session, have_all_panes, have_all_windows)) = kinds else {
+        return;
+    };
+    if have_session {
+        monitor_check_sessions(monitor);
+    }
+    monitor_check_panes_windows(monitor);
     if have_all_panes {
-        monitor_check_all_panes(ms);
+        monitor_check_all(monitor, MonitorTargetKind::MONITOR_ALL_PANES);
     }
     if have_all_windows {
-        monitor_check_all_windows(ms);
+        monitor_check_all(monitor, MonitorTargetKind::MONITOR_ALL_WINDOWS);
     }
 }
 unsafe fn monitor_create(
     core: CoreHandle,
-    client: *mut client,
-    session: *mut session,
-    cb: impl Fn(*mut monitor_change) + 'static,
+    client: Option<ClientKey>,
+    session: Option<SessionKey>,
+    cb: impl for<'a> Fn(&'a CoreState, &MonitorChange) + 'static,
 ) -> MonitorKey {
     let deadline_order = core
         .allocate_deadline_order()
-        .unwrap_or_else(|_| {
-            fatalx(
-                b"monitor deadline order exhausted\0"
-                    .as_ptr()
-                    .cast(),
-            )
-        });
+        .unwrap_or_else(|_| crate::fatalx!("monitor deadline order exhausted"));
     let callback_size = size_of_val(&cb);
-    let cb: Rc<dyn Fn(*mut monitor_change)> =
+    let cb: Rc<dyn for<'a> Fn(&'a CoreState, &MonitorChange)> =
         Rc::try_new(cb).unwrap_or_else(|_| events_out_of_memory(callback_size));
-    let owner = Box::try_new(monitor_set {
-        model: core,
+    let owner = Box::try_new(MonitorSet {
         client,
-        session: session
-            .as_ref()
-            .and_then(|session| session.key),
+        session,
         cb,
-        items: MonitorItems::new(),
+        items: MonitorItems::default(),
         deadline_order,
         generation: 0,
     })
-    .unwrap_or_else(|_| events_out_of_memory(size_of::<monitor_set>()));
+    .unwrap_or_else(|_| events_out_of_memory(size_of::<MonitorSet>()));
     core.with_registry(|registry| {
         registry
             .try_insert_monitor(owner)
-            .unwrap_or_else(|_| {
-                fatalx(
-                    b"monitor registry full\0"
-                        .as_ptr()
-                        .cast(),
-                )
-            })
+            .unwrap_or_else(|_| crate::fatalx!("monitor registry full"))
     })
 }
 pub(crate) unsafe fn monitor_create_client(
-    c: *mut client,
-    cb: impl Fn(*mut monitor_change) + 'static,
+    c: *mut Client,
+    cb: impl for<'a> Fn(&'a CoreState, &MonitorChange) + 'static,
 ) -> MonitorKey {
     let core = (*c)
         .core_handle
         .expect("monitor client missing core handle");
-    monitor_create(core, c, ptr::null_mut(), cb)
+    let key = (*c)
+        .model_key
+        .expect("monitor client missing model key");
+    monitor_create(core, Some(key), None, cb)
 }
 pub(crate) unsafe fn monitor_create_session(
-    s: *mut session,
+    s: *mut Session,
     core: CoreHandle,
-    cb: impl Fn(*mut monitor_change) + 'static,
+    cb: impl for<'a> Fn(&'a CoreState, &MonitorChange) + 'static,
 ) -> MonitorKey {
+    let session = s
+        .as_ref()
+        .and_then(|session| session.key);
     if !s.is_null() {
         session_add_ref(s, b"monitor_create_session\0".as_ptr() as *const ::core::ffi::c_char);
     }
-    monitor_create(core, ptr::null_mut(), s, cb)
+    monitor_create(core, None, session, cb)
 }
 /// Releases the set `key` names; a key that has already been destroyed is
 /// nothing left to do.
@@ -854,22 +923,21 @@ pub(crate) unsafe fn monitor_destroy(core: CoreHandle, key: MonitorKey) {
     let Some(mut owner) = core.with_registry(|registry| registry.remove_monitor(key)) else {
         return;
     };
-    let ms: *mut monitor_set = owner.as_mut();
     // The subscriptions go before the set that held them; dropping each
     // releases the targets it observed and the values it remembered.
     drop(
-        (*ms)
+        owner
             .items
             .take_all(),
     );
-    let session = (*ms).session();
+    let session = monitor_lookup(core, owner.session, ModelRegistry::session);
     if !session.is_null() {
         session_remove_ref(session, b"monitor_destroy\0".as_ptr() as *const ::core::ffi::c_char);
     }
     drop(owner);
 }
 
-pub(crate) unsafe fn monitor_handle_deadline(io: &mut IoContext<'_>, due: DueDeadline) {
+pub(crate) fn monitor_handle_deadline(io: &mut IoContext<'_>, due: DueDeadline) {
     let DeadlineOwner::Monitor(key) = due.owner else {
         return;
     };
@@ -877,138 +945,135 @@ pub(crate) unsafe fn monitor_handle_deadline(io: &mut IoContext<'_>, due: DueDea
         return;
     }
     let core = io.core_handle();
-    if let Some(ms) = monitor_resolve(core, key) {
-        monitor_timer(core, key, ms);
-    }
-}
-pub unsafe fn monitor_parse(
-    mut value: *const ::core::ffi::c_char,
-    mut name: *mut *mut ::core::ffi::c_char,
-    mut r#type: *mut monitor_type,
-    mut id: *mut i32,
-    mut format: *mut *mut ::core::ffi::c_char,
-) -> i32 {
-    let mut copy: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut what: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut split: *mut ::core::ffi::c_char = ptr::null_mut();
-    copy = xstrdup(value);
-    *id = -1 as i32;
-    what = strchr(copy, ':' as ::core::ffi::c_int);
-    '_fail: {
-        if !what.is_null() {
-            let c2rust_fresh0 = what;
-            what = what.offset(1);
-            *c2rust_fresh0 = '\0' as ::core::ffi::c_char;
-            split = strchr(what, ':' as ::core::ffi::c_int);
-            if !split.is_null() {
-                let c2rust_fresh1 = split;
-                split = split.offset(1);
-                *c2rust_fresh1 = '\0' as ::core::ffi::c_char;
-                if strcmp(what, b"%*\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int {
-                    *r#type = monitor_type::MONITOR_ALL_PANES;
-                } else if sscanf(what, b"%%%d\0".as_ptr() as *const ::core::ffi::c_char, id)
-                    == 1 as ::core::ffi::c_int
-                    && *id >= 0 as i32
-                {
-                    *r#type = monitor_type::MONITOR_PANE;
-                } else if strcmp(what, b"@*\0".as_ptr() as *const ::core::ffi::c_char) == 0 as ::core::ffi::c_int
-                {
-                    *r#type = monitor_type::MONITOR_ALL_WINDOWS;
-                } else if sscanf(what, b"@%d\0".as_ptr() as *const ::core::ffi::c_char, id)
-                    == 1 as ::core::ffi::c_int
-                    && *id >= 0 as i32
-                {
-                    *r#type = monitor_type::MONITOR_WINDOW;
-                } else if *what as i32 == '\0' as i32 {
-                    *r#type = monitor_type::MONITOR_SESSION;
-                } else {
-                    break '_fail;
-                }
-                *name = xstrdup(copy);
-                *format = xstrdup(split);
-                free(copy as *mut ::core::ffi::c_void);
-                return 0 as i32;
-            }
-        }
-    }
-    free(copy as *mut ::core::ffi::c_void);
-    return -1 as i32;
-}
-pub(crate) unsafe fn monitor_add(
-    core: CoreHandle,
-    key: MonitorKey,
-    mut name: *const ::core::ffi::c_char,
-    mut r#type: monitor_type,
-    mut id: i32,
-    mut format: *const ::core::ffi::c_char,
-    mut flags: i32,
-) {
-    let Some(ms) = monitor_resolve(core, key) else {
-        return;
-    };
-    let me = Box::try_new(MonitorItem {
-        name: events_own_bytes(monitor_bytes!(name)),
-        format: events_own_bytes(monitor_bytes!(format)),
-        r#type,
-        id: id as u32,
-        flags,
-        last: None,
-        panes: MonitorTargets::new(),
-        windows: MonitorTargets::new(),
-        fire_count: 0,
-        fire_time: 0,
-    })
-    .unwrap_or_else(|_| events_out_of_memory(size_of::<MonitorItem>()));
-    (*ms)
-        .items
-        .replace(me);
-    monitor_arm(core, key, ms);
-}
-pub(crate) unsafe fn monitor_remove(core: CoreHandle, key: MonitorKey, mut name: *const ::core::ffi::c_char) {
-    let Some(ms) = monitor_resolve(core, key) else {
-        return;
-    };
-    (*ms)
-        .items
-        .forget(monitor_bytes!(name));
-    if (*ms)
-        .items
-        .is_empty()
-    {
-        core.disarm(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions);
-    }
-}
-pub(crate) unsafe fn monitor_get_fire_count(
-    core: CoreHandle,
-    key: MonitorKey,
-    mut name: *const ::core::ffi::c_char,
-) -> u32 {
-    match monitor_find_item(core, key, name) {
-        Some(me) => (*me).fire_count,
-        None => 0 as u32,
-    }
-}
-pub(crate) unsafe fn monitor_get_fire_time(
-    core: CoreHandle,
-    key: MonitorKey,
-    mut name: *const ::core::ffi::c_char,
-) -> i64 {
-    match monitor_find_item(core, key, name) {
-        Some(me) => (*me).fire_time,
-        None => 0 as i64,
-    }
+    monitor_timer(MonitorRef::new(core, key));
 }
 
-/// The subscription `name` names in the set `key` names, if both still exist.
-unsafe fn monitor_find_item(
+fn monitor_target_id(value: &[u8], prefix: u8) -> Option<i32> {
+    let mut digits = value.strip_prefix(&[prefix])?;
+    while digits
+        .first()
+        .is_some_and(u8::is_ascii_whitespace)
+    {
+        digits = &digits[1..];
+    }
+    let negative = match digits.first() {
+        Some(b'+') => {
+            digits = &digits[1..];
+            false
+        }
+        Some(b'-') => {
+            digits = &digits[1..];
+            true
+        }
+        _ => false,
+    };
+    let length = digits
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if length == 0 {
+        return None;
+    }
+    let number = std::str::from_utf8(&digits[..length])
+        .ok()?
+        .parse::<i32>()
+        .ok()?;
+    let number = if negative { -number } else { number };
+    (number >= 0).then_some(number)
+}
+
+/// Parses `name:target:format`, preserving every byte after the second colon.
+pub fn monitor_parse(value: &[u8]) -> Option<MonitorSubscription> {
+    let value = c_string_bytes(value);
+    let mut parts = value.splitn(3, |byte| *byte == b':');
+    let name = parts.next()?;
+    let target = parts.next()?;
+    let format = parts.next()?;
+    let (r#type, id) = match target {
+        b"" => (MonitorTargetKind::MONITOR_SESSION, -1),
+        b"%*" => (MonitorTargetKind::MONITOR_ALL_PANES, -1),
+        b"@*" => (MonitorTargetKind::MONITOR_ALL_WINDOWS, -1),
+        _ if target.first() == Some(&b'%') => {
+            (MonitorTargetKind::MONITOR_PANE, monitor_target_id(target, b'%')?)
+        }
+        _ if target.first() == Some(&b'@') => {
+            (MonitorTargetKind::MONITOR_WINDOW, monitor_target_id(target, b'@')?)
+        }
+        _ => return None,
+    };
+    Some(MonitorSubscription {
+        name: events_own(name),
+        r#type,
+        id,
+        format: events_own(format),
+    })
+}
+
+pub(crate) fn monitor_add(
     core: CoreHandle,
     key: MonitorKey,
-    name: *const ::core::ffi::c_char,
-) -> Option<*mut MonitorItem> {
-    let ms = monitor_resolve(core, key)?;
-    (*ms)
-        .items
-        .find(monitor_bytes!(name))
+    name: &[u8],
+    r#type: MonitorTargetKind,
+    id: i32,
+    format: &[u8],
+    flags: i32,
+) {
+    let item = MonitorItem {
+        name: events_own(name),
+        format: events_own(format),
+        r#type,
+        id,
+        flags,
+        last: None,
+        panes: MonitorTargets::default(),
+        windows: MonitorTargets::default(),
+        fire_count: 0,
+        fire_time: 0,
+    };
+    if MonitorRef::new(core, key)
+        .with(|monitor| {
+            monitor
+                .items
+                .replace(item)
+        })
+        .is_some()
+    {
+        monitor_arm(MonitorRef::new(core, key));
+    }
+}
+pub(crate) fn monitor_remove(core: CoreHandle, key: MonitorKey, name: &[u8]) {
+    let empty = MonitorRef::new(core, key).with(|monitor| {
+        monitor
+            .items
+            .forget(c_string_bytes(name));
+        monitor
+            .items
+            .is_empty()
+    });
+    if empty == Some(true) {
+        // SAFETY: the monitor key and its deadline belong to this role core.
+        unsafe { core.disarm(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions) };
+    }
+}
+pub(crate) fn monitor_get_fire_count(core: CoreHandle, key: MonitorKey, name: &[u8]) -> u32 {
+    MonitorRef::new(core, key)
+        .with(|monitor| {
+            monitor
+                .items
+                .find(c_string_bytes(name))
+                .map_or(0, |item| item.fire_count)
+        })
+        .unwrap_or(0)
+}
+pub(crate) fn monitor_get_fire_time(core: CoreHandle, key: MonitorKey, name: &[u8]) -> i64 {
+    MonitorRef::new(core, key)
+        .with(|monitor| {
+            monitor
+                .items
+                .find(c_string_bytes(name))
+                .map_or(0, |item| item.fire_time)
+        })
+        .unwrap_or(0)
 }
 #[cfg(test)]
 mod tests {
@@ -1030,44 +1095,71 @@ mod tests {
         use super::super::*;
 
         /// A subscription with just enough filled in to be ordered, found and replaced.
-        fn item(name: &CStr) -> Box<MonitorItem> {
-            Box::new(MonitorItem {
-                name: events_own_bytes(name.to_bytes()),
+        fn item(name: &CStr) -> MonitorItem {
+            MonitorItem {
+                name: events_own(name.to_bytes()),
                 format: b"#{pane_dead}"
                     .as_slice()
                     .into(),
-                r#type: monitor_type::MONITOR_SESSION,
+                r#type: MonitorTargetKind::MONITOR_SESSION,
                 id: 0,
                 flags: 0,
                 last: None,
-                panes: MonitorTargets::new(),
-                windows: MonitorTargets::new(),
+                panes: MonitorTargets::default(),
+                windows: MonitorTargets::default(),
                 fire_count: 0,
                 fire_time: 0,
-            })
+            }
         }
 
         /// The names the positional walk visits, which is what every check in
         /// `monitor.rs` sees.
         fn walked_names(items: &mut MonitorItems) -> Vec<Vec<u8>> {
-            let mut names = Vec::new();
-            let mut index = 0;
-            while let Some(me) = items.nth(index) {
-                names.push(unsafe {
-                    (*me)
-                        .name
-                        .as_bytes()
+            items
+                .entries
+                .iter()
+                .map(|item| {
+                    item.name
                         .to_vec()
-                });
-                index += 1;
-            }
-            names
+                })
+                .collect()
         }
 
         fn key(id: u32, idx: u32) -> MonitorTargetKey {
             MonitorTargetKey {
                 id,
                 idx,
+            }
+        }
+
+        #[test]
+        fn subscription_parser_keeps_target_and_format_bytes() {
+            for (value, r#type, id, format) in [
+                (
+                    b"session::#{session_name}".as_slice(),
+                    MonitorTargetKind::MONITOR_SESSION,
+                    -1,
+                    b"#{session_name}".as_slice(),
+                ),
+                (b"pane:%12:#{pane_id}:tail", MonitorTargetKind::MONITOR_PANE, 12, b"#{pane_id}:tail"),
+                (b"panes:%*:x", MonitorTargetKind::MONITOR_ALL_PANES, -1, b"x"),
+                (b"window:@7:y", MonitorTargetKind::MONITOR_WINDOW, 7, b"y"),
+                (b"windows:@*:z", MonitorTargetKind::MONITOR_ALL_WINDOWS, -1, b"z"),
+            ] {
+                let parsed = monitor_parse(value).expect("valid subscription");
+                assert_eq!(
+                    parsed.name,
+                    &value[..value
+                        .iter()
+                        .position(|byte| *byte == b':')
+                        .unwrap()]
+                );
+                assert!(parsed.r#type == r#type);
+                assert_eq!(parsed.id, id);
+                assert_eq!(parsed.format, format);
+            }
+            for invalid in [b"missing".as_slice(), b"name:bad:value", b"name:%-1:value"] {
+                assert!(monitor_parse(invalid).is_none());
             }
         }
 
@@ -1078,9 +1170,9 @@ mod tests {
             last: Option<Vec<u8>>,
         }
 
-        unsafe fn record_report(change: *mut monitor_change, reports: *mut Vec<Report>) {
-            let reports = &mut *reports;
-            let change = &*change;
+        fn record_report(change: &MonitorChange, reports: *mut Vec<Report>) {
+            // SAFETY: the fixture owns the report vector until after the monitor is destroyed.
+            let reports = unsafe { &mut *reports };
             reports.push(Report {
                 name: change
                     .name()
@@ -1113,11 +1205,15 @@ mod tests {
                     .build()
                     .expect("monitor fixture runtime");
                 let core = Box::new(CoreState::new());
+                let expected_core = core.handle();
                 let mut reports = Box::new(Vec::new());
                 let key = unsafe {
                     monitor_create_session(ptr::null_mut(), core.handle(), {
                         let reports = &raw mut *reports;
-                        move |change| record_report(change, reports)
+                        move |core, change| {
+                            assert_eq!(core.handle(), expected_core);
+                            record_report(change, reports);
+                        }
                     })
                 };
                 Self {
@@ -1136,28 +1232,32 @@ mod tests {
 
             /// The set the fixture's key names, which the cases reach into to read the
             /// state `monitor.rs` keeps privately.
-            fn set(&self) -> *mut monitor_set {
-                monitor_resolve(self.handle(), self.key).expect("the fixture's monitor is still registered")
+            fn set(&self) -> *mut MonitorSet {
+                MonitorRef::new(self.handle(), self.key)
+                    .with(|monitor| ptr::from_mut(monitor))
+                    .expect("the fixture's monitor is still registered")
             }
 
             fn add(&mut self, name: &CStr, flags: core::ffi::c_int) -> *mut MonitorItem {
                 let _entered = self
                     .runtime
                     .enter();
+                monitor_add(
+                    self.handle(),
+                    self.key,
+                    name.to_bytes(),
+                    MonitorTargetKind::MONITOR_SESSION,
+                    -1,
+                    b"#{session_name}",
+                    flags,
+                );
                 unsafe {
-                    monitor_add(
-                        self.handle(),
-                        self.key,
-                        name.as_ptr(),
-                        monitor_type::MONITOR_SESSION,
-                        -1,
-                        c"#{session_name}".as_ptr(),
-                        flags,
-                    );
-                    (*self.set())
-                        .items
-                        .find(name.to_bytes())
-                        .expect("monitor_add registered the subscription")
+                    ptr::from_mut(
+                        (*self.set())
+                            .items
+                            .find(name.to_bytes())
+                            .expect("monitor_add registered the subscription"),
+                    )
                 }
             }
 
@@ -1169,14 +1269,15 @@ mod tests {
             }
 
             unsafe fn check(&mut self, item: *mut MonitorItem, value: &[u8]) {
+                let name = (*item)
+                    .name
+                    .clone();
                 monitor_check_value(
-                    self.set(),
-                    item,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    ptr::null_mut(),
+                    MonitorRef::new(self.handle(), self.key),
+                    &name,
+                    MonitorObservation::Session,
+                    (None, None, None),
                     BString::from(value),
-                    &raw mut (*item).last,
                 );
             }
         }
@@ -1191,7 +1292,7 @@ mod tests {
 
         #[test]
         fn subscriptions_are_walked_in_bytewise_name_order() {
-            let mut items = MonitorItems::new();
+            let mut items = MonitorItems::default();
             for name in [c"@b", c"@A", c"@a", c"@ab"] {
                 items.replace(item(name));
             }
@@ -1205,12 +1306,12 @@ mod tests {
 
         #[test]
         fn a_repeated_name_replaces_the_subscription_it_had() {
-            let mut items = MonitorItems::new();
+            let mut items = MonitorItems::default();
             items.replace(item(c"@one"));
             let me = items
                 .find(b"@one")
                 .expect("the subscription was just added");
-            unsafe { (*me).fire_count = 7 };
+            me.fire_count = 7;
 
             items.replace(item(c"@one"));
 
@@ -1222,12 +1323,12 @@ mod tests {
             let me = items
                 .find(b"@one")
                 .expect("the replacement is registered");
-            assert_eq!(unsafe { (*me).fire_count }, 0, "the replacement starts its own firing history",);
+            assert_eq!(me.fire_count, 0, "the replacement starts its own firing history",);
         }
 
         #[test]
         fn forgetting_a_name_leaves_the_others() {
-            let mut items = MonitorItems::new();
+            let mut items = MonitorItems::default();
             for name in [c"@one", c"@two"] {
                 items.replace(item(name));
             }
@@ -1246,7 +1347,7 @@ mod tests {
 
         #[test]
         fn teardown_hands_over_every_subscription_at_once() {
-            let mut items = MonitorItems::new();
+            let mut items = MonitorItems::default();
             for name in [c"@one", c"@two"] {
                 items.replace(item(name));
             }
@@ -1261,7 +1362,7 @@ mod tests {
 
         #[test]
         fn targets_are_kept_in_numeric_id_then_index_order() {
-            let mut targets = MonitorTargets::new();
+            let mut targets = MonitorTargets::default();
             for observed in [key(2, 1), key(1, 3), key(1, 2)] {
                 let _ = targets.observe(observed);
             }
@@ -1285,8 +1386,8 @@ mod tests {
 
         #[test]
         fn observing_a_known_target_keeps_what_it_remembered() {
-            let mut targets = MonitorTargets::new();
-            let first = targets.observe(key(1, 0));
+            let mut targets = MonitorTargets::default();
+            let first = ptr::from_mut(targets.observe(key(1, 0)));
             unsafe {
                 (*first).last = Some(
                     b"on"
@@ -1295,7 +1396,7 @@ mod tests {
                 )
             };
 
-            let again = targets.observe(key(1, 0));
+            let again = ptr::from_mut(targets.observe(key(1, 0)));
 
             assert_eq!(again, first, "a target keeps the address its value lives at");
             assert_eq!(
@@ -1317,14 +1418,16 @@ mod tests {
 
         #[test]
         fn a_sweep_drops_the_targets_the_scan_did_not_reach() {
-            let mut targets = MonitorTargets::new();
-            unsafe {
-                for observed in [key(1, 0), key(2, 0), key(3, 0)] {
-                    let _ = targets.observe(observed);
-                }
-                (*targets.observe(key(1, 0))).generation = 4;
-                (*targets.observe(key(3, 0))).generation = 4;
+            let mut targets = MonitorTargets::default();
+            for observed in [key(1, 0), key(2, 0), key(3, 0)] {
+                let _ = targets.observe(observed);
             }
+            targets
+                .observe(key(1, 0))
+                .generation = 4;
+            targets
+                .observe(key(3, 0))
+                .generation = 4;
 
             targets.sweep(4);
 
@@ -1363,7 +1466,7 @@ mod tests {
                 }],
                 "the callback must read both current and previous bytes before either is released",
             );
-            assert_eq!(unsafe { monitor_get_fire_count(fixture.handle(), fixture.key, c"quiet".as_ptr()) }, 1,);
+            assert_eq!(monitor_get_fire_count(fixture.handle(), fixture.key, b"quiet"), 1,);
         }
 
         #[test]
@@ -1414,6 +1517,111 @@ mod tests {
         }
 
         #[test]
+        fn callback_can_remove_its_own_subscription() {
+            use std::cell::Cell;
+            use std::rc::Rc;
+
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("self-removing monitor runtime");
+            let _entered = runtime.enter();
+            let core = Box::new(CoreState::new());
+            let handle = core.handle();
+            let key_slot = Rc::new(Cell::new(None));
+            let callback_key = Rc::clone(&key_slot);
+            let key = unsafe {
+                monitor_create_session(ptr::null_mut(), handle, move |_, _| {
+                    monitor_remove(
+                        handle,
+                        callback_key
+                            .get()
+                            .expect("monitor key was installed"),
+                        b"self",
+                    );
+                })
+            };
+            key_slot.set(Some(key));
+            monitor_add(
+                handle,
+                key,
+                b"self",
+                MonitorTargetKind::MONITOR_SESSION,
+                -1,
+                b"value",
+                MONITOR_NOTIFY_INITIAL,
+            );
+
+            monitor_check_value(
+                MonitorRef::new(handle, key),
+                b"self",
+                MonitorObservation::Session,
+                (None, None, None),
+                BString::from(b"changed"),
+            );
+
+            assert_eq!(monitor_get_fire_count(handle, key, b"self"), 0);
+            assert!(
+                MonitorRef::new(handle, key)
+                    .with(|monitor| monitor
+                        .items
+                        .is_empty())
+                    .unwrap()
+            );
+            unsafe { monitor_destroy(handle, key) };
+        }
+
+        #[test]
+        fn callback_can_destroy_its_own_monitor_set() {
+            use std::cell::Cell;
+            use std::rc::Rc;
+
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("self-destroying monitor runtime");
+            let _entered = runtime.enter();
+            let core = Box::new(CoreState::new());
+            let handle = core.handle();
+            let key_slot = Rc::new(Cell::new(None));
+            let callback_key = Rc::clone(&key_slot);
+            let key = unsafe {
+                monitor_create_session(ptr::null_mut(), handle, move |_, _| {
+                    monitor_destroy(
+                        handle,
+                        callback_key
+                            .get()
+                            .expect("monitor key was installed"),
+                    );
+                })
+            };
+            key_slot.set(Some(key));
+            monitor_add(
+                handle,
+                key,
+                b"self",
+                MonitorTargetKind::MONITOR_SESSION,
+                -1,
+                b"value",
+                MONITOR_NOTIFY_INITIAL,
+            );
+
+            monitor_check_value(
+                MonitorRef::new(handle, key),
+                b"self",
+                MonitorObservation::Session,
+                (None, None, None),
+                BString::from(b"changed"),
+            );
+
+            assert!(
+                MonitorRef::new(handle, key)
+                    .with(|_| ())
+                    .is_none()
+            );
+        }
+
+        #[test]
         fn monitor_add_replacement_and_remove_reset_then_drop_subscription_state() {
             let mut fixture = MonitorFixture::new();
             let original = fixture.add(c"replace", MONITOR_NOTIFY_INITIAL);
@@ -1422,7 +1630,7 @@ mod tests {
                 let target = (*original)
                     .panes
                     .observe(key(9, 2));
-                (*target).last = Some(
+                target.last = Some(
                     b"target-old"
                         .as_slice()
                         .into(),
@@ -1449,14 +1657,14 @@ mod tests {
                 "replacement keeps one registry entry and none of the dropped item's state",
             );
 
-            unsafe { monitor_remove(fixture.handle(), fixture.key, c"replace".as_ptr()) };
+            monitor_remove(fixture.handle(), fixture.key, b"replace");
             assert!(unsafe {
                 (*fixture.set())
                     .items
                     .is_empty()
             });
             assert_eq!(
-                unsafe { monitor_get_fire_count(fixture.handle(), fixture.key, c"replace".as_ptr()) },
+                monitor_get_fire_count(fixture.handle(), fixture.key, b"replace"),
                 0,
                 "a removed subscription is no longer queryable",
             );
@@ -1467,28 +1675,27 @@ mod tests {
             let mut fixture = MonitorFixture::new();
             let item = fixture.add(c"targets", MONITOR_NOTIFY_INITIAL);
             unsafe {
-                (*item).r#type = monitor_type::MONITOR_ALL_PANES;
+                (*item).r#type = MonitorTargetKind::MONITOR_ALL_PANES;
                 (*fixture.set()).generation = u32::MAX;
-                let generation = monitor_next_generation(fixture.set());
+                let monitor = MonitorRef::new(fixture.handle(), fixture.key);
+                let generation = monitor_next_generation(monitor).expect("the monitor exists");
                 assert_eq!(generation, 1, "zero is reserved for an unseen target");
 
                 let current = (*item)
                     .panes
                     .observe(key(1, 0));
-                (*current).generation = generation;
+                current.generation = generation;
                 monitor_check_value(
-                    fixture.set(),
-                    item,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    ptr::null_mut(),
+                    monitor,
+                    b"targets",
+                    MonitorObservation::Pane(key(1, 0), Some(generation)),
+                    (None, None, None),
                     BString::from(b"remembered".as_slice()),
-                    &raw mut (*current).last,
                 );
                 let stale = (*item)
                     .panes
                     .observe(key(2, 0));
-                (*stale).generation = u32::MAX;
+                stale.generation = u32::MAX;
 
                 (*item)
                     .panes
@@ -1510,7 +1717,7 @@ mod tests {
                     Some(b"remembered".as_slice()),
                 );
 
-                let next = monitor_next_generation(fixture.set());
+                let next = monitor_next_generation(monitor).expect("the monitor exists");
                 (*item)
                     .panes
                     .sweep(next);
@@ -1524,7 +1731,7 @@ mod tests {
                     .panes
                     .observe(key(1, 0));
                 assert!(
-                    (*observed_again)
+                    observed_again
                         .last
                         .is_none(),
                     "a target reappearing after sweep must not inherit the dropped value",
@@ -1549,7 +1756,7 @@ mod tests {
             fixture.add(c"armed", 0);
             assert!(subscriptions_armed(&fixture));
 
-            unsafe { monitor_remove(fixture.handle(), fixture.key, c"armed".as_ptr()) };
+            monitor_remove(fixture.handle(), fixture.key, b"armed");
             assert!(!subscriptions_armed(&fixture), "the last subscription leaving is what disarms the timer",);
         }
 
@@ -1562,7 +1769,9 @@ mod tests {
             fixture.destroy();
 
             assert!(
-                monitor_resolve(fixture.handle(), fixture.key).is_none(),
+                MonitorRef::new(fixture.handle(), fixture.key)
+                    .with(|_| ())
+                    .is_none(),
                 "the registry entry goes with the set",
             );
             assert!(
@@ -1583,20 +1792,22 @@ mod tests {
                 monitor_add(
                     fixture.handle(),
                     fixture.key,
-                    c"stale".as_ptr(),
-                    monitor_type::MONITOR_SESSION,
+                    b"stale",
+                    MonitorTargetKind::MONITOR_SESSION,
                     -1,
-                    c"#{session_name}".as_ptr(),
+                    b"#{session_name}",
                     0,
                 );
-                monitor_remove(fixture.handle(), fixture.key, c"stale".as_ptr());
+                monitor_remove(fixture.handle(), fixture.key, b"stale");
                 monitor_destroy(fixture.handle(), fixture.key);
 
-                assert_eq!(monitor_get_fire_count(fixture.handle(), fixture.key, c"stale".as_ptr()), 0,);
-                assert_eq!(monitor_get_fire_time(fixture.handle(), fixture.key, c"stale".as_ptr()), 0,);
+                assert_eq!(monitor_get_fire_count(fixture.handle(), fixture.key, b"stale"), 0,);
+                assert_eq!(monitor_get_fire_time(fixture.handle(), fixture.key, b"stale"), 0,);
             }
             assert!(
-                monitor_resolve(fixture.handle(), fixture.key).is_none(),
+                MonitorRef::new(fixture.handle(), fixture.key)
+                    .with(|_| ())
+                    .is_none(),
                 "nothing re-registered the set behind the stale key",
             );
         }
@@ -1656,15 +1867,15 @@ mod tests {
 
                 fn fail_size(self) -> usize {
                     match self {
-                        Self::ItemRoom => first_reservation_size::<Box<MonitorItem>>(),
-                        Self::TargetRoom => first_reservation_size::<Box<MonitorTarget>>(),
+                        Self::ItemRoom => first_reservation_size::<MonitorItem>(),
+                        Self::TargetRoom => first_reservation_size::<MonitorTarget>(),
                     }
                 }
 
                 fn diagnostic_size(self) -> usize {
                     match self {
-                        Self::ItemRoom => size_of::<Box<MonitorItem>>(),
-                        Self::TargetRoom => size_of::<Box<MonitorTarget>>(),
+                        Self::ItemRoom => size_of::<MonitorItem>(),
+                        Self::TargetRoom => size_of::<MonitorTarget>(),
                     }
                 }
             }
@@ -1770,7 +1981,7 @@ mod tests {
                 run_child(run_root, CHILD_ENV, site.child_test(), site.fail_size(), preload)
             }
 
-            fn idle_monitor_cb(_change: *mut monitor_change) {}
+            fn idle_monitor_cb(_change: &MonitorChange) {}
 
             fn run_item_site() {
                 if std::env::var_os(CHILD_ENV).is_none() {
@@ -1784,17 +1995,18 @@ mod tests {
                 let core = Box::new(CoreState::new());
                 unsafe {
                     log_add_level();
-                    log_open(c"events-monitor-allocation".as_ptr());
-                    let key =
-                        monitor_create_session(ptr::null_mut(), core.handle(), |change| idle_monitor_cb(change));
+                    log_open(b"events-monitor-allocation");
+                    let key = monitor_create_session(ptr::null_mut(), core.handle(), |_, change| {
+                        idle_monitor_cb(change)
+                    });
                     arm_interposer();
                     monitor_add(
                         core.handle(),
                         key,
-                        c"item".as_ptr(),
-                        monitor_type::MONITOR_SESSION,
+                        b"item",
+                        MonitorTargetKind::MONITOR_SESSION,
                         -1,
-                        c"value".as_ptr(),
+                        b"value",
                         0,
                     );
                     std::fs::write(PROCEEDED, b"1").expect("failed to record item allocation progress");
@@ -1806,11 +2018,9 @@ mod tests {
                 if std::env::var_os(CHILD_ENV).is_none() {
                     return;
                 }
-                unsafe {
-                    log_add_level();
-                    log_open(c"events-monitor-allocation".as_ptr());
-                }
-                let mut targets = MonitorTargets::new();
+                log_add_level();
+                log_open(b"events-monitor-allocation");
+                let mut targets = MonitorTargets::default();
                 arm_interposer();
                 let _ = targets.observe(MonitorTargetKey {
                     id: 37,

@@ -1,4 +1,5 @@
 //! Cell attribute names (tmux `attributes.c`): the lists styles print and read.
+#![deny(unsafe_code)]
 
 use crate::terminal::grid::CellAttributes;
 use core::fmt;
@@ -20,10 +21,8 @@ const ATTRIBUTE_NAMES: [(&str, CellAttributes); 14] = [
     ("dashed-underscore", CellAttributes::DASHED_UNDERSCORE),
     ("overline", CellAttributes::OVERLINE),
 ];
-/// Read as `bright`, never printed.
-const BOLD: (&str, CellAttributes) = ("bold", CellAttributes::BRIGHT);
-/// Printed last; only the style parser reads it back, as a directive.
-const NO_ATTRIBUTES: (&str, CellAttributes) = ("noattr", CellAttributes::NO_ATTRIBUTES);
+/// Read as `bright`, never printed. Printed last; only the style parser reads
+/// `noattr` back, as a directive.
 
 /// An attribute list that names something unknown or is malformed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +38,7 @@ impl fmt::Display for CellAttributes {
         let mut separator = "";
         for (name, attribute) in ATTRIBUTE_NAMES
             .iter()
-            .chain([&NO_ATTRIBUTES])
+            .chain([&("noattr", CellAttributes::NO_ATTRIBUTES)])
         {
             if self.contains(*attribute) {
                 write!(f, "{separator}{name}")?;
@@ -73,7 +72,7 @@ impl TryFrom<&[u8]> for CellAttributes {
             .try_fold(Self::empty(), |attributes, name| {
                 let (_, attribute) = ATTRIBUTE_NAMES
                     .iter()
-                    .chain([&BOLD])
+                    .chain([&("bold", CellAttributes::BRIGHT)])
                     .find(|(known, _)| name.eq_ignore_ascii_case(known.as_bytes()))
                     .ok_or(InvalidAttributes)?;
                 Ok(attributes | *attribute)

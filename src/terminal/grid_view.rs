@@ -1,14 +1,12 @@
+#![deny(unsafe_code)]
+
 //! The grid as the screen sees it: rows count from the top of the visible
 //! area rather than from the oldest history line, and scrolling or clearing
 //! the whole screen feeds the history.
 //!
 //! Scroll-region clear counts can wrap when the kept part exceeds the requested count.
 use crate::terminal::colour::Colour;
-use crate::terminal::grid::{
-    Cell, Grid, GridFlags, grid_clear, grid_get_cell, grid_move_cells, grid_move_lines, grid_scroll_history,
-    grid_scroll_history_region, grid_set_cells, grid_string_cells,
-};
-use std::ptr;
+use crate::terminal::grid::{Cell, Grid, GridFlags, GridStringFlags};
 
 /// The grid row holding screen row `y`.
 #[inline]
@@ -18,236 +16,230 @@ fn grid_row(grid: &Grid, y: u32) -> u32 {
         .wrapping_add(y)
 }
 
-pub unsafe fn grid_view_get_cell(grid: *mut Grid, x: u32, y: u32, cell: *mut Cell) {
-    grid_get_cell(grid, x, grid_row(&*grid, y), cell);
-}
-
-pub fn grid_view_set_cell(grid: &mut Grid, x: u32, y: u32, cell: &Cell) {
-    let row = grid_row(grid, y);
-    grid.set_cell(x, row, cell);
-}
-
-pub fn grid_view_set_padding(grid: &mut Grid, x: u32, y: u32, background: Colour) {
-    let row = grid_row(grid, y);
-    grid.set_padding(x, row, background);
-}
-
-/// Writes `length` single-byte characters from `bytes` in `cell`'s style.
-pub fn grid_view_set_cells(grid: &mut Grid, x: u32, y: u32, cell: &Cell, bytes: &[u8]) {
-    grid_set_cells(grid, x, grid_row(grid, y), cell, bytes);
-}
-
-/// Scrolls the screen into history up to its last used line, then clears
-/// the rest of it.
-pub fn grid_view_clear_history(grid: &mut Grid, background: Colour) {
-    let used_lines = (0..grid.height)
-        .rev()
-        .find(|&y| {
-            grid.line(grid_row(grid, y))
-                .used_cell_count()
-                != 0
-        })
-        .map_or(0, |y| y + 1);
-    if used_lines == 0 {
-        grid_view_clear(grid, 0, 0, grid.width, grid.height, background);
-        return;
+impl Grid {
+    /// The cell at visible coordinate (`x`, `y`).
+    pub(crate) fn view_cell(&self, x: u32, y: u32) -> Cell {
+        self.cell(x, grid_row(self, y))
     }
 
-    for _ in 0..used_lines {
-        grid.collect_history(false);
-        grid_scroll_history(grid, background);
-    }
-    if used_lines < grid.height {
-        grid_view_clear(grid, 0, 0, grid.width, grid.height - used_lines, background);
-    }
-    grid.history_scrolled = 0;
-}
-
-pub fn grid_view_clear(grid: &mut Grid, x: u32, y: u32, width: u32, height: u32, background: Colour) {
-    grid_clear(grid, x, grid_row(grid, y), width, height, background);
-}
-
-/// Scrolls rows `upper..=lower` up one line. With history on, the line
-/// leaving the top goes into history.
-pub fn grid_view_scroll_region_up(grid: &mut Grid, upper: u32, lower: u32, background: Colour) {
-    if !grid
-        .flags
-        .contains(GridFlags::HISTORY)
-    {
-        let upper = grid_row(grid, upper);
-        let lower = grid_row(grid, lower);
-        grid_move_lines(grid, upper, upper + 1, lower - upper, background);
-        return;
+    /// The text of `count` cells from (`x`, `y`) without escape sequences.
+    pub(crate) fn view_string_cells(&self, x: u32, y: u32, count: u32) -> Vec<u8> {
+        self.string_cells(x, grid_row(self, y), count, None, GridStringFlags::empty(), None)
     }
 
-    // Collecting may drop history lines, so rows are converted afterwards.
-    grid.collect_history(false);
-    if upper == 0
-        && lower
-            == grid
-                .height
-                .wrapping_sub(1)
-    {
-        grid_scroll_history(grid, background);
-    } else {
-        let upper = grid_row(grid, upper);
-        let lower = grid_row(grid, lower);
-        grid_scroll_history_region(grid, upper, lower, background);
+    /// Stores `cell` at visible coordinate (`x`, `y`).
+    pub(crate) fn view_set_cell(&mut self, x: u32, y: u32, cell: &Cell) {
+        let row = grid_row(self, y);
+        self.set_cell(x, row, cell);
     }
-}
 
-/// Scrolls rows `upper..=lower` down one line.
-pub fn grid_view_scroll_region_down(grid: &mut Grid, upper: u32, lower: u32, background: Colour) {
-    let upper = grid_row(grid, upper);
-    let lower = grid_row(grid, lower);
-    grid_move_lines(grid, upper + 1, upper, lower - upper, background);
-}
-
-/// Inserts `count` blank lines at row `y`, pushing the lines below down and
-/// off the bottom of the screen.
-pub fn grid_view_insert_lines(grid: &mut Grid, y: u32, count: u32, background: Colour) {
-    let y = grid_row(grid, y);
-    let screen_end = grid_row(grid, grid.height);
-    grid_move_lines(grid, y + count, y, screen_end - y - count, background);
-}
-
-/// Like [`grid_view_insert_lines`] inside a scroll region ending at `lower`.
-pub fn grid_view_insert_lines_region(grid: &mut Grid, lower: u32, y: u32, count: u32, background: Colour) {
-    let lower = grid_row(grid, lower);
-    let y = grid_row(grid, y);
-    let region_end = lower + 1;
-    let kept = region_end - y - count;
-    grid_move_lines(grid, region_end - kept, y, kept, background);
-    // When kept > count, C's wrapped clear count leaves the loop empty but unmarks the preceding line.
-    grid_clear(grid, 0, y + kept, grid.width, count.wrapping_sub(kept), background);
-}
-
-/// Deletes `count` lines at row `y`, pulling the lines below up and clearing
-/// the bottom of the screen.
-pub fn grid_view_delete_lines(grid: &mut Grid, y: u32, count: u32, background: Colour) {
-    let y = grid_row(grid, y);
-    let screen_end = grid_row(grid, grid.height);
-    grid_move_lines(grid, y, y + count, screen_end - y - count, background);
-    grid_clear(grid, 0, screen_end - count, (*grid).width, count, background);
-}
-
-/// Like [`grid_view_delete_lines`] inside a scroll region ending at `lower`.
-pub fn grid_view_delete_lines_region(grid: &mut Grid, lower: u32, y: u32, count: u32, background: Colour) {
-    let lower = grid_row(grid, lower);
-    let y = grid_row(grid, y);
-    let region_end = lower + 1;
-    let kept = region_end - y - count;
-    grid_move_lines(grid, y, y + count, kept, background);
-    // When kept > count, C's wrapped clear count leaves the loop empty but unmarks the preceding line.
-    grid_clear(grid, 0, y + kept, grid.width, count.wrapping_sub(kept), background);
-}
-
-/// Inserts `count` blank cells at `x`, pushing the rest of the row right.
-pub fn grid_view_insert_cells(grid: &mut Grid, x: u32, y: u32, count: u32, background: Colour) {
-    let y = grid_row(grid, y);
-    let width = grid.width;
-    if x >= width - 1 {
-        grid_clear(grid, x, y, 1, 1, background);
-        return;
+    /// Stores padding at visible coordinate (`x`, `y`).
+    pub(crate) fn view_set_padding(&mut self, x: u32, y: u32, background: Colour) {
+        let row = grid_row(self, y);
+        self.set_padding(x, row, background);
     }
-    grid_move_cells(grid, x + count, x, y, width - x - count, background);
-}
 
-/// Deletes `count` cells at `x`, pulling the rest of the row left.
-pub fn grid_view_delete_cells(grid: &mut Grid, x: u32, y: u32, count: u32, background: Colour) {
-    let y = grid_row(grid, y);
-    let width = grid.width;
-    grid_move_cells(grid, x, x + count, y, width - x - count, background);
-    grid_clear(grid, width - count, y, count, 1, background);
-}
+    /// Writes the single-byte characters from `bytes` in `cell`'s style.
+    pub(crate) fn view_set_cells(&mut self, x: u32, y: u32, cell: &Cell, bytes: &[u8]) {
+        self.set_cells(x, grid_row(self, y), cell, bytes);
+    }
 
-/// The text of `count` cells from (`x`, `y`) without escape sequences.
-pub unsafe fn grid_view_string_cells(grid: *mut Grid, x: u32, y: u32, count: u32) -> *mut ::core::ffi::c_char {
-    grid_string_cells(grid, x, grid_row(&*grid, y), count, ptr::null_mut(), 0, ptr::null_mut())
+    /// Scrolls the screen into history up to its last used line, then clears the rest of it.
+    pub(crate) fn view_clear_history(&mut self, background: Colour) {
+        let used_lines = (0..self.height)
+            .rev()
+            .find(|&y| {
+                self.line(grid_row(self, y))
+                    .used_cell_count()
+                    != 0
+            })
+            .map_or(0, |y| y + 1);
+        if used_lines == 0 {
+            self.view_clear(0, 0, self.width, self.height, background);
+            return;
+        }
+
+        for _ in 0..used_lines {
+            self.collect_history(false);
+            self.scroll_history(background);
+        }
+        if used_lines < self.height {
+            self.view_clear(0, 0, self.width, self.height - used_lines, background);
+        }
+        self.history_scrolled = 0;
+    }
+
+    /// Clears a visible rectangle to `background`.
+    pub(crate) fn view_clear(&mut self, x: u32, y: u32, width: u32, height: u32, background: Colour) {
+        self.clear(x, grid_row(self, y), width, height, background);
+    }
+
+    /// Scrolls rows `upper..=lower` up one line, feeding history when enabled.
+    pub(crate) fn view_scroll_region_up(&mut self, upper: u32, lower: u32, background: Colour) {
+        if !self
+            .flags
+            .contains(GridFlags::HISTORY)
+        {
+            let upper = grid_row(self, upper);
+            let lower = grid_row(self, lower);
+            self.move_lines(upper, upper + 1, lower - upper, background);
+            return;
+        }
+
+        // Collecting may drop history lines, so rows are converted afterwards.
+        self.collect_history(false);
+        if upper == 0
+            && lower
+                == self
+                    .height
+                    .wrapping_sub(1)
+        {
+            self.scroll_history(background);
+        } else {
+            let upper = grid_row(self, upper);
+            let lower = grid_row(self, lower);
+            self.scroll_history_region(upper, lower, background);
+        }
+    }
+
+    /// Scrolls rows `upper..=lower` down one line.
+    pub(crate) fn view_scroll_region_down(&mut self, upper: u32, lower: u32, background: Colour) {
+        let upper = grid_row(self, upper);
+        let lower = grid_row(self, lower);
+        self.move_lines(upper + 1, upper, lower - upper, background);
+    }
+
+    /// Inserts `count` blank lines at row `y`, pushing the lines below off the screen.
+    pub(crate) fn view_insert_lines(&mut self, y: u32, count: u32, background: Colour) {
+        let y = grid_row(self, y);
+        let screen_end = grid_row(self, self.height);
+        self.move_lines(y + count, y, screen_end - y - count, background);
+    }
+
+    /// Like [`Self::view_insert_lines`] inside a scroll region ending at `lower`.
+    pub(crate) fn view_insert_lines_region(&mut self, lower: u32, y: u32, count: u32, background: Colour) {
+        let lower = grid_row(self, lower);
+        let y = grid_row(self, y);
+        let region_end = lower + 1;
+        let kept = region_end - y - count;
+        self.move_lines(region_end - kept, y, kept, background);
+        // When kept > count, C's wrapped clear count leaves the loop empty but unmarks the preceding line.
+        self.clear(0, y + kept, self.width, count.wrapping_sub(kept), background);
+    }
+
+    /// Deletes `count` lines at row `y`, pulling the lines below up and clearing the bottom.
+    pub(crate) fn view_delete_lines(&mut self, y: u32, count: u32, background: Colour) {
+        let y = grid_row(self, y);
+        let screen_end = grid_row(self, self.height);
+        self.move_lines(y, y + count, screen_end - y - count, background);
+        self.clear(0, screen_end - count, self.width, count, background);
+    }
+
+    /// Like [`Self::view_delete_lines`] inside a scroll region ending at `lower`.
+    pub(crate) fn view_delete_lines_region(&mut self, lower: u32, y: u32, count: u32, background: Colour) {
+        let lower = grid_row(self, lower);
+        let y = grid_row(self, y);
+        let region_end = lower + 1;
+        let kept = region_end - y - count;
+        self.move_lines(y, y + count, kept, background);
+        // When kept > count, C's wrapped clear count leaves the loop empty but unmarks the preceding line.
+        self.clear(0, y + kept, self.width, count.wrapping_sub(kept), background);
+    }
+
+    /// Inserts `count` blank cells at `x`, pushing the rest of the row right.
+    pub(crate) fn view_insert_cells(&mut self, x: u32, y: u32, count: u32, background: Colour) {
+        let y = grid_row(self, y);
+        let width = self.width;
+        if x >= width - 1 {
+            self.clear(x, y, 1, 1, background);
+            return;
+        }
+        self.move_cells(x + count, x, y, width - x - count, background);
+    }
+
+    /// Deletes `count` cells at `x`, pulling the rest of the row left.
+    pub(crate) fn view_delete_cells(&mut self, x: u32, y: u32, count: u32, background: Colour) {
+        let y = grid_row(self, y);
+        let width = self.width;
+        self.move_cells(x, x + count, y, width - x - count, background);
+        self.clear(width - count, y, count, 1, background);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::grid::{LineFlags, grid_create, grid_default_cell, grid_destroy};
+    use crate::terminal::grid::{LineFlags, grid_default_cell};
     use crate::terminal::utf8::Utf8Char;
 
     fn put(grid: &mut Grid, x: u32, y: u32, byte: u8) {
         let mut cell = grid_default_cell;
         cell.character = Utf8Char::from_byte(byte);
-        grid_view_set_cell(grid, x, y, &cell);
+        grid.view_set_cell(x, y, &cell);
     }
 
-    unsafe fn character(grid: &mut Grid, x: u32, y: u32) -> u8 {
-        let mut cell = Cell::default();
-        grid_view_get_cell(ptr::from_mut(grid), x, y, &mut cell);
-        cell.character
+    fn character(grid: &Grid, x: u32, y: u32) -> u8 {
+        grid.view_cell(x, y)
+            .character
             .first_byte()
     }
 
     #[test]
     fn clear_history_keeps_lines_up_to_the_last_used_one() {
-        unsafe {
-            let grid_pointer = grid_create(4, 4, 100);
-            let grid = &mut *grid_pointer;
-            put(grid, 0, 0, b'a');
-            put(grid, 1, 2, b'c');
-            grid.history_scrolled = 5;
+        let _core = crate::app::core::test_core();
+        let mut grid = Grid::new(4, 4, 100);
+        put(&mut grid, 0, 0, b'a');
+        put(&mut grid, 1, 2, b'c');
+        grid.history_scrolled = 5;
 
-            grid_view_clear_history(grid, Colour::Default);
+        grid.view_clear_history(Colour::Default);
 
-            // Rows 0..=2, blank row 1 included, went to history; the screen is blank.
-            assert_eq!(grid.history_size, 3);
-            assert_eq!(grid.history_scrolled, 0);
-            let history_cell = |x, y| {
-                let mut cell = Cell::default();
-                grid_get_cell(grid_pointer, x, y, &mut cell);
-                cell.character
-                    .first_byte()
-            };
-            assert_eq!(history_cell(0, 0), b'a');
-            assert_eq!(history_cell(1, 2), b'c');
-            assert!((0..4).all(|y| (0..4).all(|x| character(grid, x, y) == b' ')));
-            grid_destroy(grid_pointer);
-        }
+        // Rows 0..=2, blank row 1 included, went to history; the screen is blank.
+        assert_eq!(grid.history_size, 3);
+        assert_eq!(grid.history_scrolled, 0);
+        assert_eq!(
+            grid.cell(0, 0)
+                .character
+                .first_byte(),
+            b'a'
+        );
+        assert_eq!(
+            grid.cell(1, 2)
+                .character
+                .first_byte(),
+            b'c'
+        );
+        assert!((0..4).all(|y| (0..4).all(|x| character(&grid, x, y) == b' ')));
     }
 
     #[test]
     fn clear_history_of_a_blank_screen_only_clears_it() {
-        unsafe {
-            let grid_pointer = grid_create(4, 2, 100);
-            let grid = &mut *grid_pointer;
-            grid_view_clear_history(grid, Colour::Default);
-            assert_eq!(grid.history_size, 0);
-            grid_destroy(grid_pointer);
-        }
+        let mut grid = Grid::new(4, 2, 100);
+        grid.view_clear_history(Colour::Default);
+        assert_eq!(grid.history_size, 0);
     }
 
     #[test]
     fn region_clear_with_underflowed_count_only_unmarks_preceding_wrap() {
-        unsafe {
-            let grid_pointer = grid_create(4, 5, 0);
-            let grid = &mut *grid_pointer;
-            for (y, byte) in b"abcde"
-                .iter()
-                .enumerate()
-            {
-                put(grid, 0, y as u32, *byte);
-            }
-            grid.line_mut(4)
-                .flags
-                .insert(LineFlags::WRAPPED);
-            grid_view_delete_lines_region(grid, 4, 0, 1, Colour::Default);
-            assert!(
-                !grid
-                    .line(3)
-                    .flags
-                    .contains(LineFlags::WRAPPED)
-            );
-            assert_eq!(character(grid, 0, 0), b'b');
-            assert_eq!(character(grid, 0, 3), b'e');
-            assert_eq!(character(grid, 0, 4), b' ');
-            grid_destroy(grid_pointer);
+        let mut grid = Grid::new(4, 5, 0);
+        for (y, byte) in b"abcde"
+            .iter()
+            .enumerate()
+        {
+            put(&mut grid, 0, y as u32, *byte);
         }
+        grid.line_mut(4)
+            .flags
+            .insert(LineFlags::WRAPPED);
+        grid.view_delete_lines_region(4, 0, 1, Colour::Default);
+        assert!(
+            !grid
+                .line(3)
+                .flags
+                .contains(LineFlags::WRAPPED)
+        );
+        assert_eq!(character(&grid, 0, 0), b'b');
+        assert_eq!(character(&grid, 0, 3), b'e');
+        assert_eq!(character(&grid, 0, 4), b' ');
     }
 }

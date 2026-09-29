@@ -1,7 +1,8 @@
+use crate::platform::bytes::c_string_bytes;
 use crate::platform::libc_bindings::{regcomp, regexec, regfree};
 pub use crate::platform::libc_bindings::{regex_t, regmatch_t};
-use crate::platform::xmalloc::xmemdup;
-use std::ffi::CStr;
+use bstr::BString;
+use std::ffi::CString;
 use std::ptr;
 
 fn regsub_expand(output: &mut Vec<u8>, replacement: &[u8], text: &[u8], matches: &[regmatch_t; 10]) {
@@ -24,12 +25,16 @@ fn regsub_expand(output: &mut Vec<u8>, replacement: &[u8], text: &[u8], matches:
 }
 
 /// Replace regex matches while preserving tmux's byte-oriented backreference rules.
-pub unsafe fn regsub(
-    mut pattern: *const ::core::ffi::c_char,
-    mut with: *const ::core::ffi::c_char,
-    mut text: *const ::core::ffi::c_char,
-    flags: i32,
-) -> *mut ::core::ffi::c_char {
+pub fn regsub(pattern: &[u8], replacement: &[u8], text: &[u8], flags: i32) -> Option<BString> {
+    let pattern = c_string_bytes(pattern);
+    let replacement = c_string_bytes(replacement);
+    let text = c_string_bytes(text);
+    if text.is_empty() || pattern.is_empty() {
+        return Some(BString::from(text));
+    }
+
+    let pattern_c = CString::new(pattern).expect("C string bytes contain no NUL");
+    let text_c = CString::new(text).expect("C string bytes contain no NUL");
     let mut r: regex_t = regex_t {
         buffer: ptr::null_mut(),
         allocated: 0,
@@ -45,37 +50,40 @@ pub unsafe fn regsub(
         rm_so: 0,
         rm_eo: 0,
     }; 10];
-    let text_bytes = CStr::from_ptr(text).to_bytes();
-    let replacement = CStr::from_ptr(with).to_bytes();
     let mut output = Vec::new();
     let mut start = 0;
     let mut last = 0;
     // Set when the previous match was empty, so the next search steps one byte.
     let mut empty = false;
-    if text_bytes.is_empty() || *pattern == 0 {
-        return xmemdup(
-            text_bytes
-                .as_ptr()
-                .cast(),
-            text_bytes.len(),
-        );
-    }
-    if regcomp(&raw mut r, pattern, flags) != 0 as i32 {
-        return ptr::null_mut();
-    }
-    while start <= text_bytes.len() {
-        if regexec(&raw mut r, text.add(start), m.len(), m.as_mut_ptr(), 0) != 0 {
-            output.extend_from_slice(&text_bytes[start..]);
-            break;
-        } else {
-            output.extend_from_slice(&text_bytes[last..start + m[0].rm_so as usize]);
-            if *pattern == b'^' as i8 {
-                regsub_expand(&mut output, replacement, &text_bytes[start..], &m);
-                last = start + m[0].rm_eo as usize;
-                output.extend_from_slice(&text_bytes[last..]);
+    // SAFETY: both inputs are live NUL-terminated buffers, the match array is writable,
+    // and every successful compilation is paired with `regfree` before returning.
+    unsafe {
+        if regcomp(&raw mut r, pattern_c.as_ptr(), flags) != 0 {
+            return None;
+        }
+        while start <= text.len() {
+            if regexec(
+                &raw mut r,
+                text_c
+                    .as_ptr()
+                    .add(start),
+                m.len(),
+                m.as_mut_ptr(),
+                0,
+            ) != 0
+            {
+                output.extend_from_slice(&text[start..]);
                 break;
-            } else if empty || start + m[0].rm_so as usize != last || m[0].rm_so != m[0].rm_eo {
-                regsub_expand(&mut output, replacement, &text_bytes[start..], &m);
+            }
+            output.extend_from_slice(&text[last..start + m[0].rm_so as usize]);
+            if pattern.first() == Some(&b'^') {
+                regsub_expand(&mut output, replacement, &text[start..], &m);
+                last = start + m[0].rm_eo as usize;
+                output.extend_from_slice(&text[last..]);
+                break;
+            }
+            if empty || start + m[0].rm_so as usize != last || m[0].rm_so != m[0].rm_eo {
+                regsub_expand(&mut output, replacement, &text[start..], &m);
                 last = start + m[0].rm_eo as usize;
                 start += m[0].rm_eo as usize;
                 empty = false;
@@ -85,44 +93,29 @@ pub unsafe fn regsub(
                 empty = true;
             }
         }
+        regfree(&raw mut r);
     }
-    regfree(&raw mut r);
-    xmemdup(
-        output
-            .as_ptr()
-            .cast(),
-        output.len(),
-    )
+    Some(BString::from(output))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::libc_bindings::free;
 
     #[test]
     fn replaces_captures_and_advances_past_empty_matches() {
-        unsafe {
-            for (pattern, replacement, text, expected) in [
-                (b"(a)\0".as_slice(), b"[\\1]\0".as_slice(), b"aba\0".as_slice(), b"[a]b[a]".as_slice()),
-                (b"^a\0", b"X\0", b"aaa\0", b"Xaa"),
-                (b"z\0", b"X\0", b"abc\0", b"abc"),
-                (b"a\0", b"\\q\0", b"a\0", b"q"),
-            ] {
-                let result = regsub(
-                    pattern
-                        .as_ptr()
-                        .cast(),
-                    replacement
-                        .as_ptr()
-                        .cast(),
-                    text.as_ptr()
-                        .cast(),
-                    1,
-                );
-                assert_eq!(CStr::from_ptr(result).to_bytes(), expected);
-                free(result.cast());
-            }
+        for (pattern, replacement, text, expected) in [
+            (b"(a)".as_slice(), b"[\\1]".as_slice(), b"aba".as_slice(), b"[a]b[a]".as_slice()),
+            (b"^a", b"X", b"aaa", b"Xaa"),
+            (b"z", b"X", b"abc", b"abc"),
+            (b"a", b"\\q", b"a", b"q"),
+        ] {
+            assert_eq!(regsub(pattern, replacement, text, 1).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn invalid_pattern_has_no_result() {
+        assert!(regsub(b"[", b"x", b"text", 1).is_none());
     }
 }

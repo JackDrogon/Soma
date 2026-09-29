@@ -1,95 +1,250 @@
-use crate::app::core::CoreHandle;
-use crate::app::log::fatalx;
-pub use crate::app::server_client::client;
+use crate::app::core::CoreState;
+pub use crate::app::server_client::Client;
 use crate::app::server_fn::{
     server_redraw_window, server_redraw_window_borders, server_status_window, server_unzoom_window,
 };
-pub use crate::command::cmd_find::cmd_find_state;
-use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
+use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DueDeadline};
 use crate::terminal::colour::Colour;
 pub use crate::terminal::screen_write::ScreenWriter;
 use crate::terminal::screen_write::{
     screen_write_cell, screen_write_clearscreen, screen_write_cursormove, screen_write_fast_copy,
     screen_write_preview, screen_write_putc, screen_write_puts,
 };
-use crate::terminal::tty_keys::MouseEvent;
 use std::ptr;
 
-use crate::command::arguments::Args;
 use crate::command::arguments::{args_make_commands, args_make_commands_free, args_make_commands_prepare};
-pub use crate::command::cmd::cmd;
-use crate::command::cmd::{cmd_list_free, cmd_mouse_at};
-pub use crate::command::cmd_queue::cmd_list;
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{
-    cmdq_append, cmdq_error_fmt, cmdq_get_cmd, cmdq_get_command, cmdq_get_error, cmdq_get_source,
-    cmdq_get_target,
-};
-use crate::config::options::OptionStore;
+use crate::command::cmd::cmd_mouse_at;
+use crate::command::cmd_queue::{cmdq_get_command, cmdq_get_error};
+use crate::config::options::{number as option_number, string as option_string};
+pub use crate::format::FormatTree;
 use crate::format::draw::format_draw;
-pub use crate::format::format_tree;
-use crate::format::{format_create_defaults, format_free, format_single_bytes};
+use crate::format::format_single;
 use crate::mux::model::LayoutNodeKey;
-pub use crate::mux::session::session;
+pub use crate::mux::session::Session;
 use crate::mux::session::session_find_by_id;
-pub use crate::mux::window::layout_type;
+pub use crate::mux::window::LayoutCellKind;
 
 use crate::mux::window::{
-    WindowMode, WindowModeDescriptor, window_find_by_id, window_get_pane_status, window_mode_state,
-    window_pane_at_index, window_pane_find_by_id, window_pane_index, window_pane_is_visible,
-    window_pane_reset_mode, window_unzoom, window_zoom, winlink_find_by_window,
+    ModeCtx, ModeId, ModeInitArgs, ModeKeyArgs, ModeStateScreen, WindowModeDescriptor, window_find_by_id,
+    window_get_pane_status, window_pane_at_index, window_pane_find_by_id, window_pane_index,
+    window_pane_is_visible, window_pane_reset_mode, window_unzoom, window_zoom, winlink_find_by_window,
 };
-pub use crate::mux::window::{window, window_mode_entry, window_pane, winlink};
+pub use crate::mux::window::{Pane, WinLink, Window};
 use crate::mux::{PaneId, SessionId, WindowId};
 use crate::terminal::grid::{Cell, CellAttributes, grid_default_cell};
 pub use crate::terminal::screen::Screen;
-use crate::terminal::screen::{ScreenMode, screen_free, screen_init, screen_resize};
+use crate::terminal::screen::ScreenMode;
 use crate::terminal::style::style_apply;
-use crate::terminal::utf8::utf8_set;
+use crate::terminal::utf8::Utf8Char;
 use crate::ui::mode_tree::ModePane;
 use crate::ui::window_clock::window_clock_table;
 
-pub use crate::command::arguments::args_command_state;
+pub use crate::command::arguments::PreparedCommandState;
 use crate::platform::bytes::build_c_string_or_fatal;
-use crate::platform::xmalloc::{xasprintf, xcalloc, xreallocarray, xsnprintf};
+use crate::platform::xmalloc::xcalloc;
 
 pub use crate::config::key_string::Key;
 use crate::platform::libc_bindings::{free, memcpy};
 use std::time::Duration;
 use tokio::time::Instant;
 #[derive(Default)]
-pub struct window_panes_modedata {
+pub struct DisplayPanesModeState {
     pub(crate) pane: ModePane,
-    pub session: *mut session,
+    pub session: *mut Session,
     pub source_session: u32,
     pub source_window: u32,
     pub screen: Screen,
-    pub preview: *mut Screen,
+    pub preview: Option<Box<Screen>>,
     /// `DisplayPanes` is the display-panes mode timeout which resets this mode.
     pub timer_deadline_order: Option<DeadlineDispatchOrder>,
-    pub state: *mut args_command_state,
+    pub state: *mut PreparedCommandState,
     pub delay: u32,
     pub ignore_keys: i32,
     pub zoomed: i32,
-    pub areas: *mut window_panes_area,
-    pub areas_size: u32,
+    pub areas: Vec<DisplayPanesArea>,
 }
 
-impl window_panes_modedata {
-    fn pane(&self) -> *mut window_pane {
+impl DisplayPanesModeState {
+    fn pane(&self) -> *mut Pane {
         self.pane
             .resolve()
     }
 
-    fn set_pane(&mut self, pane: &window_pane) {
+    fn set_pane(&mut self, pane: &Pane) {
         self.pane
             .set(pane);
+    }
+
+    unsafe fn set_preview(&mut self) {
+        let pane_pointer = self
+            .pane
+            .resolve();
+        let pane = &mut *pane_pointer;
+        let source = &mut pane.base;
+        let grid = source.grid();
+        let width = grid.width;
+        let height = grid.height;
+        let history_size = grid.history_size;
+        let mut preview = Box::new(Screen::default());
+        preview.init(width, height, 0);
+        let mut writer = ScreenWriter::start(&mut preview);
+        screen_write_fast_copy(&mut writer, source, 0, history_size, width, height);
+        writer.finish();
+        preview.mode = source.mode;
+        preview.cursor_x = source.cursor_x;
+        preview.cursor_y = source.cursor_y;
+        self.preview = Some(preview);
+    }
+
+    fn clear_areas(&mut self) {
+        self.areas
+            .clear();
+    }
+
+    fn pane_at(&self, x: u32, y: u32) -> Option<PaneId> {
+        for area in self
+            .areas
+            .iter()
+            .rev()
+        {
+            if x >= area.x && x < area.x + area.sx && y >= area.y && y < area.y + area.sy {
+                return Some(PaneId::new(area.id));
+            }
+        }
+        None
+    }
+
+    unsafe fn pane_for_key(&self, core: &CoreState, mut key: Key) -> Option<PaneId> {
+        let index = if key >= Key::from_char('0') && key <= Key::from_char('9') {
+            (u64::from(key) - u64::from(b'0')) as u32
+        } else if key
+            .modifiers()
+            .is_empty()
+        {
+            key = key.base();
+            if key < Key::from_char('a') || key > Key::from_char('z') {
+                return None;
+            }
+            (10 + u64::from(key) - u64::from(b'a')) as u32
+        } else {
+            return None;
+        };
+        let Some(source) = DisplayPanesFormatContext::from_state(core, self).source() else {
+            return None;
+        };
+        let (_, _, window) = source.pointers(core);
+        let pane = window_pane_at_index(window, index);
+        if pane.is_null() {
+            return None;
+        }
+        Some((*pane).id)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DisplayPanesFormatContext<'a> {
+    core: &'a CoreState,
+    pane: ModePane,
+    session: SessionId,
+    source_session: u32,
+    source_window: u32,
+}
+
+impl<'a> DisplayPanesFormatContext<'a> {
+    unsafe fn from_state(core: &'a CoreState, state: &DisplayPanesModeState) -> Self {
+        Self {
+            core,
+            pane: state.pane,
+            session: (*state.session).id,
+            source_session: state.source_session,
+            source_window: state.source_window,
+        }
+    }
+
+    unsafe fn source(&self) -> Option<DisplayPanesSource> {
+        let window = window_find_by_id(self.core, WindowId::new(self.source_window));
+        if window.is_null() {
+            return None;
+        }
+        let mut session = session_find_by_id(self.core, SessionId::new(self.source_session));
+        let mut winlink = if session.is_null() {
+            ptr::null_mut()
+        } else {
+            winlink_find_by_window(&raw mut (*session).windows, window)
+        };
+        if winlink.is_null() {
+            session = session_find_by_id(self.core, self.session);
+        }
+        if !session.is_null() {
+            winlink = winlink_find_by_window(&raw mut (*session).windows, window);
+        }
+        let session = if session.is_null() { None } else { Some((*session).id) };
+        Some(DisplayPanesSource {
+            session,
+            window: (*window).id,
+        })
+    }
+
+    unsafe fn border_cell(&self) -> Cell {
+        let pane_pointer = self
+            .pane
+            .resolve();
+        let pane = &*pane_pointer;
+        let session_pointer = session_find_by_id(self.core, self.session);
+        let session = &*session_pointer;
+        let mut format_tree = FormatTree::new_with_defaults(
+            pane.model(),
+            None,
+            ptr::null_mut(),
+            session_pointer,
+            session.current(),
+            pane_pointer,
+        );
+        let window = &*pane.window();
+        let mut cell = grid_default_cell;
+        style_apply(
+            &mut cell,
+            pane.model()
+                .state()
+                .options(window.option_owner()),
+            b"display-panes-border-style\0".as_ptr() as *const ::core::ffi::c_char,
+            ptr::from_mut(&mut format_tree),
+        );
+        cell
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DisplayPanesSource {
+    session: Option<SessionId>,
+    window: WindowId,
+}
+
+impl DisplayPanesSource {
+    unsafe fn pointers(self, core: &CoreState) -> (*mut Session, *mut WinLink, *mut Window) {
+        let session = match self.session {
+            Some(session) => session_find_by_id(core, session),
+            None => ptr::null_mut(),
+        };
+        let window = window_find_by_id(core, self.window);
+        let winlink = if session.is_null() || window.is_null() {
+            ptr::null_mut()
+        } else {
+            winlink_find_by_window(&raw mut (*session).windows, window)
+        };
+        (session, winlink, window)
+    }
+}
+
+impl ModeStateScreen for DisplayPanesModeState {
+    fn mode_screen(&mut self) -> ptr::NonNull<Screen> {
+        ptr::NonNull::from(&mut self.screen)
     }
 }
 
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct window_panes_area {
+pub struct DisplayPanesArea {
     pub id: u32,
     pub x: u32,
     pub y: u32,
@@ -118,108 +273,26 @@ pub const WINDOW_ZOOMED: i32 = 0x8 as i32;
 pub const PANE_STATUS_TOP: i32 = 1 as i32;
 pub const PANE_STATUS_BOTTOM: i32 = 2 as i32;
 pub const LAYOUT_CELL_FLOATING: i32 = 0x1 as i32;
-pub static window_panes_mode: WindowModeDescriptor = WindowModeDescriptor::native(
-    c"panes-mode",
-    None,
-    WINDOW_MODE_HIDE_PANE_STATUS | WINDOW_MODE_NO_STACK | WINDOW_MODE_FILL_WINDOW | WINDOW_MODE_HIDE_SCROLLBARS,
-    window_panes_init,
-);
+pub static window_panes_mode: WindowModeDescriptor = {
+    let mut descriptor = WindowModeDescriptor::native(
+        c"panes-mode",
+        None,
+        WINDOW_MODE_HIDE_PANE_STATUS
+            | WINDOW_MODE_NO_STACK
+            | WINDOW_MODE_FILL_WINDOW
+            | WINDOW_MODE_HIDE_SCROLLBARS,
+        window_panes_init,
+        window_panes_mode_teardown,
+    );
+    descriptor.resize = Some(window_panes_mode_resize);
+    descriptor.key = Some(window_panes_mode_key);
+    descriptor
+};
 pub const WINDOW_PANES_BORDER_L: i32 = 0x1 as i32;
 pub const WINDOW_PANES_BORDER_R: i32 = 0x2 as i32;
 pub const WINDOW_PANES_BORDER_U: i32 = 4;
 pub const WINDOW_PANES_BORDER_D: i32 = 8;
-unsafe fn window_panes_get_source(
-    mut data: *mut window_panes_modedata,
-    mut sp: *mut *mut session,
-    mut wlp: *mut *mut winlink,
-    mut wp: *mut *mut window,
-) -> i32 {
-    let mut s: *mut session = ptr::null_mut();
-    let mut w: *mut window = ptr::null_mut();
-    let mut wl: *mut winlink = ptr::null_mut();
-    w = window_find_by_id(WindowId::new((*data).source_window));
-    if w.is_null() {
-        return 0 as i32;
-    }
-    s = session_find_by_id(SessionId::new((*data).source_session));
-    if !s.is_null() {
-        wl = winlink_find_by_window(&raw mut (*s).windows, w);
-    }
-    if wl.is_null() {
-        s = (*data).session;
-    }
-    if !s.is_null() {
-        wl = winlink_find_by_window(&raw mut (*s).windows, w);
-    }
-    if !sp.is_null() {
-        *sp = s;
-    }
-    if !wlp.is_null() {
-        *wlp = wl;
-    }
-    if !wp.is_null() {
-        *wp = w;
-    }
-    return 1 as i32;
-}
-unsafe fn window_panes_set_preview(data: &mut window_panes_modedata) {
-    let pane_pointer = data
-        .pane
-        .resolve();
-    let pane = &mut *pane_pointer;
-    let mut src: *mut Screen = &raw mut pane.base;
-    let mut dst: *mut Screen = ptr::null_mut();
-    let mut ctx: ScreenWriter = ScreenWriter::default();
-    let source = &*src;
-    let grid = &*source.grid;
-    let mut sx: u32 = grid.width;
-    let mut sy: u32 = grid.height;
-    let history_size = grid.history_size;
-    dst = Box::into_raw(Box::new(Screen::default()));
-    data.preview = dst;
-    screen_init(dst, sx, sy, 0 as u32);
-    ctx = ScreenWriter::start(dst);
-    screen_write_fast_copy(&raw mut ctx, src, 0 as u32, history_size, sx, sy);
-    ctx.finish();
-    let source = &*src;
-    let destination = &mut *dst;
-    destination.mode = source.mode;
-    destination.cursor_x = source.cursor_x;
-    destination.cursor_y = source.cursor_y;
-}
-unsafe fn window_panes_free_areas(mut data: *mut window_panes_modedata) {
-    free((*data).areas as *mut ::core::ffi::c_void);
-    (*data).areas = ptr::null_mut();
-    (*data).areas_size = 0 as u32;
-}
-unsafe fn window_panes_add_area(
-    mut data: *mut window_panes_modedata,
-    mut wp: *mut window_pane,
-    mut x: u32,
-    mut y: u32,
-    mut sx: u32,
-    mut sy: u32,
-) {
-    let mut area: *mut window_panes_area = ptr::null_mut();
-    (*data).areas = xreallocarray(
-        (*data).areas as *mut ::core::ffi::c_void,
-        ((*data).areas_size + 1) as usize,
-        size_of::<window_panes_area>(),
-    ) as *mut window_panes_area;
-    let c2rust_fresh0 = (*data).areas_size;
-    (*data).areas_size = (*data).areas_size + 1;
-    area = (*data)
-        .areas
-        .offset(c2rust_fresh0 as isize);
-    (*area).id = (*wp)
-        .id
-        .get();
-    (*area).x = x;
-    (*area).y = y;
-    (*area).sx = sx;
-    (*area).sy = sy;
-}
-unsafe fn window_panes_pane_floating(mut wp: *mut window_pane) -> i32 {
+unsafe fn window_panes_pane_floating(mut wp: *mut Pane) -> i32 {
     let pane = &*wp;
     let cell = match pane.saved_layout_cell() {
         Some(cell) => Some(cell),
@@ -233,7 +306,7 @@ unsafe fn window_panes_pane_floating(mut wp: *mut window_pane) -> i32 {
         .layout
         .is_floating(cell) as i32
 }
-unsafe fn window_panes_pane_visible(mut wp: *mut window_pane) -> i32 {
+unsafe fn window_panes_pane_visible(mut wp: *mut Pane) -> i32 {
     if (*wp)
         .saved_layout_cell()
         .is_some()
@@ -243,7 +316,7 @@ unsafe fn window_panes_pane_visible(mut wp: *mut window_pane) -> i32 {
     return window_pane_is_visible(wp);
 }
 unsafe fn window_panes_get_geometry(
-    mut wp: *mut window_pane,
+    mut wp: *mut Pane,
     root: LayoutNodeKey,
     mut osx: u32,
     mut osy: u32,
@@ -325,31 +398,6 @@ unsafe fn window_panes_get_geometry(
     *sxp = sx;
     *syp = sy;
     return 1 as i32;
-}
-unsafe fn window_panes_get_border_cell(mut data: *mut window_panes_modedata, mut gc: *mut Cell) {
-    let mut ft: *mut format_tree = ptr::null_mut();
-    let mut wp: *mut window_pane = (*data).pane();
-    let mut s: *mut session = (*data).session;
-    memcpy(
-        gc as *mut ::core::ffi::c_void,
-        &raw const grid_default_cell as *const ::core::ffi::c_void,
-        size_of::<Cell>(),
-    );
-    let session = &*s;
-    ft = format_create_defaults(
-        (*wp)
-            .model
-            .expect("display-panes pane has no core owner"),
-        ptr::null_mut(),
-        ptr::null_mut(),
-        s,
-        session.current(),
-        wp,
-    );
-    let pane = &*wp;
-    let window = &*pane.window();
-    style_apply(gc, window.options, b"display-panes-border-style\0".as_ptr() as *const ::core::ffi::c_char, ft);
-    format_free(ft);
 }
 fn window_panes_map_x(mut x: u32, mut osx: u32, mut dsx: u32) -> i32 {
     if osx <= dsx {
@@ -477,7 +525,7 @@ unsafe fn window_panes_mark_borders_cell(
     let mut y: i32 = 0;
     let mut x2: i32 = 0;
     let mut y2: i32 = 0;
-    if tree.kind(cell) == layout_type::LAYOUT_WINDOWPANE {
+    if tree.kind(cell) == LayoutCellKind::LAYOUT_WINDOWPANE {
         return;
     }
     for &child in tree.children(cell) {
@@ -486,7 +534,7 @@ unsafe fn window_panes_mark_borders_cell(
             if window_panes_next_tiled_cell(tree, child).is_some() {
                 let geometry = tree.geometry(cell);
                 let child_geometry = tree.geometry(child);
-                if tree.kind(cell) == layout_type::LAYOUT_LEFTRIGHT {
+                if tree.kind(cell) == LayoutCellKind::LAYOUT_LEFTRIGHT {
                     x = window_panes_map_x(child_geometry.xoff as u32 + child_geometry.sx, osx, dsx);
                     y = window_panes_map_y(geometry.yoff as u32, osy, dsy);
                     y2 = window_panes_map_y(geometry.yoff as u32 + geometry.sy, osy, dsy);
@@ -503,14 +551,14 @@ unsafe fn window_panes_mark_borders_cell(
 }
 unsafe fn window_panes_mark_pane_status_borders(
     mut map: *mut u8,
-    mut w: *mut window,
+    mut w: *mut Window,
     root: LayoutNodeKey,
     mut osx: u32,
     mut osy: u32,
     mut dsx: u32,
     mut dsy: u32,
 ) {
-    let mut wp: *mut window_pane = ptr::null_mut();
+    let mut wp: *mut Pane = ptr::null_mut();
     let mut status: i32 = 0;
     let mut x: i32 = 0;
     let mut y: i32 = 0;
@@ -555,7 +603,7 @@ unsafe fn window_panes_mark_pane_status_borders(
     }
 }
 unsafe fn window_panes_get_floating_borders(
-    mut wp: *mut window_pane,
+    mut wp: *mut Pane,
     mut osx: u32,
     mut osy: u32,
     mut dsx: u32,
@@ -598,7 +646,7 @@ unsafe fn window_panes_get_floating_borders(
     return 1 as i32;
 }
 unsafe fn window_panes_clip_floating_pane(
-    mut wp: *mut window_pane,
+    mut wp: *mut Pane,
     mut osx: u32,
     mut osy: u32,
     mut dsx: u32,
@@ -691,7 +739,7 @@ unsafe fn window_panes_mark_border_joins_cell(
     let mut y: i32 = 0;
     let mut x2: i32 = 0;
     let mut y2: i32 = 0;
-    if tree.kind(cell) == layout_type::LAYOUT_WINDOWPANE {
+    if tree.kind(cell) == LayoutCellKind::LAYOUT_WINDOWPANE {
         return;
     }
     for &child in tree.children(cell) {
@@ -700,7 +748,7 @@ unsafe fn window_panes_mark_border_joins_cell(
             if window_panes_next_tiled_cell(tree, child).is_some() {
                 let geometry = tree.geometry(cell);
                 let child_geometry = tree.geometry(child);
-                if tree.kind(cell) == layout_type::LAYOUT_LEFTRIGHT {
+                if tree.kind(cell) == LayoutCellKind::LAYOUT_LEFTRIGHT {
                     x = window_panes_map_x(child_geometry.xoff as u32 + child_geometry.sx, osx, dsx);
                     y = window_panes_map_y(geometry.yoff as u32, osy, dsy);
                     y2 = window_panes_map_y(geometry.yoff as u32 + geometry.sy, osy, dsy);
@@ -810,8 +858,8 @@ unsafe fn window_panes_mark_border_joins_cell(
     }
 }
 unsafe fn window_panes_draw_borders(
-    mut ctx: *mut ScreenWriter,
-    mut w: *mut window,
+    mut ctx: &mut ScreenWriter<'_>,
+    mut w: *mut Window,
     root: LayoutNodeKey,
     mut gc: *const Cell,
     mut osx: u32,
@@ -846,7 +894,7 @@ unsafe fn window_panes_draw_borders(
                 border_gc
                     .attributes
                     .insert(CellAttributes::CHARSET);
-                utf8_set(&raw mut border_gc.character, CELL_BORDERS[cell_type as usize]);
+                border_gc.character = Utf8Char::from_byte(CELL_BORDERS[cell_type as usize]);
                 screen_write_cursormove(ctx, Some(xx), Some(yy), false);
                 screen_write_cell(ctx, &raw mut border_gc);
             }
@@ -857,8 +905,8 @@ unsafe fn window_panes_draw_borders(
     free(map as *mut ::core::ffi::c_void);
 }
 unsafe fn window_panes_draw_floating_border(
-    mut ctx: *mut ScreenWriter,
-    mut wp: *mut window_pane,
+    mut ctx: &mut ScreenWriter<'_>,
+    mut wp: *mut Pane,
     mut gc: *const Cell,
     mut osx: u32,
     mut osy: u32,
@@ -910,7 +958,7 @@ unsafe fn window_panes_draw_floating_border(
                 border_gc
                     .attributes
                     .insert(CellAttributes::CHARSET);
-                utf8_set(&raw mut border_gc.character, CELL_BORDERS[cell_type as usize]);
+                border_gc.character = Utf8Char::from_byte(CELL_BORDERS[cell_type as usize]);
                 screen_write_cursormove(ctx, Some(xx), Some(yy), false);
                 screen_write_cell(ctx, &raw mut border_gc);
             }
@@ -921,8 +969,8 @@ unsafe fn window_panes_draw_floating_border(
     free(map as *mut ::core::ffi::c_void);
 }
 unsafe fn window_panes_clear_floating_area(
-    mut ctx: *mut ScreenWriter,
-    mut wp: *mut window_pane,
+    mut ctx: &mut ScreenWriter<'_>,
+    mut wp: *mut Pane,
     mut osx: u32,
     mut osy: u32,
     mut dsx: u32,
@@ -980,56 +1028,6 @@ unsafe fn window_panes_clear_floating_area(
         yy += 1;
     }
 }
-unsafe fn window_panes_draw_format(
-    mut data: *mut window_panes_modedata,
-    mut ctx: *mut ScreenWriter,
-    mut wp: *mut window_pane,
-    mut x: u32,
-    mut y: u32,
-    mut sx: u32,
-    mut gc: *const Cell,
-) {
-    let mut s: *mut session = (*data).session;
-    let session = &*s;
-    let mut winlink_pointer: *mut winlink = session.current();
-    if sx == 0 as u32 {
-        return;
-    }
-    let data_state = &*data;
-    let mode_pane = &*data_state.pane();
-    let window = &*mode_pane.window();
-    let options = &mut *window.options;
-    let format = options.string(b"display-panes-format");
-    if format.is_empty() {
-        return;
-    }
-    window_panes_get_source(data, &raw mut s, &raw mut winlink_pointer, ptr::null_mut());
-    if s.is_null() {
-        return;
-    }
-    let expanded = format_single_bytes(
-        (*wp)
-            .model
-            .expect("display-panes pane has no core owner"),
-        ptr::null_mut(),
-        &format,
-        ptr::null_mut(),
-        s,
-        winlink_pointer,
-        wp,
-    );
-    if !expanded.is_empty() {
-        screen_write_cursormove(ctx, Some(x), Some(y), false);
-        format_draw(
-            ctx,
-            gc,
-            sx,
-            build_c_string_or_fatal(|value| value.bytes(&expanded)).as_ptr(),
-            ptr::null_mut(),
-            0 as i32,
-        );
-    }
-}
 /// Where a display-panes number is drawn inside a pane.
 struct PaneDigit {
     /// Big 5x5 clock digits, rather than a single text line.
@@ -1069,224 +1067,383 @@ fn pane_digit_origin(sx: u32, sy: u32, len: u32, llen: u32, has_format: bool) ->
     })
 }
 
-unsafe fn window_panes_draw_number(
-    mut data: *mut window_panes_modedata,
-    mut ctx: *mut ScreenWriter,
-    mut wp: *mut window_pane,
-    mut pane: u32,
-    mut x: u32,
-    mut y: u32,
-    mut sx: u32,
-    mut sy: u32,
-) {
-    let mut s: *mut session = (*data).session;
-    let target_pane = &*wp;
-    let mut window_pointer: *mut window = target_pane.window();
-    let session = &*s;
-    let mut winlink_pointer: *mut winlink = session.current();
-    let data_state = &*data;
-    let mode_pane = &*data_state.pane();
-    let mode_window = &*mode_pane.window();
-    let mut options: *mut OptionStore = mode_window.options;
-    let mut fgc: Cell = Cell::default();
-    let mut bgc: Cell = Cell::default();
-    let mut ft: *mut format_tree = ptr::null_mut();
-    let mut name: *const ::core::ffi::c_char = ptr::null();
-    let mut buf: [::core::ffi::c_char; 16] = [0; 16];
-    let mut lbuf: [::core::ffi::c_char; 16] =
-        [0 as ::core::ffi::c_char, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    let mut ptr: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut len: usize = 0;
-    let mut llen: usize = 0 as usize;
-    let mut width: usize = 0;
-    let mut cx: u32 = 0;
-    let mut cy: u32 = 0;
-    let mut px: u32 = 0;
-    let mut py: u32 = 0;
-    let mut idx: u32 = 0;
-    let mut i: u32 = 0;
-    let mut j: u32 = 0;
-    let mut format: u32 = 0;
-    len = xsnprintf(
-        &raw mut buf as *mut ::core::ffi::c_char,
-        size_of::<[::core::ffi::c_char; 16]>(),
-        b"%u\0".as_ptr() as *const ::core::ffi::c_char,
-        pane,
-    ) as usize;
-    if pane > 9 as u32 && pane < 35 as u32 {
-        llen = xsnprintf(
-            &raw mut lbuf as *mut ::core::ffi::c_char,
-            size_of::<[::core::ffi::c_char; 16]>(),
-            b"%c\0".as_ptr() as *const ::core::ffi::c_char,
-            u32::from(b'a') + (pane - 10),
-        ) as usize;
-    }
-    if (sx as usize) < len {
-        return;
-    }
-    window_panes_get_source(data, &raw mut s, &raw mut winlink_pointer, ptr::null_mut());
-    if !s.is_null() {
-        if winlink_pointer.is_null() {
-            let source_session = &*s;
-            winlink_pointer = source_session.current();
+struct PreparedPaneNumber {
+    digit: PaneDigit,
+    label: String,
+    letter: Option<u8>,
+    foreground: Cell,
+    background: Cell,
+    has_format: bool,
+    expanded_format: Option<bstr::BString>,
+}
+
+impl DisplayPanesFormatContext<'_> {
+    unsafe fn prepare_number(
+        &self,
+        pane_id: PaneId,
+        pane_number: u32,
+        width: u32,
+        height: u32,
+    ) -> Option<PreparedPaneNumber> {
+        let label = format!("{pane_number}");
+        let label_length = label.len();
+        // Panes 10 through 34 also show a letter; C's `%c` wrote that one byte.
+        let letter = if pane_number > 9 && pane_number < 35 {
+            Some(b'a' + (pane_number - 10) as u8)
+        } else {
+            None
+        };
+        let letter_length = if letter.is_some() { 1 } else { 0 };
+        if (width as usize) < label_length {
+            return None;
         }
-    }
-    let window = &*window_pointer;
-    if window.active() == wp {
-        name = b"display-panes-active-colour\0".as_ptr() as *const ::core::ffi::c_char;
-    } else {
-        name = b"display-panes-colour\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    ft = format_create_defaults(
-        (*wp)
-            .model
-            .expect("display-panes pane has no core owner"),
-        ptr::null_mut(),
-        ptr::null_mut(),
-        s,
-        winlink_pointer,
-        wp,
-    );
-    style_apply(&raw mut fgc, options, name, ft);
-    format_free(ft);
-    memcpy(
-        &raw mut bgc as *mut ::core::ffi::c_void,
-        &raw const grid_default_cell as *const ::core::ffi::c_void,
-        size_of::<Cell>(),
-    );
-    bgc.background = fgc.foreground;
-    format = 0 as u32;
-    let options = &mut *options;
-    if !options
-        .string(b"display-panes-format")
-        .is_empty()
-    {
-        format = 1 as u32;
-    }
-    let Some(digit) = pane_digit_origin(sx, sy, len as u32, llen as u32, format != 0) else {
-        return;
-    };
-    width = digit.width as usize;
-    if !digit.big {
-        cx = x + digit.px;
-        cy = y + digit.py;
-        screen_write_cursormove(ctx, Some(cx), Some(cy), false);
-        screen_write_puts(ctx, &raw mut fgc, |out| out.c_str(&raw const buf as *const ::core::ffi::c_char));
-        if width > len {
-            screen_write_puts(ctx, &raw mut fgc, |out| {
-                out.bytes(b" ");
-                out.c_str(&raw const lbuf as *const ::core::ffi::c_char);
-            });
-        }
-        if format != 0 && sy > 1 as u32 {
-            window_panes_draw_format(data, ctx, wp, x, y, sx, &raw mut fgc);
-        }
-        return;
-    }
-    px = digit.px;
-    py = digit.py;
-    ptr = &raw mut buf as *mut ::core::ffi::c_char;
-    while *ptr as i32 != '\0' as i32 {
-        if !((*ptr as i32) < '0' as i32 || *ptr as i32 > '9' as i32) {
-            idx = (*ptr as i32 - '0' as i32) as u32;
-            j = 0 as u32;
-            while j < 5 as u32 {
-                i = 0 as u32;
-                while i < 5 as u32 {
-                    if (*(&raw const window_clock_table))[idx as usize][j as usize][i as usize] != 0 {
-                        screen_write_cursormove(ctx, Some(x + px + i), Some(y + py + j), false);
-                        screen_write_putc(ctx, &raw mut bgc, ' ' as u8);
-                    }
-                    i = i + 1;
-                }
-                j = j + 1;
+
+        let (foreground, model, option_owner) = {
+            let source = self.source()?;
+            let (session, mut winlink, _) = source.pointers(self.core);
+            if !session.is_null() && winlink.is_null() {
+                winlink = (*session).current();
             }
-            px += 6;
+            let pane_pointer = window_pane_find_by_id(self.core, pane_id);
+            if pane_pointer.is_null() {
+                return None;
+            }
+            let target_pane = &*pane_pointer;
+            let target_window = &*target_pane.window();
+            let mode_pane_pointer = self
+                .pane
+                .resolve();
+            let mode_pane = &*mode_pane_pointer;
+            let mode_window = &*mode_pane.window();
+            let model = mode_pane.model();
+            let style_name = if target_window.active() == pane_pointer {
+                c"display-panes-active-colour"
+            } else {
+                c"display-panes-colour"
+            };
+            let mut format_tree =
+                FormatTree::new_with_defaults(model, None, ptr::null_mut(), session, winlink, pane_pointer);
+            let mut foreground = Cell::default();
+            style_apply(
+                &mut foreground,
+                model
+                    .state()
+                    .options(mode_window.option_owner()),
+                style_name.as_ptr(),
+                ptr::from_mut(&mut format_tree),
+            );
+            (foreground, model, mode_window.option_owner())
+        };
+        let mut background = grid_default_cell;
+        background.background = foreground.foreground;
+        let format = option_string(model.state(), option_owner, b"display-panes-format");
+        let has_format = !format.is_empty();
+        let digit = pane_digit_origin(width, height, label_length as u32, letter_length, has_format)?;
+        let source = self.source()?;
+        let (session, mut winlink, _) = source.pointers(self.core);
+        if !session.is_null() && winlink.is_null() {
+            winlink = (*session).current();
         }
-        ptr = ptr.offset(1);
-    }
-    if sy <= 6 as u32 {
-        return;
-    }
-    window_panes_draw_format(data, ctx, wp, x, y, sx, &raw mut fgc);
-    if llen != 0 as usize {
-        cx = x + px - llen as u32 - 1;
-        cy = y + py + 5;
-        screen_write_cursormove(ctx, Some(cx), Some(cy), false);
-        screen_write_puts(ctx, &raw mut fgc, |out| out.c_str(&raw const lbuf as *const ::core::ffi::c_char));
+        let pane_pointer = window_pane_find_by_id(self.core, pane_id);
+        let expanded_format = if has_format && !session.is_null() && !pane_pointer.is_null() {
+            Some(format_single(model, None, &format, ptr::null_mut(), session, winlink, pane_pointer))
+        } else {
+            None
+        };
+        Some(PreparedPaneNumber {
+            digit,
+            label,
+            letter,
+            foreground,
+            background,
+            has_format,
+            expanded_format,
+        })
     }
 }
-unsafe fn window_panes_draw_pane(
-    mut data: *mut window_panes_modedata,
-    mut ctx: *mut ScreenWriter,
-    mut wp: *mut window_pane,
+
+impl PreparedPaneNumber {
+    unsafe fn draw_format(&self, writer: &mut ScreenWriter<'_>, x: u32, y: u32, width: u32) {
+        let Some(expanded) = &self.expanded_format else {
+            return;
+        };
+        if expanded.is_empty() || width == 0 {
+            return;
+        }
+        screen_write_cursormove(writer, Some(x), Some(y), false);
+        format_draw(writer, &self.foreground, width, expanded, None, false);
+    }
+
+    unsafe fn draw(&self, writer: &mut ScreenWriter<'_>, x: u32, y: u32, width: u32, height: u32) {
+        if !self
+            .digit
+            .big
+        {
+            let column = x + self
+                .digit
+                .px;
+            let row = y + self
+                .digit
+                .py;
+            screen_write_cursormove(writer, Some(column), Some(row), false);
+            screen_write_puts(writer, &raw const self.foreground, |out| {
+                out.bytes(
+                    self.label
+                        .as_bytes(),
+                )
+            });
+            if self
+                .digit
+                .width as usize
+                > self
+                    .label
+                    .len()
+            {
+                screen_write_puts(writer, &raw const self.foreground, |out| {
+                    out.bytes(b" ");
+                    if let Some(letter) = self.letter {
+                        out.bytes(&[letter]);
+                    }
+                });
+            }
+            if self.has_format && height > 1 {
+                self.draw_format(writer, x, y, width);
+            }
+            return;
+        }
+
+        let mut column = self
+            .digit
+            .px;
+        for byte in self
+            .label
+            .bytes()
+        {
+            if !byte.is_ascii_digit() {
+                continue;
+            }
+            let index = usize::from(byte - b'0');
+            for row in 0..5 {
+                for digit_column in 0..5 {
+                    if window_clock_table[index][row as usize][digit_column as usize] != 0 {
+                        screen_write_cursormove(
+                            writer,
+                            Some(x + column + digit_column),
+                            Some(
+                                y + self
+                                    .digit
+                                    .py
+                                    + row,
+                            ),
+                            false,
+                        );
+                        screen_write_putc(writer, &raw const self.background, b' ');
+                    }
+                }
+            }
+            column += 6;
+        }
+        if height <= 6 {
+            return;
+        }
+        self.draw_format(writer, x, y, width);
+        if let Some(letter) = self.letter {
+            let column = x + column - 2;
+            let row = y
+                + self
+                    .digit
+                    .py
+                + 5;
+            screen_write_cursormove(writer, Some(column), Some(row), false);
+            screen_write_puts(writer, &raw const self.foreground, |out| out.bytes(&[letter]));
+        }
+    }
+}
+
+struct PreparedPane {
+    area: DisplayPanesArea,
+    number: Option<PreparedPaneNumber>,
+}
+
+unsafe fn window_panes_prepare_pane(
+    format_context: DisplayPanesFormatContext<'_>,
+    pane_id: u32,
     root: LayoutNodeKey,
-    mut osx: u32,
-    mut osy: u32,
-    mut dsx: u32,
-    mut dsy: u32,
-) {
-    let mut s: *mut Screen = &raw mut (*wp).base;
-    let mut pane: u32 = 0;
+    osx: u32,
+    osy: u32,
+    dsx: u32,
+    dsy: u32,
+) -> Option<PreparedPane> {
+    let pane_pointer = window_pane_find_by_id(format_context.core, PaneId::new(pane_id));
+    if pane_pointer.is_null() || window_panes_pane_visible(pane_pointer) == 0 {
+        return None;
+    }
     let mut x: u32 = 0;
     let mut y: u32 = 0;
-    let mut sx: u32 = 0;
-    let mut sy: u32 = 0;
-    if window_panes_pane_visible(wp) == 0 {
-        return;
-    }
-    if window_panes_get_geometry(wp, root, osx, osy, dsx, dsy, &raw mut x, &raw mut y, &raw mut sx, &raw mut sy)
-        == 0
+    let mut width: u32 = 0;
+    let mut height: u32 = 0;
+    if window_panes_get_geometry(
+        pane_pointer,
+        root,
+        osx,
+        osy,
+        dsx,
+        dsy,
+        &raw mut x,
+        &raw mut y,
+        &raw mut width,
+        &raw mut height,
+    ) == 0
     {
-        return;
+        return None;
     }
-    if window_panes_clip_floating_pane(wp, osx, osy, dsx, dsy, &raw mut x, &raw mut y, &raw mut sx, &raw mut sy)
-        == 0
+    if window_panes_clip_floating_pane(
+        pane_pointer,
+        osx,
+        osy,
+        dsx,
+        dsy,
+        &raw mut x,
+        &raw mut y,
+        &raw mut width,
+        &raw mut height,
+    ) == 0
     {
-        return;
+        return None;
     }
-    if window_pane_index(wp, &raw mut pane) != 0 as i32 {
-        return;
+    let mut pane_number = 0;
+    if window_pane_index(pane_pointer, &raw mut pane_number) != 0 {
+        return None;
     }
-    window_panes_add_area(data, wp, x, y, sx, sy);
-    screen_write_cursormove(ctx, Some(x), Some(y), false);
-    let data_state = &*data;
-    let preview_pointer = data_state.preview;
-    let preview_fits = if preview_pointer.is_null() {
-        false
-    } else {
-        let preview = &*preview_pointer;
-        let preview_grid = &*preview.grid;
-        sx <= preview_grid.width && sy <= preview_grid.height
+    let area = DisplayPanesArea {
+        id: pane_id,
+        x,
+        y,
+        sx: width,
+        sy: height,
     };
-    if wp == data_state.pane() && preview_fits {
-        s = (*data).preview;
-    }
-    if osx <= dsx && osy <= dsy {
-        let screen = &*s;
-        let grid = &*screen.grid;
-        screen_write_fast_copy(ctx, s, 0 as u32, grid.history_size, sx, sy);
-    } else {
-        screen_write_preview(ctx, s, sx, sy);
-    }
-    window_panes_draw_number(data, ctx, wp, pane, x, y, sx, sy);
+    let number = format_context.prepare_number(PaneId::new(pane_id), pane_number, width, height);
+    Some(PreparedPane {
+        area,
+        number,
+    })
 }
-unsafe fn window_panes_draw_screen(mut wme: *mut window_mode_entry) {
-    let data = window_mode_state::<window_panes_modedata>(wme);
-    let mut w: *mut window = ptr::null_mut();
-    let mut wp: *mut window_pane = ptr::null_mut();
-    let mut ctx: ScreenWriter = ScreenWriter::default();
-    let mut root = None;
-    let mut border_gc: Cell = Cell::default();
-    let mut osx: u32 = 0;
-    let mut osy: u32 = 0;
-    let mut sx: u32 = 0;
-    let mut sy: u32 = 0;
-    if window_panes_get_source(data, ptr::null_mut(), ptr::null_mut(), &raw mut w) == 0 {
+
+unsafe fn window_panes_draw_prepared_pane(
+    core: &CoreState,
+    areas: &mut Vec<DisplayPanesArea>,
+    preview: &mut Option<Box<Screen>>,
+    mode_pane: ModePane,
+    writer: &mut ScreenWriter<'_>,
+    pane: &PreparedPane,
+    osx: u32,
+    osy: u32,
+    dsx: u32,
+    dsy: u32,
+) {
+    let pane_pointer = window_pane_find_by_id(
+        core,
+        PaneId::new(
+            pane.area
+                .id,
+        ),
+    );
+    if pane_pointer.is_null() {
         return;
     }
-    let window = &*w;
-    root = match window.saved_layout_root() {
+    areas.push(pane.area);
+    screen_write_cursormove(
+        writer,
+        Some(
+            pane.area
+                .x,
+        ),
+        Some(
+            pane.area
+                .y,
+        ),
+        false,
+    );
+    let use_preview = pane_pointer == mode_pane.resolve()
+        && match preview.as_ref() {
+            Some(preview) => {
+                let grid = preview.grid();
+                pane.area
+                    .sx
+                    <= grid.width
+                    && pane
+                        .area
+                        .sy
+                        <= grid.height
+            }
+            None => false,
+        };
+    let source = if use_preview {
+        let Some(preview) = preview.as_deref_mut() else {
+            return;
+        };
+        ptr::from_mut(preview)
+    } else {
+        &raw mut (*pane_pointer).base
+    };
+    if osx <= dsx && osy <= dsy {
+        let history_size = (*source)
+            .grid()
+            .history_size;
+        screen_write_fast_copy(
+            writer,
+            source,
+            0,
+            history_size,
+            pane.area
+                .sx,
+            pane.area
+                .sy,
+        );
+    } else {
+        screen_write_preview(
+            writer,
+            source,
+            pane.area
+                .sx,
+            pane.area
+                .sy,
+        );
+    }
+    if let Some(number) = &pane.number {
+        number.draw(
+            writer,
+            pane.area
+                .x,
+            pane.area
+                .y,
+            pane.area
+                .sx,
+            pane.area
+                .sy,
+        );
+    }
+}
+
+unsafe fn window_panes_draw_screen(context: &mut ModeCtx<'_>) {
+    let core = context.core();
+    let state = context.state::<DisplayPanesModeState>();
+    let (format_context, width, height) = {
+        let data = state.borrow();
+        let grid = data
+            .screen
+            .grid();
+        (DisplayPanesFormatContext::from_state(core, &data), grid.width, grid.height)
+    };
+    let Some(source) = format_context.source() else {
+        return;
+    };
+    let (_, _, source_window) = source.pointers(core);
+    if source_window.is_null() {
+        return;
+    }
+    let window = &*source_window;
+    let root = match window.saved_layout_root() {
         Some(root) => Some(root),
         None => window.layout_root(),
     };
@@ -1296,367 +1453,385 @@ unsafe fn window_panes_draw_screen(mut wme: *mut window_mode_entry) {
     let geometry = window
         .layout
         .geometry(root);
-    osx = geometry.sx;
-    osy = geometry.sy;
-    let mode_data = &*data;
-    let grid = &*mode_data
-        .screen
-        .grid;
-    sx = grid.width;
-    sy = grid.height;
-    window_panes_free_areas(data);
-    ctx = ScreenWriter::start(&raw mut (*data).screen);
-    screen_write_clearscreen(&raw mut ctx, Colour::Default);
-    wp = crate::mux::window::window_pane_first(w);
-    while !wp.is_null() {
-        if window_panes_pane_floating(wp) == 0 {
-            window_panes_draw_pane(data, &raw mut ctx, wp, root, osx, osy, sx, sy);
+    let osx = geometry.sx;
+    let osy = geometry.sy;
+    let mut tiled_ids = Vec::new();
+    let mut pane_pointer = crate::mux::window::window_pane_first(source_window);
+    while !pane_pointer.is_null() {
+        if window_panes_pane_floating(pane_pointer) == 0 {
+            tiled_ids.push(
+                (*pane_pointer)
+                    .id
+                    .get(),
+            );
         }
-        wp = crate::mux::window::window_pane_next(w, wp);
+        pane_pointer = crate::mux::window::window_pane_next(source_window, pane_pointer);
     }
-    window_panes_get_border_cell(data, &raw mut border_gc);
-    window_panes_draw_borders(&raw mut ctx, w, root, &raw mut border_gc, osx, osy, sx, sy);
-    wp = crate::mux::window::window_pane_zlast(w);
-    while !wp.is_null() {
-        if window_panes_pane_floating(wp) != 0 {
-            window_panes_clear_floating_area(&raw mut ctx, wp, osx, osy, sx, sy);
-            window_panes_draw_pane(data, &raw mut ctx, wp, root, osx, osy, sx, sy);
-            window_panes_draw_floating_border(&raw mut ctx, wp, &raw mut border_gc, osx, osy, sx, sy);
+    let mut floating_ids = Vec::new();
+    pane_pointer = crate::mux::window::window_pane_zlast(source_window);
+    while !pane_pointer.is_null() {
+        if window_panes_pane_floating(pane_pointer) != 0 {
+            floating_ids.push(
+                (*pane_pointer)
+                    .id
+                    .get(),
+            );
         }
-        wp = crate::mux::window::window_pane_zprevious(w, wp);
+        pane_pointer = crate::mux::window::window_pane_zprevious(source_window, pane_pointer);
     }
-    ctx.finish();
-    let mode_pane_pointer = (*data).pane();
-    let mode_pane = &mut *mode_pane_pointer;
+
+    let mut tiled = Vec::new();
+    for pane_id in tiled_ids {
+        if let Some(pane) = window_panes_prepare_pane(format_context, pane_id, root, osx, osy, width, height) {
+            tiled.push(pane);
+        }
+    }
+    let mut floating = Vec::new();
+    for pane_id in floating_ids {
+        if let Some(pane) = window_panes_prepare_pane(format_context, pane_id, root, osx, osy, width, height) {
+            floating.push(pane);
+        }
+    }
+    let border_cell = format_context.border_cell();
+
+    let state = context.state::<DisplayPanesModeState>();
+    let mut data = state.borrow_mut();
+    let format_context = DisplayPanesFormatContext::from_state(core, &data);
+    let Some(source) = format_context.source() else {
+        return;
+    };
+    let (_, _, source_window) = source.pointers(core);
+    if source_window.is_null() {
+        return;
+    }
+    let window = &*source_window;
+    let root = match window.saved_layout_root() {
+        Some(root) => Some(root),
+        None => window.layout_root(),
+    };
+    let Some(root) = root else {
+        return;
+    };
+    let mode_pane = data.pane;
+    let DisplayPanesModeState {
+        screen,
+        preview,
+        areas,
+        ..
+    } = &mut *data;
+    areas.clear();
+    let mut writer = ScreenWriter::start(screen);
+    screen_write_clearscreen(&mut writer, Colour::Default);
+    for pane in &tiled {
+        window_panes_draw_prepared_pane(
+            core,
+            areas,
+            preview,
+            mode_pane,
+            &mut writer,
+            pane,
+            osx,
+            osy,
+            width,
+            height,
+        );
+    }
+    window_panes_draw_borders(&mut writer, source_window, root, &raw const border_cell, osx, osy, width, height);
+    for pane in &floating {
+        let pane_pointer = window_pane_find_by_id(
+            core,
+            PaneId::new(
+                pane.area
+                    .id,
+            ),
+        );
+        if pane_pointer.is_null() {
+            continue;
+        }
+        window_panes_clear_floating_area(&mut writer, pane_pointer, osx, osy, width, height);
+        window_panes_draw_prepared_pane(
+            core,
+            areas,
+            preview,
+            mode_pane,
+            &mut writer,
+            pane,
+            osx,
+            osy,
+            width,
+            height,
+        );
+        window_panes_draw_floating_border(
+            &mut writer,
+            pane_pointer,
+            &raw const border_cell,
+            osx,
+            osy,
+            width,
+            height,
+        );
+    }
+    writer.finish();
+    drop(writer);
+    drop(data);
+    let mode_pane = &mut *context.pane();
     mode_pane
         .flags
         .insert(crate::mux::window::PaneFlags::REDRAW);
 }
-unsafe fn window_panes_deadline_owner(wme: *mut window_mode_entry) -> (CoreHandle, DeadlineOwner) {
-    let wp = (*wme).pane();
-    let core = (*wp)
-        .model
-        .expect("panes mode pane has no core owner");
-    let pane = (*wp)
-        .key
-        .expect("panes mode pane has no model key");
-    let instance = (*wme)
-        .instance
-        .expect("panes mode has no instance identity");
-    (
-        core,
-        DeadlineOwner::UiMode {
-            pane,
-            instance,
-        },
-    )
-}
-pub(crate) unsafe fn window_panes_handle_deadline(mut wme: *mut window_mode_entry, due: DueDeadline) {
-    let (_, owner) = window_panes_deadline_owner(wme);
-    if due.owner != owner || due.kind != DeadlineKind::DisplayPanes {
+pub(crate) unsafe fn window_panes_handle_deadline(core: &CoreState, id: ModeId, due: DueDeadline) {
+    if due.owner != id.deadline_owner() || due.kind != DeadlineKind::DisplayPanes {
         return;
     }
-    window_pane_reset_mode((*wme).pane());
+    core.with_mode(id, |context| {
+        window_pane_reset_mode(context.pane());
+    });
 }
-unsafe fn window_panes_init(
-    mut wme: *mut window_mode_entry,
-    mut item: *mut cmdq_item,
-    _fs: *const cmd_find_state,
-    mut args: *mut Args,
-) -> (Box<dyn WindowMode>, *mut Screen) {
-    let mut wp: *mut window_pane = (*wme).pane();
-    let pane = &*wp;
-    let mut window_pointer: *mut window = pane.window();
-    let mut self_0: *mut cmd = ptr::null_mut();
-    let mut s: *mut session = ptr::null_mut();
-    let base_grid = &*pane
+unsafe fn window_panes_init(context: &mut ModeCtx<'_>, arguments: ModeInitArgs<'_>) -> bool {
+    let pane_pointer = context.pane();
+    let pane = &*pane_pointer;
+    let window_pointer = pane.window();
+    let base_grid = pane
         .base
-        .grid;
-    let mut sx: u32 = base_grid.width;
-    let mut sy: u32 = base_grid.height;
-    let mut delay: u32 = 0;
-    if item.is_null() {
-        return (Box::new(window_panes_modedata::default()), ptr::null_mut());
-    }
-    self_0 = cmdq_get_cmd(item);
-    if self_0.is_null() {
-        return (Box::new(window_panes_modedata::default()), ptr::null_mut());
-    }
-    let source = cmdq_get_source(item);
-    let target = cmdq_get_target(item);
-    s = target.session();
-    let arguments = &*args;
-    if arguments.flag_count(b'd') == 0 {
-        // SAFETY: the window owns its option store for this synchronous lookup.
-        let options = &mut *(*window_pointer).options;
-        delay = options.number(b"display-panes-time") as u32;
+        .grid();
+    let width = base_grid.width;
+    let height = base_grid.height;
+    let Some(item) = arguments.item else {
+        return false;
+    };
+    let (core, deadline_owner) = context.deadline_owner();
+    let Some((command_list, command_index)) = core
+        .state()
+        .queue_item(item)
+        .command()
+    else {
+        return false;
+    };
+    let self_0 = ptr::from_ref(&command_list.commands()[command_index]).cast_mut();
+    let source = core
+        .state()
+        .queue_item(item)
+        .source();
+    let target = core
+        .state()
+        .queue_item(item)
+        .target();
+    let session = target.session();
+    let arguments = arguments
+        .arguments
+        .expect("display-panes mode requires command arguments");
+    let delay = if arguments.flag_count(b'd') == 0 {
+        let model = pane.model();
+        let window = &*window_pointer;
+        option_number(model.state(), window.option_owner(), b"display-panes-time") as u32
     } else {
         match arguments.number(b'd', 0, UINT_MAX as i64) {
-            Ok(value) => delay = value as u32,
+            Ok(value) => value as u32,
             Err(cause) => {
-                cmdq_error_fmt(item, |message| {
-                    message.bytes(b"delay ");
-                    message.bytes(cause);
-                });
-                return (Box::new(window_panes_modedata::default()), ptr::null_mut());
+                core.state()
+                    .queue_item(item)
+                    .error_fmt(|message| {
+                        message.bytes(b"delay ");
+                        message.bytes(cause);
+                    });
+                return false;
             }
         }
-    }
-    let (core, deadline_owner) = window_panes_deadline_owner(wme);
+    };
     let deadline_order = core
         .allocate_deadline_order()
-        .unwrap_or_else(|_| {
-            fatalx(
-                b"out of memory\0"
-                    .as_ptr()
-                    .cast(),
-            )
-        });
-    let mut state = Box::new(window_panes_modedata::default());
-    let data = &raw mut *state;
-    (*wme).state = Some(state);
-    (*data).timer_deadline_order = Some(deadline_order);
-    (*data).set_pane(&*wp);
-    (*data).session = s;
-    screen_init(&raw mut (*data).screen, sx, sy, 0 as u32);
-    (*data)
-        .screen
+        .unwrap_or_else(|_| crate::fatalx!("out of memory"));
+    let mut data = DisplayPanesModeState::default();
+    data.timer_deadline_order = Some(deadline_order);
+    data.set_pane(pane);
+    data.session = session;
+    data.screen
+        .init(width, height, 0);
+    data.screen
         .mode
         .remove(ScreenMode::CURSOR);
-    (*data).state = args_make_commands_prepare(
+    data.state = args_make_commands_prepare(
         core,
         self_0,
         item,
-        0 as u32,
+        0,
         b"select-pane -t \"%%%\"\0".as_ptr() as *const ::core::ffi::c_char,
-        0 as i32,
-        0 as i32,
+        0,
+        0,
     );
     let origin = if arguments.flag_count(b's') != 0 {
-        source
+        &source
     } else {
-        target
+        &target
     };
     // SAFETY: the command's target flags resolved a live session and window
     // before the mode was opened.
     let origin_session = &*origin.session();
     let origin_window = &*origin.window();
-    (*data).source_session = origin_session
+    data.source_session = origin_session
         .id
         .get();
-    (*data).source_window = origin_window
+    data.source_window = origin_window
         .id
         .get();
-    (*data).delay = delay;
-    (*data).ignore_keys = arguments.flag_count(b'N') as i32;
+    data.delay = delay;
+    data.ignore_keys = arguments.flag_count(b'N') as i32;
     if arguments.flag_count(b'Z') != 0 {
-        (*data).zoomed = -1 as i32;
+        data.zoomed = -1;
     } else {
-        (*data).zoomed = (*window_pointer).flags & WINDOW_ZOOMED;
-        if (*data).zoomed == 0 {
-            window_panes_set_preview(&mut *data);
-        }
-        if (*data).zoomed == 0 && window_zoom(wp) == 0 as i32 {
-            server_redraw_window(window_pointer);
+        data.zoomed = (*window_pointer).flags & WINDOW_ZOOMED;
+    }
+    let zoomed = data.zoomed;
+    context.install_state(data, false);
+    if zoomed == 0 {
+        context
+            .state::<DisplayPanesModeState>()
+            .borrow_mut()
+            .set_preview();
+        let pane_pointer = context.pane();
+        if window_zoom(pane_pointer) == 0 {
+            let pane = &*context.pane();
+            server_redraw_window(pane.window());
         }
     }
-    if (*data).delay != 0 as u32 {
+    if delay != 0 {
         core.try_arm(
             deadline_owner,
             DeadlineKind::DisplayPanes,
             deadline_order,
-            Instant::now() + Duration::from_millis(u64::from((*data).delay)),
+            Instant::now() + Duration::from_millis(u64::from(delay)),
         )
-        .unwrap_or_else(|_| {
-            fatalx(
-                b"out of memory\0"
-                    .as_ptr()
-                    .cast(),
-            )
-        });
+        .unwrap_or_else(|_| crate::fatalx!("out of memory"));
     }
-    let screen = &raw mut (*data).screen;
-    window_panes_draw_screen(wme);
-    (
-        (*wme)
-            .state
-            .take()
-            .expect("initialized panes state"),
-        screen,
-    )
+    window_panes_draw_screen(context);
+    true
 }
-impl WindowMode for window_panes_modedata {
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
+unsafe fn window_panes_mode_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u32)) {
+    {
+        let state = context.state::<DisplayPanesModeState>();
+        state
+            .borrow_mut()
+            .screen
+            .resize(sx, sy, false);
     }
-
-    unsafe fn free(&mut self, wme: *mut window_mode_entry) {
-        window_panes_free(self, wme);
-    }
-
-    unsafe fn resize(&mut self, wme: *mut window_mode_entry, sx: u32, sy: u32) {
-        screen_resize(&raw mut self.screen, sx, sy, false);
-        window_panes_draw_screen(wme);
-    }
-
-    unsafe fn key(
-        &mut self,
-        wme: *mut window_mode_entry,
-        c: *mut client,
-        _s: *mut session,
-        _wl: *mut winlink,
-        key: Key,
-        m: *mut MouseEvent,
-    ) {
-        window_panes_key(self, wme, c, key, m);
-    }
+    window_panes_draw_screen(context);
 }
 
-unsafe fn window_panes_free(data: *mut window_panes_modedata, wme: *mut window_mode_entry) {
-    let mode_entry = &*wme;
-    let pane = &*mode_entry.pane();
-    let mut window_pointer: *mut window = pane.window();
-    let (core, owner) = window_panes_deadline_owner(wme);
+unsafe fn window_panes_mode_teardown(context: &mut ModeCtx<'_>, _args: ()) {
+    let (core, owner) = context.deadline_owner();
     core.remove_deadline_owner(owner);
-    if (*data).zoomed == 0 as i32 {
-        server_unzoom_window(window_pointer);
+    let zoomed = context
+        .state::<DisplayPanesModeState>()
+        .borrow()
+        .zoomed;
+    if zoomed == 0 {
+        let pane = &*context.pane();
+        server_unzoom_window(pane.window());
     }
-    server_redraw_window(window_pointer);
-    server_redraw_window_borders(window_pointer);
-    server_status_window(window_pointer);
-    if !(*data)
+    let pane = &*context.pane();
+    server_redraw_window(pane.window());
+    let pane = &*context.pane();
+    server_redraw_window_borders(pane.window());
+    let pane = &*context.pane();
+    server_status_window(pane.window());
+
+    let state = context.state::<DisplayPanesModeState>();
+    let mut data = state.borrow_mut();
+    if !data
         .state
         .is_null()
     {
-        args_make_commands_free((*data).state);
+        args_make_commands_free(data.state);
+        data.state = ptr::null_mut();
     }
-    window_panes_free_areas(data);
-    if !(*data)
+    data.clear_areas();
+    if let Some(mut preview) = data
         .preview
-        .is_null()
+        .take()
     {
-        screen_free((*data).preview);
-        drop(Box::from_raw((*data).preview));
+        preview.free();
     }
-    screen_free(&raw mut (*data).screen);
+    data.screen
+        .free();
 }
-unsafe fn window_panes_run_command(
-    mut data: *mut window_panes_modedata,
-    mut c: *mut client,
-    mut wp: *mut window_pane,
-) {
-    let mut new_item: *mut cmdq_item = ptr::null_mut();
-    let mut cmdlist: *mut cmd_list = ptr::null_mut();
-    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
+unsafe fn window_panes_run_command(context: &mut ModeCtx<'_>, client: *mut Client, target: PaneId) {
     let mut error: *mut ::core::ffi::c_char = ptr::null_mut();
-    xasprintf(
-        &raw mut expanded,
-        b"%%%u\0".as_ptr() as *const ::core::ffi::c_char,
-        (*wp)
-            .id
-            .get(),
-    );
-    cmdlist = args_make_commands((*data).state, 1 as i32, &raw mut expanded, &raw mut error);
-    if cmdlist.is_null() {
-        cmdq_append(c, cmdq_get_error(error));
-        free(error as *mut ::core::ffi::c_void);
-    } else {
-        new_item = cmdq_get_command(cmdlist, ptr::null_mut());
-        cmdq_append(c, new_item);
-        cmd_list_free(cmdlist);
-    }
-    free(expanded as *mut ::core::ffi::c_void);
-}
-unsafe fn window_panes_find_pane(
-    mut data: *mut window_panes_modedata,
-    mut x: u32,
-    mut y: u32,
-) -> *mut window_pane {
-    let mut area: *mut window_panes_area = ptr::null_mut();
-    let mut i = (*data).areas_size;
-    while i > 0 {
-        i -= 1;
-        area = (*data)
-            .areas
-            .offset(i as isize);
-        if x >= (*area).x && x < (*area).x + (*area).sx && y >= (*area).y && y < (*area).y + (*area).sy {
-            return window_pane_find_by_id(PaneId::new((*area).id));
+    let id = target.get();
+    let expanded = build_c_string_or_fatal(|value| write!(value, "%{id}"));
+    // args_make_commands only reads the word; the C argv type is mutable.
+    let mut expanded_ptr = expanded
+        .as_ptr()
+        .cast_mut();
+    let state = context.state::<DisplayPanesModeState>();
+    let (prepared_commands, model) = {
+        let data = state.borrow();
+        let pane = &*data.pane();
+        (data.state, pane.model())
+    };
+    let core = model.state();
+    match args_make_commands(prepared_commands, 1, &raw mut expanded_ptr, &raw mut error) {
+        None => {
+            core.append(client, cmdq_get_error(error));
+            free(error as *mut ::core::ffi::c_void);
+        }
+        Some(cmdlist) => {
+            core.append(client, cmdq_get_command(cmdlist, None));
         }
     }
-    return ptr::null_mut();
 }
-unsafe fn window_panes_key_pane(mut data: *mut window_panes_modedata, mut key: Key) -> *mut window_pane {
-    let mut w: *mut window = ptr::null_mut();
-    let mut index: u32 = 0;
-    if key >= Key::from_char('0') && key <= Key::from_char('9') {
-        index = (u64::from(key) - u64::from(b'0')) as u32;
-    } else if key
-        .modifiers()
-        .is_empty()
-    {
-        key = key.base();
-        if key < Key::from_char('a') || key > Key::from_char('z') {
-            return ptr::null_mut();
-        }
-        index = (10 + u64::from(key) - u64::from(b'a')) as u32;
-    } else {
-        return ptr::null_mut();
-    }
-    if window_panes_get_source(data, ptr::null_mut(), ptr::null_mut(), &raw mut w) == 0 {
-        return ptr::null_mut();
-    }
-    return window_pane_at_index(w, index);
-}
-unsafe fn window_panes_get_target(
-    data: *mut window_panes_modedata,
-    mut wme: *mut window_mode_entry,
-    mut key: Key,
-    mut m: *mut MouseEvent,
-) -> *mut window_pane {
-    let mut x: u32 = 0;
-    let mut y: u32 = 0;
-    if (*data).ignore_keys != 0 {
-        return ptr::null_mut();
-    }
-    if key.is_mouse() {
-        if key != Key::MOUSEDOWN1_PANE
-            || m.is_null()
-            || cmd_mouse_at((*wme).pane(), m, &raw mut x, &raw mut y, 0 as i32) != 0 as i32
-        {
-            return ptr::null_mut();
-        }
-        return window_panes_find_pane(data, x, y);
-    }
-    return window_panes_key_pane(data, key);
-}
-unsafe fn window_panes_key(
-    data: *mut window_panes_modedata,
-    mut wme: *mut window_mode_entry,
-    mut c: *mut client,
-    mut key: Key,
-    mut m: *mut MouseEvent,
-) {
-    let mut wp: *mut window_pane = (*wme).pane();
-    let mut target: *mut window_pane = ptr::null_mut();
+unsafe fn window_panes_mode_key(context: &mut ModeCtx<'_>, arguments: ModeKeyArgs<'_>) {
+    let client = context.client_pointer(arguments.client);
+    let key = arguments.key;
+    let mouse = match arguments.mouse {
+        Some(mouse) => ptr::from_mut(mouse),
+        None => ptr::null_mut(),
+    };
     if key == Key::from_char('\u{1b}') || key == Key::from_char('q') {
-        window_pane_reset_mode(wp);
+        window_pane_reset_mode(context.pane());
         return;
     }
-    target = window_panes_get_target(data, wme, key, m);
-    if target.is_null() {
-        if (*data).ignore_keys == 0 && !key.is_mouse() {
-            window_pane_reset_mode(wp);
+
+    let state = context.state::<DisplayPanesModeState>();
+    let ignore_keys = state
+        .borrow()
+        .ignore_keys
+        != 0;
+    let target = if ignore_keys {
+        None
+    } else if key.is_mouse() {
+        let mut x = 0;
+        let mut y = 0;
+        let pane_pointer = context.pane();
+        if key != Key::MOUSEDOWN1_PANE
+            || mouse.is_null()
+            || cmd_mouse_at(pane_pointer, mouse, &raw mut x, &raw mut y, 0) != 0
+        {
+            None
+        } else {
+            state
+                .borrow()
+                .pane_at(x, y)
+        }
+    } else {
+        state
+            .borrow()
+            .pane_for_key(context.core(), key)
+    };
+    let Some(target) = target else {
+        if !ignore_keys && !key.is_mouse() {
+            window_pane_reset_mode(context.pane());
         }
         return;
-    }
-    let pane = &*wp;
+    };
+
+    let pane = &*context.pane();
     let window_pointer = pane.window();
     let window = &*window_pointer;
     if window.flags & WINDOW_ZOOMED != 0 {
-        window_unzoom(window_pointer, 1 as i32);
+        window_unzoom(window_pointer, 1);
     }
-    window_panes_run_command(data, c, target);
-    window_pane_reset_mode(wp);
+    window_panes_run_command(context, client, target);
+    window_pane_reset_mode(context.pane());
 }
 
 #[cfg(test)]

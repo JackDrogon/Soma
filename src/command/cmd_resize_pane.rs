@@ -1,31 +1,28 @@
-pub use crate::app::server_client::{client, key_event};
+pub use crate::app::server_client::Client;
 use crate::app::server_fn::{server_redraw_window, server_redraw_window_borders, server_unzoom_window};
 use crate::command::arguments::parse_number;
-use crate::events::events_fire_window;
+use crate::events::{Notification, NotificationData, events_fire};
 use crate::platform::libc_bindings::free;
 use crate::terminal::tty_keys::MouseEvent;
 use std::ptr;
 
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_mouse_pane, cmd_mouse_window};
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_get_event, cmdq_get_target};
+use crate::command::cmd_queue::CmdCtx;
 use crate::mux::layout::{
     layout_fix_offsets, layout_fix_panes, layout_resize_floating_pane, layout_resize_floating_pane_to,
     layout_resize_layout, layout_resize_pane, layout_resize_pane_to, layout_search_by_border,
 };
 use crate::mux::model::LayoutNodeKey;
-pub use crate::mux::session::session;
-pub use crate::mux::window::{layout_type, window, window_pane, winlink};
+pub use crate::mux::session::Session;
+pub use crate::mux::window::{LayoutCellKind, Pane, WinLink, Window};
 use crate::mux::window::{
     window_get_pane_status, window_pane_is_floating, window_pane_scrollbar_reserve, window_redraw_active_switch,
     window_set_active_pane, window_unzoom, window_zoom,
 };
-use crate::terminal::grid::Grid;
-use crate::terminal::grid::grid_remove_history;
 
-pub use crate::command::arguments::args_parse;
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+pub use crate::command::arguments::ArgumentParseSpec;
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 pub use crate::platform::libc_bindings::{INT_MAX, INT_MIN};
 pub const PANE_MINIMUM: i32 = 1 as i32;
@@ -36,18 +33,18 @@ pub const PANE_STATUS_BOTTOM: i32 = 2;
 pub const PANE_SCROLLBARS_RIGHT: i32 = 0 as i32;
 pub const PANE_SCROLLBARS_LEFT: i32 = 1 as i32;
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_resize_pane_entry: cmd_entry = cmd_entry {
+pub static cmd_resize_pane_entry: CommandEntry = CommandEntry {
     name: c"resize-pane",
     alias: Some(c"resizep"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"D::L::MR::Tt:U::x:y:Z",
         lower: 0,
         upper: 1,
         cb: None,
     },
     usage: c"[-MTZ] [-D lines] [-L columns] [-R columns] [-U lines] [-x width] [-y height] [-t target-pane]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Pane,
         flags: FindFlags::empty(),
@@ -57,20 +54,19 @@ pub static cmd_resize_pane_entry: cmd_entry = cmd_entry {
 };
 unsafe fn cmd_resize_pane_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    _io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     // SAFETY: command arguments remain live for the command execution.
     let arguments = &*crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
-    let target = cmdq_get_target(item);
-    let mut wp: *mut window_pane = target.pane();
-    let mut wl: *mut winlink = target.winlink();
-    let mut w: *mut window = {
+    let target = ctx.target();
+    let mut wp: *mut Pane = target.pane();
+    let mut wl: *mut WinLink = target.winlink();
+    let mut w: *mut Window = {
         let winlink = &*wl;
         winlink.window()
     };
     let mut layout_cell = (*wp).layout_cell();
-    let mut r#type: layout_type = layout_type::LAYOUT_LEFTRIGHT;
+    let mut r#type: LayoutCellKind = LayoutCellKind::LAYOUT_LEFTRIGHT;
     let flags: [u8; 4] = [b'U', b'D', b'L', b'R'];
     let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut adjust: i32 = 0;
@@ -78,25 +74,24 @@ unsafe fn cmd_resize_pane_exec(
     let mut y: i32 = 0;
     let mut status: i32 = 0;
     let mut opposite: i32 = 0;
-    let mut gd: *mut Grid = (*wp)
-        .base
-        .grid;
     if arguments.flag_count(b'T') != 0 {
-        if !(*wp)
-            .modes
-            .is_empty()
+        if (*wp)
+            .current_mode_id()
+            .is_some()
         {
             return Ok(CmdFlow::Normal);
         }
-        adjust = ((*gd).height
-            - 1
-            - (*wp)
-                .base
-                .cursor_y) as i32;
-        if adjust > (*gd).history_size as i32 {
-            adjust = (*gd).history_size as i32;
+        let cursor_y = (*wp)
+            .base
+            .cursor_y;
+        let grid = (*wp)
+            .base
+            .grid_mut();
+        adjust = (grid.height - 1 - cursor_y) as i32;
+        if adjust > grid.history_size as i32 {
+            adjust = grid.history_size as i32;
         }
-        grid_remove_history(gd, adjust as u32);
+        grid.remove_history(adjust as u32);
         (*wp)
             .base
             .cursor_y += adjust as u32;
@@ -106,7 +101,7 @@ unsafe fn cmd_resize_pane_exec(
         return Ok(CmdFlow::Normal);
     }
     if arguments.flag_count(b'M') != 0 {
-        return cmd_resize_pane_mouse_update(item);
+        return cmd_resize_pane_mouse_update(ctx);
     }
     if arguments.flag_count(b'Z') != 0 {
         if (*w).flags & WINDOW_ZOOMED != 0 {
@@ -129,7 +124,7 @@ unsafe fn cmd_resize_pane_exec(
         ) {
             Ok(value) => value as i32,
             Err(error) => {
-                cmdq_error_fmt(item, |message| {
+                ctx.error_fmt(|message| {
                     message.bytes(b"width ");
                     message.bytes(error);
                 });
@@ -137,10 +132,10 @@ unsafe fn cmd_resize_pane_exec(
             }
         };
         if window_pane_is_floating(wp) != 0 {
-            if layout_resize_floating_pane_to(&*wp, layout_type::LAYOUT_LEFTRIGHT, x as u32, &raw mut cause)
+            if layout_resize_floating_pane_to(&*wp, LayoutCellKind::LAYOUT_LEFTRIGHT, x as u32, &raw mut cause)
                 != 0 as i32
             {
-                cmdq_error_fmt(item, |message| {
+                ctx.error_fmt(|message| {
                     message.bytes(b"size ");
                     message.c_str(cause);
                 });
@@ -148,7 +143,7 @@ unsafe fn cmd_resize_pane_exec(
                 return Err(CmdError);
             }
         } else {
-            layout_resize_pane_to(&*wp, layout_type::LAYOUT_LEFTRIGHT, x as u32);
+            layout_resize_pane_to(&*wp, LayoutCellKind::LAYOUT_LEFTRIGHT, x as u32);
         }
     }
     if arguments.flag_count(b'y') != 0 {
@@ -161,7 +156,7 @@ unsafe fn cmd_resize_pane_exec(
         ) {
             Ok(value) => value as i32,
             Err(error) => {
-                cmdq_error_fmt(item, |message| {
+                ctx.error_fmt(|message| {
                     message.bytes(b"height ");
                     message.bytes(error);
                 });
@@ -183,10 +178,10 @@ unsafe fn cmd_resize_pane_exec(
             _ => {}
         }
         if window_pane_is_floating(wp) != 0 {
-            if layout_resize_floating_pane_to(&*wp, layout_type::LAYOUT_TOPBOTTOM, y as u32, &raw mut cause)
+            if layout_resize_floating_pane_to(&*wp, LayoutCellKind::LAYOUT_TOPBOTTOM, y as u32, &raw mut cause)
                 != 0 as i32
             {
-                cmdq_error_fmt(item, |message| {
+                ctx.error_fmt(|message| {
                     message.bytes(b"size ");
                     message.c_str(cause);
                 });
@@ -194,7 +189,7 @@ unsafe fn cmd_resize_pane_exec(
                 return Err(CmdError);
             }
         } else {
-            layout_resize_pane_to(&*wp, layout_type::LAYOUT_TOPBOTTOM, y as u32);
+            layout_resize_pane_to(&*wp, LayoutCellKind::LAYOUT_TOPBOTTOM, y as u32);
         }
     }
     for flag in flags {
@@ -217,23 +212,23 @@ unsafe fn cmd_resize_pane_exec(
         adjust = match parse_number(argument, INT_MIN.into(), INT_MAX.into()) {
             Ok(value) => value as i32,
             Err(error) => {
-                cmdq_error_fmt(item, |message| {
+                ctx.error_fmt(|message| {
                     message.bytes(b"adjustment ");
                     message.bytes(error);
                 });
                 return Err(CmdError);
             }
         };
-        r#type = layout_type::LAYOUT_TOPBOTTOM;
+        r#type = LayoutCellKind::LAYOUT_TOPBOTTOM;
         if flag == b'L' || flag == b'R' {
-            r#type = layout_type::LAYOUT_LEFTRIGHT;
+            r#type = LayoutCellKind::LAYOUT_LEFTRIGHT;
         }
         if window_pane_is_floating(wp) != 0 {
             if flag == b'L' || flag == b'U' {
                 opposite = 1;
             }
             if layout_resize_floating_pane(&*wp, r#type, adjust, opposite != 0, &raw mut cause) != 0 {
-                cmdq_error_fmt(item, |message| {
+                ctx.error_fmt(|message| {
                     message.bytes(b"adjustment ");
                     message.c_str(cause);
                 });
@@ -257,48 +252,48 @@ unsafe fn cmd_resize_pane_exec(
         }
     }
     layout_fix_panes(&mut *w, None);
-    events_fire_window(b"window-layout-changed\0".as_ptr() as *const ::core::ffi::c_char, w);
+    events_fire(Notification::WindowLayoutChanged(NotificationData::for_window(&mut *w)));
     server_redraw_window(w);
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_resize_pane_mouse_update(item: *mut cmdq_item) -> CmdResult {
-    let target = cmdq_get_target(item);
-    let mut event: *mut key_event = cmdq_get_event(item);
-    let mut wp: *mut window_pane = target.pane();
-    let mut wl: *mut winlink = target.winlink();
-    let mut w: *mut window = {
+unsafe fn cmd_resize_pane_mouse_update(ctx: &CmdCtx<'_, '_>) -> CmdResult {
+    let target = ctx.target();
+    let event = &mut *ctx.event();
+    let mut wp: *mut Pane = target.pane();
+    let mut wl: *mut WinLink = target.winlink();
+    let mut w: *mut Window = {
         let winlink = &*wl;
         winlink.window()
     };
-    let mut c: *mut client = cmdq_get_client(item);
-    let mut s: *mut session = target.session();
-    if !(*event)
+    let mut c: *mut Client = ctx.client();
+    let mut s: *mut Session = target.session();
+    if !event
         .m
         .valid
     {
         return Ok(CmdFlow::Normal);
     }
-    wp = cmd_mouse_pane(&raw mut (*event).m, &raw mut s, ptr::null_mut());
-    if wp.is_null() || c.is_null() || (*c).session != s {
+    wp = cmd_mouse_pane(&raw mut event.m, &raw mut s, ptr::null_mut());
+    if wp.is_null() || c.is_null() || (*c).session() != s {
         return Ok(CmdFlow::Normal);
     }
     if window_pane_is_floating(wp) == 0 {
         (*c).tty
             .mouse_drag_update = Some(cmd_resize_pane_mouse_resize_tiled);
-        cmd_resize_pane_mouse_resize_tiled(c, &raw mut (*event).m);
+        cmd_resize_pane_mouse_resize_tiled(c, &raw mut event.m);
         return Ok(CmdFlow::Normal);
     }
     window_redraw_active_switch(w, wp);
     window_set_active_pane(w, wp, 1 as i32);
     (*c).tty
         .mouse_drag_update = Some(cmd_resize_pane_mouse_resize_move_floating);
-    cmd_resize_pane_mouse_resize_move_floating(c, &raw mut (*event).m);
+    cmd_resize_pane_mouse_resize_move_floating(c, &raw mut event.m);
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_resize_pane_mouse_resize_move_floating(mut c: *mut client, mut m: *mut MouseEvent) {
-    let mut wl: *mut winlink = ptr::null_mut();
-    let mut w: *mut window = ptr::null_mut();
-    let mut wp: *mut window_pane = ptr::null_mut();
+unsafe fn cmd_resize_pane_mouse_resize_move_floating(mut c: *mut Client, mut m: *mut MouseEvent) {
+    let mut wl: *mut WinLink = ptr::null_mut();
+    let mut w: *mut Window = ptr::null_mut();
+    let mut wp: *mut Pane = ptr::null_mut();
     let mut layout_cell = None;
     let mut y: i32 = 0;
     let mut ly: i32 = 0;
@@ -458,9 +453,9 @@ unsafe fn cmd_resize_pane_mouse_resize_move_floating(mut c: *mut client, mut m: 
         server_redraw_window_borders(w);
     }
 }
-unsafe fn cmd_resize_pane_mouse_resize_tiled(mut c: *mut client, mut m: *mut MouseEvent) {
-    let mut wl: *mut winlink = ptr::null_mut();
-    let mut w: *mut window = ptr::null_mut();
+unsafe fn cmd_resize_pane_mouse_resize_tiled(mut c: *mut Client, mut m: *mut MouseEvent) {
+    let mut wl: *mut WinLink = ptr::null_mut();
+    let mut w: *mut Window = ptr::null_mut();
     let mut y: u32 = 0;
     let mut ly: u32 = 0;
     let mut x: u32 = 0;
@@ -469,7 +464,7 @@ unsafe fn cmd_resize_pane_mouse_resize_tiled(mut c: *mut client, mut m: *mut Mou
     let mut cells: [Option<LayoutNodeKey>; 5] = [None; 5];
     let mut ncells: u32 = 0;
     let mut resizes: u32 = 0;
-    let mut r#type: layout_type = layout_type::LAYOUT_LEFTRIGHT;
+    let mut r#type: LayoutCellKind = LayoutCellKind::LAYOUT_LEFTRIGHT;
     wl = cmd_mouse_window(m, ptr::null_mut());
     if wl.is_null() {
         (*c).tty
@@ -533,10 +528,10 @@ unsafe fn cmd_resize_pane_mouse_resize_tiled(mut c: *mut client, mut m: *mut Mou
         r#type = (*w)
             .layout
             .kind(parent);
-        if y != ly && r#type.0 == layout_type::LAYOUT_TOPBOTTOM.0 {
+        if y != ly && r#type.0 == LayoutCellKind::LAYOUT_TOPBOTTOM.0 {
             layout_resize_layout(&mut *w, cell, r#type, super::assign_i32(i64::from(y) - i64::from(ly)), false);
             resizes += 1;
-        } else if x != lx && r#type.0 == layout_type::LAYOUT_LEFTRIGHT.0 {
+        } else if x != lx && r#type.0 == LayoutCellKind::LAYOUT_LEFTRIGHT.0 {
             layout_resize_layout(&mut *w, cell, r#type, super::assign_i32(i64::from(x) - i64::from(lx)), false);
             resizes += 1;
         }

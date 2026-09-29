@@ -29,7 +29,7 @@ pub(crate) enum FileDriverEvent {
     },
     Done {
         source: ResourceEpoch,
-        error: Option<i32>,
+        error: Option<Errno>,
     },
 }
 
@@ -103,7 +103,7 @@ impl FileTransport {
             }
         };
         let error = match terminal {
-            TerminalCause::Failed(failure) => failure.raw_os_error(),
+            TerminalCause::Failed(failure) => Option::map(failure.raw_os_error(), Errno::from_raw),
             _ => None,
         };
         let _ = self
@@ -359,6 +359,7 @@ mod tests {
     /// role can walk: the owner handed it over and the task is a future. It has
     /// to stay counted while the descriptor refuses it, and stop counting only
     /// when the task itself is gone.
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn a_blocked_write_chunk_stays_counted_until_the_task_is_cancelled() {
         crate::app::driver::run_role(|| async {

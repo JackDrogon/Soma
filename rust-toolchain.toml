@@ -1,3 +1,5 @@
 [toolchain]
 channel = "nightly-2026-09-24"
 profile = "default"
+# rust-analyzer is not in the default profile; listing it keeps editor/agent LSP working after a toolchain bump.
+components = ["rust-analyzer", "rust-src"]

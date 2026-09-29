@@ -161,7 +161,7 @@ pub(crate) fn vis_into(out: &mut Vec<u8>, c: u8, flag: i32, next: u8) {
 /// value: the full encoded length when the output was truncated, else the
 /// written length. The C quirk that a one-byte buffer reports 0 is kept.
 #[must_use]
-pub(crate) fn strnvis_bytes(src: &[u8], size: usize, flag: i32) -> (Vec<u8>, usize) {
+pub(crate) fn strnvis(src: &[u8], size: usize, flag: i32) -> (Vec<u8>, usize) {
     let src = CStr::from_bytes_until_nul(src).map_or(src, CStr::to_bytes);
     // `end` is where the terminator goes; a zero size has no room even for it.
     let end = size.checked_sub(1);
@@ -248,14 +248,14 @@ mod tests {
     #[test]
     fn strnvis_truncates_on_whole_encodings_and_reports_full_length() {
         // "a\\tb" needs 4 bytes plus the terminator.
-        assert_eq!(strnvis_bytes(b"a\tb", 5, LOG), (b"a\\tb".to_vec(), 4));
+        assert_eq!(strnvis(b"a\tb", 5, LOG), (b"a\\tb".to_vec(), 4));
         // An escape that does not fit is dropped whole; the full length is reported.
-        assert_eq!(strnvis_bytes(b"a\tb", 3, LOG), (b"a".to_vec(), 4));
-        assert_eq!(strnvis_bytes(b"ab", 0, LOG), (Vec::new(), 2));
+        assert_eq!(strnvis(b"a\tb", 3, LOG), (b"a".to_vec(), 4));
+        assert_eq!(strnvis(b"ab", 0, LOG), (Vec::new(), 2));
         // The C quirk: a one-byte buffer reports 0.
-        assert_eq!(strnvis_bytes(b"ab", 1, LOG), (Vec::new(), 0));
+        assert_eq!(strnvis(b"ab", 1, LOG), (Vec::new(), 0));
         // Stops at the first NUL like the C string it replaces.
-        assert_eq!(strnvis_bytes(b"ab\0cd", 8, LOG), (b"ab".to_vec(), 2));
+        assert_eq!(strnvis(b"ab\0cd", 8, LOG), (b"ab".to_vec(), 2));
     }
 
     #[test]

@@ -1,7 +1,24 @@
+use crate::platform::bytes::build_c_string_or_fatal;
 pub use crate::platform::libc_bindings::{EOF, MAXPATHLEN, TIOCGSID};
-use crate::platform::libc_bindings::{fclose, fgetc, fopen, free, ioctl, pid_t, readlink, size_t, tcgetpgrp};
-use crate::platform::xmalloc::{xasprintf, xrealloc};
+use crate::platform::libc_bindings::{fclose, fgetc, fopen, ioctl, pid_t, tcgetpgrp};
+use crate::platform::xmalloc::xrealloc;
+use bstr::BString;
+use std::os::unix::ffi::OsStrExt;
 use std::ptr;
+
+fn process_cwd(pid: pid_t) -> Option<BString> {
+    let path = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+    let bytes = path
+        .as_os_str()
+        .as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let length = bytes
+        .len()
+        .min(MAXPATHLEN as usize);
+    Some(BString::from(&bytes[..length]))
+}
 
 /// # Safety
 /// `fd` must be live; the returned C allocation belongs to the caller.
@@ -9,24 +26,17 @@ pub unsafe fn osdep_get_name(
     fd: ::core::ffi::c_int,
     _tty: *mut ::core::ffi::c_char,
 ) -> *mut ::core::ffi::c_char {
-    let mut path: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut buf: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut len: usize = 0;
     let pgrp: pid_t = tcgetpgrp(fd);
     if pgrp == -1 {
         return ptr::null_mut();
     }
-    xasprintf(
-        &raw mut path,
-        b"/proc/%lld/cmdline\0".as_ptr() as *const ::core::ffi::c_char,
-        pgrp as ::core::ffi::c_longlong,
-    );
-    let f = fopen(path, b"r\0".as_ptr() as *const ::core::ffi::c_char);
+    let path = build_c_string_or_fatal(|path| write!(path, "/proc/{pgrp}/cmdline"));
+    let f = fopen(path.as_ptr(), c"r".as_ptr());
     if f.is_null() {
-        free(path as *mut ::core::ffi::c_void);
         return ptr::null_mut();
     }
-    free(path as *mut ::core::ffi::c_void);
     loop {
         let ch = fgetc(f);
         if ch == EOF {
@@ -53,36 +63,22 @@ pub unsafe fn osdep_get_name(
     return buf;
 }
 
+/// Returns the foreground process group's current directory as owned bytes.
+///
 /// # Safety
-/// `fd` must be live; the returned static buffer is borrowed until the next call.
-pub unsafe fn osdep_get_cwd(fd: ::core::ffi::c_int) -> *mut ::core::ffi::c_char {
-    static mut target: [::core::ffi::c_char; 4097] = [0; 4097];
-    let mut path: *mut ::core::ffi::c_char = ptr::null_mut();
+/// `fd` must be live.
+pub unsafe fn osdep_get_cwd(fd: ::core::ffi::c_int) -> Option<BString> {
     // tcgetpgrp / TIOCGSID both yield a process-group id (pid_t).
     let pgrp: pid_t = tcgetpgrp(fd);
-    let mut sid: pid_t = 0;
     if pgrp == -1 {
-        return ptr::null_mut();
+        return None;
     }
-    xasprintf(
-        &raw mut path,
-        b"/proc/%lld/cwd\0".as_ptr() as *const ::core::ffi::c_char,
-        pgrp as ::core::ffi::c_longlong,
-    );
-    let mut n = readlink(path, &raw mut target as *mut ::core::ffi::c_char, MAXPATHLEN as size_t);
-    free(path as *mut ::core::ffi::c_void);
-    if n == -1 && ioctl(fd, TIOCGSID as ::core::ffi::c_ulong, &raw mut sid) != -1 as ::core::ffi::c_int {
-        xasprintf(
-            &raw mut path,
-            b"/proc/%lld/cwd\0".as_ptr() as *const ::core::ffi::c_char,
-            sid as ::core::ffi::c_longlong,
-        );
-        n = readlink(path, &raw mut target as *mut ::core::ffi::c_char, MAXPATHLEN as size_t);
-        free(path as *mut ::core::ffi::c_void);
+    if let Some(cwd) = process_cwd(pgrp) {
+        return Some(cwd);
     }
-    if n > 0 {
-        target[n as usize] = '\0' as ::core::ffi::c_char;
-        return &raw mut target as *mut ::core::ffi::c_char;
+    let mut sid: pid_t = 0;
+    if ioctl(fd, TIOCGSID as ::core::ffi::c_ulong, &raw mut sid) == -1 {
+        return None;
     }
-    return ptr::null_mut();
+    process_cwd(sid)
 }

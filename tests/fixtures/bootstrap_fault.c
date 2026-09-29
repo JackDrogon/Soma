@@ -168,3 +168,32 @@ execl(const char *path, const char *arg, ...)
 	arguments[count] = NULL;
 	return (execv(path, arguments));
 }
+
+/*
+ * The same fault point for Soma: its client execs the shell with an explicit
+ * environment through execve, where the fixed C client calls execl. glibc's
+ * own exec wrappers (the probe's execv) reach execve internally and are not
+ * interposed here.
+ */
+int
+execve(const char *path, char *const argv[], char *const envp[])
+{
+	typedef int (*execve_function)(const char *, char *const[],
+	    char *const[]);
+	union {
+		void *object;
+		execve_function function;
+	} resolved;
+
+	if (fault_enabled("execl")) {
+		record_fault("execl");
+		errno = EIO;
+		return (-1);
+	}
+	resolved.object = dlsym(RTLD_NEXT, "execve");
+	if (resolved.object == NULL) {
+		errno = ENOSYS;
+		return (-1);
+	}
+	return (resolved.function(path, argv, envp));
+}

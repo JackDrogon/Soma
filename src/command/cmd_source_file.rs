@@ -1,21 +1,22 @@
 use crate::app::core::CoreHandle;
-use crate::app::file::file_read;
+use crate::app::file::{ClientFileEvent, file_read};
 use crate::app::log::LogBytes;
-pub use crate::app::server_client::client;
+pub use crate::app::server_client::Client;
 use crate::app::server_client::{server_client_get_cwd, server_client_unref};
+use crate::app::tmux::c_bytes;
 use crate::command::cmd::{CmdError, Command, cmd_get_args, cmd_get_parse_flags};
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{
-    cmdq_continue, cmdq_error_fmt, cmdq_get_callback1, cmdq_get_client, cmdq_get_target, cmdq_insert_after,
-};
-use crate::config::cfg::{ConfigLoadFailed, cfg_finished, cfg_print_causes, load_cfg_from_buffer};
-use crate::format::format_single_from_target_bytes;
+use crate::command::cmd_queue::{QueueItemId, cmdq_get_callback};
+use crate::config::cfg::{ConfigLoadFailed, ConfigState, cfg_print_causes_by_id, load_cfg_from_buffer};
+use crate::format::format_single_from_target;
 use crate::platform::bytes::build_c_string_or_fatal;
 pub use crate::platform::libc_bindings::CTypeMask as C2Rust_Unnamed;
 use crate::platform::libc_bindings::{__ctype_b_loc, free, glob, globfree, strerror, strlen};
 pub use crate::platform::libc_bindings::{__size_t, EINVAL, ENOENT, ENOMEM, GLOB_NOMATCH, GLOB_NOSPACE, glob_t};
-use crate::platform::xmalloc::{xasprintf, xcalloc, xmalloc, xreallocarray};
+use crate::platform::xmalloc::{xcalloc, xmalloc, xreallocarray};
 use std::{ffi::CStr, ptr, slice};
+
+use bstr::BStr;
+use nix::errno::Errno;
 
 macro_rules! borrowed_c_string {
     ($value:expr) => {{
@@ -34,17 +35,17 @@ macro_rules! duplicate_c_string {
     }};
 }
 
-pub use crate::command::arguments::args_parse;
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+pub use crate::command::arguments::ArgumentParseSpec;
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct cmd_source_file_data {
-    pub item: *mut cmdq_item,
-    pub client: *mut client,
+pub struct SourceFileState {
+    pub item: Option<QueueItemId>,
+    pub client: *mut Client,
     pub flags: i32,
-    pub after: *mut cmdq_item,
+    pub after: Option<QueueItemId>,
     /// A file failed to load; the client's exit status reports it.
     pub failed: bool,
     pub current: u32,
@@ -54,22 +55,22 @@ pub struct cmd_source_file_data {
 pub const CMD_PARSE_QUIET: i32 = 0x1 as i32;
 pub const CMD_PARSE_PARSEONLY: i32 = 0x2 as i32;
 pub const CMD_PARSE_VERBOSE: i32 = 0x8 as i32;
-pub const CLIENT_CONTROL: i32 = 0x2000 as i32;
-pub const CMD_SOURCE_FILE_DEPTH_LIMIT: i32 = 50 as i32;
-static mut cmd_source_file_depth: u32 = 0;
+
+pub const CMD_SOURCE_FILE_DEPTH_LIMIT: usize = 50;
 use crate::command::cmd::{CmdEntryFlags, CmdFlow, CmdResult};
-pub static cmd_source_file_entry: cmd_entry = cmd_entry {
+use crate::command::cmd_queue::CommandState;
+pub static cmd_source_file_entry: CommandEntry = CommandEntry {
     name: c"source-file",
     alias: Some(c"source"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"t:Fnqv",
         lower: 1,
         upper: -1,
         cb: None,
     },
     usage: c"[-Fnqv] [-t target-pane] path ...",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Pane,
         flags: FindFlags::CAN_FAIL,
@@ -77,7 +78,7 @@ pub static cmd_source_file_entry: cmd_entry = cmd_entry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_source_file_exec,
 };
-unsafe fn cmd_source_file_free_data(mut cdata: *mut cmd_source_file_data) {
+unsafe fn cmd_source_file_free_data(mut cdata: *mut SourceFileState) {
     for index in 0..(*cdata).nfiles {
         free(
             *(*cdata)
@@ -95,69 +96,94 @@ unsafe fn cmd_source_file_free_data(mut cdata: *mut cmd_source_file_data) {
     free(cdata as *mut ::core::ffi::c_void);
 }
 unsafe fn cmd_source_file_complete_cb(
-    mut item: *mut cmdq_item,
-    cdata: *mut cmd_source_file_data,
-    _io: &mut crate::app::driver::IoContext<'_>,
+    item: QueueItemId,
+    cdata: *mut SourceFileState,
+    io: &mut crate::app::driver::IoContext<'_>,
 ) -> CmdResult {
-    let mut c: *mut client = (*cdata).client;
+    let mut c: *mut Client = (*cdata).client;
     if c.is_null() {
-        cmd_source_file_depth -= 1;
-        let depth = cmd_source_file_depth;
+        let depth = io
+            .core_handle()
+            .state()
+            .with_command_state(CommandState::finish_source_file);
         crate::log_debug!("cmd_source_file_complete_cb: depth now {depth}");
     } else {
         (*c).source_file_depth -= 1;
         crate::log_debug!("cmd_source_file_complete_cb: depth now {}", (*c).source_file_depth);
     }
-    cfg_print_causes(item);
+    cfg_print_causes_by_id(io.core_handle(), item);
     cmd_source_file_free_data(cdata);
     return Ok(CmdFlow::Normal);
 }
-unsafe fn cmd_source_file_complete(mut cdata: *mut cmd_source_file_data) {
-    let mut c: *mut client = (*cdata).client;
-    let mut new_item: *mut cmdq_item = ptr::null_mut();
-    if cfg_finished == 0 {
+unsafe fn cmd_source_file_complete(core: CoreHandle, mut cdata: *mut SourceFileState) {
+    let mut c: *mut Client = (*cdata).client;
+    if !core
+        .state()
+        .with_config_state(ConfigState::is_finished)
+    {
         cmd_source_file_free_data(cdata);
         return;
     }
     if (*cdata).failed
         && !c.is_null()
         && (*c)
-            .session
+            .session()
             .is_null()
     {
         (*c).retval = 1 as i32;
     }
-    new_item = cmdq_get_callback1(
+    let new_item = cmdq_get_callback(
         b"cmd_source_file_complete_cb\0".as_ptr() as *const ::core::ffi::c_char,
         move |item, io| cmd_source_file_complete_cb(item, cdata, io),
     );
-    cmdq_insert_after((*cdata).after, new_item);
+    core.state()
+        .insert_after(
+            (*cdata)
+                .after
+                .expect("source-file has no insertion point"),
+            new_item,
+        );
 }
 unsafe fn cmd_source_file_done(
     core: CoreHandle,
-    _oc: *mut client,
-    mut path: *const ::core::ffi::c_char,
-    mut error: i32,
-    mut closed: i32,
-    buffer: &[u8],
-    cdata: *mut cmd_source_file_data,
+    _oc: *mut Client,
+    path: &BStr,
+    result: Result<&[u8], Errno>,
+    cdata: *mut SourceFileState,
 ) -> usize {
-    let mut item: *mut cmdq_item = (*cdata).item;
-    let mut c: *mut client = (*cdata).client;
-    let target = cmdq_get_target(item);
-    if closed == 0 {
-        return 0;
-    }
-    if error != 0 as i32 {
-        cmdq_error_fmt(item, |message| {
-            message.c_str(strerror(error));
-            message.bytes(b": ");
-            message.c_str(path);
-        });
-    } else if !buffer.is_empty() {
-        match load_cfg_from_buffer(buffer, borrowed_c_string!(path), c, (*cdata).after, target, (*cdata).flags) {
+    let item = (*cdata)
+        .item
+        .expect("source-file has no queue item");
+    let mut c: *mut Client = (*cdata).client;
+    let target = core
+        .state()
+        .queue_item(item)
+        .target();
+    if let Err(error) = result {
+        core.state()
+            .queue_item(item)
+            .error_fmt(|message| {
+                message.c_str(strerror(error as i32));
+                message.bytes(b": ");
+                message.bytes(path);
+            });
+    } else if let Ok(buffer) = result
+        && !buffer.is_empty()
+    {
+        let path = build_c_string_or_fatal(|value| value.bytes(path));
+        match load_cfg_from_buffer(
+            core,
+            buffer,
+            &path,
+            c,
+            (*cdata)
+                .after
+                .expect("source-file has no insertion point"),
+            &target,
+            (*cdata).flags,
+        ) {
             Err(ConfigLoadFailed) => (*cdata).failed = true,
-            Ok(Some(last_queued)) => (*cdata).after = last_queued.as_ptr(),
+            Ok(Some(last_queued)) => (*cdata).after = Some(last_queued),
             Ok(None) => {}
         }
     }
@@ -167,20 +193,30 @@ unsafe fn cmd_source_file_done(
         file_read(
             core,
             c,
-            *(*cdata)
-                .files
-                .offset(n as isize),
-            Some(Box::new(move |core, c, path, error, closed, buffer| {
-                cmd_source_file_done(core, c, path, error, closed, buffer, cdata)
+            c_bytes!(
+                *(*cdata)
+                    .files
+                    .offset(n as isize)
+            ),
+            Some(Box::new(move |core, client, event| {
+                let ClientFileEvent::Done {
+                    path,
+                    result,
+                } = event
+                else {
+                    return 0;
+                };
+                cmd_source_file_done(core, client, path, result, cdata)
             })),
         );
     } else {
-        cmd_source_file_complete(cdata);
-        cmdq_continue(item);
+        cmd_source_file_complete(core, cdata);
+        core.state()
+            .continue_item(item);
     };
     0
 }
-unsafe fn cmd_source_file_add(cdata: *mut cmd_source_file_data, path: &[u8]) {
+unsafe fn cmd_source_file_add(cdata: *mut SourceFileState, path: &[u8]) {
     crate::log_debug!("cmd_source_file_add: {}", LogBytes::new(path));
     (*cdata).files = xreallocarray(
         (*cdata).files as *mut ::core::ffi::c_void,
@@ -225,16 +261,14 @@ unsafe fn cmd_source_file_quote_for_glob(mut path: *const ::core::ffi::c_char) -
 }
 unsafe fn cmd_source_file_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     let self_0 = (command as *const Command).cast_mut();
     // SAFETY: command arguments remain live for the command execution.
     let arguments = &*cmd_get_args(self_0);
-    let mut cdata: *mut cmd_source_file_data = ptr::null_mut();
-    let mut c: *mut client = cmdq_get_client(item);
+    let mut cdata: *mut SourceFileState = ptr::null_mut();
+    let mut c: *mut Client = ctx.client();
     let mut retval: CmdResult = Ok(CmdFlow::Normal);
-    let mut pattern: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut cwd: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut error: *const ::core::ffi::c_char = ptr::null();
     let mut g: glob_t = glob_t {
@@ -252,26 +286,28 @@ unsafe fn cmd_source_file_exec(
     let mut parse_flags: i32 = 0;
     let mut j: u32 = 0;
     if c.is_null() {
-        if cmd_source_file_depth >= CMD_SOURCE_FILE_DEPTH_LIMIT as u32 {
-            cmdq_error_fmt(item, |message| message.bytes(b"too many nested files"));
+        let depth = ctx
+            .core_handle()
+            .state()
+            .with_command_state(|state| state.begin_source_file(CMD_SOURCE_FILE_DEPTH_LIMIT));
+        let Some(depth) = depth else {
+            ctx.error_fmt(|message| message.bytes(b"too many nested files"));
             return Err(CmdError);
-        }
-        cmd_source_file_depth += 1;
-        let depth = cmd_source_file_depth;
+        };
         crate::log_debug!("cmd_source_file_exec: depth now {depth}");
     } else {
-        if (*c).source_file_depth >= CMD_SOURCE_FILE_DEPTH_LIMIT as u32 {
-            cmdq_error_fmt(item, |message| message.bytes(b"too many nested files"));
+        if (*c).source_file_depth >= CMD_SOURCE_FILE_DEPTH_LIMIT {
+            ctx.error_fmt(|message| message.bytes(b"too many nested files"));
             return Err(CmdError);
         }
         (*c).source_file_depth += 1;
         crate::log_debug!("cmd_source_file_exec: depth now {}", (*c).source_file_depth);
     }
-    cdata = xcalloc(1 as usize, size_of::<cmd_source_file_data>()) as *mut cmd_source_file_data;
-    (*cdata).item = item;
+    cdata = xcalloc(1 as usize, size_of::<SourceFileState>()) as *mut SourceFileState;
+    (*cdata).item = Some(ctx.item_id());
     (*cdata).client = c;
     if !c.is_null() {
-        (*c).references += 1;
+        crate::app::server_client::server_client_add_ref(&*c);
     }
     if arguments.flag_count(b'q') != 0 {
         (*cdata).flags |= CMD_PARSE_QUIET;
@@ -279,20 +315,26 @@ unsafe fn cmd_source_file_exec(
     if arguments.flag_count(b'n') != 0 {
         (*cdata).flags |= CMD_PARSE_PARSEONLY;
     }
-    if c.is_null() || !(*c).flags & CLIENT_CONTROL as u64 != 0 {
+    if c.is_null()
+        || !(*c)
+            .flags
+            .intersects(crate::app::server_client::ClientFlags::CONTROL)
+    {
         parse_flags = cmd_get_parse_flags(self_0);
         if arguments.flag_count(b'v') != 0 || parse_flags & CMD_PARSE_VERBOSE != 0 {
             (*cdata).flags |= CMD_PARSE_VERBOSE;
         }
     }
-    cwd = cmd_source_file_quote_for_glob(server_client_get_cwd(c, ptr::null_mut()));
+    let current_directory = server_client_get_cwd(c, ptr::null_mut());
+    let current_directory = build_c_string_or_fatal(|output| output.bytes(&current_directory));
+    cwd = cmd_source_file_quote_for_glob(current_directory.as_ptr());
     for index in 0..arguments.count() {
         let original_path = arguments
             .string(index)
             .expect("source-file paths must be text");
         let expanded;
         let path = if arguments.flag_count(b'F') != 0 {
-            expanded = format_single_from_target_bytes(io.core_handle(), item, original_path);
+            expanded = format_single_from_target(ctx.core_handle(), ctx.item_id(), original_path);
             expanded.as_slice()
         } else {
             original_path.as_ref()
@@ -300,19 +342,25 @@ unsafe fn cmd_source_file_exec(
         if path == b"-" {
             cmd_source_file_add(cdata, b"-");
         } else {
-            if path.first() == Some(&b'/') {
-                pattern = duplicate_c_string!(path);
+            // Absolute paths are used as given; relative paths join the quoted cwd.
+            // `%s` stopped at the first NUL, and so does the C string builder.
+            let pattern = if path.first() == Some(&b'/') {
+                build_c_string_or_fatal(|output| output.bytes(path))
             } else {
-                xasprintf(
-                    &raw mut pattern,
-                    c"%s/%s".as_ptr(),
-                    cwd,
-                    build_c_string_or_fatal(|output| output.bytes(path)).as_ptr(),
-                );
-            }
-            crate::log_debug!("cmd_source_file_exec: {}", LogBytes::new(borrowed_c_string!(pattern).to_bytes()));
-            result = glob(pattern, 0 as i32, None, &raw mut g);
-            if result != 0 as i32 {
+                let relative = build_c_string_or_fatal(|output| output.bytes(path));
+                // Copy before the CStr temporary from the macro ends; cwd stays allocated until freed below.
+                let cwd_owned = borrowed_c_string!(cwd)
+                    .to_bytes()
+                    .to_vec();
+                build_c_string_or_fatal(|output| {
+                    output.bytes(&cwd_owned);
+                    output.bytes(b"/");
+                    output.bytes(relative.as_bytes());
+                })
+            };
+            crate::log_debug!("cmd_source_file_exec: {}", LogBytes::new(pattern.as_bytes()));
+            result = glob(pattern.as_ptr(), 0, None, &raw mut g);
+            if result != 0 {
                 if result != GLOB_NOMATCH || !(*cdata).flags & CMD_PARSE_QUIET != 0 {
                     if result == GLOB_NOMATCH {
                         error = strerror(ENOENT);
@@ -321,7 +369,7 @@ unsafe fn cmd_source_file_exec(
                     } else {
                         error = strerror(EINVAL);
                     }
-                    cmdq_error_fmt(item, |message| {
+                    ctx.error_fmt(|message| {
                         message.c_str(error);
                         message.bytes(b": ");
                         message.bytes(path);
@@ -329,9 +377,7 @@ unsafe fn cmd_source_file_exec(
                     retval = Err(CmdError);
                 }
                 globfree(&raw mut g);
-                free(pattern as *mut ::core::ffi::c_void);
             } else {
-                free(pattern as *mut ::core::ffi::c_void);
                 j = 0 as u32;
                 while (j as __size_t) < g.gl_pathc {
                     let matched_path = borrowed_c_string!(
@@ -345,22 +391,31 @@ unsafe fn cmd_source_file_exec(
             }
         }
     }
-    (*cdata).after = item;
+    (*cdata).after = Some(ctx.item_id());
     (*cdata).failed = retval.is_err();
     if (*cdata).nfiles != 0 as u32 {
         file_read(
-            io.core_handle(),
+            ctx.core_handle(),
             c,
-            *(*cdata)
-                .files
-                .offset(0isize),
-            Some(Box::new(move |core, c, path, error, closed, buffer| {
-                cmd_source_file_done(core, c, path, error, closed, buffer, cdata)
+            c_bytes!(
+                *(*cdata)
+                    .files
+                    .offset(0isize)
+            ),
+            Some(Box::new(move |core, client, event| {
+                let ClientFileEvent::Done {
+                    path,
+                    result,
+                } = event
+                else {
+                    return 0;
+                };
+                cmd_source_file_done(core, client, path, result, cdata)
             })),
         );
         retval = Ok(CmdFlow::Wait);
     } else {
-        cmd_source_file_complete(cdata);
+        cmd_source_file_complete(ctx.core_handle(), cdata);
     }
     free(cwd as *mut ::core::ffi::c_void);
     return retval;

@@ -1,54 +1,45 @@
-pub use crate::app::server_client::client;
+pub use crate::app::server_client::Client;
 use crate::app::server_client::{server_client_get_cwd, server_client_unref};
 use crate::command::arguments::Args;
 use crate::command::arguments::{args_make_commands, args_make_commands_free};
 use crate::command::arguments::{args_make_commands_now, args_make_commands_prepare};
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{
-    cmdq_append, cmdq_continue, cmdq_error_fmt, cmdq_get_client, cmdq_get_command, cmdq_get_state,
-    cmdq_get_target, cmdq_get_target_client, cmdq_insert_after,
-};
-use crate::format::format_single_from_target_bytes;
-pub use crate::mux::session::session;
+use crate::command::cmd_queue::{QueueItemId, cmdq_get_command};
+use crate::format::format_single_from_target;
+pub use crate::mux::session::Session;
 use crate::ui::status::status_message_set;
 use std::ptr;
 
-pub use crate::process::job::job;
-use crate::process::job::{JobCallbacks, job_get_status, job_run};
+use crate::process::job::{JobCallbacks, job_run};
+use crate::runtime::identity::JobId;
 
-pub use crate::command::arguments::args_command_state;
-pub use crate::command::cmd::cmd_list;
-
-pub use crate::command::arguments::{args_parse, args_parse_type};
-pub use crate::command::cmd::cmd_entry;
-use crate::command::cmd::cmd_list_free;
-pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+pub use crate::command::arguments::PreparedCommandState;
+pub use crate::command::arguments::{ArgumentParseKind, ArgumentParseSpec};
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 use crate::platform::bytes::build_c_string_or_fatal;
 use crate::platform::libc_bindings::{free, toupper};
-use crate::platform::xmalloc::xcalloc;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cmd_if_shell_data {
-    pub cmd_if: *mut args_command_state,
-    pub cmd_else: *mut args_command_state,
-    pub client: *mut client,
-    pub item: *mut cmdq_item,
+pub struct IfShellState {
+    pub cmd_if: *mut PreparedCommandState,
+    pub cmd_else: *mut PreparedCommandState,
+    pub client: *mut Client,
+    pub core: crate::app::core::CoreHandle,
+    pub item: Option<QueueItemId>,
 }
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_if_shell_entry: cmd_entry = cmd_entry {
+pub static cmd_if_shell_entry: CommandEntry = CommandEntry {
     name: c"if-shell",
     alias: Some(c"if"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"bFt:",
         lower: 2,
         upper: 3,
         cb: Some(cmd_if_shell_args_parse),
     },
     usage: c"[-bF] [-t target-pane] shell-command command [command]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Pane,
         flags: FindFlags::CAN_FAIL,
@@ -60,85 +51,98 @@ fn cmd_if_shell_args_parse(
     _args: *mut Args,
     mut idx: u32,
     _cause: *mut *mut ::core::ffi::c_char,
-) -> args_parse_type {
+) -> ArgumentParseKind {
     if idx == 1 as u32 || idx == 2 as u32 {
-        return args_parse_type::ARGS_PARSE_COMMANDS_OR_STRING;
+        return ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING;
     }
-    return args_parse_type::ARGS_PARSE_STRING;
+    return ArgumentParseKind::ARGS_PARSE_STRING;
 }
 unsafe fn cmd_if_shell_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     let command_ptr = (command as *const Command).cast_mut();
     // SAFETY: command arguments remain alive and immutable for this synchronous handler.
     let arguments = &*cmd_get_args(command_ptr);
-    let target = cmdq_get_target(item);
-    let mut cdata: *mut cmd_if_shell_data = ptr::null_mut();
-    let mut new_item: *mut cmdq_item = ptr::null_mut();
-    let mut tc: *mut client = cmdq_get_target_client(item);
-    let mut s: *mut session = target.session();
-    let mut cmdlist: *mut cmd_list = ptr::null_mut();
+    let target = ctx.target();
+    let mut tc: *mut Client = ctx.target_client();
+    let mut s: *mut Session = target.session();
     let count = arguments.count();
     let wait = (arguments.flag_count(b'b') == 0) as i32;
     let shell_format = arguments
         .string(0)
         .expect("if-shell requires a shell command");
-    let shell_command = format_single_from_target_bytes(io.core_handle(), item, shell_format);
+    let shell_command = format_single_from_target(ctx.core_handle(), ctx.item_id(), shell_format);
     if arguments.flag_count(b'F') != 0 {
-        if !shell_command.is_empty() && shell_command[0] != b'0' {
-            cmdlist = args_make_commands_now(io.core_handle(), command_ptr, item, 1, 0);
+        let cmdlist = if !shell_command.is_empty() && shell_command[0] != b'0' {
+            args_make_commands_now(ctx.core_handle(), command_ptr, ctx.item_id(), 1, 0)
         } else if count == 3 {
-            cmdlist = args_make_commands_now(io.core_handle(), command_ptr, item, 2, 0);
+            args_make_commands_now(ctx.core_handle(), command_ptr, ctx.item_id(), 2, 0)
         } else {
             return Ok(CmdFlow::Normal);
-        }
-        if cmdlist.is_null() {
+        };
+        let Some(cmdlist) = cmdlist else {
             return Err(CmdError);
-        }
-        new_item = cmdq_get_command(cmdlist, cmdq_get_state(item));
-        cmdq_insert_after(item, new_item);
-        cmd_list_free(cmdlist);
+        };
+        let new_item = cmdq_get_command(cmdlist, Some(ctx.clone_state()));
+        ctx.core()
+            .insert_after(ctx.item_id(), new_item);
         return Ok(CmdFlow::Normal);
     }
-    cdata = xcalloc(1 as usize, size_of::<cmd_if_shell_data>()) as *mut cmd_if_shell_data;
-    (*cdata).cmd_if =
-        args_make_commands_prepare(io.core_handle(), command_ptr, item, 1 as u32, ptr::null(), wait, 0 as i32);
-    if count == 3 {
-        (*cdata).cmd_else = args_make_commands_prepare(
-            io.core_handle(),
+    let cmd_if = args_make_commands_prepare(
+        ctx.core_handle(),
+        command_ptr,
+        ctx.item_id(),
+        1 as u32,
+        ptr::null(),
+        wait,
+        0 as i32,
+    );
+    let cmd_else = if count == 3 {
+        args_make_commands_prepare(
+            ctx.core_handle(),
             command_ptr,
-            item,
+            ctx.item_id(),
             2 as u32,
             ptr::null(),
             wait,
             0 as i32,
-        );
-    }
-    if wait != 0 {
-        (*cdata).client = cmdq_get_client(item);
-        (*cdata).item = item;
+        )
     } else {
-        (*cdata).client = tc;
-    }
+        ptr::null_mut()
+    };
+    let (client, item) = if wait != 0 {
+        (ctx.client(), Some(ctx.item_id()))
+    } else {
+        (tc, None)
+    };
+    let cdata = Box::into_raw(Box::new(IfShellState {
+        cmd_if,
+        cmd_else,
+        client,
+        core: ctx.core_handle(),
+        item,
+    }));
     if !(*cdata)
         .client
         .is_null()
     {
         let client = &mut *(*cdata).client;
-        client.references += 1;
+        crate::app::server_client::server_client_add_ref(client);
     }
+    let shell_command_c = build_c_string_or_fatal(|value| value.bytes(&shell_command));
+    let cwd = server_client_get_cwd(ctx.client(), s);
+    let cwd_c = build_c_string_or_fatal(|value| value.bytes(&cwd));
     if job_run(
-        io,
-        build_c_string_or_fatal(|value| value.bytes(&shell_command)).as_ptr(),
+        ctx.io(),
+        shell_command_c.as_ptr(),
         0 as i32,
         ptr::null_mut(),
-        ptr::null_mut(),
+        None,
         s,
-        server_client_get_cwd(cmdq_get_client(item), s),
+        cwd_c.as_ptr(),
         JobCallbacks {
-            complete: Some(Box::new(move |job, io| cmd_if_shell_callback(job, cdata, io))),
+            complete: Some(Box::new(move |job, callback_io| cmd_if_shell_callback(job, cdata, callback_io))),
             on_release: Some(Box::new(move || cmd_if_shell_free(cdata))),
             ..JobCallbacks::default()
         },
@@ -146,9 +150,9 @@ unsafe fn cmd_if_shell_exec(
         -1 as i32,
         -1 as i32,
     )
-    .is_null()
+    .is_none()
     {
-        cmdq_error_fmt(item, |message| {
+        ctx.error_fmt(|message| {
             message.bytes(b"failed to run command: ");
             message.bytes(&shell_command);
         });
@@ -161,54 +165,61 @@ unsafe fn cmd_if_shell_exec(
     Ok(CmdFlow::Wait)
 }
 unsafe fn cmd_if_shell_callback(
-    mut job: *mut job,
-    cdata: *mut cmd_if_shell_data,
-    _io: &mut crate::app::driver::IoContext<'_>,
+    job: JobId,
+    cdata: *mut IfShellState,
+    io: &mut crate::app::driver::IoContext<'_>,
 ) {
-    let mut c: *mut client = (*cdata).client;
-    let mut item: *mut cmdq_item = (*cdata).item;
-    let mut new_item: *mut cmdq_item = ptr::null_mut();
-    let mut state: *mut args_command_state = ptr::null_mut();
-    let mut cmdlist: *mut cmd_list = ptr::null_mut();
+    let mut c: *mut Client = (*cdata).client;
+    let item = (*cdata).item;
+    let core = (*cdata)
+        .core
+        .state();
+    let mut state: *mut PreparedCommandState = ptr::null_mut();
     let mut error: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut status: i32 = 0;
-    status = job_get_status(job);
+    status = io
+        .jobs
+        .status(job)
+        .expect("a completing job is still registered");
     if !(status & 0x7f as i32 == 0 as i32) || (status & 0xff00 as i32) >> 8 as i32 != 0 as i32 {
         state = (*cdata).cmd_else;
     } else {
         state = (*cdata).cmd_if;
     }
     if !state.is_null() {
-        cmdlist = args_make_commands(state, 0 as i32, ptr::null_mut(), &raw mut error);
-        if cmdlist.is_null() {
-            if (*cdata)
-                .item
-                .is_null()
-            {
-                *error = toupper(*error as u8 as i32) as ::core::ffi::c_char;
-                status_message_set(c, -1 as i32, 1 as i32, 0 as i32, 0 as i32, |message| message.c_str(error));
-            } else {
-                cmdq_error_fmt((*cdata).item, |message| message.c_str(error));
+        match args_make_commands(state, 0, ptr::null_mut(), &raw mut error) {
+            None => {
+                if item.is_none() {
+                    *error = toupper(*error as u8 as i32) as ::core::ffi::c_char;
+                    status_message_set(c, -1, 1, 0, 0, |message| message.c_str(error));
+                } else {
+                    core.queue_item(item.expect("waiting if-shell has an item"))
+                        .error_fmt(|message| message.c_str(error));
+                }
+                free(error as *mut ::core::ffi::c_void);
             }
-            free(error as *mut ::core::ffi::c_void);
-        } else if item.is_null() {
-            new_item = cmdq_get_command(cmdlist, ptr::null_mut());
-            cmdq_append(c, new_item);
-            cmd_list_free(cmdlist);
-        } else {
-            new_item = cmdq_get_command(cmdlist, cmdq_get_state(item));
-            cmdq_insert_after(item, new_item);
-            cmd_list_free(cmdlist);
+            Some(cmdlist) if item.is_none() => {
+                let new_item = cmdq_get_command(cmdlist, None);
+                core.append(c, new_item);
+            }
+            Some(cmdlist) => {
+                let item = item.expect("waiting if-shell has an item");
+                let new_item = cmdq_get_command(
+                    cmdlist,
+                    Some(
+                        core.queue_item(item)
+                            .state(),
+                    ),
+                );
+                core.insert_after(item, new_item);
+            }
         }
     }
-    if !(*cdata)
-        .item
-        .is_null()
-    {
-        cmdq_continue((*cdata).item);
+    if let Some(item) = item {
+        core.continue_item(item);
     }
 }
-unsafe fn cmd_if_shell_free(cdata: *mut cmd_if_shell_data) {
+unsafe fn cmd_if_shell_free(cdata: *mut IfShellState) {
     if !(*cdata)
         .client
         .is_null()
@@ -222,5 +233,5 @@ unsafe fn cmd_if_shell_free(cdata: *mut cmd_if_shell_data) {
         args_make_commands_free((*cdata).cmd_else);
     }
     args_make_commands_free((*cdata).cmd_if);
-    free(cdata as *mut ::core::ffi::c_void);
+    drop(Box::from_raw(cdata));
 }

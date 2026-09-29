@@ -1,52 +1,41 @@
-use crate::app::core::CoreHandle;
-use crate::events::hooks::{hooks_monitor_add, hooks_monitor_remove, hooks_run};
-use crate::platform::libc_bindings::free;
+use crate::events::hooks::{hooks_monitor_add, hooks_run};
+use std::ffi::CStr;
 use std::ptr;
 
+use crate::app::option_changes::push_option_changes;
 use crate::command::arguments::Args;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::command::cmd_queue::cmdq_get_client;
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::events::monitor::monitor_type;
-use crate::format::format_single_from_target_bytes;
-pub use crate::mux::window::window_pane;
+use crate::command::cmd::{CmdError, CmdFlow, CmdList, CmdResult, Command};
+pub use crate::events::monitor::MonitorTargetKind;
+use crate::format::format_single_from_target;
 
-use crate::events::events_fire;
-use crate::events::payload::{event_payload_create, event_payload_set_target};
+use crate::events::{Notification, NotificationData, events_fire};
 
-pub use crate::command::arguments::{args_parse, args_parse_type};
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+pub use crate::command::arguments::{ArgumentParseKind, ArgumentParseSpec};
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
-use crate::app::tmux::{global_options, global_s_options, global_w_options};
 use crate::command::cmd::CmdEntryFlags;
 use crate::command::cmd::{cmd_get_args, cmd_get_entry};
-use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target};
-use crate::config::options::{
-    OptionEntry, OptionMatchError, options_array_assign, options_array_clear, options_array_set, options_empty,
-    options_is_array, options_match_name, options_push_changes, options_remove_or_default,
-    options_scope_from_name, options_set_from_string, options_table_entry,
-};
-use crate::config::options_table::OptionScope;
+use crate::command::cmd_queue::CmdCtx;
+use crate::command::option_target::scope_from_name;
+use crate::config::options::{OptionEntry, OptionError, OptionMatchError, OptionName, OptionScope};
 use crate::events::hooks::hooks_add_event;
 use crate::events::monitor::monitor_parse;
 use crate::platform::bytes::build_c_string_or_fatal;
-use crate::platform::xmalloc::xstrdup;
-use bstr::BStr;
-use std::ffi::CStr;
+use bstr::{BStr, BString};
 pub const MONITOR_NOTIFY_TRUE: i32 = 0x2 as i32;
-pub static cmd_set_option_entry: cmd_entry = cmd_entry {
+pub static cmd_set_option_entry: CommandEntry = CommandEntry {
     name: c"set-option",
     alias: Some(c"set"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"aFgopqst:uUw",
         lower: 1,
         upper: 2,
         cb: Some(cmd_set_option_args_parse),
     },
     usage: c"[-aFgopqsuUw] [-t target-pane] option [value]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Pane,
         flags: FindFlags::CAN_FAIL,
@@ -54,18 +43,18 @@ pub static cmd_set_option_entry: cmd_entry = cmd_entry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_set_option_exec,
 };
-pub static cmd_set_window_option_entry: cmd_entry = cmd_entry {
+pub static cmd_set_window_option_entry: CommandEntry = CommandEntry {
     name: c"set-window-option",
     alias: Some(c"setw"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"aFgoqt:u",
         lower: 1,
         upper: 2,
         cb: Some(cmd_set_option_args_parse),
     },
     usage: c"[-aFgoqu] [-t target-window] option [value]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Window,
         flags: FindFlags::CAN_FAIL,
@@ -73,18 +62,18 @@ pub static cmd_set_window_option_entry: cmd_entry = cmd_entry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_set_option_exec,
 };
-pub static cmd_set_hook_entry: cmd_entry = cmd_entry {
+pub static cmd_set_hook_entry: CommandEntry = CommandEntry {
     name: c"set-hook",
     alias: None,
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"agpERTt:uB:w",
         lower: 0,
         upper: 2,
         cb: Some(cmd_set_option_args_parse),
     },
     usage: c"[-agpERTuw] [-B name:what:format] [-t target-pane] [hook] [command]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Pane,
         flags: FindFlags::CAN_FAIL,
@@ -96,44 +85,43 @@ unsafe fn cmd_set_option_args_parse(
     args: *mut Args,
     idx: u32,
     _cause: *mut *mut ::core::ffi::c_char,
-) -> args_parse_type {
+) -> ArgumentParseKind {
     // SAFETY: argument parsing keeps this argument set live during the callback.
     let arguments = &*args;
     if arguments.flag_count(b'B') != 0 || idx == 1 {
-        args_parse_type::ARGS_PARSE_COMMANDS_OR_STRING
+        ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING
     } else {
-        args_parse_type::ARGS_PARSE_STRING
+        ArgumentParseKind::ARGS_PARSE_STRING
     }
 }
 unsafe fn cmd_set_hook_event_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     // SAFETY: the command owns its arguments for the duration of this synchronous handler.
     let arguments = &*cmd_get_args((command as *const Command).cast_mut());
-    let target = cmdq_get_target(item);
+    let target = ctx.target();
     if arguments.count() == 0 {
-        cmdq_error_fmt(item, |message| message.bytes(b"missing argument"));
+        ctx.error_fmt(|message| message.bytes(b"missing argument"));
         return Err(CmdError);
     }
     if arguments.count() != 1 {
-        cmdq_error_fmt(item, |message| message.bytes(b"too many arguments"));
+        ctx.error_fmt(|message| message.bytes(b"too many arguments"));
         return Err(CmdError);
     }
     let event_name = arguments
         .string(0)
         .expect("set-hook event name exists");
-    let argument = format_single_from_target_bytes(io.core_handle(), item, event_name);
+    let argument = format_single_from_target(ctx.core_handle(), ctx.item_id(), event_name);
     if argument.first() != Some(&b'@') {
-        cmdq_error_fmt(item, |message| message.bytes(b"event name must start with @"));
+        ctx.error_fmt(|message| message.bytes(b"event name must start with @"));
         return Err(CmdError);
     }
-    let ep = event_payload_create();
-    event_payload_set_target(ep, target);
+    let mut event = NotificationData::new();
+    event.set_target(target);
     // SAFETY: `ep` is the live payload created above and is handed off to `events_fire` below.
-    let payload = &mut *ep;
-    let client = cmdq_get_client(item);
+    let payload = &mut *event;
+    let client = ctx.client();
     if let Some(client) = client.as_mut() {
         payload.set_client(b"client", client);
     }
@@ -155,151 +143,131 @@ unsafe fn cmd_set_hook_event_exec(
     if let Some(pane) = pane.as_mut() {
         payload.set_pane(b"pane", pane);
     }
-    events_fire(build_c_string_or_fatal(|value| value.bytes(&argument)).as_ptr(), ep);
+    events_fire(Notification::custom(&argument, event));
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_set_hook_monitor_exec(
-    core: CoreHandle,
-    item: *mut cmdq_item,
-    args: *mut Args,
-    window: i32,
-) -> CmdResult {
+unsafe fn cmd_set_hook_monitor_exec(ctx: &CmdCtx<'_, '_>, args: *mut Args, window: i32) -> CmdResult {
     // SAFETY: the command owns its arguments for the duration of this synchronous handler.
     let arguments = &*args;
-    let target = cmdq_get_target(item);
-    let mut name: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut format: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut r#type: monitor_type = monitor_type::MONITOR_SESSION;
-    let mut id: i32 = 0;
+    let core_state = ctx.core();
+    let core = core_state.handle();
+    let target = ctx.target();
     if arguments.count() > 1 {
-        cmdq_error_fmt(item, |message| message.bytes(b"too many arguments"));
+        ctx.error_fmt(|message| message.bytes(b"too many arguments"));
         return Err(CmdError);
     }
     let subscription = arguments
         .get(b'B')
         .expect("-B carries a subscription");
-    if arguments.flag_count(b'u') != 0 {
-        if monitor_parse(
-            build_c_string_or_fatal(|value| value.bytes(subscription)).as_ptr(),
-            &raw mut name,
-            &raw mut r#type,
-            &raw mut id,
-            &raw mut format,
-        ) != 0 as i32
-        {
-            name = xstrdup(build_c_string_or_fatal(|value| value.bytes(subscription)).as_ptr());
-        }
-        free(format as *mut ::core::ffi::c_void);
-        format = ptr::null_mut();
-    } else if monitor_parse(
-        build_c_string_or_fatal(|value| value.bytes(subscription)).as_ptr(),
-        &raw mut name,
-        &raw mut r#type,
-        &raw mut id,
-        &raw mut format,
-    ) != 0 as i32
-    {
-        cmdq_error_fmt(item, |message| {
+    let unset = arguments.flag_count(b'u') != 0;
+    let parsed = monitor_parse(subscription);
+    if parsed.is_none() && !unset {
+        ctx.error_fmt(|message| {
             message.bytes(b"invalid subscription: ");
             message.bytes(subscription);
         });
         return Err(CmdError);
     }
-    if *name as i32 != '@' as i32 {
-        cmdq_error_fmt(item, |message| message.bytes(b"monitor hook name must start with @"));
+    let (name, r#type, id, format) = match parsed {
+        Some(parsed) => (parsed.name, parsed.r#type, parsed.id, parsed.format),
+        None => (BString::from(subscription), MonitorTargetKind::MONITOR_SESSION, -1, BString::default()),
+    };
+    if name.first() != Some(&b'@') {
+        ctx.error_fmt(|message| message.bytes(b"monitor hook name must start with @"));
     } else {
-        match options_scope_from_name(args, window != 0, name, target) {
+        let name_string = build_c_string_or_fatal(|value| value.bytes(&name));
+        let monitor_value = if !unset && arguments.count() != 0 {
+            let original = arguments
+                .string(0)
+                .expect("monitor command exists");
+            Some(if arguments.flag_count(b'F') != 0 {
+                format_single_from_target(core, ctx.item_id(), original)
+            } else {
+                BString::from(original)
+            })
+        } else {
+            None
+        };
+        match scope_from_name(core_state, args, window != 0, name_string.as_ptr(), target) {
             Err(error) => {
                 let error_message = error.message();
-                cmdq_error_fmt(item, |message| message.bytes(error_message.to_bytes()));
+                ctx.error_fmt(|message| message.bytes(error_message.as_ref()));
             }
-            Ok((_, oo)) => {
-                if arguments.flag_count(b'u') != 0 {
-                    hooks_monitor_remove(oo, name);
+            Ok((scope, mut options)) => {
+                if unset {
+                    let monitor = options.with_mut(|options| {
+                        options
+                            .get_only_mut(&name)
+                            .and_then(OptionEntry::take_monitor)
+                    });
+                    drop(monitor);
                 } else {
-                    if arguments.count() != 0 {
-                        let original_value = arguments
-                            .string(0)
-                            .expect("monitor command exists");
-                        let expanded = (arguments.flag_count(b'F') != 0)
-                            .then(|| format_single_from_target_bytes(core, item, original_value));
-                        let value = match &expanded {
-                            Some(expanded) => BStr::new(expanded.as_slice()),
-                            None => original_value,
-                        };
-                        let name_bytes = CStr::from_ptr(name).to_bytes();
-                        // SAFETY: the selected option store remains live during this command.
-                        let option = (&mut *oo).get_only(name_bytes);
-                        if arguments.flag_count(b'o') == 0 || option.is_null() {
-                            (&mut *oo).set_string(name_bytes, value, arguments.flag_count(b'a') != 0);
-                            options_push_changes(name);
-                        }
-                    }
-                    let session = if !ptr::addr_eq(oo, global_options)
-                        && !ptr::addr_eq(oo, global_s_options)
-                        && !ptr::addr_eq(oo, global_w_options)
-                    {
-                        target.session()
+                    let changed = if let Some(value) = monitor_value {
+                        options.with_mut(|options| {
+                            let option_is_set = options
+                                .get_only(&name)
+                                .is_some();
+                            if arguments.flag_count(b'o') == 0 || !option_is_set {
+                                options.set_string(&name, value, arguments.flag_count(b'a') != 0);
+                                return true;
+                            }
+                            false
+                        })
                     } else {
-                        ptr::null_mut()
+                        false
                     };
+                    let global = options.is_global();
+                    let session = if global { ptr::null_mut() } else { target.session() };
                     let flags = if arguments.flag_count(b'T') != 0 {
                         MONITOR_NOTIFY_TRUE
                     } else {
                         0
                     };
-                    hooks_monitor_add(core, item, oo, name, r#type, id, format, flags, target, session);
+                    if changed {
+                        push_option_changes(core_state, name_string.as_ptr());
+                    }
+                    hooks_monitor_add(core, &name, r#type, id, &format, flags, target, session, scope, global);
                 }
-                free(name as *mut ::core::ffi::c_void);
-                free(format as *mut ::core::ffi::c_void);
                 return Ok(CmdFlow::Normal);
             }
         }
     }
-    free(name as *mut ::core::ffi::c_void);
-    free(format as *mut ::core::ffi::c_void);
     Err(CmdError)
 }
 unsafe fn cmd_set_option_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     let self_0 = (command as *const Command).cast_mut();
     let arguments_pointer = cmd_get_args(self_0);
     // SAFETY: the command owns its arguments for the duration of this synchronous handler.
     let arguments = &*arguments_pointer;
     let append = arguments.flag_count(b'a') != 0;
-    let target = cmdq_get_target(item);
-    let mut r#loop: *mut window_pane = ptr::null_mut();
-    let mut parent: *mut OptionEntry = ptr::null_mut();
-    let mut o: *mut OptionEntry = ptr::null_mut();
-    let mut po: *mut OptionEntry = ptr::null_mut();
-    let mut already: i32 = 0;
+    let target = ctx.target();
     let window = (cmd_get_entry(self_0) == &raw const cmd_set_window_option_entry) as i32;
     if cmd_get_entry(self_0) == &raw const cmd_set_hook_entry && arguments.flag_count(b'E') != 0 {
-        return cmd_set_hook_event_exec(command, item, io);
+        return cmd_set_hook_event_exec(command, ctx);
     }
     if cmd_get_entry(self_0) == &raw const cmd_set_hook_entry && arguments.flag_count(b'B') != 0 {
-        return cmd_set_hook_monitor_exec(io.core_handle(), item, arguments_pointer, window);
+        return cmd_set_hook_monitor_exec(ctx, arguments_pointer, window);
     }
+    let core = ctx.core();
     if arguments.count() == 0 {
-        cmdq_error_fmt(item, |message| message.bytes(b"missing argument"));
+        ctx.error_fmt(|message| message.bytes(b"missing argument"));
         return Err(CmdError);
     }
-    let argument = format_single_from_target_bytes(
-        io.core_handle(),
-        item,
+    let argument = format_single_from_target(
+        ctx.core_handle(),
+        ctx.item_id(),
         arguments
             .string(0)
             .expect("set-option argument exists"),
     );
     if cmd_get_entry(self_0) == &raw const cmd_set_hook_entry && arguments.flag_count(b'R') != 0 {
-        hooks_run(io.core_handle(), item, build_c_string_or_fatal(|value| value.bytes(&argument)).as_ptr());
+        hooks_run(ctx.core_handle(), ctx.item_id(), &argument);
         return Ok(CmdFlow::Normal);
     }
-    let parsed_argument = build_c_string_or_fatal(|value| value.bytes(&argument));
-    let (option_name, array_key) = match options_match_name(&parsed_argument) {
+    let matched = match OptionName::resolve(&argument) {
         Ok(matched) => matched,
         Err(error) => {
             let quiet = arguments.flag_count(b'q') != 0;
@@ -309,7 +277,7 @@ unsafe fn cmd_set_option_exec(
                 } else {
                     b"invalid option: "
                 };
-                cmdq_error_fmt(item, |message| {
+                ctx.error_fmt(|message| {
                     message.bytes(what);
                     message.bytes(&argument);
                 });
@@ -317,14 +285,20 @@ unsafe fn cmd_set_option_exec(
             return if quiet { Ok(CmdFlow::Normal) } else { Err(CmdError) };
         }
     };
-    let name = option_name.as_ptr();
-    let name_bytes = option_name.to_bytes();
-    let array_key = array_key.as_deref();
+    let option_name = matched.name;
+    let array_key = matched.key;
+    let option_name_c = build_c_string_or_fatal(|value| value.bytes(&option_name));
+    let name = option_name_c.as_ptr();
+    let name_bytes = option_name.as_slice();
+    let array_key_c = array_key
+        .as_ref()
+        .map(|key| build_c_string_or_fatal(|value| value.bytes(key)));
+    let array_key = array_key_c.as_deref();
     '_fail: {
         '_out: {
             let original_value = arguments.string(1);
             let expanded = if arguments.flag_count(b'F') != 0 {
-                original_value.map(|value| format_single_from_target_bytes(io.core_handle(), item, value))
+                original_value.map(|value| format_single_from_target(ctx.core_handle(), ctx.item_id(), value))
             } else {
                 None
             };
@@ -332,157 +306,210 @@ unsafe fn cmd_set_option_exec(
                 Some(expanded) => Some(BStr::new(expanded.as_slice())),
                 None => original_value,
             };
-            let (scope, oo) = match options_scope_from_name(arguments_pointer, window != 0, name, target) {
+            let (scope, mut oo) = match scope_from_name(core, arguments_pointer, window != 0, name, target) {
                 Ok(found) => found,
                 Err(error) => {
                     if arguments.flag_count(b'q') != 0 {
                         break '_out;
                     }
-                    cmdq_error_fmt(item, |message| {
+                    ctx.error_fmt(|message| {
                         message.bytes(
                             error
                                 .message()
-                                .to_bytes(),
+                                .as_ref(),
                         )
                     });
                     break '_fail;
                 }
             };
-            // SAFETY: the selected option store remains live during this command.
-            o = (&mut *oo).get_only(name_bytes);
-            parent = (&mut *oo).get(name_bytes);
-            if array_key.is_some() && (name_bytes.first() == Some(&b'@') || options_is_array(parent) == 0) {
-                cmdq_error_fmt(item, |message| {
+            let owner = oo.owner(scope, target);
+            let (is_set, array_item_is_set) = oo.with(|options| {
+                let option = options.get_only(name_bytes);
+                let array_item_is_set = match array_key {
+                    Some(key) => option.is_some_and(|option| {
+                        option
+                            .array_item(key.to_bytes())
+                            .is_some()
+                    }),
+                    _ => false,
+                };
+                (option.is_some(), array_item_is_set)
+            });
+            let (is_array, definition) = core
+                .options(owner)
+                .with_entry(name_bytes, |option| {
+                    let is_array = option.is_some_and(OptionEntry::is_array);
+                    let definition = option.and_then(OptionEntry::definition);
+                    (is_array, definition)
+                });
+            let mut removed_monitors = Vec::new();
+            let release_monitors = |monitors: &mut Vec<_>| {
+                for monitor in monitors.drain(..) {
+                    drop(monitor);
+                }
+            };
+            if array_key.is_some() && (name_bytes.first() == Some(&b'@') || !is_array) {
+                ctx.error_fmt(|message| {
                     message.bytes(b"not an array: ");
                     message.bytes(&argument);
                 });
                 break '_fail;
-            } else {
-                if arguments.flag_count(b'u') == 0 && arguments.flag_count(b'o') != 0 {
-                    already = match array_key {
-                        None => !o.is_null(),
-                        Some(key) => {
-                            !o.is_null()
-                                && !(&mut *o)
-                                    .array_item(key.to_bytes())
-                                    .is_null()
-                        }
-                    } as i32;
-                    if already != 0 {
-                        if arguments.flag_count(b'q') != 0 {
-                            break '_out;
-                        } else {
-                            cmdq_error_fmt(item, |message| {
-                                message.bytes(b"already set: ");
-                                message.bytes(&argument);
-                            });
-                            break '_fail;
-                        }
-                    }
-                }
-                's_259: {
-                    if arguments.flag_count(b'U') != 0 && scope == OptionScope::WINDOW {
-                        r#loop = crate::mux::window::window_pane_first(target.window());
-                        loop {
-                            if r#loop.is_null() {
-                                break 's_259;
-                            }
-                            // SAFETY: pane iteration keeps this pane and its option store live.
-                            let pane = &mut *r#loop;
-                            let pane_options = &mut *pane.options;
-                            po = pane_options.get_only(name_bytes);
-                            if !po.is_null() {
-                                if let Err(error) = options_remove_or_default(po, array_key) {
-                                    cmdq_error_fmt(item, |message| {
-                                        message.bytes(
-                                            error
-                                                .message()
-                                                .to_bytes(),
-                                        )
-                                    });
-                                    break '_fail;
-                                }
-                            }
-                            r#loop = crate::mux::window::window_pane_next(target.window(), r#loop);
-                        }
-                    }
-                }
-                if arguments.flag_count(b'u') != 0 || arguments.flag_count(b'U') != 0 {
-                    if o.is_null() {
-                        break '_out;
-                    } else if let Err(error) = options_remove_or_default(o, array_key) {
-                        cmdq_error_fmt(item, |message| {
-                            message.bytes(
-                                error
-                                    .message()
-                                    .to_bytes(),
-                            )
-                        });
-                        break '_fail;
-                    }
-                } else if name_bytes.first() == Some(&b'@') {
-                    if value.is_none() {
-                        cmdq_error_fmt(item, |message| message.bytes(b"empty value"));
-                        break '_fail;
-                    } else {
-                        (&mut *oo).set_string(name_bytes, value.expect("the value was checked"), append);
-                        if cmd_get_entry(self_0) == &raw const cmd_set_hook_entry {
-                            hooks_add_event(name);
-                        }
-                    }
-                } else if array_key.is_none() && options_is_array(parent) == 0 {
-                    let value = value.map(|value| build_c_string_or_fatal(|output| output.bytes(value)));
-                    let definition = options_table_entry(parent);
-                    let result = options_set_from_string(
-                        oo,
-                        definition,
-                        (*definition)
-                            .name
-                            .as_ptr(),
-                        value.as_deref(),
-                        append,
-                    );
-                    if let Err(error) = result {
-                        cmdq_error_fmt(item, |message| {
-                            message.bytes(
-                                error
-                                    .message()
-                                    .to_bytes(),
-                            )
-                        });
-                        break '_fail;
-                    }
-                } else if value.is_none() {
-                    cmdq_error_fmt(item, |message| message.bytes(b"empty value"));
-                    break '_fail;
-                } else {
-                    if o.is_null() {
-                        o = options_empty(oo, options_table_entry(parent));
-                    }
-                    let value =
-                        build_c_string_or_fatal(|output| output.bytes(value.expect("the value was checked")));
-                    let result = match array_key {
-                        None => {
-                            if !append {
-                                options_array_clear(o);
-                            }
-                            options_array_assign(o, &value)
-                        }
-                        Some(key) => options_array_set(o, key, &value, append),
-                    };
-                    if let Err(error) = result {
-                        cmdq_error_fmt(item, |message| {
-                            message.bytes(
-                                error
-                                    .message()
-                                    .to_bytes(),
-                            )
-                        });
-                        break '_fail;
-                    }
-                }
-                options_push_changes(name);
             }
+            if arguments.flag_count(b'u') == 0 && arguments.flag_count(b'o') != 0 {
+                let already = if array_key.is_some() { array_item_is_set } else { is_set };
+                if already {
+                    if arguments.flag_count(b'q') != 0 {
+                        break '_out;
+                    }
+                    ctx.error_fmt(|message| {
+                        message.bytes(b"already set: ");
+                        message.bytes(&argument);
+                    });
+                    break '_fail;
+                }
+            }
+            let mut pane_error = None;
+            if arguments.flag_count(b'U') != 0 && scope == OptionScope::WINDOW {
+                let mut pane_pointer = crate::mux::window::window_pane_first(target.window());
+                while !pane_pointer.is_null() {
+                    // SAFETY: pane iteration keeps this pane and its option store live.
+                    let pane = &mut *pane_pointer;
+                    let pane_options = &mut *pane.options();
+                    if pane_options
+                        .get_only(name_bytes)
+                        .is_some()
+                    {
+                        if array_key.is_none() {
+                            if let Some(monitor) = pane_options
+                                .get_only_mut(name_bytes)
+                                .and_then(OptionEntry::take_monitor)
+                            {
+                                removed_monitors.push(monitor);
+                            }
+                        }
+                        if let Err(error) = pane_options.unset(name_bytes, array_key.map(CStr::to_bytes), None) {
+                            pane_error = Some(error);
+                            break;
+                        }
+                    }
+                    pane_pointer = crate::mux::window::window_pane_next(target.window(), pane_pointer);
+                }
+            }
+            if let Some(error) = pane_error {
+                release_monitors(&mut removed_monitors);
+                ctx.error_fmt(|message| {
+                    message.bytes(
+                        error
+                            .message()
+                            .as_ref(),
+                    )
+                });
+                break '_fail;
+            }
+            let result = if arguments.flag_count(b'u') != 0 || arguments.flag_count(b'U') != 0 {
+                if !is_set {
+                    release_monitors(&mut removed_monitors);
+                    break '_out;
+                }
+                // A global schema option is reset to its default, parsed before the store is borrowed;
+                // a user option is simply removed.
+                let prepared = match definition {
+                    Some(definition) if oo.is_global() && array_key.is_none() => {
+                        Some(definition.default_command())
+                    }
+                    _ => None,
+                };
+                if array_key.is_none() {
+                    let monitor = oo.with_mut(|options| {
+                        options
+                            .get_only_mut(name_bytes)
+                            .and_then(OptionEntry::take_monitor)
+                    });
+                    if let Some(monitor) = monitor {
+                        removed_monitors.push(monitor);
+                    }
+                }
+                oo.with_mut(|options| options.unset(name_bytes, array_key.map(CStr::to_bytes), prepared))
+            } else if name_bytes.first() == Some(&b'@') {
+                let Some(value) = value else {
+                    release_monitors(&mut removed_monitors);
+                    ctx.error_fmt(|message| message.bytes(b"empty value"));
+                    break '_fail;
+                };
+                oo.with_mut(|options| {
+                    options.set_string(name_bytes, value, append);
+                });
+                Ok(())
+            } else if array_key.is_none() && !is_array {
+                let definition = definition.expect("a schema option has a definition");
+                if definition
+                    .kind
+                    .is_command()
+                {
+                    match value {
+                        Some(value) => match CmdList::parse(value, None).map_err(OptionError::from) {
+                            Ok(command) => {
+                                oo.with_mut(|options| {
+                                    options.set_command(name_bytes, command);
+                                });
+                                Ok(())
+                            }
+                            Err(error) => Err(error),
+                        },
+                        None => Err("empty value".into()),
+                    }
+                } else {
+                    let inherited_number = (value.is_none()
+                        && matches!(
+                            definition.kind,
+                            crate::config::options::OptionKind::Flag
+                                | crate::config::options::OptionKind::Choice
+                        ))
+                    .then(|| {
+                        core.options(owner)
+                            .number(name_bytes)
+                    });
+                    core.with_style_hyperlinks(|links| {
+                        oo.with_mut(|options| {
+                            options.set_from_text(
+                                links,
+                                Some(definition),
+                                definition
+                                    .name
+                                    .as_bytes(),
+                                value.map(|text| text.as_ref()),
+                                append,
+                                inherited_number,
+                            )
+                        })
+                    })
+                }
+            } else {
+                let Some(value) = value else {
+                    release_monitors(&mut removed_monitors);
+                    ctx.error_fmt(|message| message.bytes(b"empty value"));
+                    break '_fail;
+                };
+                let value = build_c_string_or_fatal(|output| output.bytes(value));
+                let definition = definition.expect("an array option has a definition");
+                oo.set_array(definition, array_key, &value, append)
+            };
+            if let Err(error) = result {
+                release_monitors(&mut removed_monitors);
+                ctx.error_fmt(|message| {
+                    message.bytes(
+                        error
+                            .message()
+                            .as_ref(),
+                    )
+                });
+                break '_fail;
+            }
+            release_monitors(&mut removed_monitors);
+            if name_bytes.first() == Some(&b'@') && cmd_get_entry(self_0) == &raw const cmd_set_hook_entry {
+                hooks_add_event(name);
+            }
+            push_option_changes(core, name);
         }
         return Ok(CmdFlow::Normal);
     }

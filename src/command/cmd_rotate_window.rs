@@ -1,10 +1,8 @@
 use crate::app::server_fn::server_redraw_window;
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
+pub use crate::command::cmd_find::FindState;
 use crate::command::cmd_find::cmd_find_from_winlink_pane;
-pub use crate::command::cmd_find::cmd_find_state;
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{cmdq_get_current, cmdq_get_target};
-pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::mux::window::{Pane, WinLink, Window};
 use crate::mux::window::{
     window_pane_first, window_pane_last, window_pane_next, window_pane_previous, window_pane_resize,
     window_pop_zoom, window_push_zoom, window_set_active_pane,
@@ -12,23 +10,23 @@ use crate::mux::window::{
 use crate::ui::screen_redraw::redraw_invalidate_scene;
 use std::ptr;
 
-pub use crate::command::arguments::args_parse;
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+pub use crate::command::arguments::ArgumentParseSpec;
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_rotate_window_entry: cmd_entry = cmd_entry {
+pub static cmd_rotate_window_entry: CommandEntry = CommandEntry {
     name: c"rotate-window",
     alias: Some(c"rotatew"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"Dt:UZ",
         lower: 0,
         upper: 0,
         cb: None,
     },
     usage: c"[-DUZ] [-t target-window]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Window,
         flags: FindFlags::empty(),
@@ -38,18 +36,17 @@ pub static cmd_rotate_window_entry: cmd_entry = cmd_entry {
 };
 unsafe fn cmd_rotate_window_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    _io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     // SAFETY: command arguments remain live for the command execution.
     let arguments = &*crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
-    let mut current: *mut cmd_find_state = cmdq_get_current(item);
-    let target = cmdq_get_target(item);
-    let mut wl: *mut winlink = target.winlink();
+    let mut current: *mut FindState = ctx.current();
+    let target = ctx.target();
+    let mut wl: *mut WinLink = target.winlink();
     let winlink = &*wl;
-    let mut w: *mut window = winlink.window();
-    let mut wp: *mut window_pane = ptr::null_mut();
-    let mut wp2: *mut window_pane = ptr::null_mut();
+    let mut w: *mut Window = winlink.window();
+    let mut wp: *mut Pane = ptr::null_mut();
+    let mut wp2: *mut Pane = ptr::null_mut();
     let mut layout_cell = None;
     let mut sx: u32 = 0;
     let mut sy: u32 = 0;

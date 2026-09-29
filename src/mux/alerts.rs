@@ -1,23 +1,25 @@
-use crate::app::server::clients as server_clients;
+use crate::app::core::CoreHandle;
+use crate::app::server::server_clients;
 use crate::app::server_fn::server_status_session;
+use crate::config::options::{OptionOwner, number as option_number};
 use crate::mux::model::WindowKey;
-pub use crate::mux::session::session;
+pub use crate::mux::session::Session;
 
-pub use crate::mux::window::{window, winlink};
+pub use crate::mux::window::{WinLink, Window};
 use crate::mux::window::{
     window_add_ref, window_remove_ref, window_winlinks_first, window_winlinks_next, windows_first, windows_next,
     winlinks_first, winlinks_next,
 };
 use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
-pub use crate::terminal::tty::tty_code_code;
+pub use crate::terminal::tty::TtyCode;
 use crate::terminal::tty::tty_putcode;
 use crate::ui::status::status_message_set;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::ffi::c_char;
 use std::time::Duration;
 use tokio::time::Instant;
 
-use crate::events::events_fire_winlink;
+use crate::events::{Notification, NotificationData, events_fire};
 
 pub const ALERT_ANY: i32 = 1;
 pub const ALERT_CURRENT: i32 = 2;
@@ -32,10 +34,14 @@ pub const WINLINK_BELL: i32 = 0x1;
 pub const WINLINK_ACTIVITY: i32 = 0x2;
 pub const WINLINK_SILENCE: i32 = 0x4;
 use crate::mux::session::SessionFlags;
-pub const CLIENT_CONTROL: i32 = 0x2000;
-static mut alerts_fired: bool = false;
-static mut queued_alert_windows: VecDeque<WindowKey> = VecDeque::new();
-pub(crate) unsafe fn alerts_handle_silence_due(window_pointer: *mut window, due: DueDeadline) {
+
+#[derive(Default)]
+pub(crate) struct AlertState {
+    fired: Cell<bool>,
+    queued_windows: RefCell<VecDeque<WindowKey>>,
+}
+
+pub(crate) unsafe fn alerts_handle_silence_due(window_pointer: *mut Window, due: DueDeadline) {
     let Some(key) = (*window_pointer).key else {
         return;
     };
@@ -50,20 +56,31 @@ pub(crate) unsafe fn alerts_handle_silence_due(window_pointer: *mut window, due:
     );
     alerts_queue(window_pointer, WINDOW_SILENCE);
 }
-pub(crate) unsafe fn alerts_handle_dispatch_due(due: DueDeadline) {
+pub(crate) unsafe fn alerts_handle_dispatch_due(model: CoreHandle, due: DueDeadline) {
     if due.owner != DeadlineOwner::Role || due.kind != DeadlineKind::AlertsDispatch {
         return;
     }
-    let queue = &raw mut queued_alert_windows;
-    let mut current_key = (*queue)
-        .front()
-        .copied();
+    let mut current_key = model
+        .state()
+        .with_alert_state(|state| {
+            state
+                .queued_windows
+                .borrow()
+                .front()
+                .copied()
+        });
     while let Some(key) = current_key {
         // C's SAFE traversal captures the next item before callbacks can append to the tail.
-        let next_key = (*queue)
-            .get(1)
-            .copied();
-        let window_pointer = alerts_find_window(key);
+        let next_key = model
+            .state()
+            .with_alert_state(|state| {
+                state
+                    .queued_windows
+                    .borrow()
+                    .get(1)
+                    .copied()
+            });
+        let window_pointer = alerts_find_window(model, key);
         let alerts = alerts_check_all(window_pointer);
         {
             let window = &mut *window_pointer;
@@ -75,42 +92,50 @@ pub(crate) unsafe fn alerts_handle_dispatch_due(due: DueDeadline) {
             );
             window.alerts_queued = false;
         }
-        let removed = (*queue)
-            .pop_front()
-            .expect("alert queue shortened during dispatch");
+        let removed = model
+            .state()
+            .with_alert_state(|state| {
+                state
+                    .queued_windows
+                    .borrow_mut()
+                    .pop_front()
+                    .expect("alert queue shortened during dispatch")
+            });
         debug_assert_eq!(removed, key);
         (*window_pointer).flags &= !WINDOW_ALERTFLAGS;
-        window_remove_ref(window_pointer, b"alerts_dispatch\0".as_ptr() as *const c_char);
+        window_remove_ref(window_pointer, c"alerts_dispatch".as_ptr());
         current_key = next_key;
     }
-    alerts_fired = false;
+    model
+        .state()
+        .with_alert_state(|state| {
+            state
+                .fired
+                .set(false)
+        });
 }
 
-unsafe fn alerts_find_window(key: WindowKey) -> *mut window {
-    // Queue membership pins each window, so one live window can provide the role's registry handle.
-    let first_window_pointer = windows_first();
-    if first_window_pointer.is_null() {
-        crate::fatalx!("alert queue window is not registered");
-    }
-    let model = (*first_window_pointer)
-        .model
-        .expect("registered window has no model handle");
+unsafe fn alerts_find_window(model: CoreHandle, key: WindowKey) -> *mut Window {
     let window_pointer = model.with_registry(|registry| {
         registry
-            .window(key)
-            .map(|window| (window as *const window).cast_mut())
+            .window_storage(key)
+            .map(|window| (window as *const Window).cast_mut())
     });
     match window_pointer {
         Some(window_pointer) => window_pointer,
         None => crate::fatalx!("alert queue window is not registered"),
     }
 }
-unsafe fn alerts_action_applies(winlink_pointer: *mut winlink, name: &[u8]) -> bool {
+unsafe fn alerts_action_applies(winlink_pointer: *mut WinLink, name: &[u8]) -> bool {
     let winlink = &*winlink_pointer;
     let session = &*winlink.session();
-    // SAFETY: a live session owns its option store for the duration of this check.
-    let options = &mut *session.options;
-    let action = options.number(name) as i32;
+    let action = option_number(
+        winlink
+            .model
+            .state(),
+        OptionOwner::Session(winlink.session),
+        name,
+    ) as i32;
     if action == ALERT_ANY {
         return true;
     }
@@ -122,13 +147,13 @@ unsafe fn alerts_action_applies(winlink_pointer: *mut winlink, name: &[u8]) -> b
     }
     false
 }
-unsafe fn alerts_check_all(window_pointer: *mut window) -> i32 {
+unsafe fn alerts_check_all(window_pointer: *mut Window) -> i32 {
     let mut alerts = alerts_check_bell(window_pointer);
     alerts |= alerts_check_activity(window_pointer);
     alerts |= alerts_check_silence(window_pointer);
     alerts
 }
-pub unsafe fn alerts_check_session(session_pointer: *mut session) {
+pub unsafe fn alerts_check_session(session_pointer: *mut Session) {
     let mut winlink_pointer = winlinks_first(&raw mut (*session_pointer).windows);
     while !winlink_pointer.is_null() {
         let winlink = &*winlink_pointer;
@@ -136,21 +161,21 @@ pub unsafe fn alerts_check_session(session_pointer: *mut session) {
         winlink_pointer = winlinks_next(winlink_pointer);
     }
 }
-unsafe fn alerts_enabled(window_pointer: *mut window, flags: i32) -> bool {
-    // SAFETY: the registered window owns its option store for the duration of this check.
-    let options = &mut *(*window_pointer).options;
+unsafe fn alerts_enabled(window: &Window, flags: i32) -> bool {
+    let model = window.model();
+    let owner = window.option_owner();
     if flags & WINDOW_BELL != 0 {
-        if options.number(b"monitor-bell") != 0 {
+        if option_number(model.state(), owner, b"monitor-bell") != 0 {
             return true;
         }
     }
     if flags & WINDOW_ACTIVITY != 0 {
-        if options.number(b"monitor-activity") != 0 {
+        if option_number(model.state(), owner, b"monitor-activity") != 0 {
             return true;
         }
     }
     if flags & WINDOW_SILENCE != 0 {
-        if options.number(b"monitor-silence") != 0 {
+        if option_number(model.state(), owner, b"monitor-silence") != 0 {
             return true;
         }
     }
@@ -159,32 +184,28 @@ unsafe fn alerts_enabled(window_pointer: *mut window, flags: i32) -> bool {
 pub unsafe fn alerts_reset_all() {
     let mut window_pointer = windows_first();
     while !window_pointer.is_null() {
-        alerts_reset(window_pointer);
+        alerts_reset(&mut *window_pointer);
         window_pointer = windows_next(window_pointer);
     }
 }
-unsafe fn alerts_reset(window_pointer: *mut window) {
-    let model = (*window_pointer)
-        .model
-        .expect("registered window has no model handle");
-    let key = (*window_pointer)
+unsafe fn alerts_reset(window: &mut Window) {
+    let model = window.model();
+    let key = window
         .key
         .expect("registered window has no model key");
     let owner = DeadlineOwner::Window(key);
-    (*window_pointer).flags &= !WINDOW_SILENCE;
+    window.flags &= !WINDOW_SILENCE;
     model.disarm(owner, DeadlineKind::WindowSilenceAlert);
-    // SAFETY: the registered window owns its option store while its alert deadline is updated.
-    let options = &mut *(*window_pointer).options;
-    let delay = options.number(b"monitor-silence") as u64;
+    let delay = option_number(model.state(), OptionOwner::Window(key), b"monitor-silence") as u64;
     crate::log_debug!(
         "@{} alerts timer reset {}",
-        (*window_pointer)
+        window
             .id
             .get(),
         delay as u32
     );
     if delay != 0 {
-        let order = (*window_pointer)
+        let order = window
             .silence_deadline_order
             .expect("registered window has no silence deadline order");
         if model
@@ -195,8 +216,8 @@ unsafe fn alerts_reset(window_pointer: *mut window) {
         }
     }
 }
-pub unsafe fn alerts_queue(window_pointer: *mut window, flags: i32) {
-    alerts_reset(window_pointer);
+pub unsafe fn alerts_queue(window_pointer: *mut Window, flags: i32) {
+    alerts_reset(&mut *window_pointer);
     {
         let window = &mut *window_pointer;
         if window.flags & flags != flags {
@@ -209,32 +230,43 @@ pub unsafe fn alerts_queue(window_pointer: *mut window, flags: i32) {
             );
         }
     }
-    if alerts_enabled(window_pointer, flags) {
+    if alerts_enabled(&*window_pointer, flags) {
+        let model = (*window_pointer).model();
         if !(*window_pointer).alerts_queued {
             let key = (*window_pointer)
                 .key
                 .expect("registered window has no model key");
-            let queue = &raw mut queued_alert_windows;
-            if (*queue)
-                .try_reserve(1)
-                .is_err()
-            {
-                crate::fatalx!("out of memory");
-            }
-            (*window_pointer).alerts_queued = true;
-            (*queue).push_back(key);
-            window_add_ref(window_pointer, b"alerts_queue\0".as_ptr() as *const c_char);
+            model
+                .state()
+                .with_alert_state(|state| {
+                    let mut queue = state
+                        .queued_windows
+                        .borrow_mut();
+                    if queue
+                        .try_reserve(1)
+                        .is_err()
+                    {
+                        crate::fatalx!("out of memory");
+                    }
+                    (*window_pointer).alerts_queued = true;
+                    queue.push_back(key);
+                });
+            window_add_ref(window_pointer, c"alerts_queue".as_ptr());
         }
-        if !alerts_fired {
+        if !model
+            .state()
+            .with_alert_state(|state| {
+                state
+                    .fired
+                    .get()
+            })
+        {
             crate::log_debug!(
                 "alerts check queued (by @{})",
                 (*window_pointer)
                     .id
                     .get()
             );
-            let model = (*window_pointer)
-                .model
-                .expect("registered window has no model handle");
             let order = match model.role_deadline_order(DeadlineKind::AlertsDispatch) {
                 Ok(order) => order,
                 Err(_) => crate::fatalx!("out of memory"),
@@ -245,12 +277,18 @@ pub unsafe fn alerts_queue(window_pointer: *mut window, flags: i32) {
             {
                 crate::fatalx!("out of memory");
             }
-            alerts_fired = true;
+            model
+                .state()
+                .with_alert_state(|state| {
+                    state
+                        .fired
+                        .set(true)
+                });
         }
     }
 }
 // Each check re-arms the per-session "alerted" latch for every session linking the window.
-unsafe fn alerts_clear_session_alerted(window: *mut window) {
+unsafe fn alerts_clear_session_alerted(window: *mut Window) {
     let mut winlink_pointer = window_winlinks_first(window);
     while let Some(winlink) = winlink_pointer.as_ref() {
         let session = &mut *winlink.session();
@@ -260,13 +298,14 @@ unsafe fn alerts_clear_session_alerted(window: *mut window) {
         winlink_pointer = window_winlinks_next(window, winlink_pointer);
     }
 }
-unsafe fn alerts_check_bell(window_pointer: *mut window) -> i32 {
+unsafe fn alerts_check_bell(window_pointer: *mut Window) -> i32 {
     if !(*window_pointer).flags & WINDOW_BELL != 0 {
         return 0 as i32;
     }
-    // SAFETY: the registered window owns its option store during alert dispatch.
-    let options = &mut *(*window_pointer).options;
-    if options.number(b"monitor-bell") == 0 {
+    let window = &*window_pointer;
+    let model = window.model();
+    let owner = window.option_owner();
+    if option_number(model.state(), owner, b"monitor-bell") == 0 {
         return 0 as i32;
     }
     alerts_clear_session_alerted(window_pointer);
@@ -280,7 +319,7 @@ unsafe fn alerts_check_bell(window_pointer: *mut window) -> i32 {
             server_status_session(session_pointer);
         }
         if alerts_action_applies(winlink_pointer, b"bell-action") {
-            events_fire_winlink(b"alert-bell\0".as_ptr() as *const c_char, winlink_pointer);
+            events_fire(Notification::AlertBell(NotificationData::for_winlink(&mut *winlink_pointer)));
             if !(*session_pointer)
                 .flags
                 .contains(SessionFlags::ALERTED)
@@ -295,13 +334,14 @@ unsafe fn alerts_check_bell(window_pointer: *mut window) -> i32 {
     }
     WINDOW_BELL
 }
-unsafe fn alerts_check_activity(window_pointer: *mut window) -> i32 {
+unsafe fn alerts_check_activity(window_pointer: *mut Window) -> i32 {
     if !(*window_pointer).flags & WINDOW_ACTIVITY != 0 {
         return 0 as i32;
     }
-    // SAFETY: the registered window owns its option store during alert dispatch.
-    let options = &mut *(*window_pointer).options;
-    if options.number(b"monitor-activity") == 0 {
+    let window = &*window_pointer;
+    let model = window.model();
+    let owner = window.option_owner();
+    if option_number(model.state(), owner, b"monitor-activity") == 0 {
         return 0 as i32;
     }
     alerts_clear_session_alerted(window_pointer);
@@ -316,7 +356,7 @@ unsafe fn alerts_check_activity(window_pointer: *mut window) -> i32 {
                 server_status_session(session_pointer);
             }
             if alerts_action_applies(winlink_pointer, b"activity-action") {
-                events_fire_winlink(b"alert-activity\0".as_ptr() as *const c_char, winlink_pointer);
+                events_fire(Notification::AlertActivity(NotificationData::for_winlink(&mut *winlink_pointer)));
                 if !(*session_pointer)
                     .flags
                     .contains(SessionFlags::ALERTED)
@@ -332,13 +372,14 @@ unsafe fn alerts_check_activity(window_pointer: *mut window) -> i32 {
     }
     WINDOW_ACTIVITY
 }
-unsafe fn alerts_check_silence(window_pointer: *mut window) -> i32 {
+unsafe fn alerts_check_silence(window_pointer: *mut Window) -> i32 {
     if !(*window_pointer).flags & WINDOW_SILENCE != 0 {
         return 0 as i32;
     }
-    // SAFETY: the registered window owns its option store during alert dispatch.
-    let options = &mut *(*window_pointer).options;
-    if options.number(b"monitor-silence") == 0 {
+    let window = &*window_pointer;
+    let model = window.model();
+    let owner = window.option_owner();
+    if option_number(model.state(), owner, b"monitor-silence") == 0 {
         return 0 as i32;
     }
     alerts_clear_session_alerted(window_pointer);
@@ -353,7 +394,7 @@ unsafe fn alerts_check_silence(window_pointer: *mut window) -> i32 {
                 server_status_session(session_pointer);
             }
             if alerts_action_applies(winlink_pointer, b"silence-action") {
-                events_fire_winlink(b"alert-silence\0".as_ptr() as *const c_char, winlink_pointer);
+                events_fire(Notification::AlertSilence(NotificationData::for_winlink(&mut *winlink_pointer)));
                 if !(*session_pointer)
                     .flags
                     .contains(SessionFlags::ALERTED)
@@ -369,21 +410,26 @@ unsafe fn alerts_check_silence(window_pointer: *mut window) -> i32 {
     }
     WINDOW_SILENCE
 }
-unsafe fn alerts_set_message(winlink_pointer: *mut winlink, alert_type: &[u8], option: &[u8]) {
+unsafe fn alerts_set_message(winlink_pointer: *mut WinLink, alert_type: &[u8], option: &[u8]) {
     // Messaging clients changes neither the link nor its session.
     let winlink = &*winlink_pointer;
     let session_pointer = winlink.session();
     let session = &*session_pointer;
-    // SAFETY: a live session owns its option store while the alert is delivered.
-    let options = &mut *session.options;
-    let visual = options.number(option) as i32;
-    let mut client_pointer = server_clients.tqh_first;
-    while !client_pointer.is_null() {
-        if !((*client_pointer).session != session_pointer
-            || (*client_pointer).flags & CLIENT_CONTROL as u64 != 0)
+    let visual = option_number(
+        winlink
+            .model
+            .state(),
+        OptionOwner::Session(winlink.session),
+        option,
+    ) as i32;
+    for client_pointer in server_clients!(snapshot) {
+        if !((*client_pointer).session() != session_pointer
+            || (*client_pointer)
+                .flags
+                .intersects(crate::app::server_client::ClientFlags::CONTROL))
         {
             if visual == VISUAL_OFF || visual == VISUAL_BOTH {
-                tty_putcode(&raw mut (*client_pointer).tty, tty_code_code::TTYC_BEL);
+                tty_putcode(&raw mut (*client_pointer).tty, TtyCode::TTYC_BEL);
             }
             if visual != VISUAL_OFF {
                 if session.current() == winlink_pointer {
@@ -399,8 +445,73 @@ unsafe fn alerts_set_message(winlink_pointer: *mut winlink, alert_type: &[u8], o
                 }
             }
         }
-        client_pointer = (*client_pointer)
-            .entry
-            .tqe_next;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::core::CoreState;
+    use crate::runtime::slots::GenerationalKey;
+
+    use super::*;
+
+    #[test]
+    fn alert_schedule_state_is_fifo_and_role_local() {
+        let first = CoreState::new();
+        let second = CoreState::new();
+        let first_handle = first.handle();
+        let second_handle = second.handle();
+        let first_window = WindowKey::from_parts(1, 1).unwrap();
+        let second_window = WindowKey::from_parts(2, 1).unwrap();
+
+        unsafe {
+            first_handle
+                .state()
+                .with_alert_state(|state| {
+                    state
+                        .fired
+                        .set(true);
+                    state
+                        .queued_windows
+                        .borrow_mut()
+                        .extend([first_window, second_window]);
+                });
+            assert!(
+                first_handle
+                    .state()
+                    .with_alert_state(|state| {
+                        state
+                            .fired
+                            .get()
+                    })
+            );
+            assert!(
+                !second_handle
+                    .state()
+                    .with_alert_state(|state| {
+                        state
+                            .fired
+                            .get()
+                    })
+            );
+            assert_eq!(
+                first_handle
+                    .state()
+                    .with_alert_state(|state| state
+                        .queued_windows
+                        .borrow_mut()
+                        .pop_front()),
+                Some(first_window)
+            );
+            assert_eq!(
+                first_handle
+                    .state()
+                    .with_alert_state(|state| state
+                        .queued_windows
+                        .borrow_mut()
+                        .pop_front()),
+                Some(second_window)
+            );
+        }
     }
 }

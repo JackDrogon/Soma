@@ -70,3 +70,4 @@ pub mod cmd_swap_window;
 pub mod cmd_switch_client;
 pub mod cmd_unbind_key;
 pub mod cmd_wait_for;
+pub mod option_target;

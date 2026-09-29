@@ -1,59 +1,56 @@
 use crate::app::core::CoreHandle;
 use crate::app::log::LogBytes;
-pub use crate::app::server_client::{client, key_event};
+pub use crate::app::server_client::Client;
 use crate::app::server_client::{server_client_clear_overlay, server_client_get_cwd};
-use crate::app::tmux::checkshell_bytes;
+use crate::app::tmux::checkshell;
 use crate::config::key_string::Key;
-use crate::environment::{Environment, environ_create, environ_free};
+use crate::environment::Environment;
 
-pub use crate::terminal::tty::tty;
+pub use crate::terminal::tty::Tty;
 use crate::terminal::tty::tty_window_offset;
 use bstr::BString;
-use std::ffi::CStr;
 use std::ptr;
 
 use crate::command::arguments::Args;
 use crate::command::arguments::args_to_vector;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd::{cmd_append_argv, cmd_free_argv, cmd_get_args};
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_event, cmdq_get_target, cmdq_get_target_client};
-use crate::config::options::{options_find_choice, options_table_entry};
-pub use crate::format::draw::{style_range, style_ranges};
-use crate::format::{format_create_from_target, format_free, format_single_from_target_bytes};
+use crate::command::cmd_queue::CmdCtx;
+use crate::config::options::{OptionOwner, number as option_number, string as option_string};
+use crate::format::{FormatTree, format_single_from_target};
 use crate::terminal::style::RangeType;
-pub use crate::ui::menu::{box_lines, menu, menu_item};
+pub use crate::ui::menu::{BoxLines, Menu, MenuItem};
 use crate::ui::menu::{menu_add_item, menu_create, menu_display, menu_free};
 use crate::ui::popup::{popup_display, popup_modify, popup_present};
 use crate::ui::status::{status_at_line, status_line_size};
 
-pub use crate::command::arguments::{args_parse, args_parse_type};
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+pub use crate::command::arguments::{ArgumentParseKind, ArgumentParseSpec};
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
 use crate::platform::bytes::build_c_string_or_fatal;
 pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::UINT_MAX;
 use crate::platform::libc_bindings::strtol;
-pub const CLIENT_CONTROL: i32 = 0x2000 as i32;
+
 pub const MENU_NOMOUSE: i32 = 0x1 as i32;
 pub const MENU_STAYOPEN: i32 = 0x4 as i32;
 pub const POPUP_CLOSEEXIT: i32 = 0x1 as i32;
 pub const POPUP_CLOSEEXITZERO: i32 = 0x2 as i32;
 pub const POPUP_CLOSEANYKEY: i32 = 0x4 as i32;
-pub static cmd_display_menu_entry: cmd_entry = cmd_entry {
+pub static cmd_display_menu_entry: CommandEntry = CommandEntry {
     name: c"display-menu",
     alias: Some(c"menu"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"b:c:C:H:s:S:MOt:T:x:y:",
         lower: 1,
         upper: -1,
         cb: Some(cmd_display_menu_args_parse),
     },
     usage: c"[-MO] [-b border-lines] [-c target-client] [-C starting-choice] [-H selected-style] [-s style] [-S border-style] [-t target-pane] [-T title] [-x position] [-y position] name [key] [command] ...",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Pane,
         flags: FindFlags::empty(),
@@ -61,18 +58,18 @@ pub static cmd_display_menu_entry: cmd_entry = cmd_entry {
     flags: CmdEntryFlags::AFTER_HOOK.union(CmdEntryFlags::CLIENT_C_FLAG),
     exec: cmd_display_menu_exec,
 };
-pub static cmd_display_popup_entry: cmd_entry = cmd_entry {
+pub static cmd_display_popup_entry: CommandEntry = CommandEntry {
     name: c"display-popup",
     alias: Some(c"popup"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"Bb:Cc:d:e:Eh:kNs:S:t:T:w:x:y:",
         lower: 0,
         upper: -1,
         cb: None,
     },
     usage: c"[-BCEkN] [-b border-lines] [-c target-client] [-d start-directory] [-e environment] [-h height] [-s style] [-S border-style] [-t target-pane] [-T title] [-w width] [-x position] [-y position] [shell-command [argument ...]]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Pane,
         flags: FindFlags::empty(),
@@ -84,13 +81,13 @@ unsafe fn cmd_display_menu_args_parse(
     args: *mut Args,
     index: u32,
     _cause: *mut *mut ::core::ffi::c_char,
-) -> args_parse_type {
+) -> ArgumentParseKind {
     // SAFETY: the parser owns `args` for the duration of this callback.
     let arguments = &*args;
     let mut argument_index: u32 = 0;
-    let mut r#type: args_parse_type = args_parse_type::ARGS_PARSE_STRING;
+    let mut r#type: ArgumentParseKind = ArgumentParseKind::ARGS_PARSE_STRING;
     loop {
-        r#type = args_parse_type::ARGS_PARSE_STRING;
+        r#type = ArgumentParseKind::ARGS_PARSE_STRING;
         if argument_index == index {
             break;
         }
@@ -101,13 +98,13 @@ unsafe fn cmd_display_menu_args_parse(
         if value.is_empty() {
             continue;
         }
-        r#type = args_parse_type::ARGS_PARSE_STRING;
+        r#type = ArgumentParseKind::ARGS_PARSE_STRING;
         let key_index = argument_index;
         argument_index += 1;
         if key_index == index {
             break;
         }
-        r#type = args_parse_type::ARGS_PARSE_COMMANDS_OR_STRING;
+        r#type = ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING;
         let command_index = argument_index;
         argument_index += 1;
         if command_index == index {
@@ -122,21 +119,20 @@ fn popup_clamp_position(position: i64, size: u32, client_size: u32) -> u32 {
 
 unsafe fn cmd_display_menu_get_popup_pos(
     core: CoreHandle,
-    mut tc: *mut client,
-    mut item: *mut cmdq_item,
+    mut tc: *mut Client,
+    ctx: &CmdCtx<'_, '_>,
     arguments: &Args,
     mut px: *mut u32,
     mut py: *mut u32,
     mut w: u32,
     mut h: u32,
 ) -> i32 {
-    let mut tty: *mut tty = &raw mut (*tc).tty;
-    let target = cmdq_get_target(item);
-    let mut event: *mut key_event = cmdq_get_event(item);
+    let mut tty: *mut Tty = &raw mut (*tc).tty;
+    let target = ctx.target();
+    let event = &mut *ctx.event();
     let winlink = &*target.winlink();
     let pane = &*target.pane();
-    let mut ranges: *mut style_ranges = ptr::null_mut();
-    let mut sr: *mut style_range = ptr::null_mut();
+    let mut status_range_start = None;
     let mut top: i32 = 0;
     let mut line: u32 = 0;
     let mut ox: u32 = 0;
@@ -149,10 +145,9 @@ unsafe fn cmd_display_menu_get_popup_pos(
     if w > (*tty).width || h > (*tty).height {
         return 0 as i32;
     }
-    let format_tree = format_create_from_target(core, item);
-    // SAFETY: `format_tree` is uniquely owned until `format_free` below.
+    let mut format_tree = FormatTree::from_target(core, ctx.item_id());
     let tree = &mut *format_tree;
-    if (*event)
+    if event
         .m
         .valid
     {
@@ -160,7 +155,7 @@ unsafe fn cmd_display_menu_get_popup_pos(
             write!(
                 message,
                 "{}",
-                (*event)
+                event
                     .m
                     .x
             )
@@ -169,7 +164,7 @@ unsafe fn cmd_display_menu_get_popup_pos(
             write!(
                 message,
                 "{}",
-                (*event)
+                event
                     .m
                     .y
             )
@@ -196,35 +191,31 @@ unsafe fn cmd_display_menu_get_popup_pos(
             top = 0 as i32;
         }
         let client = &*tc;
-        let session = &*client.session;
-        position = (&mut *session.options).number(b"status-position") as u32;
+        let session_owner = OptionOwner::Session(
+            target
+                .session_key()
+                .expect("popup target has a session"),
+        );
+        position = option_number(ctx.core(), session_owner, b"status-position") as u32;
         line = 0 as u32;
         while line < lines {
-            let client = &mut *tc;
-            let status_entry = &mut *client
+            let status_entry = &client
                 .status
-                .entries
-                .as_mut_ptr()
-                .offset(line as isize);
-            ranges = &raw mut status_entry.ranges;
-            sr = (*ranges).tqh_first;
-            while !sr.is_null() {
-                if (*sr).r#type == RangeType::Window {
-                    if (*sr).argument == winlink.idx as u32 {
-                        break;
-                    }
-                }
-                sr = (*sr)
-                    .entry
-                    .tqe_next;
-            }
-            if !sr.is_null() {
+                .entries[line as usize];
+            status_range_start = status_entry
+                .ranges
+                .iter()
+                .find(|range| {
+                    range.range_type == RangeType::Window && range.range_argument == winlink.idx as u32
+                })
+                .map(|range| range.start);
+            if status_range_start.is_some() {
                 break;
             }
             line += 1;
         }
-        if !sr.is_null() {
-            tree.add(b"popup_window_status_line_x", |message| write!(message, "{}", (*sr).start));
+        if let Some(range_start) = status_range_start {
+            tree.add(b"popup_window_status_line_x", |message| write!(message, "{range_start}"));
             if position == 0 as u32 {
                 tree.add(b"popup_window_status_line_y", |message| {
                     write!(
@@ -275,11 +266,11 @@ unsafe fn cmd_display_menu_get_popup_pos(
     } else {
         tree.add(b"popup_centre_y", |message| write!(message, "{n}"));
     }
-    if (*event)
+    if event
         .m
         .valid
     {
-        n = (*event)
+        n = event
             .m
             .x as i64
             - (w / 2) as i64;
@@ -290,7 +281,7 @@ unsafe fn cmd_display_menu_get_popup_pos(
         }
         // Wraps like C: mouse coordinates are terminal input, and y - h/2 is unsigned.
         n = i64::from(
-            (*event)
+            event
                 .m
                 .y
                 .wrapping_sub(h / 2),
@@ -300,7 +291,7 @@ unsafe fn cmd_display_menu_get_popup_pos(
         } else {
             tree.add(b"popup_mouse_centre_y", |message| write!(message, "{n}"));
         }
-        n = (*event)
+        n = event
             .m
             .y as i64
             + h as i64;
@@ -319,7 +310,7 @@ unsafe fn cmd_display_menu_get_popup_pos(
         }
         // Wraps like C: mouse y minus popup height is unsigned before the signed comparison.
         n = i64::from(
-            (*event)
+            event
                 .m
                 .y
                 .wrapping_sub(h),
@@ -408,26 +399,25 @@ unsafe fn cmd_display_menu_get_popup_pos(
         *py,
         h,
     );
-    format_free(format_tree);
+    drop(format_tree);
     1
 }
 unsafe fn cmd_display_menu_get_menu_pos(
     core: CoreHandle,
-    mut tc: *mut client,
-    mut item: *mut cmdq_item,
+    mut tc: *mut Client,
+    ctx: &CmdCtx<'_, '_>,
     arguments: &Args,
     mut px: *mut u32,
     mut py: *mut u32,
     mut w: u32,
     mut h: u32,
 ) -> i32 {
-    let target = cmdq_get_target(item);
-    let mut event: *mut key_event = cmdq_get_event(item);
+    let target = ctx.target();
+    let event = &mut *ctx.event();
     let winlink = &*target.winlink();
     let window = &*target.window();
     let pane = &*target.pane();
-    let mut ranges: *mut style_ranges = ptr::null_mut();
-    let mut sr: *mut style_range = ptr::null_mut();
+    let mut status_range_start = None;
     let mut line: u32 = 0;
     let mut ox: u32 = 0;
     let mut oy: u32 = 0;
@@ -443,52 +433,51 @@ unsafe fn cmd_display_menu_get_menu_pos(
     max_x = if window.sx > w { i64::from(window.sx - w) } else { 0 };
     max_y = if window.sy > h { i64::from(window.sy - h) } else { 0 };
     tty_window_offset(&raw mut (*tc).tty, &raw mut ox, &raw mut oy, &raw mut sx, &raw mut sy);
-    let format_tree = format_create_from_target(core, item);
-    // SAFETY: `format_tree` is uniquely owned until `format_free` below.
+    let mut format_tree = FormatTree::from_target(core, ctx.item_id());
     let tree = &mut *format_tree;
-    if (*event)
+    if event
         .m
         .valid
     {
         // Wraps like C: terminal mouse coordinates plus the viewport offset are u32.
         mouse_x = i64::from(
-            (*event)
+            event
                 .m
                 .x
                 .wrapping_add(ox),
         );
-        if (*event)
+        if event
             .m
             .status_at
             == 0 as i32
         {
-            if (*event)
+            if event
                 .m
                 .y
-                >= (*event)
+                >= event
                     .m
                     .status_lines
             {
                 mouse_y = (i64::from(
-                    (*event)
+                    event
                         .m
                         .y,
                 ) - i64::from(
-                    (*event)
+                    event
                         .m
                         .status_lines,
                 ) + i64::from(oy)) as i64;
             } else {
                 mouse_y = oy as i64;
             }
-        } else if (*event)
+        } else if event
             .m
             .status_at
             > 0 as i32
-            && (*event)
+            && event
                 .m
                 .y
-                >= (*event)
+                >= event
                     .m
                     .status_at as u32
         {
@@ -500,7 +489,7 @@ unsafe fn cmd_display_menu_get_menu_pos(
         } else {
             // Wraps like C: terminal mouse coordinates plus the viewport offset are u32.
             mouse_y = i64::from(
-                (*event)
+                event
                     .m
                     .y
                     .wrapping_add(oy),
@@ -513,36 +502,32 @@ unsafe fn cmd_display_menu_get_menu_pos(
     tree.add(b"popup_last_y", |message| write!(message, "{}", window.menu_last_py + h));
     lines = status_line_size(tc);
     let client = &*tc;
-    let session = &*client.session;
-    position = (&mut *session.options).number(b"status-position") as u32;
+    let session_owner = OptionOwner::Session(
+        target
+            .session_key()
+            .expect("menu target has a session"),
+    );
+    position = option_number(ctx.core(), session_owner, b"status-position") as u32;
     if status_at_line(tc) != -1 as i32 && lines != 0 as u32 {
         line = 0 as u32;
         while line < lines {
-            let client = &mut *tc;
-            let status_entry = &mut *client
+            let status_entry = &client
                 .status
-                .entries
-                .as_mut_ptr()
-                .offset(line as isize);
-            ranges = &raw mut status_entry.ranges;
-            sr = (*ranges).tqh_first;
-            while !sr.is_null() {
-                if (*sr).r#type == RangeType::Window {
-                    if (*sr).argument == winlink.idx as u32 {
-                        break;
-                    }
-                }
-                sr = (*sr)
-                    .entry
-                    .tqe_next;
-            }
-            if !sr.is_null() {
+                .entries[line as usize];
+            status_range_start = status_entry
+                .ranges
+                .iter()
+                .find(|range| {
+                    range.range_type == RangeType::Window && range.range_argument == winlink.idx as u32
+                })
+                .map(|range| range.start);
+            if status_range_start.is_some() {
                 break;
             }
             line += 1;
         }
-        if !sr.is_null() {
-            tree.add(b"popup_window_status_line_x", |message| write!(message, "{}", (*sr).start + ox));
+        if let Some(range_start) = status_range_start {
+            tree.add(b"popup_window_status_line_x", |message| write!(message, "{}", range_start + ox));
             if position == 0 as u32 {
                 tree.add(b"popup_window_status_line_y", |message| write!(message, "{h}"));
             } else {
@@ -569,7 +554,7 @@ unsafe fn cmd_display_menu_get_menu_pos(
     } else {
         tree.add(b"popup_centre_y", |message| write!(message, "{n}"));
     }
-    if (*event)
+    if event
         .m
         .valid
     {
@@ -667,22 +652,21 @@ unsafe fn cmd_display_menu_get_menu_pos(
         *py,
         h,
     );
-    format_free(format_tree);
+    drop(format_tree);
     1
 }
 unsafe fn cmd_display_menu_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     let args = cmd_get_args((command as *const Command).cast_mut());
     // SAFETY: command arguments outlive command execution and are not mutated here.
     let arguments = &*args;
-    let target = cmdq_get_target(item);
-    let mut event: *mut key_event = cmdq_get_event(item);
-    let mut tc: *mut client = cmdq_get_target_client(item);
-    let mut menu: *mut menu = ptr::null_mut();
-    let mut lines: box_lines = box_lines::BOX_LINES_DEFAULT;
+    let target = ctx.target();
+    let event = &mut *ctx.event();
+    let mut tc: *mut Client = ctx.target_client();
+    let mut menu: *mut Menu = ptr::null_mut();
+    let mut lines: BoxLines = BoxLines::BOX_LINES_DEFAULT;
     let mut flags: i32 = 0 as i32;
     let mut starting_choice: i32 = 0 as i32;
     let mut px: u32 = 0;
@@ -703,7 +687,7 @@ unsafe fn cmd_display_menu_exec(
                 match arguments.number(b'C', 0, UINT_MAX as i64) {
                     Ok(choice) => starting_choice = choice as i32,
                     Err(cause) => {
-                        cmdq_error_fmt(item, |message| {
+                        ctx.error_fmt(|message| {
                             message.bytes(b"starting choice ");
                             message.bytes(cause);
                         });
@@ -713,7 +697,7 @@ unsafe fn cmd_display_menu_exec(
             }
         }
         let title = match arguments.get(b'T') {
-            Some(format) => format_single_from_target_bytes(io.core_handle(), item, format),
+            Some(format) => format_single_from_target(ctx.core_handle(), ctx.item_id(), format),
             None => BString::default(),
         };
         menu = menu_create(build_c_string_or_fatal(|output| output.bytes(&title)).as_ptr());
@@ -725,9 +709,9 @@ unsafe fn cmd_display_menu_exec(
                 .expect("argument index is in range");
             argument_index += 1;
             if name.is_empty() {
-                menu_add_item(menu, ptr::null(), item, tc, target);
+                menu_add_item(menu, ptr::null(), Some(ctx.item_id()), tc, target);
             } else if count - argument_index < 2 {
-                cmdq_error_fmt(item, |message| message.bytes(b"not enough arguments"));
+                ctx.error_fmt(|message| message.bytes(b"not enough arguments"));
                 break '_fail;
             } else {
                 let key_name = arguments
@@ -745,22 +729,22 @@ unsafe fn cmd_display_menu_exec(
 
                 let name = build_c_string_or_fatal(|output| output.bytes(name));
                 let command = build_c_string_or_fatal(|output| output.bytes(command));
-                let mut menu_item = menu_item {
+                let mut menu_item = MenuItem {
                     name: name.as_ptr(),
                     key,
                     command: command.as_ptr(),
                 };
-                menu_add_item(menu, &raw mut menu_item, item, tc, target);
+                menu_add_item(menu, &raw mut menu_item, Some(ctx.item_id()), tc, target);
             }
         }
         if menu.is_null() {
-            cmdq_error_fmt(item, |message| message.bytes(b"invalid menu arguments"));
+            ctx.error_fmt(|message| message.bytes(b"invalid menu arguments"));
         } else {
             if (*menu).count != 0 as u32 {
                 if cmd_display_menu_get_menu_pos(
-                    io.core_handle(),
+                    ctx.core_handle(),
                     tc,
-                    item,
+                    ctx,
                     arguments,
                     &raw mut px,
                     &raw mut py,
@@ -769,17 +753,23 @@ unsafe fn cmd_display_menu_exec(
                 ) != 0
                 {
                     if let Some(value) = arguments.get(b'b') {
-                        let options = &mut *current_window.options;
-                        let option_entry = &mut *options.get(b"menu-border-lines");
-                        match options_find_choice(&*options_table_entry(option_entry), value) {
-                            Ok(choice) => lines = box_lines(choice as i32),
+                        let definition = ctx
+                            .core()
+                            .options(current_window.option_owner())
+                            .with_entry(b"menu-border-lines", |entry| {
+                                entry
+                                    .and_then(|entry| entry.definition())
+                                    .expect("menu-border-lines has a schema entry")
+                            });
+                        match definition.choice_index(value) {
+                            Ok(choice) => lines = BoxLines(choice as i32),
                             Err(error) => {
-                                cmdq_error_fmt(item, |message| {
+                                ctx.error_fmt(|message| {
                                     message.bytes(b"menu-border-lines ");
                                     message.bytes(
                                         error
                                             .message()
-                                            .to_bytes(),
+                                            .as_ref(),
                                     );
                                 });
                                 break '_fail;
@@ -789,7 +779,7 @@ unsafe fn cmd_display_menu_exec(
                     if arguments.flag_count(b'O') != 0 {
                         flags |= MENU_STAYOPEN;
                     }
-                    if !(*event)
+                    if !event
                         .m
                         .valid
                         && arguments.flag_count(b'M') == 0
@@ -821,7 +811,7 @@ unsafe fn cmd_display_menu_exec(
                         menu,
                         flags,
                         starting_choice,
-                        item,
+                        Some(ctx.item_id()),
                         px,
                         py,
                         tc,
@@ -846,27 +836,26 @@ unsafe fn cmd_display_menu_exec(
 }
 unsafe fn cmd_display_popup_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     let args = cmd_get_args((command as *const Command).cast_mut());
     // SAFETY: command arguments outlive command execution and are not mutated here.
     let arguments = &*args;
-    let target = cmdq_get_target(item);
+    let target = ctx.target();
     let session_pointer = target.session();
-    let mut tc: *mut client = cmdq_get_target_client(item);
-    let mut tty: *mut tty = &raw mut (*tc).tty;
+    let mut tc: *mut Client = ctx.target_client();
+    let mut tty: *mut Tty = &raw mut (*tc).tty;
     let mut argv: *mut *mut ::core::ffi::c_char = ptr::null_mut();
     let mut modify: i32 = popup_present(tc);
     let mut flags: i32 = -1 as i32;
     let mut argc: i32 = 0 as i32;
-    let mut lines: crate::ui::popup::box_lines = crate::ui::popup::box_lines::BOX_LINES_DEFAULT;
+    let mut lines: crate::ui::popup::BoxLines = crate::ui::popup::BoxLines::BOX_LINES_DEFAULT;
     let mut px: u32 = 0;
     let mut py: u32 = 0;
     let mut w: u32 = 0;
     let mut h: u32 = 0;
     let count = arguments.count();
-    let mut env: *mut Environment = ptr::null_mut();
+    let mut environment: Option<Environment> = None;
     let mut cwd = BString::default();
     let mut shell_command: Option<BString> = None;
     let session = &*session_pointer;
@@ -876,14 +865,13 @@ unsafe fn cmd_display_popup_exec(
         server_client_clear_overlay(tc);
         return Ok(CmdFlow::Normal);
     }
-    if (*tc).flags & CLIENT_CONTROL as u64 != 0 {
+    if (*tc)
+        .flags
+        .intersects(crate::app::server_client::ClientFlags::CONTROL)
+    {
         return Ok(CmdFlow::Normal);
     }
-    if modify == 0
-        && (*tc)
-            .overlay_draw
-            .is_some()
-    {
+    if modify == 0 && (&*tc).has_overlay() {
         return Ok(CmdFlow::Normal);
     }
     '_fail: {
@@ -894,7 +882,7 @@ unsafe fn cmd_display_popup_exec(
                     match arguments.percentage(b'h', 1, (*tty).height as i64, (*tty).height as i64) {
                         Ok(height) => h = height as u32,
                         Err(cause) => {
-                            cmdq_error_fmt(item, |message| {
+                            ctx.error_fmt(|message| {
                                 message.bytes(b"height ");
                                 message.bytes(cause);
                             });
@@ -907,7 +895,7 @@ unsafe fn cmd_display_popup_exec(
                     match arguments.percentage(b'w', 1, (*tty).width as i64, (*tty).width as i64) {
                         Ok(width) => w = width as u32,
                         Err(cause) => {
-                            cmdq_error_fmt(item, |message| {
+                            ctx.error_fmt(|message| {
                                 message.bytes(b"width ");
                                 message.bytes(cause);
                             });
@@ -922,9 +910,9 @@ unsafe fn cmd_display_popup_exec(
                     h = (*tty).height;
                 }
                 if cmd_display_menu_get_popup_pos(
-                    io.core_handle(),
+                    ctx.core_handle(),
                     tc,
-                    item,
+                    ctx,
                     arguments,
                     &raw mut px,
                     &raw mut py,
@@ -935,13 +923,17 @@ unsafe fn cmd_display_popup_exec(
                     break '_out;
                 } else {
                     if let Some(value) = arguments.get(b'd') {
-                        cwd = format_single_from_target_bytes(io.core_handle(), item, value);
+                        cwd = format_single_from_target(ctx.core_handle(), ctx.item_id(), value);
                     } else {
-                        let current_directory = server_client_get_cwd(tc, session_pointer);
-                        cwd = BString::from(CStr::from_ptr(current_directory).to_bytes());
+                        cwd = server_client_get_cwd(tc, session_pointer);
                     }
+                    let session_owner = OptionOwner::Session(
+                        ctx.target()
+                            .session_key()
+                            .expect("popup target has a session"),
+                    );
                     if count == 0 {
-                        shell_command = Some((&mut *session.options).string(b"default-command"));
+                        shell_command = Some(option_string(ctx.core(), session_owner, b"default-command"));
                     } else if count == 1 {
                         let command = arguments
                             .string(0)
@@ -955,8 +947,8 @@ unsafe fn cmd_display_popup_exec(
                         };
                     if use_default_shell {
                         shell_command = None;
-                        let mut shell = (&mut *session.options).string(b"default-shell");
-                        if !checkshell_bytes(&shell) {
+                        let mut shell = option_string(ctx.core(), session_owner, b"default-shell");
+                        if !checkshell(&shell) {
                             shell = BString::from(b"/bin/sh");
                         }
                         cmd_append_argv(
@@ -968,33 +960,41 @@ unsafe fn cmd_display_popup_exec(
                         args_to_vector(args, &raw mut argc, &raw mut argv);
                     }
                     if arguments.flag_count(b'e') >= 1 {
-                        env = environ_create();
-                        let environment = &mut *env;
+                        environment = Some(Environment::default());
+                        let environment = environment
+                            .as_mut()
+                            .expect("popup environment was just created");
                         for value in arguments.flag_values(b'e') {
                             let variable = value
                                 .string()
                                 .expect("-e values are strings");
-                            environment.put_bytes(variable, false);
+                            environment.put(variable, false);
                         }
                     }
                 }
             }
             if arguments.flag_count(b'B') != 0 {
-                lines = crate::ui::popup::box_lines::BOX_LINES_NONE;
+                lines = crate::ui::popup::BoxLines::BOX_LINES_NONE;
             } else if let Some(value) = arguments.get(b'b') {
-                let options = &mut *current_window.options;
-                let option_entry = &mut *options.get(b"popup-border-lines");
-                match options_find_choice(&*options_table_entry(option_entry), value) {
+                let definition = ctx
+                    .core()
+                    .options(current_window.option_owner())
+                    .with_entry(b"popup-border-lines", |entry| {
+                        entry
+                            .and_then(|entry| entry.definition())
+                            .expect("popup-border-lines has a schema entry")
+                    });
+                match definition.choice_index(value) {
                     Ok(choice) => {
-                        lines = crate::ui::popup::box_lines(choice as i32);
+                        lines = crate::ui::popup::BoxLines(choice as i32);
                     }
                     Err(error) => {
-                        cmdq_error_fmt(item, |message| {
+                        ctx.error_fmt(|message| {
                             message.bytes(b"popup-border-lines ");
                             message.bytes(
                                 error
                                     .message()
-                                    .to_bytes(),
+                                    .as_ref(),
                             );
                         });
                         break '_fail;
@@ -1002,7 +1002,7 @@ unsafe fn cmd_display_popup_exec(
                 }
             }
             let title = match arguments.get(b'T') {
-                Some(format) => format_single_from_target_bytes(io.core_handle(), item, format),
+                Some(format) => format_single_from_target(ctx.core_handle(), ctx.item_id(), format),
                 None => BString::default(),
             };
             if arguments.flag_count(b'N') != 0 || modify == 0 {
@@ -1066,8 +1066,9 @@ unsafe fn cmd_display_popup_exec(
                     Some(value) => value.as_ptr(),
                     None => ptr::null(),
                 };
+                let item = Some(ctx.item_id());
                 let display_result = popup_display(
-                    io,
+                    ctx.io(),
                     flags,
                     lines,
                     item,
@@ -1075,7 +1076,7 @@ unsafe fn cmd_display_popup_exec(
                     py,
                     w,
                     h,
-                    env,
+                    environment.as_ref(),
                     shell_command,
                     argc,
                     argv,
@@ -1089,18 +1090,15 @@ unsafe fn cmd_display_popup_exec(
                     NULL,
                 );
                 if display_result == 0 {
-                    environ_free(env);
                     cmd_free_argv(argc, argv);
                     return Ok(CmdFlow::Wait);
                 }
             }
         }
         cmd_free_argv(argc, argv);
-        environ_free(env);
         return Ok(CmdFlow::Normal);
     }
     cmd_free_argv(argc, argv);
-    environ_free(env);
     Err(CmdError)
 }
 

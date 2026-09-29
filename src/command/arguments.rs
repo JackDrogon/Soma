@@ -1,46 +1,45 @@
 use crate::app::core::CoreHandle;
 use crate::app::log::LogBytes;
 use crate::app::server_client::server_client_unref;
-use crate::command::cmd::{CmdList, argv_words, cmd_append_argv, cmd_get_args, cmd_log_argv, template_replace};
-pub use crate::command::cmd::{cmd, cmd_list};
+use crate::command::cmd::{
+    CmdList, Command, argv_words, cmd_append_argv, cmd_get_args, cmd_log_argv, template_replace,
+};
 use crate::command::cmd_find::cmd_find_copy_state;
-use crate::command::cmd_parse::{ParseError, cmd_parse_from_string, cmd_parse_input};
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target, cmdq_get_target_client};
-use crate::format::format_single_from_target_bytes;
+use crate::command::cmd_parse::{CommandParseInput, ParseError};
+use crate::command::cmd_queue::QueueItemId;
+use crate::format::format_single_from_target;
 use std::ptr;
 
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes};
-use crate::platform::compat::strtonum::{StrtonumError, strtonum_bytes};
+use crate::platform::compat::strtonum::{StrtonumError, strtonum};
 use crate::platform::libc_bindings::free;
 use crate::platform::xmalloc::{xmemdup, xstrdup};
 use crate::terminal::utf8::strvis_bytes;
-use bstr::BStr;
+use bstr::{BStr, BString};
 use nix::errno::Errno;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::rc::Rc;
 
 /// One argument value: a word, or a `{ }` block the command parser has
 /// already turned into a command list.
 ///
-/// Text borrowed from a value ([`ArgValue::string_ptr`], `args_get`,
-/// `args_string`) lives in a heap buffer of its own, so it stays valid while
-/// the value moves (for instance when the vector holding it grows) and ends
-/// when the value is dropped.
+/// Text borrowed from a value lives in a heap buffer of its own, so it stays
+/// valid while the value moves (for instance when the vector holding it
+/// grows) and ends when the value is dropped.
 #[derive(Default)]
 pub enum ArgValue {
     /// A value of no kind, which C left in zeroed slots; it prints as nothing.
     #[default]
     None,
-    String(CString),
+    String(BString),
     /// A block shares its list with whatever else holds it, such as the key
     /// binding `bind-key` makes from it. `printed` caches the list's text for
     /// callers that read the value as a string.
     Commands {
         list: Rc<CmdList>,
-        printed: OnceCell<CString>,
+        printed: OnceCell<BString>,
     },
 }
 
@@ -60,44 +59,26 @@ impl ArgValue {
     #[must_use]
     pub(crate) fn string(&self) -> Option<&BStr> {
         match self {
-            Self::String(string) => Some(BStr::new(string.to_bytes())),
+            Self::String(string) => Some(BStr::new(string.as_slice())),
             _ => None,
-        }
-    }
-
-    /// A string value's text as the C string pointer consumers still take;
-    /// null for any other kind, which reads as "no value".
-    #[inline]
-    #[must_use]
-    pub fn string_ptr(&self) -> *const ::core::ffi::c_char {
-        match self {
-            Self::String(string) => string.as_ptr(),
-            _ => ptr::null(),
         }
     }
 
     /// The value as text: the word, the command block printed back, or
     /// nothing. The printed block is kept so the text can be borrowed.
-    fn as_text(&self) -> &CStr {
+    fn text(&self) -> &BStr {
         match self {
-            Self::None => c"",
-            Self::String(string) => string,
+            Self::None => BStr::new(b""),
+            Self::String(string) => BStr::new(string.as_slice()),
             Self::Commands {
                 list,
                 printed,
-            } => {
-                printed.get_or_init(|| CString::new(list.print(0)).expect("a printed command list holds no NUL"))
-            }
+            } => BStr::new(
+                printed
+                    .get_or_init(|| BString::from(list.print(0)))
+                    .as_slice(),
+            ),
         }
-    }
-
-    /// The word or printed command block as bytes.
-    #[inline]
-    fn text(&self) -> &BStr {
-        BStr::new(
-            self.as_text()
-                .to_bytes(),
-        )
     }
 
     /// The kind as the parse log names it.
@@ -115,7 +96,7 @@ impl ArgValue {
 
 impl From<&CStr> for ArgValue {
     fn from(string: &CStr) -> Self {
-        Self::String(string.to_owned())
+        Self::String(BString::from(string.to_bytes()))
     }
 }
 
@@ -150,8 +131,8 @@ struct ArgEntry {
 /// them.
 #[derive(Default)]
 pub struct Args {
-    /// Keyed by flag byte: printing, [`args_flags`] and the hook payload walk
-    /// flags in byte order, as the C tree did.
+    /// Keyed by flag byte: printing and the hook payload walk flags in byte
+    /// order, as the C tree did.
     flags: BTreeMap<u8, ArgEntry>,
     values: Vec<ArgValue>,
 }
@@ -267,17 +248,17 @@ impl Args {
 ///
 /// Callers hold it as the raw pointer [`args_make_commands_prepare`] gives
 /// and release it with [`args_make_commands_free`].
-pub struct args_command_state {
+pub struct PreparedCommandState {
     /// The argument was a `{ }` block: the list, shared with the command.
     commands: Option<Rc<CmdList>>,
     /// The argument's text, format-expanded when asked; empty for a block.
-    command: CString,
-    /// Where the commands are parsed from; `input.file` points into `file`.
-    input: cmd_parse_input,
-    file: Option<CString>,
+    command: BString,
+    /// Where the commands are parsed from; `file` is borrowed at each parse.
+    input: CommandParseInput,
+    file: Option<BString>,
 }
 
-impl Drop for args_command_state {
+impl Drop for PreparedCommandState {
     fn drop(&mut self) {
         if !self
             .input
@@ -298,21 +279,95 @@ impl Drop for args_command_state {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct args_parse_type(pub u32);
-impl args_parse_type {
+pub struct ArgumentParseKind(pub u32);
+impl ArgumentParseKind {
     pub const ARGS_PARSE_INVALID: Self = Self(0);
     pub const ARGS_PARSE_STRING: Self = Self(1);
     pub const ARGS_PARSE_COMMANDS_OR_STRING: Self = Self(2);
     pub const ARGS_PARSE_COMMANDS: Self = Self(3);
 }
-pub type args_parse_cb = Option<unsafe fn(*mut Args, u32, *mut *mut ::core::ffi::c_char) -> args_parse_type>;
+pub type ArgumentParseCallback =
+    Option<unsafe fn(*mut Args, u32, *mut *mut ::core::ffi::c_char) -> ArgumentParseKind>;
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct args_parse {
+pub struct ArgumentParseSpec {
     pub template: &'static CStr,
     pub lower: i32,
     pub upper: i32,
-    pub cb: args_parse_cb,
+    pub cb: ArgumentParseCallback,
+}
+
+impl ArgumentParseSpec {
+    /// Reads the flag group at `*index`, if present, and advances past its value.
+    fn flags(&self, values: &[ArgValue], args: &mut Args, index: &mut usize) -> Result<FlagWord, ArgsError> {
+        let ArgValue::String(word) = &values[*index] else {
+            return Ok(FlagWord::End);
+        };
+        crate::log_debug!("args_parse_flags: next {}", LogBytes(word));
+        let bytes = word.as_slice();
+        if bytes.first() != Some(&b'-') || bytes.len() == 1 {
+            return Ok(FlagWord::End);
+        }
+        *index += 1;
+        if bytes == b"--" {
+            return Ok(FlagWord::End);
+        }
+
+        let template = self
+            .template
+            .to_bytes();
+        for (position, &flag) in bytes
+            .iter()
+            .enumerate()
+            .skip(1)
+        {
+            if flag == b'?' {
+                return Err(ArgsError::Usage);
+            }
+            // C asked `isalnum`; see `looks_like_flag` for why ASCII is the same.
+            if !flag.is_ascii_alphanumeric() {
+                return Err(flag_error(b"invalid flag ", flag, b""));
+            }
+            let Some(found) = template
+                .iter()
+                .position(|&candidate| candidate == flag)
+            else {
+                return Err(flag_error(b"unknown flag ", flag, b""));
+            };
+            // In the template, `x:` takes a value and `x::` takes an optional one.
+            if template.get(found + 1) != Some(&b':') {
+                crate::log_debug!("args_parse_flags: -{}", LogBytes(&[flag]));
+                args.set(flag, None, false);
+                continue;
+            }
+            let optional_argument = template.get(found + 2) == Some(&b':');
+            let rest = &word[position + 1..];
+            args_parse_flag_argument(values, args, index, rest, flag, optional_argument)?;
+            return Ok(FlagWord::Parsed);
+        }
+        Ok(FlagWord::Parsed)
+    }
+
+    /// Returns the kind accepted at positional `index`, preserving the callback's refusal reason.
+    unsafe fn callback_type(&self, args: &mut Args, index: u32) -> Result<ArgumentParseKind, ArgsError> {
+        let Some(callback) = self.cb else {
+            return Ok(ArgumentParseKind::ARGS_PARSE_STRING);
+        };
+        let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
+        let r#type = callback(args, index, &raw mut cause);
+        if r#type != ArgumentParseKind::ARGS_PARSE_INVALID {
+            return Ok(r#type);
+        }
+        if cause.is_null() {
+            return Err(ArgsError::Usage);
+        }
+        // The callback's reason comes from the C allocator.
+        let reason = CStr::from_ptr(cause)
+            .to_bytes()
+            .to_vec();
+        free(cause.cast());
+        Err(ArgsError::Cause(reason))
+    }
 }
 use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_DQ, VIS_NL, VIS_OCTAL, VIS_TAB};
 
@@ -344,8 +399,8 @@ enum FlagWord {
 ///
 /// C asked `isalpha`, which in the C locale and the UTF-8 locales tmux runs
 /// in holds for ASCII letters only (checked by a differential run).
-fn looks_like_flag(word: &CStr) -> bool {
-    let bytes = word.to_bytes();
+fn looks_like_flag(word: &[u8]) -> bool {
+    let bytes = word;
     bytes.first() == Some(&b'-')
         && bytes
             .get(1)
@@ -360,12 +415,12 @@ fn args_parse_flag_argument(
     values: &[ArgValue],
     args: &mut Args,
     i: &mut usize,
-    rest: &CStr,
+    rest: &[u8],
     flag: u8,
     optional_argument: bool,
 ) -> Result<(), ArgsError> {
     let value = if !rest.is_empty() {
-        ArgValue::from(rest)
+        ArgValue::String(BString::from(rest))
     } else {
         match values.get(*i) {
             Some(ArgValue::String(word)) if !(optional_argument && looks_like_flag(word)) => {
@@ -384,103 +439,13 @@ fn args_parse_flag_argument(
             Some(_) => return Err(flag_error(b"", flag, b" argument must be a string")),
         }
     };
-    crate::log_debug!(
-        "args_parse_flag_argument: -{} = {}",
-        LogBytes(&[flag]),
-        LogBytes(
-            value
-                .as_text()
-                .to_bytes()
-        )
-    );
+    crate::log_debug!("args_parse_flag_argument: -{} = {}", LogBytes(&[flag]), LogBytes(value.text()));
     args.set(flag, Some(value), false);
     Ok(())
 }
 
-/// Reads the flag group in word `*i`, if it is one, and moves `*i` past it
-/// and past any value it took.
-fn args_parse_flags(
-    parse: &args_parse,
-    values: &[ArgValue],
-    args: &mut Args,
-    i: &mut usize,
-) -> Result<FlagWord, ArgsError> {
-    let ArgValue::String(word) = &values[*i] else {
-        return Ok(FlagWord::End);
-    };
-    crate::log_debug!("args_parse_flags: next {}", LogBytes(word.to_bytes()));
-    let bytes = word.to_bytes();
-    if bytes.first() != Some(&b'-') || bytes.len() == 1 {
-        return Ok(FlagWord::End);
-    }
-    *i += 1;
-    if bytes == b"--" {
-        return Ok(FlagWord::End);
-    }
-
-    let template = parse
-        .template
-        .to_bytes();
-    for (position, &flag) in bytes
-        .iter()
-        .enumerate()
-        .skip(1)
-    {
-        if flag == b'?' {
-            return Err(ArgsError::Usage);
-        }
-        // C asked `isalnum`; see `looks_like_flag` for why ASCII is the same.
-        if !flag.is_ascii_alphanumeric() {
-            return Err(flag_error(b"invalid flag ", flag, b""));
-        }
-        let Some(found) = template
-            .iter()
-            .position(|&candidate| candidate == flag)
-        else {
-            return Err(flag_error(b"unknown flag ", flag, b""));
-        };
-        // In the template, `x:` takes a value and `x::` takes an optional one.
-        if template.get(found + 1) != Some(&b':') {
-            crate::log_debug!("args_parse_flags: -{}", LogBytes(&[flag]));
-            args.set(flag, None, false);
-            continue;
-        }
-        let optional_argument = template.get(found + 2) == Some(&b':');
-        let rest = &word.as_c_str()[position + 1..];
-        args_parse_flag_argument(values, args, i, rest, flag, optional_argument)?;
-        return Ok(FlagWord::Parsed);
-    }
-    Ok(FlagWord::Parsed)
-}
-
-/// The kind the command's callback accepts at positional `index`; a refusal
-/// carries the reason the callback gave, if any.
-unsafe fn args_parse_callback_type(
-    parse: &args_parse,
-    args: &mut Args,
-    index: u32,
-) -> Result<args_parse_type, ArgsError> {
-    let Some(callback) = parse.cb else {
-        return Ok(args_parse_type::ARGS_PARSE_STRING);
-    };
-    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
-    let r#type = callback(args, index, &raw mut cause);
-    if r#type != args_parse_type::ARGS_PARSE_INVALID {
-        return Ok(r#type);
-    }
-    if cause.is_null() {
-        return Err(ArgsError::Usage);
-    }
-    // The callback's reason comes from the C allocator.
-    let reason = CStr::from_ptr(cause)
-        .to_bytes()
-        .to_vec();
-    free(cause.cast());
-    Err(ArgsError::Cause(reason))
-}
-
 /// Parses `values` (the command name first) against the command's spec.
-pub unsafe fn args_parse(parse: &args_parse, values: &[ArgValue]) -> Result<Box<Args>, ArgsError> {
+pub unsafe fn args_parse(parse: &ArgumentParseSpec, values: &[ArgValue]) -> Result<Box<Args>, ArgsError> {
     let mut args = Box::<Args>::default();
     if values.is_empty() {
         return Ok(args);
@@ -490,7 +455,7 @@ pub unsafe fn args_parse(parse: &args_parse, values: &[ArgValue]) -> Result<Box<
     // first word that is not one.
     let mut i = 1;
     while i < values.len() {
-        match args_parse_flags(parse, values, &mut args, &mut i)? {
+        match parse.flags(values, &mut args, &mut i)? {
             FlagWord::Parsed => {}
             FlagWord::End => break,
         }
@@ -504,36 +469,27 @@ pub unsafe fn args_parse(parse: &args_parse, values: &[ArgValue]) -> Result<Box<
         .enumerate()
         .skip(i)
     {
-        crate::log_debug!(
-            "args_parse: {} = {} (type {})",
-            index,
-            LogBytes(
-                value
-                    .as_text()
-                    .to_bytes()
-            ),
-            value.kind_name()
-        );
+        crate::log_debug!("args_parse: {} = {} (type {})", index, LogBytes(value.text()), value.kind_name());
         let position = args
             .values
             .len() as u32;
-        let r#type = args_parse_callback_type(parse, &mut args, position)?;
+        let r#type = parse.callback_type(&mut args, position)?;
         // Errors number arguments from 1.
         let number = args
             .values
             .len()
             + 1;
         let accepted = match r#type {
-            args_parse_type::ARGS_PARSE_INVALID => crate::fatalx!("unexpected argument type"),
-            args_parse_type::ARGS_PARSE_STRING => {
+            ArgumentParseKind::ARGS_PARSE_INVALID => crate::fatalx!("unexpected argument type"),
+            ArgumentParseKind::ARGS_PARSE_STRING => {
                 if !matches!(value, ArgValue::String(_)) {
                     let reason = format!("argument {number} must be \"string\"");
                     return Err(ArgsError::Cause(reason.into_bytes()));
                 }
                 value.clone()
             }
-            args_parse_type::ARGS_PARSE_COMMANDS_OR_STRING => value.clone(),
-            args_parse_type::ARGS_PARSE_COMMANDS => {
+            ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING => value.clone(),
+            ArgumentParseKind::ARGS_PARSE_COMMANDS => {
                 if !matches!(value, ArgValue::Commands { .. }) {
                     let reason = format!("argument {number} must be {{ commands }}");
                     return Err(ArgsError::Cause(reason.into_bytes()));
@@ -568,13 +524,11 @@ fn args_copy_value_with_template(value: &ArgValue, words: &[&CStr]) -> ArgValue 
     match value {
         ArgValue::None => ArgValue::None,
         ArgValue::String(string) => {
-            let mut expanded = string
-                .to_bytes()
-                .to_vec();
+            let mut expanded = string.to_vec();
             for (index, word) in (1..).zip(words) {
                 expanded = template_replace(&expanded, word.to_bytes(), index);
             }
-            ArgValue::String(CString::new(expanded).expect("template pieces hold no NUL"))
+            ArgValue::String(BString::from(expanded))
         }
         ArgValue::Commands {
             list,
@@ -623,13 +577,8 @@ pub unsafe fn args_to_vector(args: *mut Args, argc: *mut i32, argv: *mut *mut *m
     *argv = ptr::null_mut();
     for value in &(*args).values {
         if !matches!(value, ArgValue::None) {
-            cmd_append_argv(
-                argc,
-                argv,
-                value
-                    .as_text()
-                    .as_ptr(),
-            );
+            let argument = build_c_string_or_fatal(|output| output.bytes(value.text()));
+            cmd_append_argv(argc, argv, argument.as_ptr());
         }
     }
 }
@@ -671,7 +620,7 @@ fn args_print_value(out: &mut ByteWriter, value: &ArgValue) {
             out.bytes(&list.print(0));
             out.bytes(b" }");
         }
-        ArgValue::String(string) => out.bytes(&args_escape_bytes(string.to_bytes())),
+        ArgValue::String(string) => out.bytes(&args_escape(string)),
         ArgValue::None => {}
     }
 }
@@ -775,7 +724,7 @@ const DOUBLE_QUOTED_BYTES: &[u8] = b" #';${}%";
 const SINGLE_QUOTED_BYTES: &[u8] = b" \"";
 
 /// `word` quoted and escaped so the command parser reads it back unchanged.
-pub(crate) fn args_escape_bytes(word: &[u8]) -> Vec<u8> {
+pub(crate) fn args_escape(word: &[u8]) -> Vec<u8> {
     // Step 1: an empty word would vanish without quotes.
     if word.is_empty() {
         return b"''".to_vec();
@@ -819,59 +768,7 @@ pub(crate) fn args_escape_bytes(word: &[u8]) -> Vec<u8> {
     }
 }
 
-/// [`args_escape_bytes`] for a C string, as a C-heap string the caller frees.
-pub unsafe fn args_escape(word: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
-    let escaped = args_escape_bytes(CStr::from_ptr(word).to_bytes());
-    xmemdup(
-        escaped
-            .as_ptr()
-            .cast(),
-        escaped.len(),
-    )
-}
-pub unsafe fn args_has(args: *mut Args, flag: u8) -> i32 {
-    (*args).flag_count(flag) as i32
-}
-/// The last value of `flag`, or null when it has none.
-pub unsafe fn args_get(args: *mut Args, flag: u8) -> *const ::core::ffi::c_char {
-    (*args)
-        .last_value(flag)
-        .map_or(ptr::null(), ArgValue::string_ptr)
-}
-/// The flags that were given, in byte order.
-pub unsafe fn args_flags<'a>(args: *mut Args) -> impl Iterator<Item = u8> + 'a {
-    let args: &'a Args = &*args;
-    args.flags()
-}
-/// The values given for `flag`, in order; empty when it has none.
-pub unsafe fn args_flag_values<'a>(args: *mut Args, flag: u8) -> &'a [ArgValue] {
-    let args: &'a Args = &*args;
-    args.flag_values(flag)
-}
-pub unsafe fn args_count(args: *mut Args) -> u32 {
-    (*args).count() as u32
-}
-/// The positional values, in order.
-pub unsafe fn args_values<'a>(args: *mut Args) -> &'a [ArgValue] {
-    (*args).values()
-}
-/// Positional value `idx`, if there are that many.
-pub unsafe fn args_value<'a>(args: *mut Args, idx: u32) -> Option<&'a ArgValue> {
-    let args: &'a Args = &*args;
-    args.value(idx as usize)
-}
-/// Positional value `idx` as text (a command block printed back), or null
-/// when there are not that many.
-pub unsafe fn args_string(args: *mut Args, idx: u32) -> *const ::core::ffi::c_char {
-    (*args)
-        .value(idx as usize)
-        .map_or(ptr::null(), |value| {
-            value
-                .as_text()
-                .as_ptr()
-        })
-}
-impl args_command_state {
+impl PreparedCommandState {
     /// Reads positional argument `index` of `command`, or `default_command`
     /// when there are not that many, for turning into commands later.
     ///
@@ -880,17 +777,17 @@ impl args_command_state {
     /// until the state is dropped.
     unsafe fn prepare(
         core: CoreHandle,
-        command: *mut cmd,
-        item: *mut cmdq_item,
+        command: *mut Command,
+        item: QueueItemId,
         index: u32,
         default_command: *const ::core::ffi::c_char,
         wait: bool,
         expand: bool,
     ) -> Box<Self> {
-        let mut state = Box::new(args_command_state {
+        let mut state = Box::new(PreparedCommandState {
             commands: None,
-            command: CString::default(),
-            input: cmd_parse_input::default(),
+            command: BString::default(),
+            input: CommandParseInput::default(),
             file: None,
         });
         let arguments = &*cmd_get_args(command);
@@ -907,56 +804,40 @@ impl args_command_state {
             None => BStr::new(CStr::from_ptr(default_command).to_bytes()),
         };
         state.command = if expand {
-            let expanded = format_single_from_target_bytes(core, item, text);
-            build_c_string_or_fatal(|output| output.bytes(&expanded))
+            let expanded = format_single_from_target(core, item, text);
+            BString::from(c_string_bytes(&expanded))
         } else {
-            build_c_string_or_fatal(|output| output.bytes(text))
+            BString::from(text)
         };
-        crate::log_debug!(
-            "args_make_commands_prepare: {}",
-            LogBytes(
-                state
-                    .command
-                    .to_bytes()
-            )
-        );
+        crate::log_debug!("args_make_commands_prepare: {}", LogBytes(&state.command));
 
         if wait {
             state
                 .input
-                .item = item;
+                .queue_item = Some((core, item));
         }
         let command = &*command;
         state.file = command
             .file()
-            .map(|file| build_c_string_or_fatal(|output| output.bytes(file)));
-        state
-            .input
-            .file = state
-            .file
-            .as_ref()
-            .map_or(ptr::null(), |file| file.as_ptr());
+            .map(BString::from);
         state
             .input
             .line = command.line();
+        let (target_client, target) = core
+            .state()
+            .queue_item(item)
+            .target_context();
         state
             .input
-            .c = cmdq_get_target_client(item);
-        if !state
-            .input
-            .c
-            .is_null()
-        {
-            (*state
-                .input
-                .c)
-                .references += 1;
+            .c = target_client;
+        if !target_client.is_null() {
+            crate::app::server_client::server_client_add_ref(&*target_client);
         }
         cmd_find_copy_state(
             &mut state
                 .input
                 .fs,
-            cmdq_get_target(item),
+            &target,
         );
         state
     }
@@ -971,17 +852,10 @@ impl args_command_state {
             return Ok(Rc::new(list.copy_with_template(words)));
         }
 
-        crate::log_debug!(
-            "args_make_commands: {}",
-            LogBytes(
-                self.command
-                    .to_bytes()
-            )
-        );
+        crate::log_debug!("args_make_commands: {}", LogBytes(&self.command));
         cmd_log_argv(words, c"args_make_commands");
         let mut text = self
             .command
-            .to_bytes()
             .to_vec();
         for (index, word) in (1..).zip(words) {
             text = template_replace(&text, word.to_bytes(), index);
@@ -993,8 +867,18 @@ impl args_command_state {
             );
         }
         crate::log_debug!("args_make_commands: {}", LogBytes(&text));
-        let text = CString::new(text).expect("template pieces hold no NUL");
-        cmd_parse_from_string(text.as_ptr(), &raw mut self.input)
+        let file = self
+            .file
+            .as_ref()
+            .map(|file| build_c_string_or_fatal(|output| output.bytes(file)));
+        self.input
+            .file = file
+            .as_ref()
+            .map_or(ptr::null(), |file| file.as_ptr());
+        let parsed = CmdList::parse(&text, Some(&mut self.input));
+        self.input
+            .file = ptr::null();
+        parsed
     }
 }
 
@@ -1002,38 +886,40 @@ impl args_command_state {
 /// parse error is reported on `item` and gives null.
 pub(crate) unsafe fn args_make_commands_now(
     core: CoreHandle,
-    command: *mut cmd,
-    item: *mut cmdq_item,
+    command: *mut Command,
+    item: QueueItemId,
     index: u32,
     expand: i32,
-) -> *mut cmd_list {
-    let mut state = args_command_state::prepare(core, command, item, index, ptr::null(), false, expand != 0);
+) -> Option<Rc<CmdList>> {
+    let mut state = PreparedCommandState::prepare(core, command, item, index, ptr::null(), false, expand != 0);
     match state.commands(&[]) {
-        Ok(list) => Rc::into_raw(list).cast_mut(),
+        Ok(list) => Some(list),
         Err(error) => {
-            cmdq_error_fmt(item, |message| {
-                message.bytes(
-                    error
-                        .message()
-                        .to_bytes(),
-                )
-            });
-            ptr::null_mut()
+            core.state()
+                .queue_item(item)
+                .error_fmt(|message| {
+                    message.bytes(
+                        error
+                            .message()
+                            .to_bytes(),
+                    )
+                });
+            None
         }
     }
 }
-/// [`args_command_state::prepare`] as the raw handle callers keep; released
+/// [`PreparedCommandState::prepare`] as the raw handle callers keep; released
 /// with [`args_make_commands_free`].
 pub(crate) unsafe fn args_make_commands_prepare(
     core: CoreHandle,
-    command: *mut cmd,
-    item: *mut cmdq_item,
+    command: *mut Command,
+    item: QueueItemId,
     index: u32,
     default_command: *const ::core::ffi::c_char,
     wait: i32,
     expand: i32,
-) -> *mut args_command_state {
-    Box::into_raw(args_command_state::prepare(
+) -> *mut PreparedCommandState {
+    Box::into_raw(PreparedCommandState::prepare(
         core,
         command,
         item,
@@ -1043,34 +929,33 @@ pub(crate) unsafe fn args_make_commands_prepare(
         expand != 0,
     ))
 }
-/// The commands of a prepared argument with `%1`… replaced by `argv`, as an
-/// owning list handle; null with a C-heap message in `*error` when the text
-/// does not parse.
+/// The commands of a prepared argument with `%1`… replaced by `argv`; `None`
+/// with a C-heap message in `*error` when the text does not parse.
 pub unsafe fn args_make_commands(
-    state: *mut args_command_state,
+    state: *mut PreparedCommandState,
     argc: i32,
     argv: *mut *mut ::core::ffi::c_char,
     error: *mut *mut ::core::ffi::c_char,
-) -> *mut cmd_list {
+) -> Option<Rc<CmdList>> {
     match (*state).commands(&argv_words(argc, argv)) {
-        Ok(list) => Rc::into_raw(list).cast_mut(),
+        Ok(list) => Some(list),
         Err(parse_error) => {
             *error = xstrdup(
                 parse_error
                     .message()
                     .as_ptr(),
             );
-            ptr::null_mut()
+            None
         }
     }
 }
-pub unsafe fn args_make_commands_free(state: *mut args_command_state) {
+pub unsafe fn args_make_commands_free(state: *mut PreparedCommandState) {
     drop(Box::from_raw(state));
 }
 /// The name of the prepared command, for the prompt: the first command of a
 /// block, else the text up to the first space or comma. A C-heap string the
 /// caller frees.
-pub unsafe fn args_make_commands_get_command(state: *mut args_command_state) -> *mut ::core::ffi::c_char {
+pub unsafe fn args_make_commands_get_command(state: *mut PreparedCommandState) -> *mut ::core::ffi::c_char {
     let state = &*state;
     let name = match &state.commands {
         Some(list) => list
@@ -1085,7 +970,7 @@ pub unsafe fn args_make_commands_get_command(state: *mut args_command_state) -> 
         None => {
             let text = state
                 .command
-                .to_bytes();
+                .as_slice();
             let end = text
                 .iter()
                 .position(|byte| b" ,".contains(byte))
@@ -1142,7 +1027,7 @@ impl Args {
 
 /// Parses raw bytes as a number in `min_value..=max_value`.
 pub(crate) fn parse_number(value: &[u8], min_value: i64, max_value: i64) -> Result<i64, &'static BStr> {
-    strtonum_bytes(value, min_value, max_value).map_err(strtonum_error)
+    strtonum(value, min_value, max_value).map_err(strtonum_error)
 }
 
 /// `value` as a number in `minval..=maxval`, or, when it ends in `%`, as that
@@ -1183,13 +1068,13 @@ pub(crate) fn parse_percentage(
 }
 
 /// `text` format-expanded against `item`'s target.
-unsafe fn expand_for_target(core: CoreHandle, item: *mut cmdq_item, text: &[u8]) -> Vec<u8> {
-    format_single_from_target_bytes(core, item, text).into()
+unsafe fn expand_for_target(core: CoreHandle, item: QueueItemId, text: &[u8]) -> Vec<u8> {
+    format_single_from_target(core, item, text).into()
 }
 
 /// A number parser's result in the C shape: the number, or 0 with the reason
 /// as a C-heap string in `*cause` (null on success).
-unsafe fn number_with_cause(parsed: Result<i64, NumberError>, cause: *mut *mut ::core::ffi::c_char) -> i64 {
+unsafe fn number_with_cause(parsed: Result<i64, NumberError>, cause: &mut *mut ::core::ffi::c_char) -> i64 {
     match parsed {
         Ok(number) => {
             *cause = ptr::null_mut();
@@ -1207,22 +1092,13 @@ unsafe fn number_with_cause(parsed: Result<i64, NumberError>, cause: *mut *mut :
     }
 }
 
-pub unsafe fn args_strtonum(
-    args: *mut Args,
-    flag: u8,
-    minval: i64,
-    maxval: i64,
-    cause: *mut *mut ::core::ffi::c_char,
-) -> i64 {
-    number_with_cause((*args).number(flag, minval, maxval), cause)
-}
 pub(crate) unsafe fn args_strtonum_and_expand(
     core: CoreHandle,
     args: *mut Args,
     flag: u8,
     minval: i64,
     maxval: i64,
-    item: *mut cmdq_item,
+    item: QueueItemId,
     cause: *mut *mut ::core::ffi::c_char,
 ) -> i64 {
     let parsed = (*args)
@@ -1231,29 +1107,10 @@ pub(crate) unsafe fn args_strtonum_and_expand(
             let expanded = expand_for_target(core, item, value);
             parse_number(&expanded, minval, maxval)
         });
-    number_with_cause(parsed, cause)
+    number_with_cause(parsed, &mut *cause)
 }
-pub unsafe fn args_percentage(
-    args: *mut Args,
-    flag: u8,
-    minval: i64,
-    maxval: i64,
-    curval: i64,
-    cause: *mut *mut ::core::ffi::c_char,
-) -> i64 {
-    number_with_cause((*args).percentage(flag, minval, maxval, curval), cause)
-}
-pub unsafe fn args_string_percentage(
-    value: *const ::core::ffi::c_char,
-    minval: i64,
-    maxval: i64,
-    curval: i64,
-    cause: *mut *mut ::core::ffi::c_char,
-) -> i64 {
-    let parsed = parse_percentage(CStr::from_ptr(value).to_bytes(), minval, maxval, curval);
-    number_with_cause(parsed, cause)
-}
-/// [`args_percentage`] with the value format-expanded against `item`'s
+
+/// A percentage argument with the value format-expanded against `item`'s
 /// target first (after the `%` is taken off).
 ///
 /// C had no empty check here and read the byte before an empty value; that
@@ -1265,7 +1122,7 @@ pub(crate) unsafe fn args_percentage_and_expand(
     minval: i64,
     maxval: i64,
     curval: i64,
-    item: *mut cmdq_item,
+    item: QueueItemId,
     cause: *mut *mut ::core::ffi::c_char,
 ) -> i64 {
     let parsed = (*args)
@@ -1273,7 +1130,7 @@ pub(crate) unsafe fn args_percentage_and_expand(
         .and_then(|value| {
             parse_number_or_percentage(value, minval, maxval, curval, |text| expand_for_target(core, item, text))
         });
-    number_with_cause(parsed, cause)
+    number_with_cause(parsed, &mut *cause)
 }
 
 #[cfg(test)]
@@ -1295,7 +1152,6 @@ mod tests {
     use std::ffi::{CStr, CString};
 
     use crate::app::log::{log_add_level, log_open};
-    use crate::command::cmd::cmd_list_print;
     use crate::platform::alloc_failure_harness::{
         arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
     };
@@ -1404,27 +1260,23 @@ mod tests {
         assert_eq!(printed(&mut args), b"before  after");
     }
 
-    /// A nested command list prints as the braced form the parser accepts, around
-    /// exactly the bytes `cmd_list_print` produced for it.
+    /// A nested command list prints as the braced form the parser accepts.
     #[test]
     fn a_command_list_value_prints_inside_braces() {
-        unsafe {
-            // An empty list is the one whose inner text needs no parser to produce,
-            // which leaves the braces and their separators as the whole message.
-            let cmdlist = Rc::new(CmdList::new());
-            let mut args = Args::default();
-            args.values
-                .push(ArgValue::from(Rc::clone(&cmdlist)));
+        let _core = crate::app::core::test_core();
+        // An empty list is the one whose inner text needs no parser to produce,
+        // which leaves the braces and their separators as the whole message.
+        let cmdlist = Rc::new(CmdList::new());
+        let mut args = Args::default();
+        args.values
+            .push(ArgValue::from(Rc::clone(&cmdlist)));
 
-            let inner = cmd_list_print(Rc::as_ptr(&cmdlist), 0);
-            let mut expected = b"{ ".to_vec();
-            expected.extend_from_slice(CStr::from_ptr(inner).to_bytes());
-            expected.extend_from_slice(b" }");
-            free(inner as *mut ::core::ffi::c_void);
+        let mut expected = b"{ ".to_vec();
+        expected.extend_from_slice(&cmdlist.print(0));
+        expected.extend_from_slice(b" }");
 
-            assert_eq!(expected, b"{  }");
-            assert_eq!(printed(&mut args), expected);
-        }
+        assert_eq!(expected, b"{  }");
+        assert_eq!(printed(&mut args), expected);
     }
 
     /// Each escaping rule is `args_escape`'s; these cases pin which of them the
@@ -1460,14 +1312,7 @@ mod tests {
     fn an_argument_is_appended_as_the_bytes_it_escapes_to() {
         let raw = CString::new(*b"caf\xe9 au lait").expect("no NUL in the raw argument");
 
-        let escaped = unsafe {
-            let escaped = args_escape(raw.as_ptr());
-            let bytes = CStr::from_ptr(escaped)
-                .to_bytes()
-                .to_vec();
-            free(escaped as *mut ::core::ffi::c_void);
-            bytes
-        };
+        let escaped = args_escape(raw.to_bytes());
 
         assert_eq!(printed_argument(&raw), escaped);
     }
@@ -1558,10 +1403,8 @@ mod tests {
             return;
         }
         // `fatal` reports to the log file rather than to a standard stream.
-        unsafe {
-            log_add_level();
-            log_open(c"args-print-allocation".as_ptr());
-        }
+        log_add_level();
+        log_open(b"args-print-allocation");
 
         // The whole fixture is built before arming, so only the message buffer's
         // own reservation can match the refused size.
@@ -1581,13 +1424,13 @@ mod tests {
     /// `POSIX`, `C.UTF-8`, `en_US.UTF-8` and `zh_CN.UTF-8`).
     #[test]
     fn flag_letters_are_ascii_only() {
-        assert!(looks_like_flag(c"-a"));
-        assert!(looks_like_flag(c"--"));
-        assert!(!looks_like_flag(c"-1"));
-        assert!(!looks_like_flag(c"-\xe9"));
-        assert!(!looks_like_flag(c"-\xc3\xa9"));
+        assert!(looks_like_flag(c"-a".to_bytes()));
+        assert!(looks_like_flag(c"--".to_bytes()));
+        assert!(!looks_like_flag(c"-1".to_bytes()));
+        assert!(!looks_like_flag(c"-\xe9".to_bytes()));
+        assert!(!looks_like_flag(c"-\xc3\xa9".to_bytes()));
 
-        let spec = args_parse {
+        let spec = ArgumentParseSpec {
             template: c"ab:",
             lower: 0,
             upper: -1,
@@ -1693,12 +1536,12 @@ mod tests {
             (b"caf\xc3\xa9", b"caf\xc3\xa9"),
         ];
         for &(word, escaped) in cases {
-            assert_eq!(args_escape_bytes(word), escaped, "{}", word.escape_ascii());
+            assert_eq!(args_escape(word), escaped, "{}", word.escape_ascii());
         }
     }
 
-    /// Percentage forms kept from the differential run against the C-shaped
-    /// `args_string_percentage`.
+    /// Percentage forms kept from the differential run against the old
+    /// C-string parser.
     #[test]
     fn percentage_edge_cases() {
         let cases: &[(&[u8], Result<i64, &BStr>)] = &[
@@ -1728,14 +1571,14 @@ mod tests {
     /// `{ }` blocks reach `args_parse` the way they do in a configuration file.
     /// The transcript is long, so only its hash is kept; a mismatch prints it.
     mod snapshot {
-        use std::ffi::{CStr, CString};
+        use std::ffi::CStr;
         use std::fmt::Write as _;
 
         use super::super::*;
-        use crate::command::cmd::{cmd_free_argv, cmd_list_print};
-        use crate::command::cmd_parse::{CMD_PARSE_NOALIAS, cmd_parse_from_string, cmd_parse_input};
+        use crate::command::cmd::cmd_free_argv;
+        use crate::command::cmd_parse::{CMD_PARSE_NOALIAS, CommandParseInput};
 
-        /// Recorded from the C-shaped `args`/`args_value` implementation.
+        /// Recorded from the old C-shaped argument representation.
         const SNAPSHOT_HASH: u64 = 15_248_573_545_854_796_605;
 
         enum Input {
@@ -1785,46 +1628,46 @@ mod tests {
             _args: *mut Args,
             idx: u32,
             _cause: *mut *mut ::core::ffi::c_char,
-        ) -> args_parse_type {
+        ) -> ArgumentParseKind {
             if idx == 0 {
-                return args_parse_type::ARGS_PARSE_COMMANDS;
+                return ArgumentParseKind::ARGS_PARSE_COMMANDS;
             }
-            args_parse_type::ARGS_PARSE_STRING
+            ArgumentParseKind::ARGS_PARSE_STRING
         }
 
         fn commands_or_string(
             _args: *mut Args,
             _idx: u32,
             _cause: *mut *mut ::core::ffi::c_char,
-        ) -> args_parse_type {
-            args_parse_type::ARGS_PARSE_COMMANDS_OR_STRING
+        ) -> ArgumentParseKind {
+            ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING
         }
 
         unsafe fn refuse_second(
             _args: *mut Args,
             idx: u32,
             cause: *mut *mut ::core::ffi::c_char,
-        ) -> args_parse_type {
+        ) -> ArgumentParseKind {
             if idx == 1 {
                 *cause = xstrdup(c"second refused".as_ptr());
-                return args_parse_type::ARGS_PARSE_INVALID;
+                return ArgumentParseKind::ARGS_PARSE_INVALID;
             }
-            args_parse_type::ARGS_PARSE_STRING
+            ArgumentParseKind::ARGS_PARSE_STRING
         }
 
         unsafe fn depends_on_flag(
             args: *mut Args,
             _idx: u32,
             _cause: *mut *mut ::core::ffi::c_char,
-        ) -> args_parse_type {
+        ) -> ArgumentParseKind {
             if (&*args).flag_count(b'C') != 0 {
-                return args_parse_type::ARGS_PARSE_COMMANDS_OR_STRING;
+                return ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING;
             }
-            args_parse_type::ARGS_PARSE_STRING
+            ArgumentParseKind::ARGS_PARSE_STRING
         }
 
-        fn specs() -> Vec<args_parse> {
-            let spec = |template: &'static CStr, lower, upper, cb: args_parse_cb| args_parse {
+        fn specs() -> Vec<ArgumentParseSpec> {
+            let spec = |template: &'static CStr, lower, upper, cb: ArgumentParseCallback| ArgumentParseSpec {
                 template,
                 lower,
                 upper,
@@ -1911,9 +1754,9 @@ mod tests {
         }
 
         unsafe fn parsed_list(source: &CStr) -> Rc<CmdList> {
-            let mut input: cmd_parse_input = std::mem::zeroed();
+            let mut input: CommandParseInput = std::mem::zeroed();
             input.flags = CMD_PARSE_NOALIAS;
-            let Ok(list) = cmd_parse_from_string(source.as_ptr(), &raw mut input) else {
+            let Ok(list) = CmdList::parse(source.to_bytes(), Some(&mut input)) else {
                 panic!("the test source parses");
             };
             list
@@ -1925,7 +1768,7 @@ mod tests {
             inputs
                 .iter()
                 .map(|input| match input {
-                    Word(bytes) => ArgValue::String(CString::new(*bytes).expect("no NUL in a word")),
+                    Word(bytes) => ArgValue::String(BString::from(*bytes)),
                     Commands(source) => ArgValue::from(parsed_list(source)),
                 })
                 .collect()
@@ -1933,7 +1776,7 @@ mod tests {
 
         /// The parsed arguments, or the refusal as the transcript shows it: the
         /// reason, or "(null)" for a usage error.
-        unsafe fn parse(spec: &args_parse, inputs: &[Input]) -> Result<Box<Args>, String> {
+        unsafe fn parse(spec: &ArgumentParseSpec, inputs: &[Input]) -> Result<Box<Args>, String> {
             args_parse(spec, &input_values(inputs)).map_err(|error| match error {
                 ArgsError::Usage => "(null)".to_owned(),
                 ArgsError::Cause(reason) => reason
@@ -2011,6 +1854,7 @@ mod tests {
         }
 
         fn transcript() -> String {
+            let _core = crate::app::core::test_core();
             let mut out = String::new();
             unsafe {
                 for (spec_index, spec) in specs()
@@ -2041,10 +1885,14 @@ mod tests {
                 }
 
                 for source in SOURCES {
-                    let mut input: cmd_parse_input = std::mem::zeroed();
+                    let mut input: CommandParseInput = std::mem::zeroed();
                     input.flags = CMD_PARSE_NOALIAS;
-                    let shown = match cmd_parse_from_string(source.as_ptr(), &raw mut input) {
-                        Ok(list) => format!("ok {}", take(cmd_list_print(Rc::as_ptr(&list), 0))),
+                    let shown = match CmdList::parse(source.to_bytes(), Some(&mut input)) {
+                        Ok(list) => format!(
+                            "ok {}",
+                            list.print(0)
+                                .escape_ascii()
+                        ),
                         Err(error) => {
                             format!(
                                 "error {}",

@@ -963,7 +963,6 @@ impl IoResources {
     /// The tracked count is what the census cross-checks the witnessed leases
     /// against: a lease belongs to a running task, so more leases than tasks
     /// means a borrower outlived the task it was leased for.
-    #[cfg(any(test, soma_internal_resource_probe))]
     pub(crate) fn census(&self, census: &mut super::census::ResourceCensus) {
         census.add_tracked_tasks(
             self.tasks
@@ -1030,7 +1029,7 @@ impl ResourceEntry {
             UnregisteredResource::Listener(listener) => {
                 (ResourceRoot::Listener(Rooted::share(listener)?), ResourceKind::Listener, None)
             }
-            UnregisteredResource::Fd(descriptor) => match classify(descriptor.as_raw_fd()) {
+            UnregisteredResource::Fd(descriptor) => match classify(descriptor.as_fd()) {
                 Ok(FdClass::Pollable) => {
                     (ResourceRoot::Pollable(Rooted::share(descriptor)?), ResourceKind::PollableFd, None)
                 }

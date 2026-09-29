@@ -1255,6 +1255,7 @@ mod tests {
         );
     }
 
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn real_socketpair_counts_a_passed_descriptor_until_its_last_copy_closes() {
         run_local(|| async {
@@ -1356,6 +1357,7 @@ mod tests {
     /// A frame binds one descriptor. Any others that arrived with it -- a
     /// surplus one the kernel delivered, and one it truncated for want of
     /// control space -- must be closed, not left open or uncounted.
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn surplus_and_truncated_descriptors_are_closed() {
         run_local(|| async {
@@ -1408,6 +1410,7 @@ mod tests {
     /// A peer that stops dispatching mid-read -- killed, or removed by its own
     /// dispatch -- keeps the rest of the read undecoded, and frames it has not
     /// written stay queued. Both stay counted until the peer is dropped.
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn an_undecoded_read_and_unwritten_frames_stay_counted_until_the_peer_drops() {
         run_local(|| async {

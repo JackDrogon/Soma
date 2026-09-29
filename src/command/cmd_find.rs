@@ -1,16 +1,16 @@
-use crate::app::core::CoreHandle;
+use crate::app::core::{CoreHandle, CoreState};
 use crate::app::log::LogBytes;
-use crate::app::server::{clients, marked_pane_state, server_check_marked};
-pub use crate::app::server_client::client;
-use crate::command::cmd::{cmd_mouse_pane, cmd_mouse_window};
+use crate::app::server::{marked_pane_state, server_check_marked, server_clients};
+pub use crate::app::server_client::Client;
+use crate::command::cmd::{CmdError, cmd_mouse_pane, cmd_mouse_window};
 use crate::environment::Environment;
 use crate::mux::model::{ModelRegistry, PaneKey, SessionKey, WinLinkKey, WindowKey};
-pub use crate::mux::session::session;
+pub use crate::mux::session::Session;
 use crate::mux::session::{
     session_alive, session_find, session_find_by_id_str, session_has, sessions_first, sessions_next,
 };
 
-pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::mux::window::{Pane, WinLink, Window};
 use crate::mux::window::{
     window_find_by_id_str, window_find_string, window_has_pane, window_pane_at_index,
     window_pane_find_by_id_str, window_pane_find_down, window_pane_find_left, window_pane_find_right,
@@ -19,10 +19,11 @@ use crate::mux::window::{
     winlink_previous_by_number, winlinks_first, winlinks_last, winlinks_next,
 };
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
-use crate::platform::compat::strtonum::strtonum_bytes;
+use crate::platform::compat::strtonum::strtonum;
+use crate::platform::fnmatch;
 use crate::terminal::tty_keys::MouseEvent;
-use bstr::ByteSlice;
-use std::ffi::{CStr, CString, c_char};
+use bstr::{BString, ByteSlice};
+use std::ffi::{CStr, c_char};
 use std::fmt;
 use std::ptr;
 
@@ -32,9 +33,8 @@ macro_rules! borrowed_c_str {
     };
 }
 
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_client, cmdq_get_current, cmdq_get_event};
-use crate::platform::libc_bindings::{INT_MAX, fnmatch};
+use crate::command::cmd_queue::QueueItemId;
+use crate::platform::libc_bindings::INT_MAX;
 /// A resolved target: the session, winlink, window and pane a lookup found.
 ///
 /// The objects are held by registry key, not address. A state kept across
@@ -42,9 +42,8 @@ use crate::platform::libc_bindings::{INT_MAX, fnmatch};
 /// null once its object is freed, rather than a dangling address or a new
 /// object that happens to reuse it.
 #[derive(Copy, Clone)]
-pub struct cmd_find_state {
+pub struct FindState {
     pub flags: FindFlags,
-    pub current: *mut cmd_find_state,
     model: Option<CoreHandle>,
     session: Option<SessionKey>,
     winlink: Option<WinLinkKey>,
@@ -55,19 +54,18 @@ pub struct cmd_find_state {
     pub index: i32,
 }
 
-impl Default for cmd_find_state {
+impl Default for FindState {
     fn default() -> Self {
         Self::EMPTY
     }
 }
 
-impl cmd_find_state {
+impl FindState {
     /// Nothing found and no flags: the all-zero state a calloc'ed or
     /// `memset` C structure started with. `index` is 0 here, not the -1 that
     /// [`cmd_find_clear_state`] uses for "no index".
-    pub const EMPTY: Self = cmd_find_state {
+    pub const EMPTY: Self = FindState {
         flags: FindFlags::empty(),
-        current: ptr::null_mut(),
         model: None,
         session: None,
         winlink: None,
@@ -93,13 +91,19 @@ impl cmd_find_state {
         }
     }
 
+    /// Returns the stored session key without checking whether it still resolves.
+    #[inline]
+    pub(crate) fn session_key(&self) -> Option<SessionKey> {
+        self.session
+    }
+
     /// The session found, or null once it is freed.
-    pub fn session(&self) -> *mut session {
-        self.lookup(self.session, ModelRegistry::session)
+    pub fn session(&self) -> *mut Session {
+        self.lookup(self.session_key(), ModelRegistry::session)
     }
 
     /// Records the session found.
-    pub fn set_session(&mut self, session: Option<&session>) {
+    pub fn set_session(&mut self, session: Option<&Session>) {
         self.session = None;
         if let Some(session) = session {
             self.session = session.key;
@@ -107,13 +111,19 @@ impl cmd_find_state {
         }
     }
 
+    /// Returns the stored winlink key without checking whether it still resolves.
+    #[inline]
+    pub(crate) fn winlink_key(&self) -> Option<WinLinkKey> {
+        self.winlink
+    }
+
     /// The winlink found, or null once it is freed.
-    pub fn winlink(&self) -> *mut winlink {
-        self.lookup(self.winlink, ModelRegistry::winlink)
+    pub fn winlink(&self) -> *mut WinLink {
+        self.lookup(self.winlink_key(), ModelRegistry::winlink)
     }
 
     /// Records the winlink found.
-    pub fn set_winlink(&mut self, winlink: Option<&winlink>) {
+    pub fn set_winlink(&mut self, winlink: Option<&WinLink>) {
         self.winlink = None;
         if let Some(winlink) = winlink {
             self.winlink = winlink.key;
@@ -121,15 +131,21 @@ impl cmd_find_state {
         }
     }
 
+    /// Returns the stored window key without checking whether it still resolves.
+    #[inline]
+    pub(crate) fn window_key(&self) -> Option<WindowKey> {
+        self.window
+    }
+
     /// The window found, or null once its storage is freed. A destroyed
     /// window whose panes are not freed yet still resolves, as its address
     /// did.
-    pub fn window(&self) -> *mut window {
-        self.lookup(self.window, ModelRegistry::window_storage)
+    pub fn window(&self) -> *mut Window {
+        self.lookup(self.window_key(), ModelRegistry::window_storage)
     }
 
     /// Records the window found.
-    pub fn set_window(&mut self, window: Option<&window>) {
+    pub fn set_window(&mut self, window: Option<&Window>) {
         self.window = None;
         if let Some(window) = window {
             self.window = window.key;
@@ -137,13 +153,19 @@ impl cmd_find_state {
         }
     }
 
+    /// Returns the stored pane key without checking whether it still resolves.
+    #[inline]
+    pub(crate) fn pane_key(&self) -> Option<PaneKey> {
+        self.pane
+    }
+
     /// The pane found, or null once it is freed.
-    pub fn pane(&self) -> *mut window_pane {
-        self.lookup(self.pane, ModelRegistry::pane)
+    pub fn pane(&self) -> *mut Pane {
+        self.lookup(self.pane_key(), ModelRegistry::pane)
     }
 
     /// Records the pane found.
-    pub fn set_pane(&mut self, pane: Option<&window_pane>) {
+    pub fn set_pane(&mut self, pane: Option<&Pane>) {
         self.pane = None;
         if let Some(pane) = pane {
             self.pane = pane.key;
@@ -223,9 +245,9 @@ const DEV_DIRECTORY: &[u8] = b"/dev/";
 /// A target string split into the session, window and pane it names.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct TargetSpec {
-    session: Option<CString>,
-    window: Option<CString>,
-    pane: Option<CString>,
+    session: Option<BString>,
+    window: Option<BString>,
+    pane: Option<BString>,
     /// The window came after a `:`, so it cannot fall back to naming a session.
     window_only: bool,
     /// The pane came after a `.`, so it cannot fall back to naming a window.
@@ -240,8 +262,7 @@ impl TargetSpec {
     /// Splits `target` the way tmux does: `session:window.pane`, where the `.`
     /// is looked for after the `:` when there is one. A target with neither is
     /// read by its sigil (`$` session, `@` window, `%` pane), or else as `kind`.
-    fn parse(target: &CStr, kind: TargetKind) -> Self {
-        let target = target.to_bytes();
+    fn parse(target: &[u8], kind: TargetKind) -> Self {
         let mut spec = TargetSpec::default();
 
         // Step 1: split into parts.
@@ -292,7 +313,7 @@ impl TargetSpec {
 }
 
 /// One non-empty part of a target, with a long name replaced by its alias.
-fn target_part(name: &[u8], aliases: &[(&[u8], &[u8])]) -> Option<CString> {
+fn target_part(name: &[u8], aliases: &[(&[u8], &[u8])]) -> Option<BString> {
     if name.is_empty() {
         return None;
     }
@@ -300,7 +321,7 @@ fn target_part(name: &[u8], aliases: &[(&[u8], &[u8])]) -> Option<CString> {
         .iter()
         .find(|(long, _)| *long == name)
         .map_or(name, |(_, short)| *short);
-    Some(CString::new(name).expect("a part of a C string has no NUL"))
+    Some(BString::from(name))
 }
 
 /// The count after a leading `+` or `-` in a relative target: 1 when there
@@ -309,14 +330,14 @@ fn relative_count(digits: &[u8]) -> Option<i32> {
     if digits.is_empty() {
         return Some(1);
     }
-    let count = strtonum_bytes(digits, 1, INT_MAX.into()).ok()?;
+    let count = strtonum(digits, 1, INT_MAX.into()).ok()?;
     // Bounded by `INT_MAX` just above.
     Some(count as i32)
 }
 
 /// An index from 0 to `INT_MAX`, or `None` when `name` is not one.
 fn target_index(name: &[u8]) -> Option<i32> {
-    let index = strtonum_bytes(name, 0, INT_MAX.into()).ok()?;
+    let index = strtonum(name, 0, INT_MAX.into()).ok()?;
     // Bounded by `INT_MAX` just above.
     Some(index as i32)
 }
@@ -369,30 +390,33 @@ struct TargetNotFound;
 
 /// The pane `client` runs inside: the one on its tty, or else the one its
 /// `TMUX_PANE` names.
-unsafe fn cmd_find_inside_pane(client: *mut client) -> *mut window_pane {
-    if client.is_null() {
+unsafe fn cmd_find_inside_pane(client: Option<&Client>) -> *mut Pane {
+    let Some(client) = client else {
         return ptr::null_mut();
-    }
+    };
+    let (core, _) = client.registry_identity();
     let mut pane = window_pane_tree_first();
     while !pane.is_null() {
         if crate::mux::window::window_pane_fd(pane).is_some()
-            && borrowed_c_str!(
-                (*pane)
-                    .tty
-                    .as_ptr(),
-            ) == borrowed_c_str!((*client).ttyname)
+            && (*pane)
+                .tty
+                .as_slice()
+                == client.tty_name()
         {
             break;
         }
         pane = window_pane_tree_next(pane);
     }
     if pane.is_null() {
-        let environment: &Environment = &*(*client).environ;
+        let environment: &Environment = &client.environ;
         if let Some(value) = environment
-            .find_bytes(b"TMUX_PANE")
-            .and_then(|entry| entry.value_bytes())
+            .find(b"TMUX_PANE")
+            .and_then(|entry| entry.value())
         {
-            pane = window_pane_find_by_id_str(build_c_string_or_fatal(|output| output.bytes(&value)).as_ptr());
+            pane = window_pane_find_by_id_str(
+                core.state(),
+                build_c_string_or_fatal(|output| output.bytes(&value)).as_ptr(),
+            );
         }
     }
     if !pane.is_null() {
@@ -404,7 +428,7 @@ unsafe fn cmd_find_inside_pane(client: *mut client) -> *mut window_pane {
             LogBytes::new(
                 (*pane)
                     .tty
-                    .as_bytes()
+                    .as_slice()
             ),
         );
     }
@@ -412,56 +436,52 @@ unsafe fn cmd_find_inside_pane(client: *mut client) -> *mut window_pane {
 }
 
 /// Whether `client` was active more recently than `than`; any client beats none.
-unsafe fn cmd_find_client_better(client: *mut client, than: *mut client) -> bool {
-    if than.is_null() {
+fn cmd_find_client_better(client: &Client, than: Option<&Client>) -> bool {
+    let Some(than) = than else {
         return true;
-    }
-    let (active, other) = (&(*client).activity_time, &(*than).activity_time);
+    };
+    let (active, other) = (&client.activity_time, &than.activity_time);
     (active.tv_sec, active.tv_usec) > (other.tv_sec, other.tv_usec)
 }
 
 /// The most recently active client attached to `s`, or to any session when
 /// nothing is attached to `s`.
-pub unsafe fn cmd_find_best_client(mut s: *mut session) -> *mut client {
+pub unsafe fn cmd_find_best_client(mut s: *mut Session) -> *mut Client {
     if (*s).attached == 0 {
         s = ptr::null_mut();
     }
-    let mut best = ptr::null_mut();
-    let mut candidate = clients.tqh_first;
-    while !candidate.is_null() {
-        let attached_to = (*candidate).session;
-        if !attached_to.is_null() && (s.is_null() || attached_to == s) && cmd_find_client_better(candidate, best)
-        {
+    let mut best: *mut Client = ptr::null_mut();
+    for candidate in server_clients!(snapshot) {
+        let attached_to = (*candidate).session();
+        let newer = cmd_find_client_better(&*candidate, best.as_ref());
+        if !attached_to.is_null() && (s.is_null() || attached_to == s) && newer {
             best = candidate;
         }
-        candidate = (*candidate)
-            .entry
-            .tqe_next;
     }
     best
 }
 
-/// Whether `s` is a better pick than `than`: unattached first when `flags`
-/// prefer it, then the more recently active; any session beats none.
-unsafe fn cmd_find_session_better(s: *mut session, than: *mut session, flags: FindFlags) -> bool {
-    if than.is_null() {
+/// Whether `session` is a better pick than `than`: unattached first when
+/// `flags` prefer it, then the more recently active; any session beats none.
+fn cmd_find_session_better(session: &Session, than: Option<&Session>, flags: FindFlags) -> bool {
+    let Some(than) = than else {
         return true;
-    }
+    };
     if flags.contains(FindFlags::PREFER_UNATTACHED) {
-        let than_attached = (*than).attached != 0;
-        let attached = (*s).attached != 0;
+        let than_attached = than.attached != 0;
+        let attached = session.attached != 0;
         if than_attached && !attached {
             return true;
         } else if !than_attached && attached {
             return false;
         }
     }
-    let (active, other) = (&(*s).activity_time, &(*than).activity_time);
+    let (active, other) = (&session.activity_time, &than.activity_time);
     (active.tv_sec, active.tv_usec) > (other.tv_sec, other.tv_usec)
 }
 
 /// Whether `s` is alive and has a current window with an active pane.
-unsafe fn cmd_find_session_valid(session_pointer: *mut session) -> bool {
+unsafe fn cmd_find_session_valid(session_pointer: *mut Session) -> bool {
     if session_alive(session_pointer) == 0 {
         return false;
     }
@@ -480,11 +500,11 @@ unsafe fn cmd_find_session_valid(session_pointer: *mut session) -> bool {
 
 /// The best valid session among `candidates`, or among all sessions when
 /// there is no list to choose from.
-unsafe fn cmd_find_best_session(candidates: Option<&[*mut session]>, flags: FindFlags) -> *mut session {
+unsafe fn cmd_find_best_session(candidates: Option<&[*mut Session]>, flags: FindFlags) -> *mut Session {
     crate::log_debug!("cmd_find_best_session: {} sessions to try", candidates.map_or(0, <[_]>::len),);
-    let mut best = ptr::null_mut();
-    let mut consider = |s: *mut session| {
-        if cmd_find_session_valid(s) && cmd_find_session_better(s, best, flags) {
+    let mut best: *mut Session = ptr::null_mut();
+    let mut consider = |s: *mut Session| {
+        if cmd_find_session_valid(s) && cmd_find_session_better(&*s, best.as_ref(), flags) {
             best = s;
         }
     };
@@ -505,7 +525,7 @@ unsafe fn cmd_find_best_session(candidates: Option<&[*mut session]>, flags: Find
 }
 
 /// Points `state` at the best session holding its window, and at its winlink.
-unsafe fn cmd_find_best_session_with_window(state: &mut cmd_find_state) -> bool {
+unsafe fn cmd_find_best_session_with_window(state: &mut FindState) -> bool {
     let window_pointer = state.window();
     let window = &*window_pointer;
     let window_id = window.id;
@@ -529,7 +549,7 @@ unsafe fn cmd_find_best_session_with_window(state: &mut cmd_find_state) -> bool 
 
 /// Points `state` at the winlink of its session showing its window,
 /// preferring the current one.
-unsafe fn cmd_find_best_winlink_with_window(state: &mut cmd_find_state) -> bool {
+unsafe fn cmd_find_best_winlink_with_window(state: &mut FindState) -> bool {
     let window_pointer = state.window();
     let window = &*window_pointer;
     let window_id = window.id;
@@ -563,7 +583,7 @@ unsafe fn cmd_find_best_winlink_with_window(state: &mut cmd_find_state) -> bool 
 }
 
 /// Takes the window and index from the state's winlink.
-unsafe fn cmd_find_use_winlink(state: &mut cmd_find_state) {
+unsafe fn cmd_find_use_winlink(state: &mut FindState) {
     let winlink = &*state.winlink();
     let window = &*winlink.window();
     state.index = winlink.idx;
@@ -572,13 +592,13 @@ unsafe fn cmd_find_use_winlink(state: &mut cmd_find_state) {
 
 /// Points `state` at the one session whose name `matches`; none or several
 /// leave it alone.
-unsafe fn cmd_find_match_session(state: &mut cmd_find_state, matches: impl Fn(&CStr) -> bool) -> NameMatch {
-    let mut found: *mut session = ptr::null_mut();
+unsafe fn cmd_find_match_session(state: &mut FindState, matches: impl Fn(&[u8]) -> bool) -> NameMatch {
+    let mut found: *mut Session = ptr::null_mut();
     let mut s = sessions_first();
     while !s.is_null() {
         if matches(
             (*s).name
-                .as_c_str(),
+                .as_slice(),
         ) {
             if !found.is_null() {
                 return NameMatch::Ambiguous;
@@ -597,14 +617,14 @@ unsafe fn cmd_find_match_session(state: &mut cmd_find_state, matches: impl Fn(&C
 /// Points `state` at the one winlink of its session whose window name
 /// `matches`. Several matches leave the winlink at the first and none leave
 /// it unset, as tmux did.
-unsafe fn cmd_find_match_winlink(state: &mut cmd_find_state, matches: impl Fn(&CStr) -> bool) -> NameMatch {
+unsafe fn cmd_find_match_winlink(state: &mut FindState, matches: impl Fn(&[u8]) -> bool) -> NameMatch {
     state.set_winlink(None);
     let session_pointer = state.session();
     let mut winlink_pointer = winlinks_first(&raw mut (*session_pointer).windows);
     while !winlink_pointer.is_null() {
         let winlink = &*winlink_pointer;
         let window = &*winlink.window();
-        if matches(borrowed_c_str!(window.name)) {
+        if matches(&window.name) {
             let found = state.winlink();
             if !found.is_null() {
                 return NameMatch::Ambiguous;
@@ -622,36 +642,34 @@ unsafe fn cmd_find_match_winlink(state: &mut cmd_find_state, matches: impl Fn(&C
 }
 
 /// Whether `pattern` matches `name` as an `fnmatch(3)` pattern.
-unsafe fn cmd_find_pattern_matches(pattern: &CStr, name: &CStr) -> bool {
-    fnmatch(pattern.as_ptr(), name.as_ptr(), 0) == 0
+fn cmd_find_pattern_matches(pattern: &[u8], name: &[u8]) -> bool {
+    fnmatch::matches(pattern, name, false)
 }
 
 /// Finds the session `name` names: by id, full name, client, then the one
 /// session it is a prefix of or matches as a pattern.
-unsafe fn cmd_find_get_session(state: &mut cmd_find_state, name: &CStr) -> bool {
-    crate::log_debug!("cmd_find_get_session: {}", LogBytes(name.to_bytes()));
-    if name
-        .to_bytes()
-        .starts_with(b"$")
-    {
-        let session = session_find_by_id_str(name.as_ptr());
+unsafe fn cmd_find_get_session(core: &CoreState, state: &mut FindState, name: &[u8]) -> bool {
+    crate::log_debug!("cmd_find_get_session: {}", LogBytes(name));
+    if name.starts_with(b"$") {
+        let session = session_find_by_id_str(core, name);
         state.set_session(session.as_ref());
         return !session.is_null();
     }
-    let session = session_find(name.as_ptr());
+    let session = session_find(core, name);
     state.set_session(session.as_ref());
     if !session.is_null() {
         return true;
     }
-    let client = cmd_find_client(ptr::null_mut(), name.as_ptr(), true);
+    let c_name = build_c_string_or_fatal(|output| output.bytes(name));
+    let client = cmd_find_client(None, c_name.as_ptr(), true);
     if let Some(client) = client.as_ref()
         && !client
-            .session
+            .session()
             .is_null()
     {
         state.set_session(
             client
-                .session
+                .session()
                 .as_ref(),
         );
         return true;
@@ -662,11 +680,7 @@ unsafe fn cmd_find_get_session(state: &mut cmd_find_state, name: &CStr) -> bool 
     {
         return false;
     }
-    match cmd_find_match_session(state, |candidate| {
-        candidate
-            .to_bytes()
-            .starts_with(name.to_bytes())
-    }) {
+    match cmd_find_match_session(state, |candidate| candidate.starts_with(name)) {
         NameMatch::Unique => return true,
         NameMatch::Ambiguous => return false,
         NameMatch::Unmatched => {}
@@ -676,33 +690,37 @@ unsafe fn cmd_find_get_session(state: &mut cmd_find_state, name: &CStr) -> bool 
 
 /// Finds the window `name` names: by id, in the current session, or (unless
 /// `only`) as a session meaning its current window.
-unsafe fn cmd_find_get_window(state: &mut cmd_find_state, name: &CStr, only: bool) -> bool {
-    crate::log_debug!("cmd_find_get_window: {}", LogBytes(name.to_bytes()));
-    if name
-        .to_bytes()
-        .starts_with(b"@")
-    {
-        let window = window_find_by_id_str(name.as_ptr());
+unsafe fn cmd_find_get_window(
+    core: &CoreState,
+    state: &mut FindState,
+    current: &FindState,
+    name: &[u8],
+    only: bool,
+) -> bool {
+    crate::log_debug!("cmd_find_get_window: {}", LogBytes(name));
+    if name.starts_with(b"@") {
+        let c_name = build_c_string_or_fatal(|output| output.bytes(name));
+        let window = window_find_by_id_str(core, c_name.as_ptr());
         state.set_window(window.as_ref());
         return !window.is_null() && cmd_find_best_session_with_window(state);
     }
-    // SAFETY: `current` is the state the lookup started from, never `state`.
-    let current = &*state.current;
-    let session_pointer = current.session();
-    let session = session_pointer.as_ref();
-    state.set_session(session);
-    if cmd_find_get_window_with_session(state, name) {
+    // Not an ID, so look in the current session.
+    let current_session = current.session();
+    state.set_session(current_session.as_ref());
+    if cmd_find_get_window_with_session(core, state, name) {
         return true;
     }
-    if !only && cmd_find_get_session(state, name) {
+    if !only && cmd_find_get_session(core, state, name) {
         let session = &*state.session();
         let winlink_pointer = session.current();
         let winlink = &*winlink_pointer;
         let window = &*winlink.window();
         state.set_winlink(Some(winlink));
         state.set_window(Some(window));
-        let flags = state.flags;
-        if !flags.contains(FindFlags::WINDOW_INDEX) {
+        if !state
+            .flags
+            .contains(FindFlags::WINDOW_INDEX)
+        {
             state.index = winlink.idx;
         }
         return true;
@@ -714,9 +732,9 @@ unsafe fn cmd_find_get_window(state: &mut cmd_find_state, name: &CStr, only: boo
 /// (`+n`, `-n`), special (`!`, `^`, `$`), index, then exact name, the one
 /// prefix and the one pattern match. `=` (exact) skips the relative, special
 /// and inexact forms.
-unsafe fn cmd_find_get_window_with_session(state: &mut cmd_find_state, name: &CStr) -> bool {
-    crate::log_debug!("cmd_find_get_window_with_session: {}", LogBytes(name.to_bytes()),);
-    let text = name.to_bytes();
+unsafe fn cmd_find_get_window_with_session(core: &CoreState, state: &mut FindState, name: &[u8]) -> bool {
+    crate::log_debug!("cmd_find_get_window_with_session: {}", LogBytes(name),);
+    let text = name;
     let flags = state.flags;
     let exact = flags.contains(FindFlags::EXACT_WINDOW);
     let session_pointer = state.session();
@@ -730,7 +748,8 @@ unsafe fn cmd_find_get_window_with_session(state: &mut cmd_find_state, name: &CS
     state.set_window(Some(current_window));
 
     if text.starts_with(b"@") {
-        let window = window_find_by_id_str(name.as_ptr());
+        let c_name = build_c_string_or_fatal(|output| output.bytes(name));
+        let window = window_find_by_id_str(core, c_name.as_ptr());
         state.set_window(window.as_ref());
         if window.is_null() || session_has(session_pointer, window) == 0 {
             return false;
@@ -819,11 +838,7 @@ unsafe fn cmd_find_get_window_with_session(state: &mut cmd_find_state, name: &CS
         NameMatch::Unmatched if exact => return false,
         NameMatch::Unmatched => {}
     }
-    match cmd_find_match_winlink(state, |window_name| {
-        window_name
-            .to_bytes()
-            .starts_with(text)
-    }) {
+    match cmd_find_match_winlink(state, |window_name| window_name.starts_with(text)) {
         NameMatch::Unique => return true,
         NameMatch::Ambiguous => return false,
         NameMatch::Unmatched => {}
@@ -833,36 +848,42 @@ unsafe fn cmd_find_get_window_with_session(state: &mut cmd_find_state, name: &CS
 
 /// Finds the pane `name` names: by id, in the current window, or (unless
 /// `only`) as a window meaning its active pane.
-unsafe fn cmd_find_get_pane(state: &mut cmd_find_state, name: &CStr, only: bool) -> bool {
-    crate::log_debug!("cmd_find_get_pane: {}", LogBytes(name.to_bytes()));
-    if name
-        .to_bytes()
-        .starts_with(b"%")
-    {
-        let pane = window_pane_find_by_id_str(name.as_ptr());
+unsafe fn cmd_find_get_pane(
+    core: &CoreState,
+    state: &mut FindState,
+    current: &FindState,
+    name: &[u8],
+    only: bool,
+) -> bool {
+    crate::log_debug!("cmd_find_get_pane: {}", LogBytes(name));
+    if name.starts_with(b"%") {
+        let c_name = build_c_string_or_fatal(|output| output.bytes(name));
+        let pane = window_pane_find_by_id_str(core, c_name.as_ptr());
         state.set_pane(pane.as_ref());
         if pane.is_null() {
             return false;
         }
         let pane = &*pane;
-        let window = &*pane.window();
-        state.set_window(Some(window));
+        state.set_window(
+            pane.window()
+                .as_ref(),
+        );
         return cmd_find_best_session_with_window(state);
     }
-    // SAFETY: `current` is the state the lookup started from, never `state`.
-    let current = &*state.current;
+    // Not an ID: only the place to look comes from the current state; the
+    // pane is what this lookup finds.
     cmd_find_copy_state(state, current);
-    // Only the place to look comes from the current state; the pane is
-    // what this lookup finds.
     state.set_pane(None);
-    if cmd_find_get_pane_with_window(state, name) {
+    if cmd_find_get_pane_with_window(core, state, name) {
         return true;
     }
-    if !only && cmd_find_get_window(state, name, false) {
+    if !only && cmd_find_get_window(core, state, current, name, false) {
         let window = &*state.window();
-        let pane_pointer = window.active();
-        let pane = pane_pointer.as_ref();
-        state.set_pane(pane);
+        state.set_pane(
+            window
+                .active()
+                .as_ref(),
+        );
         return true;
     }
     false
@@ -870,13 +891,11 @@ unsafe fn cmd_find_get_pane(state: &mut cmd_find_state, name: &CStr, only: bool)
 
 /// Finds the pane `name` names in the current window of the state's session,
 /// or by id in any of its windows.
-unsafe fn cmd_find_get_pane_with_session(state: &mut cmd_find_state, name: &CStr) -> bool {
-    crate::log_debug!("cmd_find_get_pane_with_session: {}", LogBytes(name.to_bytes()),);
-    if name
-        .to_bytes()
-        .starts_with(b"%")
-    {
-        let pane = window_pane_find_by_id_str(name.as_ptr());
+unsafe fn cmd_find_get_pane_with_session(core: &CoreState, state: &mut FindState, name: &[u8]) -> bool {
+    crate::log_debug!("cmd_find_get_pane_with_session: {}", LogBytes(name),);
+    if name.starts_with(b"%") {
+        let c_name = build_c_string_or_fatal(|output| output.bytes(name));
+        let pane = window_pane_find_by_id_str(core, c_name.as_ptr());
         state.set_pane(pane.as_ref());
         if pane.is_null() {
             return false;
@@ -891,19 +910,20 @@ unsafe fn cmd_find_get_pane_with_session(state: &mut cmd_find_state, name: &CStr
     let winlink = winlink_pointer.as_ref();
     state.set_winlink(winlink);
     cmd_find_use_winlink(state);
-    cmd_find_get_pane_with_window(state, name)
+    cmd_find_get_pane_with_window(core, state, name)
 }
 
 /// Finds the pane `name` names in the state's window: by id, special (`!`,
 /// `{up-of}`, ...), relative (`+n`, `-n`), index, then as a pane name.
-unsafe fn cmd_find_get_pane_with_window(state: &mut cmd_find_state, name: &CStr) -> bool {
-    crate::log_debug!("cmd_find_get_pane_with_window: {}", LogBytes(name.to_bytes()),);
-    let text = name.to_bytes();
+unsafe fn cmd_find_get_pane_with_window(core: &CoreState, state: &mut FindState, name: &[u8]) -> bool {
+    crate::log_debug!("cmd_find_get_pane_with_window: {}", LogBytes(name),);
+    let text = name;
     let window_pointer = state.window();
     let window = &*window_pointer;
 
     if text.starts_with(b"%") {
-        let pane = window_pane_find_by_id_str(name.as_ptr());
+        let c_name = build_c_string_or_fatal(|output| output.bytes(name));
+        let pane = window_pane_find_by_id_str(core, c_name.as_ptr());
         state.set_pane(pane.as_ref());
         if pane.is_null() {
             return false;
@@ -954,19 +974,20 @@ unsafe fn cmd_find_get_pane_with_window(state: &mut cmd_find_state, name: &CStr)
         }
     }
 
-    let pane = window_find_string(window_pointer, name.as_ptr());
+    let c_name = build_c_string_or_fatal(|output| output.bytes(name));
+    let pane = window_find_string(window_pointer, c_name.as_ptr());
     state.set_pane(pane.as_ref());
     !pane.is_null()
 }
 
-pub fn cmd_find_clear_state(state: &mut cmd_find_state, flags: FindFlags) {
-    *state = cmd_find_state {
+pub fn cmd_find_clear_state(state: &mut FindState, flags: FindFlags) {
+    *state = FindState {
         flags,
         index: -1,
-        ..cmd_find_state::default()
+        ..FindState::default()
     };
 }
-pub fn cmd_find_empty_state(state: &cmd_find_state) -> i32 {
+pub fn cmd_find_empty_state(state: &FindState) -> i32 {
     (state
         .session
         .is_none()
@@ -980,7 +1001,7 @@ pub fn cmd_find_empty_state(state: &cmd_find_state) -> i32 {
             .pane
             .is_none()) as i32
 }
-pub unsafe fn cmd_find_valid_state(state: &cmd_find_state) -> i32 {
+pub unsafe fn cmd_find_valid_state(state: &FindState) -> i32 {
     let session_pointer = state.session();
     let winlink_pointer = state.winlink();
     let window_pointer = state.window();
@@ -1013,16 +1034,14 @@ pub unsafe fn cmd_find_valid_state(state: &cmd_find_state) -> i32 {
     window_has_pane(window_pointer, pane_pointer)
 }
 /// Copies what `source` found into `destination`, keeping the destination's
-/// own flags and current state.
-pub fn cmd_find_copy_state(destination: &mut cmd_find_state, source: &cmd_find_state) {
-    *destination = cmd_find_state {
-        flags: destination.flags,
-        current: destination.current,
-        ..*source
-    };
+/// own flags.
+pub fn cmd_find_copy_state(destination: &mut FindState, source: &FindState) {
+    let flags = destination.flags;
+    *destination = *source;
+    destination.flags = flags;
 }
 /// Logs what `state` points at, one line per part, under `prefix`.
-unsafe fn cmd_find_log_state(prefix: &str, state: &cmd_find_state) {
+unsafe fn cmd_find_log_state(prefix: &str, state: &FindState) {
     let session_pointer = state.session();
     if session_pointer.is_null() {
         crate::log_debug!("{prefix}: s=none");
@@ -1035,7 +1054,7 @@ unsafe fn cmd_find_log_state(prefix: &str, state: &cmd_find_state) {
             LogBytes::new(
                 session
                     .name
-                    .as_bytes()
+                    .as_slice()
             )
         );
     }
@@ -1055,7 +1074,7 @@ unsafe fn cmd_find_log_state(prefix: &str, state: &cmd_find_state) {
             winlink.idx as u32,
             (winlink.window() == window_pointer) as i32,
             window_id,
-            LogBytes::new(borrowed_c_str!(window.name).to_bytes()),
+            LogBytes::new(&window.name),
         );
     }
     let pane_pointer = state.pane();
@@ -1073,11 +1092,7 @@ unsafe fn cmd_find_log_state(prefix: &str, state: &cmd_find_state) {
         crate::log_debug!("{prefix}: idx={}", state.index);
     }
 }
-pub unsafe fn cmd_find_from_session(
-    state: &mut cmd_find_state,
-    session_pointer: *mut session,
-    flags: FindFlags,
-) {
+pub unsafe fn cmd_find_from_session(state: &mut FindState, session_pointer: *mut Session, flags: FindFlags) {
     cmd_find_clear_state(state, flags);
     let session = &*session_pointer;
     let winlink = &*session.current();
@@ -1090,11 +1105,7 @@ pub unsafe fn cmd_find_from_session(
     state.set_pane(pane);
     cmd_find_log_state("cmd_find_from_session", state);
 }
-pub unsafe fn cmd_find_from_winlink(
-    state: &mut cmd_find_state,
-    winlink_pointer: *mut winlink,
-    flags: FindFlags,
-) {
+pub unsafe fn cmd_find_from_winlink(state: &mut FindState, winlink_pointer: *mut WinLink, flags: FindFlags) {
     cmd_find_clear_state(state, flags);
     let winlink = &*winlink_pointer;
     let window = &*winlink.window();
@@ -1109,9 +1120,9 @@ pub unsafe fn cmd_find_from_winlink(
     cmd_find_log_state("cmd_find_from_winlink", state);
 }
 pub unsafe fn cmd_find_from_session_window(
-    state: &mut cmd_find_state,
-    session: *mut session,
-    window: *mut window,
+    state: &mut FindState,
+    session: *mut Session,
+    window: *mut Window,
     flags: FindFlags,
 ) -> i32 {
     cmd_find_clear_state(state, flags);
@@ -1128,7 +1139,7 @@ pub unsafe fn cmd_find_from_session_window(
     cmd_find_log_state("cmd_find_from_session_window", state);
     0
 }
-pub unsafe fn cmd_find_from_window(state: &mut cmd_find_state, window: *mut window, flags: FindFlags) -> i32 {
+pub unsafe fn cmd_find_from_window(state: &mut FindState, window: *mut Window, flags: FindFlags) -> i32 {
     cmd_find_clear_state(state, flags);
     let window = &*window;
     state.set_window(Some(window));
@@ -1147,9 +1158,9 @@ pub unsafe fn cmd_find_from_window(state: &mut cmd_find_state, window: *mut wind
     0
 }
 pub unsafe fn cmd_find_from_winlink_pane(
-    state: &mut cmd_find_state,
-    winlink_pointer: *mut winlink,
-    pane_pointer: *mut window_pane,
+    state: &mut FindState,
+    winlink_pointer: *mut WinLink,
+    pane_pointer: *mut Pane,
     flags: FindFlags,
 ) {
     cmd_find_clear_state(state, flags);
@@ -1166,11 +1177,7 @@ pub unsafe fn cmd_find_from_winlink_pane(
     state.set_pane(Some(pane));
     cmd_find_log_state("cmd_find_from_winlink_pane", state);
 }
-pub unsafe fn cmd_find_from_pane(
-    state: &mut cmd_find_state,
-    pane_pointer: *mut window_pane,
-    flags: FindFlags,
-) -> i32 {
+pub unsafe fn cmd_find_from_pane(state: &mut FindState, pane_pointer: *mut Pane, flags: FindFlags) -> i32 {
     let pane = &*pane_pointer;
     if cmd_find_from_window(state, pane.window(), flags) != 0 {
         return -1;
@@ -1179,7 +1186,7 @@ pub unsafe fn cmd_find_from_pane(
     cmd_find_log_state("cmd_find_from_pane", state);
     0
 }
-pub unsafe fn cmd_find_from_nothing(state: &mut cmd_find_state, flags: FindFlags) -> i32 {
+pub unsafe fn cmd_find_from_nothing(state: &mut FindState, flags: FindFlags) -> i32 {
     cmd_find_clear_state(state, flags);
     let session = cmd_find_best_session(None, flags);
     if session.is_null() {
@@ -1199,7 +1206,7 @@ pub unsafe fn cmd_find_from_nothing(state: &mut cmd_find_state, flags: FindFlags
     cmd_find_log_state("cmd_find_from_nothing", state);
     0
 }
-pub unsafe fn cmd_find_from_mouse(state: &mut cmd_find_state, mouse: *mut MouseEvent, flags: FindFlags) -> i32 {
+pub unsafe fn cmd_find_from_mouse(state: &mut FindState, mouse: *mut MouseEvent, flags: FindFlags) -> i32 {
     cmd_find_clear_state(state, flags);
     if !(*mouse).valid {
         return -1;
@@ -1221,12 +1228,12 @@ pub unsafe fn cmd_find_from_mouse(state: &mut cmd_find_state, mouse: *mut MouseE
     cmd_find_log_state("cmd_find_from_mouse", state);
     0
 }
-pub unsafe fn cmd_find_from_client(state: &mut cmd_find_state, client: *mut client, flags: FindFlags) -> i32 {
+pub unsafe fn cmd_find_from_client(state: &mut FindState, client: *mut Client, flags: FindFlags) -> i32 {
     if client.is_null() {
         return cmd_find_from_nothing(state, flags);
     }
     let client = &*client;
-    let session_pointer = client.session;
+    let session_pointer = client.session();
     if !session_pointer.is_null() {
         cmd_find_clear_state(state, flags);
         let session = &*session_pointer;
@@ -1245,8 +1252,7 @@ pub unsafe fn cmd_find_from_client(state: &mut cmd_find_state, client: *mut clie
         return 0;
     }
     cmd_find_clear_state(state, flags);
-    let client_pointer = ptr::from_ref(client).cast_mut();
-    let inside = cmd_find_inside_pane(client_pointer);
+    let inside = cmd_find_inside_pane(Some(client));
     if !inside.is_null() {
         let inside = &*inside;
         let window = inside
@@ -1272,13 +1278,14 @@ pub unsafe fn cmd_find_from_client(state: &mut cmd_find_state, client: *mut clie
 /// Resolves `target` (the current state when null or empty) into `state` as
 /// a `kind`: 0 when found, -1 after reporting why not.
 /// [`FindFlags::CAN_FAIL`] returns 0 either way.
-pub unsafe fn cmd_find_target(
-    state: &mut cmd_find_state,
-    item: *mut cmdq_item,
+pub unsafe fn find_target(
+    core: &CoreState,
+    item: QueueItemId,
+    current: FindState,
     target: *const c_char,
     kind: TargetKind,
     mut flags: FindFlags,
-) -> i32 {
+) -> Result<FindState, CmdError> {
     if flags.contains(FindFlags::CAN_FAIL) {
         flags |= FindFlags::QUIET;
     }
@@ -1291,33 +1298,34 @@ pub unsafe fn cmd_find_target(
             TargetKind::Window => "window",
             TargetKind::Session => "session",
         },
-        CPointer(item),
+        format_args!("{item:?}"),
         find_flag_names(flags),
     );
-    cmd_find_clear_state(state, flags);
+    let mut state = FindState::default();
+    cmd_find_clear_state(&mut state, flags);
 
-    // `state.current` may point at this until the lookup is done.
-    let mut client_current = cmd_find_state::default();
-    let resolved = match cmd_find_pick_current(item, flags, &mut client_current) {
+    let resolved = match cmd_find_pick_current(core, item, current, flags) {
         Some(current) => {
-            state.current = current;
-            if cmd_find_valid_state(&*current) == 0 {
+            if cmd_find_valid_state(&current) == 0 {
                 crate::fatalx!("invalid current find state");
             }
-            cmd_find_resolve(state, item, target.unwrap_or_default(), kind, flags)
+            cmd_find_resolve(core, &mut state, item, &current, target.unwrap_or_default(), kind)
         }
         None => Err(TargetNotFound),
     };
-    state.current = ptr::null_mut();
 
     match resolved {
         Ok(()) => {
-            cmd_find_log_state("cmd_find_target", state);
-            0
+            cmd_find_log_state("cmd_find_target", &state);
+            Ok(state)
         }
         Err(TargetNotFound) => {
             crate::log_debug!("cmd_find_target: error");
-            if flags.contains(FindFlags::CAN_FAIL) { 0 } else { -1 }
+            if flags.contains(FindFlags::CAN_FAIL) {
+                Ok(state)
+            } else {
+                Err(CmdError)
+            }
         }
     }
 }
@@ -1340,65 +1348,78 @@ fn find_flag_names(flags: FindFlags) -> String {
 /// the queue's current target, or the client's; `from_client` holds the
 /// last. Reports when there is none.
 unsafe fn cmd_find_pick_current(
-    item: *mut cmdq_item,
+    core: &CoreState,
+    item: QueueItemId,
+    current: FindState,
     flags: FindFlags,
-    from_client: &mut cmd_find_state,
-) -> Option<*mut cmd_find_state> {
+) -> Option<FindState> {
     if server_check_marked() != 0 && flags.contains(FindFlags::DEFAULT_MARKED) {
         crate::log_debug!("cmd_find_target: current is marked pane");
         return Some(marked_pane_state());
     }
-    let queue_current = cmdq_get_current(item);
-    if cmd_find_valid_state(&*queue_current) != 0 {
+    if cmd_find_valid_state(&current) != 0 {
         crate::log_debug!("cmd_find_target: current is from queue");
-        return Some(queue_current);
+        return Some(current);
     }
-    if cmd_find_from_client(from_client, cmdq_get_client(item), flags) == 0 {
+    let mut from_client = FindState::default();
+    if cmd_find_from_client(
+        &mut from_client,
+        core.queue_item(item)
+            .client(),
+        flags,
+    ) == 0
+    {
         crate::log_debug!("cmd_find_target: current is from client");
         return Some(from_client);
     }
-    cmd_find_report(item, flags, |message| message.bytes(b"no current target"));
+    cmd_find_report(core, item, flags, |message| message.bytes(b"no current target"));
     None
 }
 
 /// Reports a failed lookup, unless `flags` ask for quiet.
 unsafe fn cmd_find_report(
-    item: *mut cmdq_item,
+    core: &CoreState,
+    item: QueueItemId,
     flags: FindFlags,
     build: impl FnOnce(&mut ByteWriter),
 ) -> TargetNotFound {
     if !flags.contains(FindFlags::QUIET) {
-        cmdq_error_fmt(item, build);
+        core.queue_item(item)
+            .error_fmt(build);
     }
     TargetNotFound
 }
 
-/// Resolves `target` into `state`, relative to `state.current`: the current
+/// Resolves `target` into `state`, relative to `current`: the current
 /// state itself, the client's (`@`), the mouse's (`=`), the marked pane
 /// (`~`), or the parts the target names.
 unsafe fn cmd_find_resolve(
-    state: &mut cmd_find_state,
-    item: *mut cmdq_item,
+    core: &CoreState,
+    state: &mut FindState,
+    item: QueueItemId,
+    current: &FindState,
     target: &CStr,
     kind: TargetKind,
-    flags: FindFlags,
 ) -> Result<(), TargetNotFound> {
     match target.to_bytes() {
         b"" => {
-            cmd_find_use_current(state, flags);
+            cmd_find_use_current(state, current);
             Ok(())
         }
         b"@" | b"{active}" | b"{current}" => {
-            let client_pointer = cmdq_get_client(item);
+            let client_pointer = core
+                .queue_item(item)
+                .client();
             let session_pointer = if client_pointer.is_null() {
                 ptr::null_mut()
             } else {
                 let client = &*client_pointer;
-                client.session
+                client.session()
             };
             let Some(session) = session_pointer.as_ref() else {
                 // Reported even when quiet.
-                cmdq_error_fmt(item, |message| message.bytes(b"no current client"));
+                core.queue_item(item)
+                    .error_fmt(|message| message.bytes(b"no current client"));
                 return Err(TargetNotFound);
             };
             let winlink = &*session.current();
@@ -1410,23 +1431,25 @@ unsafe fn cmd_find_resolve(
             state.set_window(Some(window));
             Ok(())
         }
-        b"=" | b"{mouse}" => cmd_find_from_mouse_target(state, item, kind, flags),
+        b"=" | b"{mouse}" => cmd_find_from_mouse_target(core, state, item, kind),
         b"~" | b"{marked}" => {
             if server_check_marked() == 0 {
-                return Err(cmd_find_report(item, flags, |message| message.bytes(b"no marked target")));
+                return Err(cmd_find_report(core, item, state.flags, |message| {
+                    message.bytes(b"no marked target")
+                }));
             }
-            cmd_find_copy_state(state, marked_pane_state());
+            let marked = marked_pane_state();
+            cmd_find_copy_state(state, &marked);
             Ok(())
         }
-        _ => cmd_find_resolve_parts(state, item, target, kind, flags),
+        _ => cmd_find_resolve_parts(core, state, item, current, target, kind),
     }
 }
 
 /// Copies the current state; a window index target leaves the index unset.
-unsafe fn cmd_find_use_current(state: &mut cmd_find_state, flags: FindFlags) {
-    // SAFETY: `current` is the state the lookup started from, never `state`.
-    let current = &*state.current;
+fn cmd_find_use_current(state: &mut FindState, current: &FindState) {
     cmd_find_copy_state(state, current);
+    let flags = state.flags;
     if flags.contains(FindFlags::WINDOW_INDEX) {
         state.index = -1;
     }
@@ -1435,12 +1458,15 @@ unsafe fn cmd_find_use_current(state: &mut cmd_find_state, flags: FindFlags) {
 /// Resolves the mouse target: the pane under the mouse for a pane target,
 /// otherwise its window (or its session's current one) and active pane.
 unsafe fn cmd_find_from_mouse_target(
-    state: &mut cmd_find_state,
-    item: *mut cmdq_item,
+    core: &CoreState,
+    state: &mut FindState,
+    item: QueueItemId,
     kind: TargetKind,
-    flags: FindFlags,
 ) -> Result<(), TargetNotFound> {
-    let mouse = &raw mut (*cmdq_get_event(item)).m;
+    let mouse = &raw mut (*core
+        .queue_item(item)
+        .event())
+    .m;
     let mut session = state.session();
     if kind == TargetKind::Pane {
         let mut winlink = state.winlink();
@@ -1473,7 +1499,7 @@ unsafe fn cmd_find_from_mouse_target(
     }
     let pane_pointer = state.pane();
     if pane_pointer.is_null() {
-        return Err(cmd_find_report(item, flags, |message| message.bytes(b"no mouse target")));
+        return Err(cmd_find_report(core, item, state.flags, |message| message.bytes(b"no mouse target")));
     }
     Ok(())
 }
@@ -1483,26 +1509,28 @@ enum PartsLookup<'a> {
     Found,
     /// The target named no part, so it means the current state.
     Current,
-    MissingWindow(&'a CStr),
-    MissingPane(&'a CStr),
+    MissingWindow(&'a [u8]),
+    MissingPane(&'a [u8]),
 }
 
 /// Resolves a `session:window.pane` target (see [`TargetSpec::parse`]).
 unsafe fn cmd_find_resolve_parts(
-    state: &mut cmd_find_state,
-    item: *mut cmdq_item,
+    core: &CoreState,
+    state: &mut FindState,
+    item: QueueItemId,
+    current: &FindState,
     target: &CStr,
     kind: TargetKind,
-    flags: FindFlags,
 ) -> Result<(), TargetNotFound> {
     // Step 1: split the target.
-    let spec = TargetSpec::parse(target, kind);
+    let spec = TargetSpec::parse(target.to_bytes(), kind);
     if spec.exact_session {
         state.flags |= FindFlags::EXACT_SESSION;
     }
     if spec.exact_window {
         state.flags |= FindFlags::EXACT_WINDOW;
     }
+    let flags = state.flags;
     let session = spec
         .session
         .as_deref();
@@ -1518,24 +1546,24 @@ unsafe fn cmd_find_resolve_parts(
     for (label, name) in [(&b"session "[..], session), (b"window ", window), (b"pane ", pane)] {
         if let Some(name) = name {
             named.extend_from_slice(label);
-            named.extend_from_slice(name.to_bytes());
+            named.extend_from_slice(name);
         }
     }
     if !named.is_empty() {
         crate::log_debug!("cmd_find_target: target {} is {}", LogBytes(target.to_bytes()), LogBytes(&named),);
     }
     if pane.is_some() && flags.contains(FindFlags::WINDOW_INDEX) {
-        return Err(cmd_find_report(item, flags, |message| message.bytes(b"can't specify pane here")));
+        return Err(cmd_find_report(core, item, flags, |message| message.bytes(b"can't specify pane here")));
     }
 
     // Step 2: a session first, then a window and pane inside it; without a
     // session, a window or pane may fall back as the spec allows.
     if let Some(session) = session
-        && !cmd_find_get_session(state, session)
+        && !cmd_find_get_session(core, state, session)
     {
-        return Err(cmd_find_report(item, flags, |message| {
+        return Err(cmd_find_report(core, item, flags, |message| {
             message.bytes(b"can't find session: ");
-            message.bytes(session.to_bytes());
+            message.bytes(session);
         }));
     }
     let lookup = match (session, window, pane) {
@@ -1552,7 +1580,7 @@ unsafe fn cmd_find_resolve_parts(
             PartsLookup::Found
         }
         (Some(_), Some(window), None) => {
-            if cmd_find_get_window_with_session(state, window) {
+            if cmd_find_get_window_with_session(core, state, window) {
                 cmd_find_use_active_pane(state);
                 PartsLookup::Found
             } else {
@@ -1560,32 +1588,32 @@ unsafe fn cmd_find_resolve_parts(
             }
         }
         (Some(_), None, Some(pane)) => {
-            if cmd_find_get_pane_with_session(state, pane) {
+            if cmd_find_get_pane_with_session(core, state, pane) {
                 PartsLookup::Found
             } else {
                 PartsLookup::MissingPane(pane)
             }
         }
         (Some(_), Some(window), Some(pane)) => {
-            if !cmd_find_get_window_with_session(state, window) {
+            if !cmd_find_get_window_with_session(core, state, window) {
                 PartsLookup::MissingWindow(window)
-            } else if cmd_find_get_pane_with_window(state, pane) {
+            } else if cmd_find_get_pane_with_window(core, state, pane) {
                 PartsLookup::Found
             } else {
                 PartsLookup::MissingPane(pane)
             }
         }
         (None, Some(window), Some(pane)) => {
-            if !cmd_find_get_window(state, window, spec.window_only) {
+            if !cmd_find_get_window(core, state, current, window, spec.window_only) {
                 PartsLookup::MissingWindow(window)
-            } else if cmd_find_get_pane_with_window(state, pane) {
+            } else if cmd_find_get_pane_with_window(core, state, pane) {
                 PartsLookup::Found
             } else {
                 PartsLookup::MissingPane(pane)
             }
         }
         (None, Some(window), None) => {
-            if cmd_find_get_window(state, window, spec.window_only) {
+            if cmd_find_get_window(core, state, current, window, spec.window_only) {
                 cmd_find_use_active_pane(state);
                 PartsLookup::Found
             } else {
@@ -1593,7 +1621,7 @@ unsafe fn cmd_find_resolve_parts(
             }
         }
         (None, None, Some(pane)) => {
-            if cmd_find_get_pane(state, pane, spec.pane_only) {
+            if cmd_find_get_pane(core, state, current, pane, spec.pane_only) {
                 PartsLookup::Found
             } else {
                 PartsLookup::MissingPane(pane)
@@ -1605,23 +1633,23 @@ unsafe fn cmd_find_resolve_parts(
     match lookup {
         PartsLookup::Found => Ok(()),
         PartsLookup::Current => {
-            cmd_find_use_current(state, flags);
+            cmd_find_use_current(state, current);
             Ok(())
         }
-        PartsLookup::MissingWindow(name) => Err(cmd_find_report(item, flags, |message| {
+        PartsLookup::MissingWindow(name) => Err(cmd_find_report(core, item, flags, |message| {
             message.bytes(b"can't find window: ");
-            message.bytes(name.to_bytes());
+            message.bytes(name);
         })),
-        PartsLookup::MissingPane(name) => Err(cmd_find_report(item, flags, |message| {
+        PartsLookup::MissingPane(name) => Err(cmd_find_report(core, item, flags, |message| {
             message.bytes(b"can't find pane: ");
-            message.bytes(name.to_bytes());
+            message.bytes(name);
         })),
     }
 }
 
 /// Takes the active pane of the window the state's winlink shows, when there
 /// is one; a window index that does not exist yet has none.
-unsafe fn cmd_find_use_active_pane(state: &mut cmd_find_state) {
+unsafe fn cmd_find_use_active_pane(state: &mut FindState) {
     let winlink_pointer = state.winlink();
     if let Some(winlink) = winlink_pointer.as_ref() {
         let window = &*winlink.window();
@@ -1634,23 +1662,22 @@ unsafe fn cmd_find_use_active_pane(state: &mut cmd_find_state) {
 /// The client to use when none is named: the item's own when it is attached,
 /// else the best client for the session holding the pane it runs in, or for
 /// the best session.
-unsafe fn cmd_find_current_client(item: *mut cmdq_item, quiet: bool) -> *mut client {
-    let client_pointer = if item.is_null() {
-        ptr::null_mut()
-    } else {
-        cmdq_get_client(item)
-    };
+unsafe fn cmd_find_current_client(item: Option<(&CoreState, QueueItemId)>, quiet: bool) -> *mut Client {
+    let client_pointer = item.map_or(ptr::null_mut(), |(core, item)| {
+        core.queue_item(item)
+            .client()
+    });
     if let Some(client) = client_pointer.as_ref()
         && !client
-            .session
+            .session()
             .is_null()
     {
         return client_pointer;
     }
     let mut found = ptr::null_mut();
-    let inside = cmd_find_inside_pane(client_pointer);
+    let inside = cmd_find_inside_pane(client_pointer.as_ref());
     if !inside.is_null() {
-        let mut state = cmd_find_state::default();
+        let mut state = FindState::default();
         cmd_find_clear_state(&mut state, FindFlags::QUIET);
         let inside = &*inside;
         let window_pointer = inside.window();
@@ -1665,8 +1692,12 @@ unsafe fn cmd_find_current_client(item: *mut cmdq_item, quiet: bool) -> *mut cli
             found = cmd_find_best_client(session_pointer);
         }
     }
-    if found.is_null() && !item.is_null() && !quiet {
-        cmdq_error_fmt(item, |message| message.bytes(b"no current client"));
+    if found.is_null()
+        && let Some((core, item)) = item
+        && !quiet
+    {
+        core.queue_item(item)
+            .error_fmt(|message| message.bytes(b"no current client"));
     }
     crate::log_debug!("cmd_find_current_client: no target, return {}", CPointer(found),);
     found
@@ -1674,39 +1705,35 @@ unsafe fn cmd_find_current_client(item: *mut cmdq_item, quiet: bool) -> *mut cli
 /// The attached client `target` names (see [`client_target_matches`]), or
 /// the current one when `target` is null. Unless `quiet`, a miss is reported.
 pub unsafe fn cmd_find_client(
-    item: *mut cmdq_item,
+    item: Option<(&CoreState, QueueItemId)>,
     target: *const ::core::ffi::c_char,
     quiet: bool,
-) -> *mut client {
+) -> *mut Client {
     if target.is_null() {
         return cmd_find_current_client(item, quiet);
     }
     let name = client_target_name(borrowed_c_str!(target).to_bytes());
-    let mut c = clients.tqh_first;
-    while !c.is_null() {
-        if !(*c)
-            .session
-            .is_null()
-            && client_target_matches(
-                name,
-                borrowed_c_str!((*c).name).to_bytes(),
-                borrowed_c_str!((*c).ttyname).to_bytes(),
-            )
-        {
-            break;
-        }
-        c = (*c)
-            .entry
-            .tqe_next;
+    let found = server_clients!(snapshot)
+        .into_iter()
+        .find(|&client| {
+            !(*client)
+                .session()
+                .is_null()
+                && client_target_matches(name, (*client).name(), (*client).tty_name())
+        })
+        .unwrap_or(ptr::null_mut());
+    if found.is_null()
+        && let Some((core, item)) = item
+        && !quiet
+    {
+        core.queue_item(item)
+            .error_fmt(|message| {
+                message.bytes(b"can't find client: ");
+                message.bytes(name);
+            });
     }
-    if c.is_null() && !quiet {
-        cmdq_error_fmt(item, |message| {
-            message.bytes(b"can't find client: ");
-            message.bytes(name);
-        });
-    }
-    crate::log_debug!("cmd_find_client: target {}, return {}", LogBytes::new(name), CPointer(c),);
-    c
+    crate::log_debug!("cmd_find_client: target {}, return {}", LogBytes::new(name), CPointer(found),);
+    found
 }
 
 #[cfg(test)]
@@ -1717,7 +1744,7 @@ mod tests {
     const TARGET_PIECES: [&[u8]; 8] = [b"", b"s", b"=", b"{start}", b"{up-of}", b"1", b"\xff", b"$"];
 
     fn spec(session: Option<&[u8]>, window: Option<&[u8]>, pane: Option<&[u8]>) -> TargetSpec {
-        let part = |name: Option<&[u8]>| name.map(|name| CString::new(name).unwrap());
+        let part = |name: Option<&[u8]>| name.map(BString::from);
         TargetSpec {
             session: part(session),
             window: part(window),
@@ -1727,7 +1754,7 @@ mod tests {
     }
 
     fn parsed(target: &[u8], kind: TargetKind) -> TargetSpec {
-        TargetSpec::parse(&CString::new(target).unwrap(), kind)
+        TargetSpec::parse(target, kind)
     }
 
     /// Cases from the differential run against the C split (182,706
@@ -1854,7 +1881,7 @@ mod tests {
                         {
                             assert!(
                                 !part
-                                    .as_bytes()
+                                    .as_slice()
                                     .is_empty()
                             );
                         }

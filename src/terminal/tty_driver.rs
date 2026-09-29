@@ -669,6 +669,7 @@ mod tests {
     /// reaches a client only when the dispatcher feeds it into the key buffer.
     /// In between it belongs to no table, so the carrier has to keep the count
     /// with it across the channel and give it up only when the consumer is done.
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn tty_input_stays_counted_from_the_reading_task_to_its_consumer() {
         let runtime = build_current_thread().expect("failed to build the TTY test runtime");

@@ -1,32 +1,28 @@
 use crate::command::arguments::Args;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-pub use crate::command::cmd_queue::cmdq_item;
-use std::ptr;
+use crate::command::cmd::{CmdError, CmdFlow, CmdList, CmdResult, Command};
 
-pub use crate::command::arguments::{args_parse, args_parse_type};
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::cmd_entry_flag;
+pub use crate::command::arguments::{ArgumentParseKind, ArgumentParseSpec};
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::CommandTargetSpec;
 
 use crate::command::arguments::ArgValue;
 use crate::command::cmd::CmdEntryFlags;
 use crate::command::cmd::cmd_get_args;
-use crate::command::cmd_parse::{cmd_parse_from_arguments, cmd_parse_from_string};
-use crate::command::cmd_queue::cmdq_error_fmt;
+use crate::command::cmd_parse::cmd_parse_from_arguments;
 use crate::config::key_bindings::key_bindings_add;
 pub use crate::config::key_string::Key;
-use crate::platform::bytes::build_c_string_or_fatal;
-pub static cmd_bind_key_entry: cmd_entry = cmd_entry {
+pub static cmd_bind_key_entry: CommandEntry = CommandEntry {
     name: c"bind-key",
     alias: Some(c"bind"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"nrN:T:",
         lower: 1,
         upper: -1,
         cb: Some(cmd_bind_key_args_parse),
     },
     usage: c"[-nr] [-T key-table] [-N note] key [command [argument ...]]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag::NONE,
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec::NONE,
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_bind_key_exec,
 };
@@ -34,13 +30,12 @@ fn cmd_bind_key_args_parse(
     _args: *mut Args,
     _idx: u32,
     _cause: *mut *mut ::core::ffi::c_char,
-) -> args_parse_type {
-    args_parse_type::ARGS_PARSE_COMMANDS_OR_STRING
+) -> ArgumentParseKind {
+    ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING
 }
 unsafe fn cmd_bind_key_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    _io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     // SAFETY: the command owns its arguments for the duration of this synchronous handler.
     let arguments = &*cmd_get_args((command as *const Command).cast_mut());
@@ -51,7 +46,7 @@ unsafe fn cmd_bind_key_exec(
         .expect("bind-key requires a key");
     let key = Key::from_name(key_name).unwrap_or(Key::UNKNOWN);
     if key == Key::NONE || key == Key::UNKNOWN {
-        cmdq_error_fmt(item, |message| {
+        ctx.error_fmt(|message| {
             message.bytes(b"unknown key: ");
             message.bytes(key_name);
         });
@@ -66,7 +61,7 @@ unsafe fn cmd_bind_key_exec(
     };
     let repeat = arguments.flag_count(b'r') != 0;
     let command_list = if count == 1 {
-        ptr::null_mut()
+        None
     } else if count == 2
         && let Some(ArgValue::Commands {
             list,
@@ -74,33 +69,25 @@ unsafe fn cmd_bind_key_exec(
         }) = arguments.value(1)
     {
         // The binding shares the block's list with this command.
-        std::rc::Rc::into_raw(std::rc::Rc::clone(list)).cast_mut()
+        Some(std::rc::Rc::clone(list))
     } else {
         let parsed = if count == 2 {
             let command = arguments
                 .string(1)
                 .expect("second argument exists");
-            cmd_parse_from_string(
-                build_c_string_or_fatal(|value| value.bytes(command)).as_ptr(),
-                ptr::null_mut(),
-            )
+            CmdList::parse(command, None)
         } else {
-            cmd_parse_from_arguments(&arguments.values()[1..], ptr::null_mut())
+            cmd_parse_from_arguments(&arguments.values()[1..], std::ptr::null_mut())
         };
         match parsed {
-            Ok(list) => std::rc::Rc::into_raw(list).cast_mut(),
+            Ok(list) => Some(list),
             Err(error) => {
                 let error_message = error.message();
-                cmdq_error_fmt(item, |message| message.bytes(error_message.to_bytes()));
+                ctx.error_fmt(|message| message.bytes(error_message.to_bytes()));
                 return Err(CmdError);
             }
         }
     };
-    let table_name = build_c_string_or_fatal(|value| value.bytes(table_name));
-    let note = note.map(|note| build_c_string_or_fatal(|value| value.bytes(note)));
-    let note = note
-        .as_ref()
-        .map_or(ptr::null(), |note| note.as_ptr());
-    key_bindings_add(table_name.as_ptr(), key, note, repeat, command_list);
+    key_bindings_add(table_name, key, note.map(AsRef::as_ref), repeat, command_list);
     Ok(CmdFlow::Normal)
 }

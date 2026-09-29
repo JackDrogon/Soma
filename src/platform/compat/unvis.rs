@@ -160,7 +160,7 @@ fn decode_into(out: &mut Vec<u8>, src: &[u8]) -> Result<(), SyntaxError> {
 ///
 /// The decoded text is never longer than `src`.
 #[must_use]
-pub(crate) fn strunvis_bytes(src: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn strunvis(src: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(src.len());
     decode_into(&mut out, src).ok()?;
     Some(out)
@@ -176,31 +176,31 @@ mod tests {
 
     #[test]
     fn plain_bytes_and_simple_escapes_decode() {
-        assert_eq!(strunvis_bytes(b"a\\n\\t\\s\\E\\\\b").unwrap(), b"a\n\t \x1b\\b");
+        assert_eq!(strunvis(b"a\\n\\t\\s\\E\\\\b").unwrap(), b"a\n\t \x1b\\b");
     }
 
     #[test]
     fn octal_takes_up_to_three_digits_and_pushes_back_the_next_byte() {
-        assert_eq!(strunvis_bytes(b"\\0x").unwrap(), b"\0x");
-        assert_eq!(strunvis_bytes(b"\\1778").unwrap(), b"\x7f8");
-        assert_eq!(strunvis_bytes(b"\\12").unwrap(), b"\n");
+        assert_eq!(strunvis(b"\\0x").unwrap(), b"\0x");
+        assert_eq!(strunvis(b"\\1778").unwrap(), b"\x7f8");
+        assert_eq!(strunvis(b"\\12").unwrap(), b"\n");
     }
 
     #[test]
     fn meta_and_control_escapes_decode() {
-        assert_eq!(strunvis_bytes(b"\\M-a\\^A\\^?\\M^A").unwrap(), b"\xe1\x01\x7f\x81");
+        assert_eq!(strunvis(b"\\M-a\\^A\\^?\\M^A").unwrap(), b"\xe1\x01\x7f\x81");
     }
 
     #[test]
     fn hidden_newline_and_dollar_decode_to_nothing() {
-        assert_eq!(strunvis_bytes(b"a\\\nb\\$").unwrap(), b"ab");
+        assert_eq!(strunvis(b"a\\\nb\\$").unwrap(), b"ab");
     }
 
     #[test]
     fn malformed_escapes_fail_and_unfinished_ones_are_dropped() {
-        assert!(strunvis_bytes(b"\\q").is_none());
-        assert!(strunvis_bytes(b"\\Mx").is_none());
-        assert_eq!(strunvis_bytes(b"ab\\").unwrap(), b"ab");
-        assert_eq!(strunvis_bytes(b"ab\\M-").unwrap(), b"ab");
+        assert!(strunvis(b"\\q").is_none());
+        assert!(strunvis(b"\\Mx").is_none());
+        assert_eq!(strunvis(b"ab\\").unwrap(), b"ab");
+        assert_eq!(strunvis(b"ab\\M-").unwrap(), b"ab");
     }
 }

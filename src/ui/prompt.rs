@@ -1,66 +1,63 @@
-use crate::app::core::CoreHandle;
-pub use crate::app::paste::paste_buffer;
-use crate::app::paste::{paste_buffer_data, paste_get_top};
-pub use crate::command::cmd_find::cmd_find_state;
+use crate::app::core::{CoreHandle, CoreState};
+use crate::app::paste::paste_get_top;
+pub use crate::command::cmd_find::FindState;
 use crate::command::cmd_find::{FindFlags, cmd_find_clear_state, cmd_find_copy_state, cmd_find_valid_state};
+pub use crate::format::FormatTree;
 use crate::format::draw::{format_draw, format_width};
-pub use crate::format::format_tree;
-use crate::format::{format_create_defaults, format_create_from_state, format_free};
-pub use crate::mux::session::session;
+pub use crate::mux::session::Session;
 use crate::terminal::colour::Colour;
-use crate::terminal::grid::{Cell, CellAttributes, grid_default_cell, utf8_char};
+use crate::terminal::grid::{Cell, CellAttributes, PackedUtf8Char, grid_default_cell};
 pub use crate::terminal::screen::{CursorStyle, Screen};
 use crate::terminal::screen::{ScreenMode, screen_set_cursor_style};
 pub use crate::terminal::screen_write::ScreenWriter;
 use crate::terminal::screen_write::{screen_write_cell, screen_write_clearcharacter, screen_write_cursormove};
 use crate::terminal::style::{Align, Style};
-use crate::terminal::style::{style_apply, style_cursor_colour, style_parse};
+use crate::terminal::style::{style_apply, style_cursor_colour};
 use crate::ui::prompt_history::{prompt_add_history, prompt_down_history, prompt_up_history};
-use core::ffi::CStr;
+use bstr::BString;
+use core::ffi::{CStr, c_char};
 use std::ffi::CString;
 use std::ptr;
+use std::rc::Rc;
 
-use crate::config::options::{
-    OptionArrayItem, OptionEntry, OptionStore, options_array_first, options_array_next, options_get_string,
-};
+use crate::config::options::{OptionOwner, OptionView, number as option_number, string as option_string};
 
-pub use crate::terminal::utf8::utf8_state;
+pub use crate::terminal::utf8::Utf8DecodeStatus;
 use crate::terminal::utf8::{
-    Utf8Char, utf8_append, utf8_copy, utf8_cstrwidth, utf8_fromcstr, utf8_open, utf8_set, utf8_strlen,
-    utf8_strwidth, utf8_to_data, utf8_tocstr,
+    Utf8Char, utf8_from_bytes, utf8_strlen, utf8_strwidth, utf8_to_bytes, utf8_to_data, utf8_width,
 };
 
-use crate::app::log::log_debug;
-use crate::app::tmux::{global_options, global_s_options};
+use crate::app::log::LogBytes;
 use crate::command::cmd::CMD_TABLE;
-use crate::platform::xmalloc::{xasprintf, xcalloc, xreallocarray, xstrdup};
+use crate::platform::xmalloc::{xcalloc, xmemdup, xreallocarray, xstrdup};
 
 pub use crate::config::key_string::Key;
 use crate::config::key_string::KeyModifiers;
 use crate::platform::bytes::build_c_string_or_fatal;
-use crate::platform::libc_bindings::{free, memcpy, memmove, memset, strchr, strcmp, strlen, strncmp};
-pub struct prompt {
+use crate::platform::libc_bindings::{free, memcpy, memmove, memset, strcmp, strlen};
+pub struct Prompt {
     pub(crate) core: CoreHandle,
     pub string: *mut ::core::ffi::c_char,
     pub buffer: *mut Utf8Char,
-    pub state: cmd_find_state,
+    pub state: FindState,
     pub last: *mut ::core::ffi::c_char,
     pub index: usize,
     pub callbacks: PromptCallbacks,
-    pub message_format: *mut ::core::ffi::c_char,
+    alive: Rc<std::cell::Cell<bool>>,
+    pub message_format: BString,
     pub keys: i32,
-    pub word_separators: *mut ::core::ffi::c_char,
+    pub word_separators: BString,
     pub style: Cell,
     pub command_style: Cell,
-    pub style_str: *mut ::core::ffi::c_char,
-    pub command_style_str: *mut ::core::ffi::c_char,
+    pub style_str: BString,
+    pub command_style_str: BString,
     pub cstyle: CursorStyle,
     pub command_cstyle: CursorStyle,
     pub ccolour: Colour,
     pub command_ccolour: Colour,
     pub cmode: ScreenMode,
     pub command_cmode: ScreenMode,
-    pub r#type: prompt_type,
+    pub r#type: PromptKind,
     pub flags: i32,
     pub closed: i32,
     pub hindex: [u32; 2],
@@ -71,23 +68,23 @@ pub struct prompt {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct prompt_type(pub u32);
-impl prompt_type {
+pub struct PromptKind(pub u32);
+impl PromptKind {
     pub const PROMPT_TYPE_COMMAND: Self = Self(0);
     pub const PROMPT_TYPE_SEARCH: Self = Self(1);
     pub const PROMPT_TYPE_INVALID: Self = Self(255);
 }
 /// Input may fire again for each edit of an incremental prompt.
-pub type prompt_input_cb = Box<dyn FnMut(*const ::core::ffi::c_char, prompt_key_result) -> prompt_result>;
+pub type PromptInputCallback = Box<dyn FnMut(*const ::core::ffi::c_char, PromptKeyResult) -> PromptResult>;
 /// Callback state belongs to the prompt and is released after its free callback fires.
 pub struct PromptCallbacks {
-    pub input: prompt_input_cb,
+    pub input: Option<PromptInputCallback>,
     pub on_free: Option<Box<dyn FnOnce()>>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct prompt_key_result(pub u32);
-impl prompt_key_result {
+pub struct PromptKeyResult(pub u32);
+impl PromptKeyResult {
     pub const PROMPT_KEY_NOT_HANDLED: Self = Self(0);
     pub const PROMPT_KEY_HANDLED: Self = Self(1);
     pub const PROMPT_KEY_CLOSE: Self = Self(2);
@@ -95,19 +92,19 @@ impl prompt_key_result {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct prompt_result(pub u32);
-impl prompt_result {
+pub struct PromptResult(pub u32);
+impl PromptResult {
     pub const PROMPT_CONTINUE: Self = Self(0);
     pub const PROMPT_CLOSE: Self = Self(1);
 }
 
 #[repr(C)]
-pub struct prompt_create_data {
+pub struct PromptCreateOptions {
     pub(crate) core: CoreHandle,
-    pub fs: *const cmd_find_state,
+    pub fs: *const FindState,
     pub prompt: *const ::core::ffi::c_char,
     pub input: *const ::core::ffi::c_char,
-    pub r#type: prompt_type,
+    pub r#type: PromptKind,
     pub flags: i32,
     pub style: Cell,
     pub command_style: Cell,
@@ -126,8 +123,7 @@ pub struct prompt_create_data {
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct prompt_draw_data {
-    pub ctx: *mut ScreenWriter,
+pub struct PromptDrawContext {
     pub cursor_x: *mut u32,
     pub area_x: u32,
     pub area_width: u32,
@@ -135,7 +131,7 @@ pub struct prompt_draw_data {
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct prompt_layout {
+pub struct PromptLayout {
     pub area_x: u32,
     pub area_width: u32,
     pub content_x: u32,
@@ -185,63 +181,80 @@ fn prompt_flags_to_string(flags: i32) -> CString {
     }
     CString::new(names.join(",")).expect("prompt flag names contain no NUL")
 }
-pub unsafe fn prompt_set_options(mut pd: *mut prompt_create_data, mut s: *mut session) {
-    let mut oo: *mut OptionStore = ptr::null_mut();
-    let mut n: u32 = 0;
+
+fn prompt_option_pointer(state: &CoreState, owner: OptionOwner, name: &[u8]) -> *const c_char {
+    build_c_string_or_fatal(|text| text.bytes(&option_string(state, owner, name))).into_raw()
+}
+
+fn prompt_option_bytes(value: CString) -> BString {
+    BString::new(value.into_bytes())
+}
+
+unsafe fn take_prompt_option_bytes(pointer: &mut *const ::core::ffi::c_char) -> BString {
+    let owned_pointer = (*pointer).cast_mut();
+    *pointer = ptr::null();
+    let value = CString::from_raw(owned_pointer);
+    prompt_option_bytes(value)
+}
+
+unsafe fn prompt_set_options_from_store(pd: *mut PromptCreateOptions, options: OptionView<'_>) {
+    style_apply(&mut (*pd).style, options, b"message-style\0".as_ptr() as *const c_char, ptr::null_mut());
+    style_apply(
+        &mut (*pd).command_style,
+        options,
+        b"message-command-style\0".as_ptr() as *const c_char,
+        ptr::null_mut(),
+    );
+    (*pd).ccolour = style_cursor_colour(options, c"prompt-cursor-colour".as_ptr());
+    (*pd).command_ccolour = style_cursor_colour(options, c"prompt-command-cursor-colour".as_ptr());
+}
+
+pub unsafe fn prompt_set_options(pd: *mut PromptCreateOptions, s: *mut Session) {
+    let core = (*pd).core;
+    let mut owner = OptionOwner::GlobalSession;
     if !s.is_null() {
-        oo = (*s).options;
-    } else {
-        oo = global_s_options;
+        owner = (&*s).option_owner();
     }
-    style_apply(
-        &raw mut (*pd).style,
-        oo,
-        b"message-style\0".as_ptr() as *const ::core::ffi::c_char,
-        ptr::null_mut(),
-    );
-    style_apply(
-        &raw mut (*pd).command_style,
-        oo,
-        b"message-command-style\0".as_ptr() as *const ::core::ffi::c_char,
-        ptr::null_mut(),
-    );
-    (*pd).style_str = options_get_string(oo, b"message-style\0".as_ptr() as *const ::core::ffi::c_char);
-    (*pd).command_style_str =
-        options_get_string(oo, b"message-command-style\0".as_ptr() as *const ::core::ffi::c_char);
-    // SAFETY: `oo` is the selected live session/global option store.
-    let options = &mut *oo;
-    n = options.number(b"prompt-cursor-style") as u32;
+    // Finish inherited reads before borrowing a store. The global path holds that RefCell,
+    // and the owner lookup borrows it again.
+    let state = core.state();
+    (*pd).style_str = prompt_option_pointer(state, owner, b"message-style");
+    (*pd).command_style_str = prompt_option_pointer(state, owner, b"message-command-style");
+    let mut n = option_number(state, owner, b"prompt-cursor-style") as u32;
     screen_set_cursor_style(n, &mut (*pd).cstyle, &mut (*pd).cmode);
-    n = options.number(b"prompt-command-cursor-style") as u32;
+    n = option_number(state, owner, b"prompt-command-cursor-style") as u32;
     screen_set_cursor_style(n, &mut (*pd).command_cstyle, &mut (*pd).command_cmode);
-    (*pd).ccolour = style_cursor_colour(oo, c"prompt-cursor-colour".as_ptr());
-    (*pd).command_ccolour = style_cursor_colour(oo, c"prompt-command-cursor-colour".as_ptr());
-    (*pd).message_format = options_get_string(oo, b"message-format\0".as_ptr() as *const ::core::ffi::c_char);
-    (*pd).keys = options.number(b"status-keys") as i32;
-    (*pd).word_separators = options_get_string(oo, b"word-separators\0".as_ptr() as *const ::core::ffi::c_char);
+    (*pd).message_format = prompt_option_pointer(state, owner, b"message-format");
+    (*pd).keys = option_number(state, owner, b"status-keys") as i32;
+    (*pd).word_separators = prompt_option_pointer(state, owner, b"word-separators");
+    prompt_set_options_from_store(pd, state.options(owner));
 }
 /// Transfers callback ownership into the prompt.
-pub unsafe fn prompt_create(pd: &mut prompt_create_data) -> *mut prompt {
-    let mut ft: *mut format_tree = ptr::null_mut();
+pub unsafe fn prompt_create(pd: &mut PromptCreateOptions) -> *mut Prompt {
     let mut input: *const ::core::ffi::c_char = (*pd).input;
-    let pr = Box::into_raw(Box::new(prompt {
+    let message_format = take_prompt_option_bytes(&mut pd.message_format);
+    let word_separators = take_prompt_option_bytes(&mut pd.word_separators);
+    let style_str = take_prompt_option_bytes(&mut pd.style_str);
+    let command_style_str = take_prompt_option_bytes(&mut pd.command_style_str);
+    let pr = Box::into_raw(Box::new(Prompt {
         core: pd.core,
         string: xstrdup(pd.prompt),
         buffer: ptr::null_mut(),
-        state: cmd_find_state::default(),
+        state: FindState::default(),
         last: ptr::null_mut(),
         index: 0,
         callbacks: pd
             .callbacks
             .take()
             .expect("prompt callback missing"),
-        message_format: xstrdup(pd.message_format),
+        alive: Rc::new(std::cell::Cell::new(true)),
+        message_format,
         keys: pd.keys,
-        word_separators: xstrdup(pd.word_separators),
+        word_separators,
         style: pd.style,
         command_style: pd.command_style,
-        style_str: xstrdup(pd.style_str),
-        command_style_str: xstrdup(pd.command_style_str),
+        style_str,
+        command_style_str,
         cstyle: pd.cstyle,
         command_cstyle: pd.command_cstyle,
         ccolour: pd.ccolour,
@@ -258,23 +271,24 @@ pub unsafe fn prompt_create(pd: &mut prompt_create_data) -> *mut prompt {
         complete_display: ptr::null_mut(),
     }));
     // SAFETY: a creator's target outlives `prompt_create`, which copies it.
-    if let Some(target) = (*pd)
+    let mut ft = if let Some(target) = (*pd)
         .fs
         .as_ref()
     {
-        ft = format_create_from_state((*pd).core, ptr::null_mut(), ptr::null_mut(), target);
+        let tree = FormatTree::from_state((*pd).core, None, ptr::null_mut(), target);
         cmd_find_copy_state(&mut (*pr).state, target);
+        tree
     } else {
-        ft = format_create_defaults(
-            (*pd).core,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-        );
         cmd_find_clear_state(&mut (*pr).state, FindFlags::empty());
-    }
+        FormatTree::new_with_defaults(
+            (*pd).core,
+            None,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
     if input.is_null() {
         input = b"\0".as_ptr() as *const ::core::ffi::c_char;
     }
@@ -282,51 +296,77 @@ pub unsafe fn prompt_create(pd: &mut prompt_create_data) -> *mut prompt {
     let input = if (*pd).flags & PROMPT_NOFORMAT != 0 {
         bstr::BString::new(input_bytes.to_vec())
     } else {
-        (&mut *ft).expand_time(input_bytes)
+        ft.expand_time(input_bytes)
     };
     if (*pd).flags & PROMPT_INCREMENTAL != 0 {
-        (*pr).last = xstrdup(build_c_string_or_fatal(|value| value.bytes(&input)).as_ptr());
-        (*pr).buffer = utf8_fromcstr(b"\0".as_ptr() as *const ::core::ffi::c_char);
+        let input = crate::platform::bytes::c_string_bytes(&input);
+        (*pr).last = xmemdup(
+            input
+                .as_ptr()
+                .cast(),
+            input.len(),
+        );
+        (*pr).buffer = utf8_from_bytes(b"");
     } else {
         (*pr).last = ptr::null_mut();
-        (*pr).buffer = utf8_fromcstr(build_c_string_or_fatal(|value| value.bytes(&input)).as_ptr());
+        (*pr).buffer = utf8_from_bytes(&input);
     }
     (*pr).index = utf8_strlen((*pr).buffer);
-    format_free(ft);
     return pr;
 }
-pub unsafe fn prompt_free(mut pr: *mut prompt) {
-    if !pr.is_null() {
-        if let Some(on_free) = (*pr)
+impl Drop for Prompt {
+    fn drop(&mut self) {
+        self.alive
+            .set(false);
+        if let Some(on_free) = self
             .callbacks
             .on_free
             .take()
         {
             on_free();
         }
-        free((*pr).message_format as *mut ::core::ffi::c_void);
-        free((*pr).style_str as *mut ::core::ffi::c_void);
-        free((*pr).command_style_str as *mut ::core::ffi::c_void);
-        free((*pr).word_separators as *mut ::core::ffi::c_void);
-        free((*pr).last as *mut ::core::ffi::c_void);
-        free((*pr).string as *mut ::core::ffi::c_void);
-        free((*pr).buffer as *mut ::core::ffi::c_void);
-        free((*pr).copied as *mut ::core::ffi::c_void);
-        prompt_clear_complete(pr);
-        drop(Box::from_raw(pr));
+        unsafe {
+            free(
+                self.last
+                    .cast(),
+            );
+            free(
+                self.string
+                    .cast(),
+            );
+            free(
+                self.buffer
+                    .cast(),
+            );
+            free(
+                self.copied
+                    .cast(),
+            );
+            prompt_clear_complete(self);
+        }
     }
 }
+
 unsafe fn prompt_fire_callback(
-    mut pr: *mut prompt,
+    mut pr: *mut Prompt,
     mut s: *const ::core::ffi::c_char,
-    mut r#type: prompt_key_result,
+    mut r#type: PromptKeyResult,
     mut redraw: *mut i32,
 ) -> i32 {
-    let mut result: prompt_result = prompt_result::PROMPT_CONTINUE;
-    result = ((*pr)
+    let alive = Rc::clone(&(*pr).alive);
+    let mut callback = (*pr)
         .callbacks
-        .input)(s, r#type);
-    if result.0 == prompt_result::PROMPT_CLOSE.0 {
+        .input
+        .take()
+        .expect("prompt input callback already active");
+    let result = callback(s, r#type);
+    if !alive.get() {
+        return 1;
+    }
+    (*pr)
+        .callbacks
+        .input = Some(callback);
+    if result.0 == PromptResult::PROMPT_CLOSE.0 {
         (*pr).closed = 1 as i32;
         return 1 as i32;
     }
@@ -335,35 +375,33 @@ unsafe fn prompt_fire_callback(
     }
     return 0 as i32;
 }
-pub unsafe fn prompt_incremental_start(mut pr: *mut prompt) {
-    let mut tmp: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut cp: *mut ::core::ffi::c_char = ptr::null_mut();
+pub unsafe fn prompt_incremental_start(mut pr: *mut Prompt) {
     if (*pr).flags & PROMPT_INCREMENTAL != 0 {
-        tmp = utf8_tocstr((*pr).buffer);
-        xasprintf(&raw mut cp, b"=%s\0".as_ptr() as *const ::core::ffi::c_char, tmp);
-        prompt_fire_callback(pr, cp, prompt_key_result::PROMPT_KEY_HANDLED, ptr::null_mut());
-        free(cp as *mut ::core::ffi::c_void);
-        free(tmp as *mut ::core::ffi::c_void);
+        let input = utf8_to_bytes((*pr).buffer);
+        let cp = build_c_string_or_fatal(|value| {
+            value.bytes(b"=");
+            value.bytes(&input);
+        });
+        prompt_fire_callback(pr, cp.as_ptr(), PromptKeyResult::PROMPT_KEY_HANDLED, ptr::null_mut());
     }
 }
 pub unsafe fn prompt_update(
-    mut pr: *mut prompt,
+    mut pr: *mut Prompt,
     mut msg: *const ::core::ffi::c_char,
     mut input: *const ::core::ffi::c_char,
 ) {
-    let mut ft: *mut format_tree = ptr::null_mut();
-    if cmd_find_valid_state(&(*pr).state) != 0 {
-        ft = format_create_from_state((*pr).core, ptr::null_mut(), ptr::null_mut(), &(*pr).state);
+    let mut ft = if cmd_find_valid_state(&(*pr).state) != 0 {
+        FormatTree::from_state((*pr).core, None, ptr::null_mut(), &(*pr).state)
     } else {
-        ft = format_create_defaults(
+        FormatTree::new_with_defaults(
             (*pr).core,
+            None,
             ptr::null_mut(),
             ptr::null_mut(),
             ptr::null_mut(),
             ptr::null_mut(),
-            ptr::null_mut(),
-        );
-    }
+        )
+    };
     free((*pr).string as *mut ::core::ffi::c_void);
     (*pr).string = xstrdup(msg);
     if input.is_null() {
@@ -374,20 +412,19 @@ pub unsafe fn prompt_update(
     let input = if (*pr).flags & PROMPT_NOFORMAT != 0 {
         bstr::BString::new(input_bytes.to_vec())
     } else {
-        (&mut *ft).expand_time(input_bytes)
+        ft.expand_time(input_bytes)
     };
-    (*pr).buffer = utf8_fromcstr(build_c_string_or_fatal(|value| value.bytes(&input)).as_ptr());
+    (*pr).buffer = utf8_from_bytes(&input);
     (*pr).index = utf8_strlen((*pr).buffer);
     memset(&raw mut (*pr).hindex as *mut u32 as *mut ::core::ffi::c_void, 0 as i32, size_of::<[u32; 2]>());
     (*pr).closed = 0 as i32;
     prompt_clear_complete(pr);
-    format_free(ft);
 }
-pub unsafe fn prompt_closed(mut pr: *mut prompt) -> i32 {
+pub unsafe fn prompt_closed(mut pr: *mut Prompt) -> i32 {
     return (*pr).closed;
 }
 unsafe fn prompt_redraw_character(
-    mut ctx: *mut ScreenWriter,
+    mut ctx: &mut ScreenWriter<'_>,
     mut offset: u32,
     mut pwidth: u32,
     mut width: *mut u32,
@@ -420,16 +457,18 @@ unsafe fn prompt_redraw_character(
             .character
             .set_width(2);
     } else {
-        utf8_copy(&raw mut (*gc).character, ud);
+        (*gc)
+            .character
+            .copy_from(&*ud);
     }
     screen_write_cell(ctx, gc);
     return 1 as i32;
 }
 unsafe fn prompt_redraw_quote(
-    mut pr: *const prompt,
+    mut pr: *const Prompt,
     mut pcursor: u32,
     mut input_x: u32,
-    mut ctx: *mut ScreenWriter,
+    mut ctx: &mut ScreenWriter<'_>,
     mut offset: u32,
     mut pw: u32,
     mut w: *mut u32,
@@ -440,14 +479,14 @@ unsafe fn prompt_redraw_quote(
     let screen = &*writer.screen;
     if (*pr).flags & PROMPT_QUOTENEXT != 0 && pcursor >= offset && screen.cursor_x == input_x + pcursor - offset
     {
-        utf8_set(&raw mut ud, '^' as u8);
+        ud = Utf8Char::from_byte(b'^');
         return prompt_redraw_character(ctx, offset, pw, w, gc, &raw mut ud);
     }
     return 1 as i32;
 }
 unsafe fn prompt_draw_complete(
-    mut pr: *mut prompt,
-    mut ctx: *mut ScreenWriter,
+    mut pr: *mut Prompt,
+    mut ctx: &mut ScreenWriter<'_>,
     mut ax: u32,
     mut aw: u32,
     mut cx: u32,
@@ -477,39 +516,41 @@ unsafe fn prompt_draw_complete(
         .insert(CellAttributes::UNDERSCORE);
     screen_write_cursormove(ctx, Some(cx), Some(py), false);
     width = 0 as u32;
-    ud = utf8_fromcstr((*pr).complete_display);
+    let display = std::slice::from_raw_parts(
+        (*pr)
+            .complete_display
+            .cast(),
+        strlen((*pr).complete_display),
+    );
+    ud = utf8_from_bytes(display);
     i = 0 as u32;
     while (*ud.offset(i as isize)).len() as i32 != 0 as i32 {
         if width + ((*ud.offset(i as isize)).width() as u32) > avail {
             break;
         }
-        utf8_copy(&raw mut gc.character, ud.offset(i as isize));
+        gc.character
+            .copy_from(&*ud.offset(i as isize));
         screen_write_cell(ctx, &raw mut gc);
         width = width + ((*ud.offset(i as isize)).width() as u32);
         i += 1;
     }
     free(ud as *mut ::core::ffi::c_void);
 }
-unsafe fn prompt_format_tree(mut pr: *mut prompt) -> *mut format_tree {
-    let mut ft: *mut format_tree = ptr::null_mut();
-    let mut tmp: *mut ::core::ffi::c_char = ptr::null_mut();
-    if cmd_find_valid_state(&(*pr).state) != 0 {
-        ft = format_create_from_state((*pr).core, ptr::null_mut(), ptr::null_mut(), &(*pr).state);
+unsafe fn prompt_format_tree(pr: *mut Prompt) -> Box<FormatTree> {
+    let mut tree = if cmd_find_valid_state(&(*pr).state) != 0 {
+        FormatTree::from_state((*pr).core, None, ptr::null_mut(), &(*pr).state)
     } else {
-        ft = format_create_defaults(
+        FormatTree::new_with_defaults(
             (*pr).core,
+            None,
             ptr::null_mut(),
             ptr::null_mut(),
             ptr::null_mut(),
             ptr::null_mut(),
-            ptr::null_mut(),
-        );
-    }
-    tmp = utf8_tocstr((*pr).buffer);
-    // SAFETY: the format tree is exclusively used by this prompt draw.
-    let tree = &mut *ft;
-    tree.add(b"prompt_input", |message| message.c_str(tmp));
-    free(tmp as *mut ::core::ffi::c_void);
+        )
+    };
+    let input = utf8_to_bytes((*pr).buffer);
+    tree.add(b"prompt_input", |message| message.bytes(&input));
     let flag_names = prompt_flags_to_string((*pr).flags);
     tree.add(b"prompt_flags", |message| message.c_str(flag_names.as_ptr()));
     tree.add(b"prompt_type", |message| message.c_str(prompt_type_string((*pr).r#type)));
@@ -518,53 +559,49 @@ unsafe fn prompt_format_tree(mut pr: *mut prompt) -> *mut format_tree {
     } else {
         tree.add(b"command_prompt", |message| message.bytes(b"0"));
     }
-    return ft;
+    tree
 }
-unsafe fn prompt_expand1(pr: *mut prompt, ft: *mut format_tree) -> bstr::BString {
+unsafe fn prompt_expand1(pr: *mut Prompt, tree: &mut FormatTree) -> bstr::BString {
     let prompt_format = std::slice::from_raw_parts(
         (*pr)
             .string
             .cast(),
         strlen((*pr).string),
     );
-    let prompt = (&mut *ft).expand_time(prompt_format);
-    let tree = &mut *ft;
+    let prompt = tree.expand_time(prompt_format);
     tree.add(b"message", |message| message.bytes(&prompt));
-    let message_format = std::slice::from_raw_parts(
-        (*pr)
-            .message_format
-            .cast(),
-        strlen((*pr).message_format),
-    );
-    tree.expand_time(message_format)
+    tree.expand_time(&(*pr).message_format)
 }
-unsafe fn prompt_effective_style(mut pr: *mut prompt, mut sy: *mut Style, mut ft: *mut format_tree) {
-    let mut s: *const ::core::ffi::c_char = ptr::null();
-    let mut gc: *mut Cell = ptr::null_mut();
-    if (*pr).flags & PROMPT_COMMANDMODE != 0 {
-        s = (*pr).command_style_str;
-        gc = &raw mut (*pr).command_style;
-    } else {
-        s = (*pr).style_str;
-        gc = &raw mut (*pr).style;
-    }
-    *sy = Style::from(*gc);
-    if !s.is_null() {
-        let style = CStr::from_ptr(s).to_bytes();
-        let expanded = (&mut *ft).expand_time(style);
-        if style_parse(&mut *sy, grid_default_cell, &expanded).is_err() {
-            *sy = Style::from(*gc);
+impl Prompt {
+    unsafe fn effective_style(&self, style: &mut Style, tree: &mut FormatTree) {
+        let style_text: &[u8];
+        let cell: Cell;
+        if self.flags & PROMPT_COMMANDMODE != 0 {
+            style_text = &self.command_style_str;
+            cell = self.command_style;
+        } else {
+            style_text = &self.style_str;
+            cell = self.style;
+        }
+        *style = Style::from(cell);
+        let expanded = tree.expand_time(style_text);
+        if self
+            .core
+            .state()
+            .with_style_hyperlinks(|links| style.parse(links, grid_default_cell, &expanded))
+            .is_err()
+        {
+            *style = Style::from(cell);
         }
     }
 }
 unsafe fn prompt_layout(
-    mut pr: *mut prompt,
+    mut pr: *mut Prompt,
     mut ax: u32,
     mut aw: u32,
-    mut pl: *mut prompt_layout,
+    mut pl: *mut PromptLayout,
     mut sy: *mut Style,
 ) -> bstr::BString {
-    let mut ft: *mut format_tree = ptr::null_mut();
     let mut pcursor: u32 = 0;
     let mut pwidth: u32 = 0;
     let mut end: u32 = 0;
@@ -574,16 +611,15 @@ unsafe fn prompt_layout(
     ptr::write_bytes(pl, 0, 1);
     (*pl).area_x = ax;
     (*pl).area_width = aw;
-    ft = prompt_format_tree(pr);
+    let mut tree = prompt_format_tree(pr);
     if !sy.is_null() {
-        prompt_effective_style(pr, sy, ft);
+        (*pr).effective_style(&mut *sy, &mut tree);
     }
-    let expanded = prompt_expand1(pr, ft);
-    format_free(ft);
+    let expanded = prompt_expand1(pr, &mut tree);
     if aw == 0 as u32 {
         return expanded;
     }
-    (*pl).label_width = format_width(build_c_string_or_fatal(|value| value.bytes(&expanded)).as_ptr());
+    (*pl).label_width = format_width(&expanded);
     if (*pl).label_width > aw {
         (*pl).label_width = aw;
     }
@@ -622,7 +658,13 @@ unsafe fn prompt_layout(
         && (*pl).cursor_x < aw
     {
         avail = aw - (*pl).cursor_x;
-        width = utf8_cstrwidth((*pr).complete_display);
+        let display = std::slice::from_raw_parts(
+            (*pr)
+                .complete_display
+                .cast(),
+            strlen((*pr).complete_display),
+        );
+        width = utf8_width(display);
         if width > avail {
             width = avail;
         }
@@ -655,14 +697,13 @@ unsafe fn prompt_layout(
     expanded
 }
 unsafe fn prompt_mouse_complete(
-    mut pr: *mut prompt,
+    mut pr: *mut Prompt,
     mut x: u32,
     mut cx: u32,
     mut ax: u32,
     mut aw: u32,
     mut redraw: *mut i32,
-) -> prompt_key_result {
-    let mut replace: *mut ::core::ffi::c_char = ptr::null_mut();
+) -> PromptKeyResult {
     let mut avail: u32 = 0;
     let mut clicked: u32 = 0;
     let mut end: u32 = 0;
@@ -674,64 +715,68 @@ unsafe fn prompt_mouse_complete(
         .is_null()
         || (*pr).complete_size == 0 as u32
     {
-        return prompt_key_result::PROMPT_KEY_NOT_HANDLED;
+        return PromptKeyResult::PROMPT_KEY_NOT_HANDLED;
     }
     if (*pr).index != utf8_strlen((*pr).buffer) {
-        return prompt_key_result::PROMPT_KEY_NOT_HANDLED;
+        return PromptKeyResult::PROMPT_KEY_NOT_HANDLED;
     }
     if cx < ax || cx - (ax) >= aw || x < cx {
-        return prompt_key_result::PROMPT_KEY_NOT_HANDLED;
+        return PromptKeyResult::PROMPT_KEY_NOT_HANDLED;
     }
     avail = aw - (cx - (ax));
     clicked = x - (cx);
-    width = utf8_cstrwidth((*pr).complete_display);
+    let display = std::slice::from_raw_parts(
+        (*pr)
+            .complete_display
+            .cast(),
+        strlen((*pr).complete_display),
+    );
+    width = utf8_width(display);
     if width > avail {
         width = avail;
     }
     if clicked >= width {
-        return prompt_key_result::PROMPT_KEY_NOT_HANDLED;
+        return PromptKeyResult::PROMPT_KEY_NOT_HANDLED;
     }
     end = 0 as u32;
     i = 0 as u32;
     while i < (*pr).complete_size {
         start = end + (1 as u32);
-        end = start
-            + (utf8_cstrwidth(
-                *(*pr)
-                    .complete_list
-                    .offset(i as isize),
-            ));
+        end = start + {
+            let item = *(*pr)
+                .complete_list
+                .offset(i as isize);
+            utf8_width(std::slice::from_raw_parts(item.cast(), strlen(item)))
+        };
         if clicked < start || clicked >= end {
             i += 1;
         } else {
-            xasprintf(
-                &raw mut replace,
-                b"%s \0".as_ptr() as *const ::core::ffi::c_char,
-                *(*pr)
-                    .complete_list
-                    .offset(i as isize),
-            );
-            if prompt_replace_complete(pr, replace) != 0 {
+            let item = *(*pr)
+                .complete_list
+                .offset(i as isize);
+            let replace = build_c_string_or_fatal(|value| {
+                value.c_str(item);
+                value.bytes(b" ");
+            });
+            if prompt_replace_complete(pr, replace.as_ptr()) != 0 {
                 prompt_clear_complete(pr);
                 if !redraw.is_null() {
                     *redraw = 1 as i32;
                 }
             }
-            free(replace as *mut ::core::ffi::c_void);
-            return prompt_key_result::PROMPT_KEY_HANDLED;
+            return PromptKeyResult::PROMPT_KEY_HANDLED;
         }
     }
-    return prompt_key_result::PROMPT_KEY_HANDLED;
+    return PromptKeyResult::PROMPT_KEY_HANDLED;
 }
-pub unsafe fn prompt_draw(mut pr: *mut prompt, mut pd: *mut prompt_draw_data) {
-    let mut ctx: *mut ScreenWriter = (*pd).ctx;
-    let mut s: *mut Screen = (*ctx).screen;
+pub unsafe fn prompt_draw(mut pr: *mut Prompt, ctx: &mut ScreenWriter<'_>, mut pd: *mut PromptDrawContext) {
+    let mut s: *mut Screen = &raw mut *ctx.screen;
     let mut ax: u32 = (*pd).area_x;
     let mut py: u32 = (*pd).prompt_line;
     let mut cx: *mut u32 = ptr::null_mut();
     let mut aw: u32 = (*pd).area_width;
     let mut gc: Cell = Cell::default();
-    let mut pl: prompt_layout = prompt_layout {
+    let mut pl: PromptLayout = PromptLayout {
         area_x: 0,
         area_width: 0,
         content_x: 0,
@@ -767,14 +812,7 @@ pub unsafe fn prompt_draw(mut pr: *mut prompt, mut pd: *mut prompt_draw_data) {
     if pl.content_width != 0 as u32 {
         screen_write_cursormove(ctx, Some(pl.content_x), Some(py), false);
         if pl.label_width != 0 as u32 {
-            format_draw(
-                ctx,
-                &raw mut gc,
-                pl.label_width,
-                build_c_string_or_fatal(|value| value.bytes(&expanded)).as_ptr(),
-                ptr::null_mut(),
-                0 as i32,
-            );
+            format_draw(&mut *ctx, &gc, pl.label_width, &expanded, None, false);
         }
         screen_write_cursormove(ctx, Some(pl.input_x), Some(py), false);
         width = 0 as u32;
@@ -825,15 +863,15 @@ pub unsafe fn prompt_draw(mut pr: *mut prompt, mut pd: *mut prompt_draw_data) {
     }
 }
 pub unsafe fn prompt_mouse(
-    mut pr: *mut prompt,
+    mut pr: *mut Prompt,
     mut x: u32,
     mut ax: u32,
     mut aw: u32,
     mut redraw: *mut i32,
-) -> prompt_key_result {
+) -> PromptKeyResult {
     let mut ud: *mut Utf8Char = ptr::null_mut();
-    let mut result: prompt_key_result = prompt_key_result::PROMPT_KEY_NOT_HANDLED;
-    let mut pl: prompt_layout = prompt_layout {
+    let mut result: PromptKeyResult = PromptKeyResult::PROMPT_KEY_NOT_HANDLED;
+    let mut pl: PromptLayout = PromptLayout {
         area_x: 0,
         area_width: 0,
         content_x: 0,
@@ -850,11 +888,11 @@ pub unsafe fn prompt_mouse(
     let mut target: u32 = 0;
     let mut idx: usize = 0;
     if x < ax || x >= ax + (aw) {
-        return prompt_key_result::PROMPT_KEY_NOT_HANDLED;
+        return PromptKeyResult::PROMPT_KEY_NOT_HANDLED;
     }
     let _expanded = prompt_layout(pr, ax, aw, &raw mut pl, &raw mut sy);
     if pl.input_width == 0 as u32 {
-        return prompt_key_result::PROMPT_KEY_HANDLED;
+        return PromptKeyResult::PROMPT_KEY_HANDLED;
     }
     // C's -1 means the whole buffer.
     pwidth = utf8_strwidth((*pr).buffer, -1);
@@ -862,7 +900,7 @@ pub unsafe fn prompt_mouse(
         pwidth = pwidth + (1);
     }
     result = prompt_mouse_complete(pr, x, pl.cursor_x, pl.content_x, pl.content_width, redraw);
-    if result.0 != prompt_key_result::PROMPT_KEY_NOT_HANDLED.0 {
+    if result.0 != PromptKeyResult::PROMPT_KEY_NOT_HANDLED.0 {
         return result;
     }
     if x <= pl.input_x {
@@ -889,20 +927,20 @@ pub unsafe fn prompt_mouse(
         idx += 1;
     }
     if idx == (*pr).index {
-        return prompt_key_result::PROMPT_KEY_HANDLED;
+        return PromptKeyResult::PROMPT_KEY_HANDLED;
     }
     (*pr).index = idx;
     prompt_clear_complete(pr);
     if !redraw.is_null() {
         *redraw = 1 as i32;
     }
-    return prompt_key_result::PROMPT_KEY_HANDLED;
+    return PromptKeyResult::PROMPT_KEY_HANDLED;
 }
-unsafe fn prompt_in_list(mut ws: *const ::core::ffi::c_char, mut ud: *const Utf8Char) -> i32 {
-    if (*ud).len() as i32 != 1 as i32 || (*ud).width() as i32 != 1 as i32 {
+fn prompt_in_list(word_separators: &[u8], character: &Utf8Char) -> i32 {
+    if character.len() as i32 != 1 as i32 || character.width() as i32 != 1 as i32 {
         return 0 as i32;
     }
-    return !(strchr(ws, (*ud).first_byte() as i32) as *const ::core::ffi::c_char).is_null() as i32;
+    i32::from(word_separators.contains(&character.first_byte()))
 }
 unsafe fn prompt_space(mut ud: *const Utf8Char) -> i32 {
     if (*ud).len() as i32 != 1 as i32 || (*ud).width() as i32 != 1 as i32 {
@@ -939,7 +977,7 @@ fn prompt_keypad_key(mut key: Key) -> Key {
     return key;
 }
 unsafe fn prompt_translate_key(
-    mut pr: *mut prompt,
+    mut pr: *mut Prompt,
     mut key: Key,
     mut new_key: *mut Key,
     mut redraw: *mut i32,
@@ -1068,16 +1106,13 @@ unsafe fn prompt_translate_key(
     }
     return 0 as i32;
 }
-unsafe fn prompt_paste(mut pr: *mut prompt) -> i32 {
-    let mut pb: *mut paste_buffer = ptr::null_mut();
-    let mut bufdata: *const ::core::ffi::c_char = ptr::null();
+unsafe fn prompt_paste(mut pr: *mut Prompt) -> i32 {
     let mut size: usize = 0;
     let mut n: usize = 0;
-    let mut bufsize: usize = 0;
     let mut i: usize = 0;
     let mut ud: *mut Utf8Char = ptr::null_mut();
     let mut udp: *mut Utf8Char = ptr::null_mut();
-    let mut more: utf8_state = utf8_state::UTF8_MORE;
+    let mut more: Utf8DecodeStatus = Utf8DecodeStatus::UTF8_MORE;
     size = utf8_strlen((*pr).buffer);
     if !(*pr)
         .copied
@@ -1086,37 +1121,38 @@ unsafe fn prompt_paste(mut pr: *mut prompt) -> i32 {
         ud = (*pr).copied;
         n = utf8_strlen((*pr).copied);
     } else {
-        pb = paste_get_top(ptr::null_mut());
-        if pb.is_null() {
-            return 0 as i32;
-        }
-        bufdata = paste_buffer_data(pb, &raw mut bufsize);
-        udp = xreallocarray(NULL, bufsize + (1 as usize), size_of::<Utf8Char>()) as *mut Utf8Char;
+        let Some(buffer) = paste_get_top(
+            (*pr)
+                .core
+                .state(),
+        ) else {
+            return 0;
+        };
+        let buffer_data = buffer.data();
+        udp = xreallocarray(NULL, buffer_data.len() + 1, size_of::<Utf8Char>()) as *mut Utf8Char;
         ud = udp;
         i = 0;
-        while i != bufsize {
-            more = utf8_open(udp, *bufdata.offset(i as isize) as u8);
-            if more.0 == utf8_state::UTF8_MORE.0 {
+        while i != buffer_data.len() {
+            more = (*udp).open(buffer_data[i]);
+            if more.0 == Utf8DecodeStatus::UTF8_MORE.0 {
                 loop {
                     i += 1;
-                    if !(i != bufsize && more.0 == utf8_state::UTF8_MORE.0) {
+                    if !(i != buffer_data.len() && more.0 == Utf8DecodeStatus::UTF8_MORE.0) {
                         break;
                     }
-                    more = utf8_append(udp, *bufdata.offset(i as isize) as u8);
+                    more = (*udp).append(buffer_data[i]);
                 }
-                if more.0 == utf8_state::UTF8_DONE.0 {
+                if more.0 == Utf8DecodeStatus::UTF8_DONE.0 {
                     udp = udp.offset(1);
                     continue;
                 } else {
                     i -= (*udp).decoded_len();
                 }
             }
-            if *bufdata.offset(i as isize) as i32 <= 31 as i32
-                || *bufdata.offset(i as isize) as i32 >= 127 as i32
-            {
+            if buffer_data[i] <= 31 || buffer_data[i] >= 127 {
                 break;
             }
-            utf8_set(udp, *bufdata.offset(i as isize) as u8);
+            *udp = Utf8Char::from_byte(buffer_data[i]);
             udp = udp.offset(1);
             i += 1;
         }
@@ -1167,7 +1203,7 @@ unsafe fn prompt_paste(mut pr: *mut prompt) -> i32 {
     }
     return 1 as i32;
 }
-unsafe fn prompt_replace_complete(mut pr: *mut prompt, mut s: *const ::core::ffi::c_char) -> i32 {
+unsafe fn prompt_replace_complete(mut pr: *mut Prompt, mut s: *const ::core::ffi::c_char) -> i32 {
     let mut word: [::core::ffi::c_char; 64] = [0; 64];
     let mut allocated: *mut ::core::ffi::c_char = ptr::null_mut();
     let mut size: usize = 0;
@@ -1238,10 +1274,11 @@ unsafe fn prompt_replace_complete(mut pr: *mut prompt, mut s: *const ::core::ffi
         }
         s = allocated;
     }
+    let replacement_len = strlen(s);
     n = size - (last.offset_from((*pr).buffer) as usize) + (1 as usize);
     memmove(first as *mut ::core::ffi::c_void, last as *const ::core::ffi::c_void, n * (size_of::<Utf8Char>()));
     size = size - (last.offset_from(first) as usize);
-    size = size + (strlen(s));
+    size += replacement_len;
     off = first.offset_from((*pr).buffer) as usize;
     (*pr).buffer =
         xreallocarray((*pr).buffer as *mut ::core::ffi::c_void, size + (1 as usize), size_of::<Utf8Char>())
@@ -1250,25 +1287,20 @@ unsafe fn prompt_replace_complete(mut pr: *mut prompt, mut s: *const ::core::ffi
         .buffer
         .offset(off as isize);
     memmove(
-        first.offset(strlen(s) as isize) as *mut ::core::ffi::c_void,
+        first.offset(replacement_len as isize) as *mut ::core::ffi::c_void,
         first as *const ::core::ffi::c_void,
         n * (size_of::<Utf8Char>()),
     );
     idx = 0 as usize;
-    while idx < strlen(s) {
-        utf8_set(first.offset(idx as isize), *s.offset(idx as isize) as u8);
+    while idx < replacement_len {
+        *first.offset(idx as isize) = Utf8Char::from_byte(*s.offset(idx as isize) as u8);
         idx += 1;
     }
-    (*pr).index = (first.offset_from((*pr).buffer) as usize) + (strlen(s));
+    (*pr).index = first.offset_from((*pr).buffer) as usize + replacement_len;
     free(allocated as *mut ::core::ffi::c_void);
     return 1 as i32;
 }
-unsafe fn prompt_forward_word(
-    mut pr: *mut prompt,
-    mut size: usize,
-    mut vi: i32,
-    mut separators: *const ::core::ffi::c_char,
-) {
+unsafe fn prompt_forward_word(mut pr: *mut Prompt, mut size: usize, mut vi: i32, separators: &[u8]) {
     let mut idx: usize = (*pr).index;
     let mut word_is_separators: i32 = 0;
     if vi == 0 {
@@ -1288,7 +1320,7 @@ unsafe fn prompt_forward_word(
     }
     word_is_separators = (prompt_in_list(
         separators,
-        (*pr)
+        &*(*pr)
             .buffer
             .offset(idx as isize),
     ) != 0
@@ -1321,7 +1353,7 @@ unsafe fn prompt_forward_word(
             && word_is_separators
                 == prompt_in_list(
                     separators,
-                    (*pr)
+                    &*(*pr)
                         .buffer
                         .offset(idx as isize),
                 ))
@@ -1331,7 +1363,7 @@ unsafe fn prompt_forward_word(
     }
     (*pr).index = idx;
 }
-unsafe fn prompt_end_word(mut pr: *mut prompt, mut size: usize, mut separators: *const ::core::ffi::c_char) {
+unsafe fn prompt_end_word(mut pr: *mut Prompt, mut size: usize, separators: &[u8]) {
     let mut idx: usize = (*pr).index;
     let mut word_is_separators: i32 = 0;
     if idx == size {
@@ -1354,7 +1386,7 @@ unsafe fn prompt_end_word(mut pr: *mut prompt, mut size: usize, mut separators: 
     }
     word_is_separators = prompt_in_list(
         separators,
-        (*pr)
+        &*(*pr)
             .buffer
             .offset(idx as isize),
     );
@@ -1371,7 +1403,7 @@ unsafe fn prompt_end_word(mut pr: *mut prompt, mut size: usize, mut separators: 
             && word_is_separators
                 == prompt_in_list(
                     separators,
-                    (*pr)
+                    &*(*pr)
                         .buffer
                         .offset(idx as isize),
                 ))
@@ -1382,7 +1414,7 @@ unsafe fn prompt_end_word(mut pr: *mut prompt, mut size: usize, mut separators: 
     // The loop advanced idx at least once from a cell before the end.
     (*pr).index = idx - 1;
 }
-unsafe fn prompt_backward_word(mut pr: *mut prompt, mut separators: *const ::core::ffi::c_char) {
+unsafe fn prompt_backward_word(mut pr: *mut Prompt, separators: &[u8]) {
     let mut idx: usize = (*pr).index;
     let mut word_is_separators: i32 = 0;
     while idx != 0 as usize {
@@ -1398,7 +1430,7 @@ unsafe fn prompt_backward_word(mut pr: *mut prompt, mut separators: *const ::cor
     }
     word_is_separators = prompt_in_list(
         separators,
-        (*pr)
+        &*(*pr)
             .buffer
             .offset(idx as isize),
     );
@@ -1412,7 +1444,7 @@ unsafe fn prompt_backward_word(mut pr: *mut prompt, mut separators: *const ::cor
             || word_is_separators
                 != prompt_in_list(
                     separators,
-                    (*pr)
+                    &*(*pr)
                         .buffer
                         .offset(idx as isize),
                 ))
@@ -1425,46 +1457,42 @@ unsafe fn prompt_backward_word(mut pr: *mut prompt, mut separators: *const ::cor
     (*pr).index = idx;
 }
 unsafe fn prompt_done(
-    mut pr: *mut prompt,
+    mut pr: *mut Prompt,
     mut s: *const ::core::ffi::c_char,
     mut redraw: *mut i32,
-) -> prompt_key_result {
-    if prompt_fire_callback(pr, s, prompt_key_result::PROMPT_KEY_CLOSE, redraw) != 0 {
-        return prompt_key_result::PROMPT_KEY_CLOSE;
+) -> PromptKeyResult {
+    if prompt_fire_callback(pr, s, PromptKeyResult::PROMPT_KEY_CLOSE, redraw) != 0 {
+        return PromptKeyResult::PROMPT_KEY_CLOSE;
     }
-    return prompt_key_result::PROMPT_KEY_HANDLED;
+    return PromptKeyResult::PROMPT_KEY_HANDLED;
 }
-unsafe fn prompt_check_move(mut pr: *mut prompt, mut key: Key) -> prompt_key_result {
-    let mut s: *mut ::core::ffi::c_char = ptr::null_mut();
+unsafe fn prompt_check_move(mut pr: *mut Prompt, mut key: Key) -> PromptKeyResult {
     if !(*pr).flags & PROMPT_INCREMENTAL != 0 {
-        return prompt_key_result::PROMPT_KEY_NOT_HANDLED;
+        return PromptKeyResult::PROMPT_KEY_NOT_HANDLED;
     }
     match u64::from(key) {
         8589934619 | 8589934620 | 8589934617 | 8589934616 => {}
         8589934621 | 8589934622 => {
             if (*pr).flags & PROMPT_EDITARROWS != 0 {
-                return prompt_key_result::PROMPT_KEY_NOT_HANDLED;
+                return PromptKeyResult::PROMPT_KEY_NOT_HANDLED;
             }
         }
-        _ => return prompt_key_result::PROMPT_KEY_NOT_HANDLED,
+        _ => return PromptKeyResult::PROMPT_KEY_NOT_HANDLED,
     }
-    s = utf8_tocstr((*pr).buffer);
-    if prompt_fire_callback(pr, s, prompt_key_result::PROMPT_KEY_MOVE, ptr::null_mut()) != 0 {
-        free(s as *mut ::core::ffi::c_void);
-        return prompt_key_result::PROMPT_KEY_CLOSE;
+    let input = utf8_to_bytes((*pr).buffer);
+    let input = build_c_string_or_fatal(|value| value.bytes(&input));
+    if prompt_fire_callback(pr, input.as_ptr(), PromptKeyResult::PROMPT_KEY_MOVE, ptr::null_mut()) != 0 {
+        return PromptKeyResult::PROMPT_KEY_CLOSE;
     }
-    free(s as *mut ::core::ffi::c_void);
-    return prompt_key_result::PROMPT_KEY_MOVE;
+    return PromptKeyResult::PROMPT_KEY_MOVE;
 }
-pub unsafe fn prompt_key(mut pr: *mut prompt, mut key: Key, mut redraw: *mut i32) -> prompt_key_result {
-    let mut s: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut cp: *mut ::core::ffi::c_char = ptr::null_mut();
+pub unsafe fn prompt_key(mut pr: *mut Prompt, mut key: Key, mut redraw: *mut i32) -> PromptKeyResult {
+    let alive = Rc::clone(&(*pr).alive);
     let mut prefix: ::core::ffi::c_char = '=' as ::core::ffi::c_char;
-    let mut histstr: *const ::core::ffi::c_char = ptr::null();
     let mut size: usize = 0;
     let mut idx: usize = 0;
     let mut tmp: Utf8Char = Utf8Char::EMPTY;
-    let mut result: prompt_key_result = prompt_key_result::PROMPT_KEY_HANDLED;
+    let mut result: PromptKeyResult = PromptKeyResult::PROMPT_KEY_HANDLED;
     let mut word_is_separators: i32 = 0;
     (*pr).closed = 0 as i32;
     prompt_clear_complete(pr);
@@ -1473,13 +1501,13 @@ pub unsafe fn prompt_key(mut pr: *mut prompt, mut key: Key, mut redraw: *mut i32
         if prompt_fire_callback(
             pr,
             build_c_string_or_fatal(|value| value.bytes(&key_name)).as_ptr(),
-            prompt_key_result::PROMPT_KEY_CLOSE,
+            PromptKeyResult::PROMPT_KEY_CLOSE,
             ptr::null_mut(),
         ) == 0
         {
             (*pr).closed = 1 as i32;
         }
-        return prompt_key_result::PROMPT_KEY_CLOSE;
+        return PromptKeyResult::PROMPT_KEY_CLOSE;
     }
     size = utf8_strlen((*pr).buffer);
     key = key.without_flags();
@@ -1488,19 +1516,25 @@ pub unsafe fn prompt_key(mut pr: *mut prompt, mut key: Key, mut redraw: *mut i32
         '_append_key: {
             if (*pr).flags & PROMPT_NUMERIC != 0 {
                 if !(key >= Key::from_char('0') && key <= Key::from_char('9')) {
-                    s = utf8_tocstr((*pr).buffer);
-                    if prompt_fire_callback(pr, s, prompt_key_result::PROMPT_KEY_CLOSE, ptr::null_mut()) == 0 {
+                    let input = utf8_to_bytes((*pr).buffer);
+                    let input = build_c_string_or_fatal(|value| value.bytes(&input));
+                    if prompt_fire_callback(
+                        pr,
+                        input.as_ptr(),
+                        PromptKeyResult::PROMPT_KEY_CLOSE,
+                        ptr::null_mut(),
+                    ) == 0
+                    {
                         (*pr).closed = 1 as i32;
                     }
-                    free(s as *mut ::core::ffi::c_void);
-                    return prompt_key_result::PROMPT_KEY_NOT_HANDLED;
+                    return PromptKeyResult::PROMPT_KEY_NOT_HANDLED;
                 }
             } else if (*pr).flags & (PROMPT_SINGLE | PROMPT_QUOTENEXT) != 0 {
                 if key.base() == Key::BSPACE {
                     key = Key::from(0x7f);
                 } else if u64::from(key.base()) > 0x7f {
                     if !key.is_unicode() {
-                        return prompt_key_result::PROMPT_KEY_HANDLED;
+                        return PromptKeyResult::PROMPT_KEY_HANDLED;
                     }
                     key = key.base();
                 } else {
@@ -1518,14 +1552,14 @@ pub unsafe fn prompt_key(mut pr: *mut prompt, mut key: Key, mut redraw: *mut i32
                         2 => {
                             break '_append_key;
                         }
-                        _ => return prompt_key_result::PROMPT_KEY_HANDLED,
+                        _ => return PromptKeyResult::PROMPT_KEY_HANDLED,
                     }
                 }
                 result = prompt_check_move(pr, key);
-                if result.0 != prompt_key_result::PROMPT_KEY_NOT_HANDLED.0 {
+                if result.0 != PromptKeyResult::PROMPT_KEY_NOT_HANDLED.0 {
                     return result;
                 }
-                result = prompt_key_result::PROMPT_KEY_HANDLED;
+                result = PromptKeyResult::PROMPT_KEY_HANDLED;
                 match u64::from(key) {
                     8589934621 | 35184372088930 => {
                         if (*pr).index > 0 as usize {
@@ -1626,8 +1660,8 @@ pub unsafe fn prompt_key(mut pr: *mut prompt, mut key: Key, mut redraw: *mut i32
                             }
                         }
                         word_is_separators = prompt_in_list(
-                            (*pr).word_separators,
-                            (*pr)
+                            &(*pr).word_separators,
+                            &*(*pr)
                                 .buffer
                                 .offset(idx as isize),
                         );
@@ -1640,8 +1674,8 @@ pub unsafe fn prompt_key(mut pr: *mut prompt, mut key: Key, mut redraw: *mut i32
                             ) != 0
                                 || word_is_separators
                                     != prompt_in_list(
-                                        (*pr).word_separators,
-                                        (*pr)
+                                        &(*pr).word_separators,
+                                        &*(*pr)
                                             .buffer
                                             .offset(idx as isize),
                                     ))
@@ -1684,60 +1718,47 @@ pub unsafe fn prompt_key(mut pr: *mut prompt, mut key: Key, mut redraw: *mut i32
                         break '_changed;
                     }
                     35192962023454 | 17592186044518 => {
-                        prompt_forward_word(pr, size, 0 as i32, (*pr).word_separators);
+                        prompt_forward_word(pr, size, 0 as i32, &(*pr).word_separators);
                         break '_changed;
                     }
                     9007199254741061 => {
-                        prompt_end_word(pr, size, b"\0".as_ptr() as *const ::core::ffi::c_char);
+                        prompt_end_word(pr, size, b"");
                         break '_changed;
                     }
                     9007199254741093 => {
-                        prompt_end_word(pr, size, (*pr).word_separators);
+                        prompt_end_word(pr, size, &(*pr).word_separators);
                         break '_changed;
                     }
                     9007199254741079 => {
-                        prompt_forward_word(pr, size, 1 as i32, b"\0".as_ptr() as *const ::core::ffi::c_char);
+                        prompt_forward_word(pr, size, 1 as i32, b"");
                         break '_changed;
                     }
                     9007199254741111 => {
-                        prompt_forward_word(pr, size, 1 as i32, (*pr).word_separators);
+                        prompt_forward_word(pr, size, 1 as i32, &(*pr).word_separators);
                         break '_changed;
                     }
                     9007199254741058 => {
-                        prompt_backward_word(pr, b"\0".as_ptr() as *const ::core::ffi::c_char);
+                        prompt_backward_word(pr, b"");
                         break '_changed;
                     }
                     35192962023453 | 17592186044514 => {
-                        prompt_backward_word(pr, (*pr).word_separators);
+                        prompt_backward_word(pr, &(*pr).word_separators);
                         break '_changed;
                     }
                     8589934619 | 35184372088944 => {
-                        histstr = prompt_up_history(
-                            &raw mut (*pr).hindex as *mut u32,
-                            (*pr)
-                                .r#type
-                                .0,
-                        );
-                        if !histstr.is_null() {
+                        if let Some(history) = prompt_up_history((*pr).core, &mut (*pr).hindex, (*pr).r#type) {
                             free((*pr).buffer as *mut ::core::ffi::c_void);
-                            (*pr).buffer = utf8_fromcstr(histstr);
+                            (*pr).buffer = utf8_from_bytes(&history);
                             (*pr).index = utf8_strlen((*pr).buffer);
                             break '_changed;
                         }
                     }
                     8589934620 | 35184372088942 => {
-                        histstr = prompt_down_history(
-                            &raw mut (*pr).hindex as *mut u32,
-                            (*pr)
-                                .r#type
-                                .0,
-                        );
-                        if !histstr.is_null() {
-                            free((*pr).buffer as *mut ::core::ffi::c_void);
-                            (*pr).buffer = utf8_fromcstr(histstr);
-                            (*pr).index = utf8_strlen((*pr).buffer);
-                            break '_changed;
-                        }
+                        let history = prompt_down_history((*pr).core, &mut (*pr).hindex, (*pr).r#type);
+                        free((*pr).buffer as *mut ::core::ffi::c_void);
+                        (*pr).buffer = utf8_from_bytes(&history);
+                        (*pr).index = utf8_strlen((*pr).buffer);
+                        break '_changed;
                     }
                     35184372088953 => {
                         if prompt_paste(pr) != 0 {
@@ -1750,42 +1771,26 @@ pub unsafe fn prompt_key(mut pr: *mut prompt, mut key: Key, mut redraw: *mut i32
                             idx += 1;
                         }
                         if idx >= 2 as usize {
-                            utf8_copy(
-                                &raw mut tmp,
-                                (*pr)
-                                    .buffer
-                                    .offset((idx - 2) as isize),
-                            );
-                            utf8_copy(
-                                (*pr)
-                                    .buffer
-                                    .offset((idx - 2) as isize),
-                                (*pr)
-                                    .buffer
-                                    .offset((idx - 1) as isize),
-                            );
-                            utf8_copy(
-                                (*pr)
-                                    .buffer
-                                    .offset((idx - 1) as isize),
-                                &raw mut tmp,
-                            );
+                            let previous = (*pr)
+                                .buffer
+                                .offset((idx - 2) as isize);
+                            let current = (*pr)
+                                .buffer
+                                .offset((idx - 1) as isize);
+                            tmp.copy_from(&*previous);
+                            (*previous).copy_from(&*current);
+                            (*current).copy_from(&tmp);
                             (*pr).index = idx;
                             break '_changed;
                         }
                     }
                     13 | 10 => {
-                        s = utf8_tocstr((*pr).buffer);
-                        if *s as i32 != '\0' as i32 {
-                            prompt_add_history(
-                                s,
-                                (*pr)
-                                    .r#type
-                                    .0,
-                            );
+                        let input = utf8_to_bytes((*pr).buffer);
+                        let input = build_c_string_or_fatal(|value| value.bytes(&input));
+                        if !input.is_empty() {
+                            prompt_add_history((*pr).core, input.as_ptr(), (*pr).r#type);
                         }
-                        result = prompt_done(pr, s, redraw);
-                        free(s as *mut ::core::ffi::c_void);
+                        result = prompt_done(pr, input.as_ptr(), redraw);
                         return result;
                     }
                     27 | 35184372088923 | 35184372088931 | 35184372088935 => {
@@ -1799,7 +1804,13 @@ pub unsafe fn prompt_key(mut pr: *mut prompt, mut key: Key, mut redraw: *mut i32
                             if first_character.len() as i32 == 0 as i32 {
                                 prefix = '=' as ::core::ffi::c_char;
                                 free((*pr).buffer as *mut ::core::ffi::c_void);
-                                (*pr).buffer = utf8_fromcstr((*pr).last);
+                                let last = std::slice::from_raw_parts(
+                                    (*pr)
+                                        .last
+                                        .cast(),
+                                    strlen((*pr).last),
+                                );
+                                (*pr).buffer = utf8_from_bytes(last);
                                 (*pr).index = utf8_strlen((*pr).buffer);
                             } else {
                                 prefix = '-' as ::core::ffi::c_char;
@@ -1815,7 +1826,13 @@ pub unsafe fn prompt_key(mut pr: *mut prompt, mut key: Key, mut redraw: *mut i32
                             if first_character.len() as i32 == 0 as i32 {
                                 prefix = '=' as ::core::ffi::c_char;
                                 free((*pr).buffer as *mut ::core::ffi::c_void);
-                                (*pr).buffer = utf8_fromcstr((*pr).last);
+                                let last = std::slice::from_raw_parts(
+                                    (*pr)
+                                        .last
+                                        .cast(),
+                                    strlen((*pr).last),
+                                );
+                                (*pr).buffer = utf8_from_bytes(last);
                                 (*pr).index = utf8_strlen((*pr).buffer);
                             } else {
                                 prefix = '+' as ::core::ffi::c_char;
@@ -1831,33 +1848,31 @@ pub unsafe fn prompt_key(mut pr: *mut prompt, mut key: Key, mut redraw: *mut i32
                     }
                 }
                 *redraw = 1 as i32;
-                return prompt_key_result::PROMPT_KEY_HANDLED;
+                return PromptKeyResult::PROMPT_KEY_HANDLED;
             }
         }
         let key_bits = u64::from(key);
         if key_bits <= 0x7f {
-            utf8_set(&raw mut tmp, key_bits as u8);
+            tmp = Utf8Char::from_byte(key_bits as u8);
             if key_bits <= 0x1f || key_bits == 0x7f {
                 tmp.set_width(2 as u8);
             }
         } else if key.is_unicode() {
-            utf8_to_data(key_bits as utf8_char, &raw mut tmp);
+            tmp = utf8_to_data(key_bits as PackedUtf8Char);
             if tmp.len() as i32 == 0 as i32 {
-                return prompt_key_result::PROMPT_KEY_HANDLED;
+                return PromptKeyResult::PROMPT_KEY_HANDLED;
             }
         } else {
-            return prompt_key_result::PROMPT_KEY_HANDLED;
+            return PromptKeyResult::PROMPT_KEY_HANDLED;
         }
         (*pr).buffer =
             xreallocarray((*pr).buffer as *mut ::core::ffi::c_void, size + (2 as usize), size_of::<Utf8Char>())
                 as *mut Utf8Char;
         if (*pr).index == size {
-            utf8_copy(
-                (*pr)
-                    .buffer
-                    .offset((*pr).index as isize),
-                &raw mut tmp,
-            );
+            (*(*pr)
+                .buffer
+                .offset((*pr).index as isize))
+            .copy_from(&tmp);
             (*pr).index = (*pr).index + (1);
             *(*pr)
                 .buffer
@@ -1873,32 +1888,34 @@ pub unsafe fn prompt_key(mut pr: *mut prompt, mut key: Key, mut redraw: *mut i32
                     .offset((*pr).index as isize) as *const ::core::ffi::c_void,
                 (size + 1 - (*pr).index) * size_of::<Utf8Char>(),
             );
-            utf8_copy(
-                (*pr)
-                    .buffer
-                    .offset((*pr).index as isize),
-                &raw mut tmp,
-            );
+            (*(*pr)
+                .buffer
+                .offset((*pr).index as isize))
+            .copy_from(&tmp);
             (*pr).index = (*pr).index + (1);
         }
         if (*pr).flags & PROMPT_SINGLE != 0 {
             if utf8_strlen((*pr).buffer) != 1 as usize {
                 (*pr).closed = 1 as i32;
-                result = prompt_key_result::PROMPT_KEY_CLOSE;
+                result = PromptKeyResult::PROMPT_KEY_CLOSE;
             } else {
-                s = utf8_tocstr((*pr).buffer);
-                result = prompt_done(pr, s, redraw);
-                free(s as *mut ::core::ffi::c_void);
+                let input = utf8_to_bytes((*pr).buffer);
+                let input = build_c_string_or_fatal(|value| value.bytes(&input));
+                result = prompt_done(pr, input.as_ptr(), redraw);
             }
         }
     }
+    if !alive.get() {
+        return result;
+    }
     *redraw = 1 as i32;
     if (*pr).flags & PROMPT_INCREMENTAL != 0 {
-        s = utf8_tocstr((*pr).buffer);
-        xasprintf(&raw mut cp, b"%c%s\0".as_ptr() as *const ::core::ffi::c_char, prefix as i32, s);
-        prompt_fire_callback(pr, cp, prompt_key_result::PROMPT_KEY_HANDLED, ptr::null_mut());
-        free(cp as *mut ::core::ffi::c_void);
-        free(s as *mut ::core::ffi::c_void);
+        let input = utf8_to_bytes((*pr).buffer);
+        let cp = build_c_string_or_fatal(|value| {
+            value.narrow_char(prefix as i32);
+            value.bytes(&input);
+        });
+        prompt_fire_callback(pr, cp.as_ptr(), PromptKeyResult::PROMPT_KEY_HANDLED, ptr::null_mut());
     }
     return result;
 }
@@ -1926,22 +1943,19 @@ unsafe fn prompt_complete_add(
     *(*list).offset(c2rust_fresh0 as isize) = xstrdup(s);
 }
 unsafe fn prompt_complete_commands(
+    core: CoreHandle,
     mut size: *mut u32,
     mut s: *const ::core::ffi::c_char,
 ) -> *mut *mut ::core::ffi::c_char {
     let mut list: *mut *mut ::core::ffi::c_char = ptr::null_mut();
     let mut slen: usize = strlen(s);
-    let mut o: *mut OptionEntry = ptr::null_mut();
-    let mut a: *mut OptionArrayItem = ptr::null_mut();
     *size = 0 as u32;
     for cmdent in CMD_TABLE {
-        if strncmp(
-            cmdent
-                .name
-                .as_ptr(),
-            s,
-            slen,
-        ) == 0 as i32
+        let prefix = std::slice::from_raw_parts(s.cast(), slen);
+        if cmdent
+            .name
+            .to_bytes()
+            .starts_with(prefix)
         {
             prompt_complete_add(
                 &raw mut list,
@@ -1952,32 +1966,23 @@ unsafe fn prompt_complete_commands(
             );
         }
     }
-    // SAFETY: the global option store lives for the server role.
-    let options = &mut *global_options;
-    o = options.get_only(b"command-alias");
-    's_89: {
-        if !o.is_null() {
-            a = options_array_first(o);
-            loop {
-                if a.is_null() {
-                    break 's_89;
-                }
-                // SAFETY: `a` is a stable array item in the live global option store.
-                let value = (&*a).string();
-                if let Some(valuelen) = value
-                    .iter()
-                    .position(|byte| *byte == b'=')
-                {
-                    let input = std::slice::from_raw_parts(s.cast(), slen);
-                    if slen <= valuelen && value[..valuelen].starts_with(input) {
-                        prompt_complete_add(
-                            &raw mut list,
-                            size,
-                            build_c_string_or_fatal(|completion| completion.bytes(&value[..valuelen])).as_ptr(),
-                        );
-                    }
-                }
-                a = options_array_next(a);
+    let aliases = core
+        .state()
+        .global_options()
+        .borrow()
+        .array_items(b"command-alias");
+    for (_, value) in aliases {
+        if let Some(value_length) = value
+            .iter()
+            .position(|byte| *byte == b'=')
+        {
+            let input = std::slice::from_raw_parts(s.cast(), slen);
+            if slen <= value_length && value[..value_length].starts_with(input) {
+                prompt_complete_add(
+                    &raw mut list,
+                    size,
+                    build_c_string_or_fatal(|completion| completion.bytes(&value[..value_length])).as_ptr(),
+                );
             }
         }
     }
@@ -2010,7 +2015,7 @@ unsafe fn prompt_complete_prefix(
     }
     return out;
 }
-unsafe fn prompt_clear_complete(mut pr: *mut prompt) {
+unsafe fn prompt_clear_complete(mut pr: *mut Prompt) {
     let mut i: u32 = 0;
     i = 0 as u32;
     while i < (*pr).complete_size {
@@ -2027,30 +2032,23 @@ unsafe fn prompt_clear_complete(mut pr: *mut prompt) {
     free((*pr).complete_display as *mut ::core::ffi::c_void);
     (*pr).complete_display = ptr::null_mut();
 }
-unsafe fn prompt_store_complete(mut pr: *mut prompt, mut list: *mut *mut ::core::ffi::c_char, mut size: u32) {
-    let mut display: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut cp: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut i: u32 = 0;
+unsafe fn prompt_store_complete(mut pr: *mut Prompt, mut list: *mut *mut ::core::ffi::c_char, mut size: u32) {
     prompt_clear_complete(pr);
     (*pr).complete_list = list;
     (*pr).complete_size = size;
-    display = xstrdup(b"\0".as_ptr() as *const ::core::ffi::c_char);
-    i = 0 as u32;
-    while i < size {
-        xasprintf(
-            &raw mut cp,
-            b"%s %s\0".as_ptr() as *const ::core::ffi::c_char,
-            display,
-            *list.offset(i as isize),
-        );
-        free(display as *mut ::core::ffi::c_void);
-        display = cp;
-        i += 1;
-    }
-    (*pr).complete_display = display;
+    // A leading space before every item, including the first, is what `%s %s` produced.
+    let display = build_c_string_or_fatal(|value| {
+        let mut i = 0;
+        while i < size {
+            value.bytes(b" ");
+            value.c_str(*list.offset(i as isize));
+            i += 1;
+        }
+    });
+    (*pr).complete_display = display.into_raw();
 }
 unsafe fn prompt_complete(
-    mut pr: *mut prompt,
+    mut pr: *mut Prompt,
     mut word: *const ::core::ffi::c_char,
     mut offset: u32,
 ) -> *mut ::core::ffi::c_char {
@@ -2061,13 +2059,13 @@ unsafe fn prompt_complete(
     if (*pr)
         .r#type
         .0
-        != prompt_type::PROMPT_TYPE_COMMAND.0
+        != PromptKind::PROMPT_TYPE_COMMAND.0
         || offset != 0 as u32
         || *word as i32 == '\0' as i32
     {
         return ptr::null_mut();
     }
-    list = prompt_complete_commands(&raw mut size, word);
+    list = prompt_complete_commands((*pr).core, &raw mut size, word);
     if size == 0 as u32 {
         free(list as *mut ::core::ffi::c_void);
         return ptr::null_mut();
@@ -2077,11 +2075,15 @@ unsafe fn prompt_complete(
     completions.sort_by(|a, b| CStr::from_ptr(*a).cmp(CStr::from_ptr(*b)));
     i = 0 as u32;
     while i < size {
-        log_debug(b"complete %u: %s\0".as_ptr() as *const ::core::ffi::c_char, i, *list.offset(i as isize));
+        crate::log_debug!("complete {i}: {}", LogBytes::c_str(*list.offset(i as isize)));
         i += 1;
     }
     if size == 1 as u32 {
-        xasprintf(&raw mut out, b"%s \0".as_ptr() as *const ::core::ffi::c_char, *list.offset(0isize));
+        let completion = build_c_string_or_fatal(|value| {
+            value.c_str(*list.offset(0isize));
+            value.bytes(b" ");
+        });
+        out = completion.into_raw();
     } else {
         out = prompt_complete_prefix(list, size);
     }
@@ -2101,26 +2103,26 @@ unsafe fn prompt_complete(
     prompt_store_complete(pr, list, size);
     return ptr::null_mut();
 }
-pub unsafe fn prompt_type_0(mut r#type: *const ::core::ffi::c_char) -> prompt_type {
+pub unsafe fn prompt_type_0(mut r#type: *const ::core::ffi::c_char) -> PromptKind {
     let mut i: u32 = 0;
     i = 0 as u32;
     while i < PROMPT_NTYPES as u32 {
-        if strcmp(r#type, prompt_type_string(prompt_type(i))) == 0 as i32 {
-            return prompt_type(i);
+        if strcmp(r#type, prompt_type_string(PromptKind(i))) == 0 as i32 {
+            return PromptKind(i);
         }
         i += 1;
     }
-    return prompt_type::PROMPT_TYPE_INVALID;
+    return PromptKind::PROMPT_TYPE_INVALID;
 }
-pub fn prompt_type_string(mut r#type: prompt_type) -> *const ::core::ffi::c_char {
+pub fn prompt_type_string(mut r#type: PromptKind) -> *const ::core::ffi::c_char {
     match r#type {
-        prompt_type::PROMPT_TYPE_COMMAND => {
+        PromptKind::PROMPT_TYPE_COMMAND => {
             return b"command\0".as_ptr() as *const ::core::ffi::c_char;
         }
-        prompt_type::PROMPT_TYPE_SEARCH => {
+        PromptKind::PROMPT_TYPE_SEARCH => {
             return b"search\0".as_ptr() as *const ::core::ffi::c_char;
         }
-        prompt_type::PROMPT_TYPE_INVALID => {
+        PromptKind::PROMPT_TYPE_INVALID => {
             return b"invalid\0".as_ptr() as *const ::core::ffi::c_char;
         }
         _ => {}
@@ -2130,11 +2132,97 @@ pub fn prompt_type_string(mut r#type: prompt_type) -> *const ::core::ffi::c_char
 
 #[cfg(test)]
 mod tests {
-    use super::{PROMPT_COMMANDMODE, PROMPT_SINGLE, prompt_flags_to_string};
+    use std::ffi::CString;
+
+    use super::{PROMPT_COMMANDMODE, PROMPT_SINGLE, prompt_flags_to_string, prompt_option_bytes};
 
     #[test]
     fn flags_keep_the_upstream_order_without_a_trailing_comma() {
         assert_eq!(prompt_flags_to_string(0).as_bytes(), b"");
         assert_eq!(prompt_flags_to_string(PROMPT_SINGLE | PROMPT_COMMANDMODE).as_bytes(), b"SINGLE,COMMANDMODE");
+    }
+
+    #[test]
+    fn prompt_option_transfer_preserves_raw_bytes() {
+        for expected in [Vec::new(), vec![0xff, b'x']] {
+            let value = CString::new(expected.clone()).expect("fixture has no NUL");
+            let actual = prompt_option_bytes(value);
+
+            assert_eq!(actual, expected);
+        }
+    }
+
+    mod reentrancy {
+        use std::cell::Cell as StdCell;
+        use std::rc::Rc;
+
+        use crate::app::core::CoreState;
+
+        use super::super::*;
+
+        #[test]
+        fn callback_can_drop_its_prompt_without_dropping_the_active_closure() {
+            let core = CoreState::new();
+            let slot = Rc::new(StdCell::new(ptr::null_mut::<Prompt>()));
+            let callback_slot = Rc::clone(&slot);
+            let callback: PromptInputCallback = Box::new(move |_, _| {
+                let pointer = callback_slot.replace(ptr::null_mut());
+                unsafe { drop(Box::from_raw(pointer)) };
+                PromptResult::PROMPT_CLOSE
+            });
+            let mut owner = Box::new(Prompt {
+                core: core.handle(),
+                string: ptr::null_mut(),
+                buffer: ptr::null_mut(),
+                state: FindState::default(),
+                last: ptr::null_mut(),
+                index: 0,
+                callbacks: PromptCallbacks {
+                    input: Some(callback),
+                    on_free: None,
+                },
+                alive: Rc::new(StdCell::new(true)),
+                message_format: BString::default(),
+                keys: 0,
+                word_separators: BString::default(),
+                style: Cell::default(),
+                command_style: Cell::default(),
+                style_str: BString::default(),
+                command_style_str: BString::default(),
+                cstyle: CursorStyle::Default,
+                command_cstyle: CursorStyle::Default,
+                ccolour: Colour::Default,
+                command_ccolour: Colour::Default,
+                cmode: ScreenMode::empty(),
+                command_cmode: ScreenMode::empty(),
+                r#type: PromptKind::PROMPT_TYPE_COMMAND,
+                flags: 0,
+                closed: 0,
+                hindex: [0; 2],
+                copied: ptr::null_mut(),
+                complete_list: ptr::null_mut(),
+                complete_size: 0,
+                complete_display: ptr::null_mut(),
+            });
+            let alive = Rc::clone(&owner.alive);
+            let pointer = &raw mut *owner;
+            slot.set(Box::into_raw(owner));
+
+            let dropped = unsafe {
+                prompt_fire_callback(
+                    pointer,
+                    c"ignored".as_ptr(),
+                    PromptKeyResult::PROMPT_KEY_HANDLED,
+                    ptr::null_mut(),
+                )
+            };
+
+            assert_eq!(dropped, 1);
+            assert!(!alive.get());
+            assert!(
+                slot.get()
+                    .is_null()
+            );
+        }
     }
 }

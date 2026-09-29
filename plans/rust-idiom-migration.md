@@ -166,6 +166,23 @@ v1 的验证分层（V0–V6）、验证纪律、证据路径约定和提交策�
     C ABI 边界（libc/ioctl/termios 调用、`#[repr(C)]` 结构、`libc_bindings.rs`）保留 C 类型，只在边界一处转换；
     会截断或改变符号的转换用 `TryFrom`/显式规则（原则 12），不用 `as` 静默处理。与原则 14 同一遍按文件执行，
     不做全仓机械替换；已完成第一遍的文件在对应清理切片中补做。
+16. **面向对象的 Rust 惯用写法**（2026-09-29 用户决定：“代码中很多还是过程式代码，你可以抽象改写成更加 oop，
+    符合 rust style idioms best practice 的，并且记得我们之前的命名规则和 rust 的命名规则”）：
+    - 行为跟着数据走：首参是某个对象（转换为引用后）的函数改为该类型 `impl` 里的方法，去掉类型前缀
+      （`window_pane_set_mode(pane, ..)` → `pane.set_mode(..)`，`session_has(session, window)` → `session.has(window)`）；
+      读自身字段的用 `&self`，只改自身的用 `&mut self`；跨多个对象的编排放到拥有这些对象的一方
+      （`ModelRegistry`、`CommandState`、`CoreState`、`CmdCtx`/`ModeCtx`），不另建 `xxx_utils` 自由函数。
+    - 构造用 `new`/`with_*`/`Default`，转换用 `From`/`TryFrom`/`as_*`/`to_*`/`into_*`（原则 12），打印用 `Display`，
+      遍历用返回 `impl Iterator` 的方法代替 `*_first`/`*_next`，清理用 `Drop`/RAII 代替成对的 `*_free`/`*_destroy`，
+      失败用领域错误 `enum` 加 `Result`，状态用 `enum` 代替整数标志组合。
+    - 命名同时满足原则 13（完整领域词）与 Rust 惯例（RFC 430）：类型、trait、枚举变体 `UpperCamelCase`
+      （`window_pane` → `Pane`，`winlink` → `WinLink`，`cmd_find_state` → `FindState`），函数、方法、变量、模块
+      `snake_case`，常量 `SCREAMING_SNAKE_CASE`；getter 不加 `get_`，谓词用 `is_`/`has_`，转换遵循
+      `as_`/`to_`/`into_` 约定。
+    - 抽象要落在真实的多态或重复上：优先固有 `impl` 与标准库 trait；只有多个实现（如 window mode、tree mode
+      描述符）才定义自有 trait，不为单一实现建 trait 层次、泛型框架或 builder。
+    - 执行方式：方法化随 B12 各步骤与函数体波进行，函数在签名改为引用/ID 的同一步移入 `impl`；类型改名（M13）
+      是纯改名步骤，在无并发编辑的窗口由单一 owner 批量完成，与表示变化分开。
 
 ### 3.2 两种切片
 
@@ -791,6 +808,28 @@ T1–T5 已改代码的 unsafe 与命名回收（用户要求一边重构一边�
 - [x] **B9.F4** `mux/names.rs`、`alerts.rs`、`window_visible.rs`、`spawn.rs`。
 
 出口：mux 域无裸指针字段、无引用计数整数、无 `*_free`；B9.P1 测试全部通过；链接 window 的生命周期正确。
+（用户 2026-09-27 决定出口标准保持原要求，不修订。当时余项：裸指针字段 28 个——选项树 `session/window/
+window_pane.options`、`window_pane.screen` 与 `window_mode_entry.screen`、`window.name/old_layout`、
+`window.pending_lifecycle/latest`（`c_void`）、`window.menu`、`window_pane_prompt.c`、`window_pane.editor`、
+cmdq item 指针（`window_pane.wait_item`、`window_pane_input_data.item`、`spawn_context.item`、
+`OwnedRespawnRequest.item`）、`spawn_context.client/argv/environ`、`OwnedRespawnArgv.argv`、`spawn_editor_state.path/arg`、
+`PaneCloseSet` 端点、`PaneLifecycleCompletion.pane`、`LayoutParseContext.tree/cause`、`visible_ranges.ranges`；
+引用计数整数 `session.references`、`window_pane.references`；`*_free`：`window_pane_free`、
+`window_pane_request_final_free`、`spawn_editor_free`、`layout_free`。收尾波 B9.X 在 BS C2 门禁后执行。）
+
+- [x] **B9.X 出口收尾**：按字段族并行（共享文件按 hunk 分工）：选项树改拥有型；screen 指针改由 mode 栈推出；
+  window 名称/旧布局与 spawn 的 argv/environ/path 改拥有型；lifecycle `c_void` 与 menu 改类型化所有权；client 与
+  cmdq item 引用改 key/句柄；layout 解析上下文改借用、visible ranges 改 `Vec`；session/pane 引用计数改 registry
+  保活计数（同 window 的 pins）；`*_free` 改 Drop 或所有者方法。
+  （2026-09-28：7 个并行切片。选项树 `Box<OptionStore>`（条目按地址回指 store，需稳定地址），window 树随延迟保留的
+  window 存储 drop；`pane.screen()` 由首个已初始化 mode 推出，`WindowMode::mode_screen`；`QueueItemId` + 按 id 查找
+  队列 `current`；`spawn_context` 拥有 `Vec<BString>`/`Environment`，item/client 改参数，editor 回调为闭包、
+  `Drop` 删除临时文件；`LayoutParseContext<'a>` + `Result<_, BString>`、visible ranges `Vec`、`window::clear_layout`；
+  session/pane 为 registry pins，pane 零 pin 走 `DeferredFree::Pane`，close set 存 `EndpointHandle`。）
+
+（2026-09-28 B9 出口：mux 域 `raw_ptr_fields` 0、引用计数整数 0、`*_free` 0；全仓 unsafe 3,020（< B8 出口 3,820）。
+门禁：typecheck 0 warning（含 probe）、fmt-check、`verify --full` 151/151（含全量单测、lifecycle 契约、PTY 32 项）、
+terminal-diff 400/400、format-diff 2479/2479、排序 92/92、layout PASS、ledger 0。热路径 A/B 按用户决定暂停。）
 验证：V0–V3；上游 `session-ops window-ops pane-ops session-group-resize layout-custom layout-set layout-nesting-limit
 floating-pane-geometry lifecycle-deferred kill-session-process-exit`；多 client 与 linked-window 真实 PTY 操作；
 resource probe；热路径 A/B；批次出口 V5。
@@ -813,17 +852,53 @@ resource probe；热路径 A/B；批次出口 V5。
 执行方式：旧接口借出指向内部存储的 `*const c_char`，存储必须等借用消失后才能换成 `BString`。因此每个枢纽分三阶段：
 A 在枢纽文件内新增方法式字节接口（旧自由函数保留，全树可编译，文件互不相交可并发）并写接口契约
 `_ref/tmp/bs-api/<hub>.md`；B 按目录把调用方切到新方法；C 删除旧函数、存储换 `BString`。
-- [ ] **BS.T2 format**：条目 key/value、添加与展开的输入输出、modifier 参数改 `BString`/`&BStr`。
-- [ ] **BS.T3 options 与 environ**：字符串值读写、选项名、环境变量。
-- [ ] **BS.T4 命令参数与输出**：args 取值、cmdq error/print、目标串、key 名与 key bindings。
-- [ ] **BS.T5 其余字段**：session name/cwd、pane argv/shell/cwd/tty/searchstr、hyperlinks、tty_term name、job 与
+- [x] **BS.T2 format**：条目 key/value、添加与展开的输入输出、modifier 参数改 `BString`/`&BStr`。
+  （条目存储 `BString`；`StringCallback` 仍返回 `Option<CString>`，因 `ui/window_copy.rs` 有 4 个实现，写入缓存时一次转换）
+- [x] **BS.T3 options 与 environ**：字符串值读写、选项名、环境变量。
+- [x] **BS.T4 命令参数与输出**：args 取值、cmdq error/print、目标串、key 名与 key bindings。
+  （2026-09-28：T2–T4 经 A/B/C1/C2 四阶段完成，旧 C 形态接口与 `_bytes` 临时名删除；门禁 typecheck 0 warning（含
+  probe）、test 1008/1008、`verify --full` 151/151、terminal-diff 400/400、format-diff 2479/2479、排序 92/92、layout PASS、
+  ledger 0。余下的 `CString` 字段归 T5。）
+- [x] **BS.T5 其余字段**：session name/cwd、pane argv/shell/cwd/tty/searchstr、hyperlinks、tty_term name、job 与
   pipe 命令、menu/status 等剩余 `CString` 字段；exec argv/envp 保持 `Vec<CString>`（exec 边界）。
+  （2026-09-28：4 个字段族并行完成，另含 group 名索引、`QueueItem.name`、`TargetSpec`、`args_command_state`、
+  `MessageEntry.text`；exec 的 argv/shell/cwd `CString` 在 fork 前于父进程构造。）
+
+（2026-09-28 BS 出口：`CString` 字段只剩 exec 边界 `process/exec.rs` 的 `candidates` 与 status 测试夹具（持有 B10
+才转换的 `client.name` C 字段）；四列 `c_str_fns` 642→403、`cstr_from_ptr` 286→143、`cstring_fields` 43→1、`lossy` 3
+（均为测试 harness 与 ASCII 能力名，非用户字节）。门禁：typecheck 0 warning（含 probe）、`verify --full` 第 1 次
+150/151（`osc-11colours` 负载下读到 `default`，同 B3 记录，单跑 3/3 PASS）、第 2 次 151/151、terminal-diff 400/400、
+format-diff 2479/2479、排序 92/92、layout PASS、ledger 0。）
 
 各片同步把触及的 str* 调用改为 `ByteSlice`，删除对应的 `CStr::from_ptr(..).to_bytes()` 与 `.as_ptr()` 往返。
 
 出口：除 exec/OS 边界外无 `CString` 字段；新增四列只降不升；终端与用户字节无有损转换（日志除外）。
 验证：来自 IPC、参数、配置的字节串在转换点保留 C 在首个 NUL 处截断的语义，并有单元测试；V0–V3、format-diff、
 terminal-diff、排序对照；批次出口 V5。
+
+### BL 侵入式链表替换
+
+- 目标：删除 C `TAILQ` 残留（`tqh_first/tqh_last`、`tqe_next/tqe_prev` 头与项结构），按用法换成 Rust 集合：
+  队列 `VecDeque`、顺序集合 `Vec`、按身份移除的小成员表 `Vec<*mut T>`/`Vec<Key>`、同时挂两条链的元素由单一
+  所有者持有并以递增序号互相引用、树的子节点 `Vec<Box<_>>`。用户方向（2026-09-27）：“里面tqh_last这种之前C带来的
+  list你替换成rust合适的数据结构吧，不只是List，也有可能是更加高效的数据结构”。
+- 起点：约 720 处 `tqh_*`/`tqe_*`，31 个文件，9 族（全局 clients、style/format ranges、control 输出块与 pending
+  pane、input request、wait-for 队列、pane resize 队列、json members、redraw spans、mode_tree 项）。`LIST`/`SLIST`/
+  `RB` 已无残留。
+- 约束：遍历顺序（含反向、插入位置）不变；遍历中经回调增删元素的循环逐个按 C 语义处理（索引加复查或快照）；
+  `static mut` 头暂保留（B10 收进 server 状态），不跨调用持有其引用。
+
+- [x] **BL.T1** 除 mode_tree 外 8 族（7 个并行切片，共享文件按 hunk 分工）。
+- [x] **BL.T2** mode_tree 项列表与 saved 列表（等 BS C1 的 ui 切片完成）。
+
+（2026-09-27 完成：`tqh_*`/`tqe_*` 清零；clients `Vec<*mut client>`（遍历用快照，会移除 client 的循环逐项复查
+成员）、style/format ranges `Vec`、control 块 `VecDeque<(u64, block)>` + pane 序号队列 + pending pane id 队列、
+input request 由 parser 以 `VecDeque<(u64, _)>` 独占而 client 只存 id、wait-for `VecDeque<*mut cmdq_item>` 与
+`Vec<Box<WaitEventItem>>`、resize `VecDeque<PaneResize>`、json enum + `Vec<Box<json_node>>`、redraw spans `Vec`、
+mode_tree `Vec<Box<mode_tree_item>>`。出口门禁全绿。）
+
+出口：`rg 'tqh_|tqe_' src` 为 0；raw_ptr_fields、c2rust_unnamed 下降；V0–V3、control/wait-for/osc/resize 上游用例、
+terminal-diff、format-diff；批次出口 V5。
 
 ### B10 app 根与全局状态
 
@@ -832,20 +907,36 @@ terminal-diff、排序对照；批次出口 V5。
 
 类型切片：
 
-- [ ] **B10.T1 `client` → `Client`**：M1；tty、IPC peer、环境、按键表、状态栏、覆盖层等字段改拥有型或 ID；
+- [x] **B10.T1 `client` → `Client`**：M1；tty、IPC peer、环境、按键表、状态栏、覆盖层等字段改拥有型或 ID；
   `flags` 拆成 bitflags 与状态 enum；M6：`session` 指针改 `SessionId`；M7。客户端退出只释放自身。
-- [ ] **B10.T2 根状态**：全仓剩余 `static mut` 按域用 M8 收进 `CoreState`（或按 B9.P2 决策命名的 `Server`），
+  （唯一构造 `client::empty()`；字符串 `BString`、`ClientFlags`/`ClientExitType`/`TerminalFeatures`、overlay 为
+  `Option<Box<popup_data>>`、session/last_session/pan_window 为 key、keytable 为 `KeyTableRef`、queue `Box`、
+  control_state/prompt/redraw_scene `Option<Box>`、environ 拥有、peer 为 `PeerId`；`ModelRegistry` 拥有
+  `Box<client>` + pins + 接受序，`references` 删除。）
+- [x] **B10.T2 根状态**：全仓剩余 `static mut` 按域用 M8 收进 `CoreState`（或按 B9.P2 决策命名的 `Server`），
   client 角色的全局变量收进 client 角色状态；只读表改 `static`。每个域一个子切片。
-- [ ] **B10.T3 paste buffer 与 client file**：改拥有型存储，保持排序与命名规则。
-- [ ] **B10.T4 启动与退出**：`tmux.rs` 的参数处理、socket 路径、daemon/autostart 状态改结构化；
-  根对象的 Drop/显式 shutdown 顺序可解释并有测试。
+  （设计见 `_ref/progress/rust-idiom-migration/b10-root-state.md`：`CoreState` 为唯一角色根，唯一过渡入口
+  `current_core()`（适配器 `m8-current-core`，B12 退休），logger 为 `static Mutex` 例外；`libc_bindings` 的 4 个
+  foreign static 按 B13 方式提前迁移。）
+- [x] **B10.T3 paste buffer 与 client file**：改拥有型存储，保持排序与命名规则。（`PasteStore` 按名拥有 +
+  newest-first 序；`client_file` 路径 `BString`、client `ClientKey`。）
+- [x] **B10.T4 启动与退出**：`tmux.rs` 的参数处理、socket 路径、daemon/autostart 状态改结构化；
+  根对象的 Drop/显式 shutdown 顺序可解释并有测试。（`CoreOwner` 在 bootstrap 创建、driver 接管，fork 前解绑；
+  `StartupOptions`、`SocketPathError`、`ServerStartMode`；D9：client exec 不再 `setenv`，原位替换 envp 的
+  `SHELL` 后 `execve`，bootstrap 故障夹具同步拦截 `execve`。）
 
 文件切片：
 
-- [ ] **B10.F1** `app/server_client.rs`（5.5k 行，按“输入分发 / 重绘 / 消息处理 / 生命周期”拆段）。
-- [ ] **B10.F2** `app/client.rs`、`tmux.rs`、`server.rs`、`server_fn.rs`、`server_acl.rs`。
-- [ ] **B10.F3** `app/file.rs`、`file_driver.rs`、`paste.rs` 及测试。
-- [ ] **B10.F4** `app/core.rs`、`driver.rs`、`endpoint.rs`、`log.rs`、`mod.rs` 及测试。
+- [x] **B10.F1** `app/server_client.rs`（5.5k 行，按“输入分发 / 重绘 / 消息处理 / 生命周期”拆段）。
+- [x] **B10.F2** `app/client.rs`、`tmux.rs`、`server.rs`、`server_fn.rs`、`server_acl.rs`。
+- [x] **B10.F3** `app/file.rs`、`file_driver.rs`、`paste.rs` 及测试。
+- [x] **B10.F4** `app/core.rs`、`driver.rs`、`endpoint.rs`、`log.rs`、`mod.rs` 及测试。（`CoreHandle` 访问器收敛为
+  单一 unsafe 入口 + safe 域方法，core.rs unsafe 55→23。）
+
+（2026-09-28 B10 出口：全仓 `static mut` 0；app 域第一遍完成；`m8-current-core` 消费者登记在适配器账本、B12 退休。
+门禁：typecheck 0 warning（含 probe）、fmt、`verify --full` 151/151（含全量单测 1051）、`tests/e2e/bootstrap.sh`、
+`identify-lifecycle.sh` PASS、terminal-diff 400/400、format-diff 2479/2479、排序 92/92、layout PASS、ledger 0。
+计数：unsafe 3,009→2,958、c_char 2,590→2,208、c_void 613→521、c2rust_unnamed 84→47、c_variadic 19→14。）
 
 出口：全仓 `static mut` 为 0；app 域第一遍完成；M8 过渡访问函数的剩余消费者均登记到 B12。
 验证：V0–V3；上游 `server-access server-socket-error cfg-client-lost clear-on-attach buffers`；
@@ -858,16 +949,24 @@ terminal-diff、排序对照；批次出口 V5。
 
 类型切片：
 
-- [ ] **B11.T1 事件载荷 → `enum Notification`**：hook 与 monitor 订阅改拥有型，回调内删除目标或订阅不产生 UAF。
-- [ ] **B11.T2 control 状态**：命令响应、订阅、pause/resume 状态改 Rust 结构；帧格式与顺序不变。
-- [ ] **B11.T3 job 与 spawn**：job 状态、PID、FD、准备缓冲改拥有型；fork 后子进程路径保持“不分配、不记日志、不进 Tokio/Drop”。
+- [x] **B11.T1 事件载荷 → `enum Notification`**：hook 与 monitor 订阅改拥有型，回调内删除目标或订阅不产生 UAF。
+  （`Notification` 为事件值；过渡转换 `Notification::into_event_payload` 登记适配器 `notification-event-payload`，
+  B12 退休；hooks/monitor 订阅拥有型、目标为 key。）
+- [x] **B11.T2 control 状态**：命令响应、订阅、pause/resume 状态改 Rust 结构；帧格式与顺序不变。
+- [x] **B11.T3 job 与 spawn**：job 状态、PID、FD、准备缓冲改拥有型；fork 后子进程路径保持“不分配、不记日志、不进 Tokio/Drop”。
 
 文件切片：
 
-- [ ] **B11.F1** `events/*.rs` 及测试。
-- [ ] **B11.F2** `control/mod.rs`、`notify.rs` 及测试。
-- [ ] **B11.F3** `process/*.rs` 及测试。
-- [ ] **B11.F4** `ipc/*.rs`、`runtime/*.rs` 核查剩余 unsafe 并写明不变量；第二遍记 `n/a` 或列入 B13 白名单。
+- [x] **B11.F1** `events/*.rs` 及测试。
+- [x] **B11.F2** `control/mod.rs`、`notify.rs` 及测试。
+- [x] **B11.F3** `process/*.rs` 及测试。
+- [x] **B11.F4** `ipc/*.rs`、`runtime/*.rs` 核查剩余 unsafe 并写明不变量；第二遍记 `n/a` 或列入 B13 白名单。
+  （白名单 `_ref/progress/rust-idiom-migration/unsafe-whitelist.md`；ipc/runtime 第二遍记 `n/a`，`runtime/census.rs` 除外。）
+
+（2026-09-28 B11 出口：events/control/process 第一遍完成。门禁：typecheck 0 warning（含 probe）、test 1055/1055、
+`verify --full` 151/151、e2e `control-disconnect`/`control-backpressure`/`process-spawn`/`pipe-pane-eof`/
+`wp7-control-lifecycle` PASS、terminal-diff 400/400、format-diff 2479/2479、排序 92/92、layout PASS、ledger 0。
+计数：unsafe 2,958→2,931、c2rust_unnamed 47→20、raw_ptr 211→189、free_fns 26→22、c_char 2,208→2,047、c_void 521→489。）
 
 出口：这些域第一遍完成。
 验证：V0–V3；上游 `hooks hooks-after hooks-lifecycle hooks-notify set-hook-B set-hook-E set-hook-R control-*.sh
@@ -883,8 +982,15 @@ control-notify-events control-notify-guard pipe-pane run-shell-output if-shell-e
 - [ ] **B12.T2 模式与 format 上下文**：`ModeCtx`、`FormatContext` 通过 ID 查询 `Server`，无长期跨回调借用。
 - [ ] **B12.F\*** 逐文件第二遍：按附录 A 的批次顺序，每个文件完成 M12、删除剩余 foreign 声明、加 `#![deny(unsafe_code)]`。
 - [ ] **B12.T3 适配器退休**：B0.T1–T3 的变参入口、M8 过渡访问函数全部删除；`no_mangle` 为 0；C 变参定义为 0。
+- [ ] **B12.T4 方法化与改名**（原则 16）：函数体波中把已取引用/ID 的对象函数移入对应 `impl` 并去掉类型前缀；
+  在无并发编辑的窗口按类型族批量做 M13 类型改名（模型对象、队列/查找状态、mode 与 tree 数据、终端值类型等），
+  映射表先审后改，旧名不留 `type` 别名。出口：应用代码无 `non_camel_case_types` 豁免（B13 删除的 libc 绑定除外），
+  无以类型名为前缀、首参为该类型的自由函数。
 
 重入规则：调用可能回到 `Server` 的函数前后不持有对象引用，只持有 ID，调用后重新查找；销毁统一延迟到安全点。
+
+（2026-09-28：对象图访问模型与签名形状见 `_ref/progress/rust-idiom-migration/b12-signatures.md`；wave 1 完成
+值类型签名与 8 个适配器退休；wave 2 完成根/registry 基础与 peer/job/Notification 适配器退休，进度只记在主题记录。）
 
 出口：应用内部零 foreign 声明、零 `no_mangle`、零 C 变参；除 B13 白名单外全仓 `deny(unsafe_code)`。
 验证：V0–V3；批次出口 V5。
@@ -942,6 +1048,7 @@ Cargo 直接依赖只包含有真实用途的 typed crate。
 | D8 | `malloc_trim` | 删除，不影响用户可见行为 | B13.T1 |
 | D9 | 进程环境修改（setenv） | 改为显式环境传给子进程，不再修改自身进程环境 | B10.T4 |
 | D10 | crate 拆分 | 默认不拆 | B14.T4 |
+| D11 | 根状态与 ctx 的所有权 | **已决定（2026-09-29 用户：“我需要使用Arc，因为之后会改成多线程支持”）**：根 `CoreState` 由 `Arc` 拥有；每次调用仍借 `&CoreState` 或借用型领域 ctx（`CmdCtx<'a>` 等），不按值传 `Arc`，只在需要长期持有处克隆；registry 内对象不持根（至多 `Weak`，强引用会成环）；裸指针 `CoreHandle` 在 S16 删除。`RefCell`/`Cell`/`Rc` 换成线程安全原语属于之后的多线程改造，需先定并发模型（按 store 加锁或按线程拥有 + 消息） | B12 S16 |
 
 未决定前，相关切片不得开始；决策结果写入进度记录，影响用户可见行为的写入 `DIFF.md`。
 

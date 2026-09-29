@@ -1,20 +1,20 @@
+use bstr::BString;
 use std::collections::BTreeMap;
-use std::ffi::{CStr, CString};
 use std::num::NonZeroU64;
-use std::ptr::NonNull;
 
-use crate::app::file::client_file;
-use crate::app::server_client::client;
-use crate::command::cmd_run_shell::cmd_run_shell_data;
-use crate::events::monitor::monitor_set;
-use crate::format::format_job;
+use crate::app::file::ClientFile;
+use crate::app::server_client::Client;
+use crate::command::cmd_run_shell::RunShellState;
+use crate::events::monitor::MonitorSet;
+use crate::format::FormatJob;
+use crate::mux::{PaneId, SessionId, WindowId};
 use crate::runtime::slots::{GenerationalKey, GenerationalSlots};
 
 // This compatibility name remains until model fields and call sites import CoreHandle directly.
 pub(crate) use crate::app::core::CoreHandle as ModelHandle;
 
-use super::session::{SessionGroup, session};
-use super::window::{window, window_pane, winlink};
+use super::session::{Session, SessionGroup};
+use super::window::{Pane, WinLink, Window};
 
 macro_rules! model_key {
     ($name:ident) => {
@@ -258,21 +258,86 @@ impl<K: GenerationalKey, T> WindowOwners<K, T> {
     }
 }
 
+struct PinnedOwners<K, T> {
+    owners: WindowOwners<K, T>,
+}
+
+impl<K, T> Default for PinnedOwners<K, T> {
+    fn default() -> Self {
+        Self {
+            owners: WindowOwners::default(),
+        }
+    }
+}
+
+impl<K: GenerationalKey, T> PinnedOwners<K, T> {
+    fn try_insert(&mut self, value: Box<T>) -> Result<K, Box<T>> {
+        let key = self
+            .owners
+            .try_insert(value)?;
+        self.owners
+            .pin(key)
+            .expect("new owner disappeared before its initial pin");
+        Ok(key)
+    }
+
+    fn get(&self, key: K) -> Option<&T> {
+        self.owners
+            .get(key)
+    }
+
+    fn get_mut(&mut self, key: K) -> Option<&mut T> {
+        self.owners
+            .get_mut(key)
+    }
+
+    fn pin(&mut self, key: K) -> Result<usize, WindowUseError> {
+        self.owners
+            .pin(key)
+    }
+
+    fn unpin(&mut self, key: K) -> Result<usize, WindowUseError> {
+        self.owners
+            .unpin(key)
+    }
+
+    fn pins(&self, key: K) -> Option<usize> {
+        self.owners
+            .usage(key)
+            .map(|usage| usage.pins)
+    }
+
+    fn remove_unpinned(&mut self, key: K) -> Option<Box<T>> {
+        self.owners
+            .remove(key)
+            .ok()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ModelRegistry {
-    sessions: Owners<SessionKey, session>,
+    sessions: PinnedOwners<SessionKey, Session>,
+    session_names: BTreeMap<BString, SessionKey>,
+    session_ids: BTreeMap<SessionId, SessionKey>,
     groups: Owners<SessionGroupKey, SessionGroup>,
-    group_names: BTreeMap<CString, SessionGroupKey>,
-    windows: WindowOwners<WindowKey, window>,
-    panes: Owners<PaneKey, window_pane>,
-    winlinks: Owners<WinLinkKey, winlink>,
-    clients: GenerationalSlots<ClientKey, NonNull<client>>,
-    monitors: Owners<MonitorKey, monitor_set>,
-    run_shells: Owners<RunShellKey, cmd_run_shell_data>,
-    client_files: Owners<ClientFileKey, client_file>,
+    group_names: BTreeMap<BString, SessionGroupKey>,
+    windows: WindowOwners<WindowKey, Window>,
+    window_ids: BTreeMap<WindowId, WindowKey>,
+    panes: PinnedOwners<PaneKey, Pane>,
+    pane_ids: BTreeMap<PaneId, PaneKey>,
+    winlinks: Owners<WinLinkKey, WinLink>,
+    clients: PinnedOwners<ClientKey, Client>,
+    client_order: Vec<ClientKey>,
+    monitors: Owners<MonitorKey, MonitorSet>,
+    run_shells: Owners<RunShellKey, RunShellState>,
+    client_files: Owners<ClientFileKey, ClientFile>,
     client_file_index: BTreeMap<(FileScope, i32), ClientFileKey>,
-    format_jobs: Owners<FormatJobKey, format_job>,
+    format_jobs: Owners<FormatJobKey, FormatJob>,
     format_job_index: BTreeMap<(FormatJobScope, u32, Vec<u8>), FormatJobKey>,
+    next_session_id: u32,
+    next_window_id: u32,
+    next_pane_id: u32,
+    next_active_point: u32,
 }
 
 impl ModelRegistry {
@@ -280,24 +345,136 @@ impl ModelRegistry {
         Self::default()
     }
 
-    pub(crate) fn try_insert_session(&mut self, value: Box<session>) -> Result<SessionKey, Box<session>> {
+    pub(crate) fn try_insert_session(&mut self, value: Box<Session>) -> Result<SessionKey, Box<Session>> {
         self.sessions
             .try_insert(value)
     }
 
-    pub(crate) fn session(&self, key: SessionKey) -> Option<&session> {
+    pub(crate) fn allocate_session_id(&mut self) -> SessionId {
+        let id = SessionId::new(self.next_session_id);
+        // Public ids retain tmux's u32 sequence, including its eventual wrap.
+        self.next_session_id = self
+            .next_session_id
+            .wrapping_add(1);
+        id
+    }
+
+    pub(crate) fn next_session_id(&self) -> u32 {
+        self.next_session_id
+    }
+
+    pub(crate) fn index_session(&mut self, key: SessionKey) -> Option<SessionKey> {
+        let session = self
+            .sessions
+            .get(key)
+            .expect("indexed session is not registered");
+        let name = session
+            .name
+            .clone();
+        let id = session.id;
+        match self
+            .session_names
+            .entry(name)
+        {
+            std::collections::btree_map::Entry::Occupied(entry) => Some(*entry.get()),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(key);
+                self.session_ids
+                    .insert(id, key);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn detach_session_indices(&mut self, key: SessionKey) {
+        let session = self
+            .sessions
+            .get(key)
+            .expect("detached session is not registered");
+        let name = session
+            .name
+            .clone();
+        let id = session.id;
+        if self
+            .session_names
+            .get(name.as_slice())
+            == Some(&key)
+        {
+            self.session_names
+                .remove(name.as_slice());
+        }
+        if self
+            .session_ids
+            .get(&id)
+            == Some(&key)
+        {
+            self.session_ids
+                .remove(&id);
+        }
+    }
+
+    pub(crate) fn clear_session_indices(&mut self) {
+        self.session_names
+            .clear();
+        self.session_ids
+            .clear();
+    }
+
+    pub(crate) fn session_key_by_name(&self, name: &[u8]) -> Option<SessionKey> {
+        self.session_names
+            .get(name)
+            .copied()
+    }
+
+    pub(crate) fn session_key_by_id(&self, id: SessionId) -> Option<SessionKey> {
+        self.session_ids
+            .get(&id)
+            .copied()
+    }
+
+    pub(crate) fn first_session_key(&self) -> Option<SessionKey> {
+        self.session_names
+            .values()
+            .next()
+            .copied()
+    }
+
+    pub(crate) fn next_session_key(&self, name: &[u8]) -> Option<SessionKey> {
+        use std::ops::Bound;
+        self.session_names
+            .range::<[u8], _>((Bound::Excluded(name), Bound::Unbounded))
+            .next()
+            .map(|(_, key)| *key)
+    }
+
+    pub(crate) fn session(&self, key: SessionKey) -> Option<&Session> {
         self.sessions
             .get(key)
     }
 
-    pub(crate) fn session_mut(&mut self, key: SessionKey) -> Option<&mut session> {
+    pub(crate) fn session_mut(&mut self, key: SessionKey) -> Option<&mut Session> {
         self.sessions
             .get_mut(key)
     }
 
-    pub(crate) fn remove_session(&mut self, key: SessionKey) -> Option<Box<session>> {
+    pub(crate) fn pin_session(&mut self, key: SessionKey) -> Result<usize, WindowUseError> {
         self.sessions
-            .remove(key)
+            .pin(key)
+    }
+
+    pub(crate) fn unpin_session(&mut self, key: SessionKey) -> Result<usize, WindowUseError> {
+        self.sessions
+            .unpin(key)
+    }
+
+    pub(crate) fn session_pins(&self, key: SessionKey) -> Option<usize> {
+        self.sessions
+            .pins(key)
+    }
+
+    pub(crate) fn remove_session(&mut self, key: SessionKey) -> Option<Box<Session>> {
+        self.sessions
+            .remove_unpinned(key)
     }
 
     pub(crate) fn insert_group(&mut self, value: Box<SessionGroup>) -> SessionGroupKey {
@@ -323,7 +500,7 @@ impl ModelRegistry {
             .get_mut(key)
     }
 
-    pub(crate) fn group_key(&self, name: &CStr) -> Option<SessionGroupKey> {
+    pub(crate) fn group_key(&self, name: &[u8]) -> Option<SessionGroupKey> {
         self.group_names
             .get(name)
             .copied()
@@ -336,10 +513,10 @@ impl ModelRegistry {
             .copied()
     }
 
-    pub(crate) fn next_group(&self, name: &CStr) -> Option<SessionGroupKey> {
+    pub(crate) fn next_group(&self, name: &[u8]) -> Option<SessionGroupKey> {
         use std::ops::Bound;
         self.group_names
-            .range::<CStr, _>((Bound::Excluded(name), Bound::Unbounded))
+            .range::<[u8], _>((Bound::Excluded(name), Bound::Unbounded))
             .next()
             .map(|(_, key)| *key)
     }
@@ -352,30 +529,118 @@ impl ModelRegistry {
             .remove(
                 value
                     .name
-                    .as_c_str(),
+                    .as_slice(),
             );
         Some(value)
     }
 
-    pub(crate) fn try_insert_window(&mut self, value: Box<window>) -> Result<WindowKey, Box<window>> {
+    pub(crate) fn try_insert_window(&mut self, value: Box<Window>) -> Result<WindowKey, Box<Window>> {
         self.windows
             .try_insert(value)
     }
 
-    pub(crate) fn window(&self, key: WindowKey) -> Option<&window> {
+    pub(crate) fn allocate_window_id(&mut self) -> WindowId {
+        let id = WindowId::new(self.next_window_id);
+        // Public ids retain tmux's u32 sequence, including its eventual wrap.
+        self.next_window_id = self
+            .next_window_id
+            .wrapping_add(1);
+        id
+    }
+
+    pub(crate) fn allocate_active_point(&mut self) -> u32 {
+        let active_point = self.next_active_point;
+        // Active-pane ranks retain tmux's u32 sequence, including its eventual wrap.
+        self.next_active_point = self
+            .next_active_point
+            .wrapping_add(1);
+        active_point
+    }
+
+    pub(crate) fn index_window(&mut self, key: WindowKey) -> Option<WindowKey> {
+        let id = self
+            .windows
+            .get(key)
+            .expect("indexed window is not registered")
+            .id;
+        match self
+            .window_ids
+            .entry(id)
+        {
+            std::collections::btree_map::Entry::Occupied(entry) => Some(*entry.get()),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(key);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn detach_window_index(&mut self, key: WindowKey) {
+        let window = self
+            .windows
+            .get(key)
+            .expect("detached window is not registered");
+        let id = window.id;
+        if self
+            .window_ids
+            .get(&id)
+            == Some(&key)
+        {
+            self.window_ids
+                .remove(&id);
+        }
+    }
+
+    pub(crate) fn clear_window_index(&mut self) {
+        self.window_ids
+            .clear();
+    }
+
+    pub(crate) fn window_key_by_id(&self, id: WindowId) -> Option<WindowKey> {
+        self.window_ids
+            .get(&id)
+            .copied()
+    }
+
+    pub(crate) fn first_window_key(&self) -> Option<WindowKey> {
+        self.window_ids
+            .values()
+            .next()
+            .copied()
+    }
+
+    pub(crate) fn next_window_key(&self, id: WindowId) -> Option<WindowKey> {
+        self.window_ids
+            .range((std::ops::Bound::Excluded(id), std::ops::Bound::Unbounded))
+            .next()
+            .map(|(_, key)| *key)
+    }
+
+    pub(crate) fn indexed_window_pointers(&self) -> Vec<*mut Window> {
+        self.window_ids
+            .values()
+            .filter_map(|key| {
+                self.windows
+                    .get(*key)
+            })
+            .map(|window| (window as *const Window).cast_mut())
+            .collect()
+    }
+
+    pub(crate) fn window(&self, key: WindowKey) -> Option<&Window> {
         self.windows
             .get(key)
             .filter(|window| !window.destroyed)
     }
 
-    pub(crate) fn window_mut(&mut self, key: WindowKey) -> Option<&mut window> {
+    pub(crate) fn window_mut(&mut self, key: WindowKey) -> Option<&mut Window> {
         self.windows
             .get_mut(key)
             .filter(|window| !window.destroyed)
     }
 
     /// Storage remains addressable to panes after public window identity is gone.
-    pub(crate) fn window_storage(&self, key: WindowKey) -> Option<&window> {
+    pub(crate) fn window_storage(&self, key: WindowKey) -> Option<&Window> {
         self.windows
             .get(key)
     }
@@ -409,7 +674,7 @@ impl ModelRegistry {
     pub(crate) fn take_destroyed_window_if_orphaned(
         &mut self,
         key: WindowKey,
-    ) -> Result<Option<Box<window>>, WindowRemoveError> {
+    ) -> Result<Option<Box<Window>>, WindowRemoveError> {
         let window = self
             .windows
             .get(key)
@@ -417,9 +682,15 @@ impl ModelRegistry {
         if !window.destroyed
             || self
                 .panes
+                .owners
                 .entries
                 .values()
-                .any(|pane| pane.window == Some(key))
+                .any(|entry| {
+                    entry
+                        .value
+                        .window
+                        == Some(key)
+                })
         {
             return Ok(None);
         }
@@ -428,110 +699,351 @@ impl ModelRegistry {
             .map(Some)
     }
 
-    pub(crate) fn try_insert_pane(&mut self, value: Box<window_pane>) -> Result<PaneKey, Box<window_pane>> {
+    pub(crate) fn try_insert_pane(&mut self, value: Box<Pane>) -> Result<PaneKey, Box<Pane>> {
         self.panes
             .try_insert(value)
     }
 
-    pub(crate) fn pane(&self, key: PaneKey) -> Option<&window_pane> {
+    pub(crate) fn allocate_pane_id(&mut self) -> PaneId {
+        let id = PaneId::new(self.next_pane_id);
+        // Public ids retain tmux's u32 sequence, including its eventual wrap.
+        self.next_pane_id = self
+            .next_pane_id
+            .wrapping_add(1);
+        id
+    }
+
+    pub(crate) fn index_pane(&mut self, key: PaneKey) -> Option<PaneKey> {
+        let id = self
+            .panes
+            .get(key)
+            .expect("indexed pane is not registered")
+            .id;
+        match self
+            .pane_ids
+            .entry(id)
+        {
+            std::collections::btree_map::Entry::Occupied(entry) => Some(*entry.get()),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(key);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn detach_pane_index(&mut self, key: PaneKey) {
+        let pane = self
+            .panes
+            .get(key)
+            .expect("detached pane is not registered");
+        let id = pane.id;
+        if self
+            .pane_ids
+            .get(&id)
+            == Some(&key)
+        {
+            self.pane_ids
+                .remove(&id);
+        }
+    }
+
+    pub(crate) fn clear_pane_index(&mut self) {
+        self.pane_ids
+            .clear();
+    }
+
+    pub(crate) fn pane_key_by_id(&self, id: PaneId) -> Option<PaneKey> {
+        self.pane_ids
+            .get(&id)
+            .copied()
+    }
+
+    pub(crate) fn first_pane_key(&self) -> Option<PaneKey> {
+        self.pane_ids
+            .values()
+            .next()
+            .copied()
+    }
+
+    pub(crate) fn next_pane_key(&self, id: PaneId) -> Option<PaneKey> {
+        self.pane_ids
+            .range((std::ops::Bound::Excluded(id), std::ops::Bound::Unbounded))
+            .next()
+            .map(|(_, key)| *key)
+    }
+
+    pub(crate) fn pane(&self, key: PaneKey) -> Option<&Pane> {
         self.panes
             .get(key)
     }
 
-    pub(crate) fn pane_mut(&mut self, key: PaneKey) -> Option<&mut window_pane> {
+    pub(crate) fn pane_mut(&mut self, key: PaneKey) -> Option<&mut Pane> {
         self.panes
             .get_mut(key)
     }
 
-    pub(crate) fn remove_pane(&mut self, key: PaneKey) -> Option<Box<window_pane>> {
+    pub(crate) fn pin_pane(&mut self, key: PaneKey) -> Result<usize, WindowUseError> {
         self.panes
-            .remove(key)
+            .pin(key)
     }
 
-    pub(crate) fn try_insert_winlink(&mut self, value: Box<winlink>) -> Result<WinLinkKey, Box<winlink>> {
+    pub(crate) fn unpin_pane(&mut self, key: PaneKey) -> Result<usize, WindowUseError> {
+        self.panes
+            .unpin(key)
+    }
+
+    pub(crate) fn pane_pins(&self, key: PaneKey) -> Option<usize> {
+        self.panes
+            .pins(key)
+    }
+
+    pub(crate) fn remove_pane(&mut self, key: PaneKey) -> Option<Box<Pane>> {
+        self.panes
+            .remove_unpinned(key)
+    }
+
+    pub(crate) fn try_insert_winlink(&mut self, value: Box<WinLink>) -> Result<WinLinkKey, Box<WinLink>> {
         self.winlinks
             .try_insert(value)
     }
 
-    pub(crate) fn winlink(&self, key: WinLinkKey) -> Option<&winlink> {
+    pub(crate) fn winlink(&self, key: WinLinkKey) -> Option<&WinLink> {
         self.winlinks
             .get(key)
     }
 
-    pub(crate) fn remove_winlink(&mut self, key: WinLinkKey) -> Option<Box<winlink>> {
+    pub(crate) fn winlink_mut(&mut self, key: WinLinkKey) -> Option<&mut WinLink> {
+        self.winlinks
+            .get_mut(key)
+    }
+
+    /// Snapshots a session's winlink keys in window-index order.
+    pub(crate) fn session_winlink_keys(&self, key: SessionKey) -> Option<Vec<WinLinkKey>> {
+        let session = self.session(key)?;
+        Some(
+            session
+                .windows
+                .values()
+                .copied()
+                .collect(),
+        )
+    }
+
+    /// Snapshots a window's pane keys in the window's existing pane order.
+    pub(crate) fn window_pane_keys(&self, key: WindowKey) -> Option<Vec<PaneKey>> {
+        let window = self.window_storage(key)?;
+        Some(
+            window
+                .panes
+                .clone(),
+        )
+    }
+
+    pub(crate) fn remove_winlink(&mut self, key: WinLinkKey) -> Option<Box<WinLink>> {
         self.winlinks
             .remove(key)
     }
 
     /// Snapshot stable owner addresses; callers must revalidate keys after callbacks.
-    pub(crate) fn pane_pointers(&mut self) -> Vec<*mut window_pane> {
+    pub(crate) fn pane_pointers(&mut self) -> Vec<*mut Pane> {
         self.panes
+            .owners
             .entries
             .values_mut()
-            .map(|pane| &mut **pane as *mut window_pane)
+            .map(|entry| {
+                entry
+                    .value
+                    .as_mut() as *mut Pane
+            })
             .collect()
     }
 
-    /// The caller keeps the `Box<client>` alive and at a stable address until
-    /// the returned key has been unregistered.
-    pub(crate) unsafe fn try_register_client(
-        &mut self,
-        value: NonNull<client>,
-    ) -> Result<ClientKey, NonNull<client>> {
-        self.clients
-            .try_insert(value)
+    pub(crate) fn try_insert_client(&mut self, value: Box<Client>) -> Result<ClientKey, Box<Client>> {
+        if self
+            .client_order
+            .try_reserve(1)
+            .is_err()
+        {
+            return Err(value);
+        }
+        let key = self
+            .clients
+            .try_insert(value)?;
+        self.client_order
+            .push(key);
+        Ok(key)
     }
 
-    pub(crate) fn client(&self, key: ClientKey) -> Option<NonNull<client>> {
+    pub(crate) fn client(&self, key: ClientKey) -> Option<&Client> {
         self.clients
             .get(key)
-            .copied()
     }
 
-    pub(crate) fn client_pointers(&self) -> Vec<*mut client> {
-        self.clients
+    pub(crate) fn client_session(&self, client: ClientKey) -> Option<&Session> {
+        let session = self
+            .client(client)?
+            .session_key()?;
+        self.session(session)
+    }
+
+    pub(crate) fn client_current_window(&self, client: ClientKey) -> Option<&Window> {
+        let session = self.client_session(client)?;
+        let winlink = self.winlink(session.current_key()?)?;
+        self.window(winlink.window_key()?)
+    }
+
+    /// Resolves a public pane id only when its window is linked to the client's session.
+    pub(crate) fn client_pane_key(&self, client: ClientKey, pane: PaneId) -> Option<PaneKey> {
+        let session = self.client_session(client)?;
+        let pane = self.pane_key_by_id(pane)?;
+        let window = self
+            .pane(pane)?
+            .window_key()?;
+        for winlink in session
+            .windows
             .values()
-            .map(|client| client.as_ptr())
+        {
+            let Some(winlink) = self.winlink(*winlink) else {
+                continue;
+            };
+            if winlink.window_key() == Some(window) {
+                return Some(pane);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn client_mut(&mut self, key: ClientKey) -> Option<&mut Client> {
+        self.clients
+            .get_mut(key)
+    }
+
+    pub(crate) fn client_pointers(&self) -> Vec<*mut Client> {
+        self.clients
+            .owners
+            .entries
+            .values()
+            .map(|entry| {
+                entry
+                    .value
+                    .as_ref() as *const Client as *mut Client
+            })
             .collect()
     }
 
-    pub(crate) fn unregister_client(&mut self, key: ClientKey) -> Option<NonNull<client>> {
-        self.clients
-            .remove(key)
+    pub(crate) fn client_keys(&self) -> Vec<ClientKey> {
+        self.client_order
+            .clone()
     }
 
-    pub(crate) fn try_insert_monitor(
-        &mut self,
-        value: Box<monitor_set>,
-    ) -> Result<MonitorKey, Box<monitor_set>> {
+    pub(crate) fn active_client(&self, key: ClientKey) -> Option<&Client> {
+        if !self
+            .client_order
+            .contains(&key)
+        {
+            return None;
+        }
+        self.client(key)
+    }
+
+    pub(crate) fn first_client(&self) -> Option<&Client> {
+        let key = self
+            .client_order
+            .first()?;
+        self.client(*key)
+    }
+
+    pub(crate) fn has_active_clients(&self) -> bool {
+        !self
+            .client_order
+            .is_empty()
+    }
+
+    pub(crate) fn detach_client(&mut self, key: ClientKey) -> bool {
+        let Some(index) = self
+            .client_order
+            .iter()
+            .position(|candidate| *candidate == key)
+        else {
+            return false;
+        };
+        self.client_order
+            .remove(index);
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn restore_client_order_for_test(&mut self, key: ClientKey) {
+        assert!(
+            self.client(key)
+                .is_some(),
+            "restored client is not registered"
+        );
+        assert!(
+            !self
+                .client_order
+                .contains(&key),
+            "restored client is already active"
+        );
+        self.client_order
+            .push(key);
+    }
+
+    pub(crate) fn pin_client(&mut self, key: ClientKey) -> Result<usize, WindowUseError> {
+        self.clients
+            .pin(key)
+    }
+
+    pub(crate) fn unpin_client(&mut self, key: ClientKey) -> Result<usize, WindowUseError> {
+        self.clients
+            .unpin(key)
+    }
+
+    pub(crate) fn client_pins(&self, key: ClientKey) -> Option<usize> {
+        self.clients
+            .pins(key)
+    }
+
+    pub(crate) fn remove_client(&mut self, key: ClientKey) -> Option<Box<Client>> {
+        if self
+            .client_order
+            .contains(&key)
+        {
+            return None;
+        }
+        self.clients
+            .remove_unpinned(key)
+    }
+
+    pub(crate) fn try_insert_monitor(&mut self, value: Box<MonitorSet>) -> Result<MonitorKey, Box<MonitorSet>> {
         self.monitors
             .try_insert(value)
     }
 
-    pub(crate) fn monitor_mut(&mut self, key: MonitorKey) -> Option<&mut monitor_set> {
+    pub(crate) fn monitor_mut(&mut self, key: MonitorKey) -> Option<&mut MonitorSet> {
         self.monitors
             .get_mut(key)
     }
 
-    pub(crate) fn remove_monitor(&mut self, key: MonitorKey) -> Option<Box<monitor_set>> {
+    pub(crate) fn remove_monitor(&mut self, key: MonitorKey) -> Option<Box<MonitorSet>> {
         self.monitors
             .remove(key)
     }
 
     pub(crate) fn try_insert_run_shell(
         &mut self,
-        value: Box<cmd_run_shell_data>,
-    ) -> Result<RunShellKey, Box<cmd_run_shell_data>> {
+        value: Box<RunShellState>,
+    ) -> Result<RunShellKey, Box<RunShellState>> {
         self.run_shells
             .try_insert(value)
     }
 
-    pub(crate) fn run_shell_mut(&mut self, key: RunShellKey) -> Option<&mut cmd_run_shell_data> {
+    pub(crate) fn run_shell_mut(&mut self, key: RunShellKey) -> Option<&mut RunShellState> {
         self.run_shells
             .get_mut(key)
     }
 
-    pub(crate) fn remove_run_shell(&mut self, key: RunShellKey) -> Option<Box<cmd_run_shell_data>> {
+    pub(crate) fn remove_run_shell(&mut self, key: RunShellKey) -> Option<Box<RunShellState>> {
         self.run_shells
             .remove(key)
     }
@@ -540,8 +1052,8 @@ impl ModelRegistry {
         &mut self,
         scope: FileScope,
         stream: i32,
-        value: Box<client_file>,
-    ) -> Result<ClientFileKey, Box<client_file>> {
+        value: Box<ClientFile>,
+    ) -> Result<ClientFileKey, Box<ClientFile>> {
         if self
             .client_file_index
             .contains_key(&(scope, stream))
@@ -556,12 +1068,12 @@ impl ModelRegistry {
         Ok(key)
     }
 
-    pub(crate) fn client_file(&self, key: ClientFileKey) -> Option<&client_file> {
+    pub(crate) fn client_file(&self, key: ClientFileKey) -> Option<&ClientFile> {
         self.client_files
             .get(key)
     }
 
-    pub(crate) fn client_file_mut(&mut self, key: ClientFileKey) -> Option<&mut client_file> {
+    pub(crate) fn client_file_mut(&mut self, key: ClientFileKey) -> Option<&mut ClientFile> {
         self.client_files
             .get_mut(key)
     }
@@ -587,7 +1099,7 @@ impl ModelRegistry {
 
     /// Detaches the owner and its index before returning the allocation.
     /// Callbacks and `Drop` must run only after this method returns.
-    pub(crate) fn remove_client_file(&mut self, key: ClientFileKey) -> Option<Box<client_file>> {
+    pub(crate) fn remove_client_file(&mut self, key: ClientFileKey) -> Option<Box<ClientFile>> {
         let value = self
             .client_files
             .remove(key)?;
@@ -601,8 +1113,8 @@ impl ModelRegistry {
         scope: FormatJobScope,
         tag: u32,
         command: Vec<u8>,
-        value: Box<format_job>,
-    ) -> Result<FormatJobKey, Box<format_job>> {
+        value: Box<FormatJob>,
+    ) -> Result<FormatJobKey, Box<FormatJob>> {
         if self
             .format_job_index
             .keys()
@@ -620,12 +1132,12 @@ impl ModelRegistry {
         Ok(key)
     }
 
-    pub(crate) fn format_job(&self, key: FormatJobKey) -> Option<&format_job> {
+    pub(crate) fn format_job(&self, key: FormatJobKey) -> Option<&FormatJob> {
         self.format_jobs
             .get(key)
     }
 
-    pub(crate) fn format_job_mut(&mut self, key: FormatJobKey) -> Option<&mut format_job> {
+    pub(crate) fn format_job_mut(&mut self, key: FormatJobKey) -> Option<&mut FormatJob> {
         self.format_jobs
             .get_mut(key)
     }
@@ -665,7 +1177,7 @@ impl ModelRegistry {
 
     /// Detaches the owner and its byte-keyed index before returning the allocation.
     /// Callbacks and `Drop` must run only after this method returns.
-    pub(crate) fn remove_format_job(&mut self, key: FormatJobKey) -> Option<Box<format_job>> {
+    pub(crate) fn remove_format_job(&mut self, key: FormatJobKey) -> Option<Box<FormatJob>> {
         let value = self
             .format_jobs
             .remove(key)?;
@@ -731,6 +1243,28 @@ mod tests {
     }
 
     #[test]
+    fn public_identity_counters_start_at_zero_and_are_role_local() {
+        let mut first = ModelRegistry::new();
+        let mut second = ModelRegistry::new();
+
+        assert_eq!(first.next_session_id(), 0);
+        assert_eq!(first.allocate_session_id(), SessionId::new(0));
+        assert_eq!(first.allocate_session_id(), SessionId::new(1));
+        assert_eq!(first.next_session_id(), 2);
+        assert_eq!(second.allocate_session_id(), SessionId::new(0));
+
+        assert_eq!(first.allocate_window_id(), WindowId::new(0));
+        assert_eq!(first.allocate_window_id(), WindowId::new(1));
+        assert_eq!(second.allocate_window_id(), WindowId::new(0));
+        assert_eq!(first.allocate_pane_id(), PaneId::new(0));
+        assert_eq!(first.allocate_pane_id(), PaneId::new(1));
+        assert_eq!(second.allocate_pane_id(), PaneId::new(0));
+        assert_eq!(first.allocate_active_point(), 0);
+        assert_eq!(first.allocate_active_point(), 1);
+        assert_eq!(second.allocate_active_point(), 0);
+    }
+
+    #[test]
     fn owner_slots_reuse_generation_and_keep_box_addresses_stable() {
         let drops = Rc::new(Cell::new(0));
         let mut owners = Owners::<FixtureKey, Fixture>::default();
@@ -782,6 +1316,67 @@ mod tests {
 
         drop(owners);
         assert_eq!(drops.get(), 130);
+    }
+
+    #[test]
+    fn pins_keep_owner_storage_until_the_last_release() {
+        let drops = Rc::new(Cell::new(0));
+        let mut owners = PinnedOwners::<FixtureKey, Fixture>::default();
+        let key = owners
+            .try_insert(Box::new(Fixture {
+                drops: drops.clone(),
+            }))
+            .expect("pinned fixture insertion failed");
+
+        assert_eq!(owners.pins(key), Some(1));
+        assert_eq!(owners.pin(key), Ok(2));
+        assert!(
+            owners
+                .remove_unpinned(key)
+                .is_none()
+        );
+        assert_eq!(owners.unpin(key), Ok(1));
+        assert_eq!(owners.unpin(key), Ok(0));
+
+        let owner = owners
+            .remove_unpinned(key)
+            .expect("unpinned fixture was not removed");
+        assert_eq!(drops.get(), 0);
+        drop(owner);
+        assert_eq!(drops.get(), 1);
+        assert_eq!(owners.pins(key), None);
+        assert_eq!(owners.pin(key), Err(WindowUseError::Missing));
+    }
+
+    #[test]
+    fn client_snapshot_keeps_accept_order_and_rechecks_membership() {
+        let mut registry = ModelRegistry::new();
+        let first = registry
+            .try_insert_client(Box::new(Client::empty()))
+            .unwrap_or_else(|_| panic!("first client insertion failed"));
+        let removed = registry
+            .try_insert_client(Box::new(Client::empty()))
+            .unwrap_or_else(|_| panic!("second client insertion failed"));
+        let third = registry
+            .try_insert_client(Box::new(Client::empty()))
+            .unwrap_or_else(|_| panic!("third client insertion failed"));
+        let snapshot = registry.client_keys();
+        let mut visited = Vec::new();
+
+        for key in snapshot {
+            if key == first {
+                assert!(registry.detach_client(removed));
+            }
+            if registry
+                .active_client(key)
+                .is_some()
+            {
+                visited.push(key);
+            }
+        }
+
+        assert_eq!(visited, vec![first, third]);
+        assert_eq!(registry.client_pins(removed), Some(1));
     }
 
     #[test]
@@ -897,7 +1492,7 @@ mod tests {
             .unwrap_or_else(|_| panic!("format job insertion failed"));
         let address = registry
             .format_job(old)
-            .unwrap() as *const format_job;
+            .unwrap() as *const FormatJob;
 
         registry.detach_format_job_index(old);
         assert!(
@@ -914,7 +1509,7 @@ mod tests {
         assert_eq!(
             registry
                 .format_job(old)
-                .unwrap() as *const format_job,
+                .unwrap() as *const FormatJob,
             address
         );
 

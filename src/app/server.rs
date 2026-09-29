@@ -1,31 +1,33 @@
-use crate::app::server_acl::{server_acl_init, server_acl_join};
+use crate::app::server_acl::{ServerAclMap, server_acl_init, server_acl_join};
 use crate::app::server_client::server_client_create;
-pub use crate::app::server_client::{CLIENT_DEAD, client};
 use crate::app::server_client::{
     server_client_create_connection, server_client_dispatch_tty, server_client_loop, server_client_lost,
 };
 use crate::app::server_fn::server_destroy_pane;
-pub use crate::command::cmd_find::cmd_find_state;
+pub use crate::command::cmd_find::FindState;
 use crate::command::cmd_find::{FindFlags, cmd_find_clear_state, cmd_find_valid_state};
 use crate::command::cmd_queue::cmdq_next;
-pub use crate::mux::session::session;
+pub use crate::mux::session::Session;
 use crate::mux::session::{session_destroy, sessions_clear, sessions_empty, sessions_first, sessions_next};
 use crate::mux::spawn::spawn_editor_finish;
+pub use crate::mux::window::{Pane, WinLink};
 use crate::mux::window::{
     all_window_panes_clear, window_pane_destroy_ready, window_pane_wait_finish, windows_clear, windows_first,
     windows_next,
 };
-pub use crate::mux::window::{window, window_pane, winlink};
+use bstr::BString;
+use nix::errno::Errno;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::ffi::CString;
 use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixListener as StdUnixListener;
-use std::ptr;
+use std::ptr::{self, NonNull};
 use tokio::net::UnixListener;
 use tokio::sync::watch;
 
-use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal};
+use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes, try_build_bytes};
 
+use crate::app::core::CoreOwner;
 use crate::app::driver::{RoleDriver, run_role};
 use crate::app::endpoint::endpoint_dispatch;
 use crate::app::file::file_dispatch;
@@ -33,11 +35,10 @@ use crate::control::control_dispatch;
 use crate::events::hooks::hooks_build_events;
 use crate::format::{format_job_dispatch, format_tidy_jobs};
 use crate::ipc::transport::run_listener;
-use crate::process::job::{job_check_died, job_dispatch, job_still_running};
-pub use crate::process::proc::tmuxproc;
+use crate::process::job::{job_check_died, job_dispatch, job_request_dispatch, job_still_running};
+use crate::process::proc::Process;
 use crate::process::proc::{
-    proc_clear_signals, proc_fork_and_daemon, proc_loop, proc_prepare_signals, proc_set_original_signal_mask,
-    proc_shutdown, proc_start, proc_toggle_log,
+    DaemonFork, proc_clear_signals, proc_fork_and_daemon, proc_loop, proc_shutdown, proc_start, proc_toggle_log,
 };
 use crate::runtime::flow::{ResourceEpoch, ResourceFlowProducer};
 use crate::runtime::identity::ResourceId;
@@ -45,22 +46,22 @@ use crate::runtime::io::{
     IoTaskKind, ModelLink, QuiesceIntent, ResourceLifecycle, TaskMetadata, UnregisteredResource,
 };
 
-use crate::app::log::{fatal, log_debug, log_get_level};
-use crate::app::tmux::{get_timer, global_options, setblocking, socket_path, start_time};
+use crate::app::log::{LogBytes, log_get_level};
+use crate::app::tmux::{c_bytes, get_timer, setblocking};
 use crate::command::cmd_wait_for::cmd_wait_for_flush;
 use crate::config::key_bindings::key_bindings_init;
+use crate::config::options::{OptionOwner, number as option_number};
 use crate::control::notify::control_build_events;
 pub use crate::platform::libc_bindings::{
-    __CONST_SOCKADDR_ARG, __mode_t, __socket_type, AF_UNIX, ECHILD, EINVAL, ENAMETOOLONG, ENOMEM, S_IRGRP,
-    S_IROTH, S_IRUSR, S_IRWXG, S_IRWXO, S_IXGRP, S_IXOTH, S_IXUSR, SIGCHLD, SIGCONT, SIGINT, SIGTERM, SIGTTIN,
-    SIGTTOU, SIGUSR1, SIGUSR2, WAIT_ANY, WNOHANG, WUNTRACED, sa_family_t, sockaddr, sockaddr_un, socklen_t,
-    stat, time_t, timespec, timeval, uint64_t,
+    __CONST_SOCKADDR_ARG, __mode_t, __socket_type, AF_UNIX, S_IRGRP, S_IROTH, S_IRUSR, S_IRWXG, S_IRWXO,
+    S_IXGRP, S_IXOTH, S_IXUSR, SIGCHLD, SIGCONT, SIGINT, SIGTERM, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, WAIT_ANY,
+    WNOHANG, WUNTRACED, sa_family_t, sockaddr, sockaddr_un, socklen_t, stat, timeval,
 };
 use crate::platform::libc_bindings::{
-    __errno_location, bind, chmod, close, exit, fprintf, free, gettimeofday, kill, killpg, libc_stat as stat,
-    listen, malloc_trim, socket, stderr, strerror, strlcpy, strsignal, time, umask, unlink, waitpid,
+    bind, chmod, close, exit, free, gettimeofday, kill, killpg, libc_stat as stat, listen, malloc_trim, socket,
+    strerror, strsignal, time, umask, unlink, waitpid,
 };
-use crate::platform::xmalloc::{xasprintf, xstrdup};
+use crate::platform::write_stderr;
 use crate::terminal::input_keys::input_key_build;
 use crate::terminal::tty::tty_create_log;
 use crate::terminal::utf8::utf8_update_width_cache;
@@ -68,54 +69,129 @@ use crate::ui::prompt_history::prompt_save_history;
 
 /// One message the server kept for `show-messages`.
 ///
-/// The text is a C string because every reader still formats it with `%s`; the
-/// number and timestamp are the other two fields `show-messages` exposes.
+/// The text ends at the first NUL, as the C string readers did; the number and
+/// timestamp are the other two fields `show-messages` exposes.
+#[derive(Clone)]
 pub(crate) struct MessageEntry {
-    pub(crate) text: CString,
+    pub(crate) text: BString,
     pub(crate) number: u32,
     pub(crate) time: timeval,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct clients {
-    pub tqh_first: *mut client,
-    pub tqh_last: *mut *mut client,
-}
 pub use crate::platform::libc_bindings::ACCESSPERMS;
 pub use crate::platform::libc_bindings::NULL;
-pub const CLIENT_EXIT: i32 = 0x4 as i32;
-pub const CLIENT_SUSPENDED: i32 = 0x40 as i32;
-pub const CLIENT_IDENTIFIED: i32 = 0x40000 as i32;
-pub const CLIENT_DEFAULTSOCKET: i32 = 0x8000000 as i32;
-pub const CLIENT_NOFORK: i32 = 0x40000000 as i32;
-pub static mut clients: clients = clients {
-    tqh_first: ptr::null_mut(),
-    tqh_last: ptr::null_mut(),
-};
-pub static mut server_proc: *mut tmuxproc = ptr::null_mut();
-static mut server_fd: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-static mut server_client_flags: uint64_t = 0;
-static mut server_exit: ::core::ffi::c_int = 0;
-static mut marked_pane: cmd_find_state = cmd_find_state::EMPTY;
 
-/// The marked pane's state, reached only through here.
-///
-/// # Safety
-///
-/// Call on the server role thread and do not keep the reference across a
-/// call that may reach the marked pane again.
-pub(crate) unsafe fn marked_pane_state<'a>() -> &'a mut cmd_find_state {
-    // SAFETY: the server is single-threaded and each caller holds the
-    // reference for one step only, so no second one is live.
-    &mut *(&raw mut marked_pane)
+/// Iterates active clients in accept order, rechecking each snapshotted key.
+macro_rules! server_clients {
+    (snapshot) => {{
+        let core = $crate::app::core::current_core();
+        let keys = core.with_registry(|registry| registry.client_keys());
+        keys.into_iter().filter_map(move |key| {
+            core.with_registry(|registry| {
+                registry.active_client(key).map(|client| std::ptr::from_ref(client).cast_mut())
+            })
+        })
+    }};
+    (first) => {{
+        let core = $crate::app::core::current_core();
+        core.with_registry(|registry| {
+            registry.first_client().map_or(std::ptr::null_mut(), |client| std::ptr::from_ref(client).cast_mut())
+        })
+    }};
+    (is_empty) => {{
+        let core = $crate::app::core::current_core();
+        core.with_registry(|registry| !registry.has_active_clients())
+    }};
 }
-/// The kept messages, oldest first, and the number the next one will take.
-///
-/// This is the process-wide state `message_log` and `message_next` held; only
-/// its representation changed. The number keeps counting across trims, so it is
-/// what the eviction rule below compares against, not a position in the log.
-static mut MESSAGE_LOG: VecDeque<MessageEntry> = VecDeque::new();
-static mut MESSAGE_NEXT: u32 = 0;
+pub(crate) use server_clients;
+
+struct ServerMessages {
+    entries: VecDeque<MessageEntry>,
+    next: u32,
+}
+
+/// Mutable state owned by one server role root.
+pub(crate) struct ServerState {
+    process: Cell<Option<NonNull<Process>>>,
+    client_flags: Cell<crate::app::server_client::ClientFlags>,
+    exit_requested: Cell<bool>,
+    listener_rebuild_requested: Cell<bool>,
+    marked_pane: Cell<FindState>,
+    acl_entries: RefCell<ServerAclMap>,
+    messages: RefCell<ServerMessages>,
+    current_time: Cell<i64>,
+    socket_attached: Cell<Option<bool>>,
+}
+
+impl ServerState {
+    pub(crate) fn new() -> Self {
+        Self {
+            process: Cell::new(None),
+            client_flags: Cell::new(crate::app::server_client::ClientFlags::empty()),
+            exit_requested: Cell::new(false),
+            listener_rebuild_requested: Cell::new(false),
+            marked_pane: Cell::new(FindState::EMPTY),
+            acl_entries: RefCell::new(ServerAclMap::new()),
+            messages: RefCell::new(ServerMessages {
+                entries: VecDeque::new(),
+                next: 0,
+            }),
+            current_time: Cell::new(0),
+            socket_attached: Cell::new(None),
+        }
+    }
+
+    pub(crate) fn current_time(&self) -> i64 {
+        self.current_time
+            .get()
+    }
+
+    pub(crate) fn with_acl_entries<R>(&self, use_entries: impl FnOnce(&mut ServerAclMap) -> R) -> R {
+        use_entries(
+            &mut self
+                .acl_entries
+                .borrow_mut(),
+        )
+    }
+}
+
+macro_rules! with_current_server_state {
+    ($use_state:expr) => {{
+        let core = crate::app::core::current_core();
+        // SAFETY: `current_core` only returns the root bound to this role thread.
+        unsafe { core.state().with_server_state($use_state) }
+    }};
+}
+
+pub(crate) fn server_proc() -> *mut Process {
+    with_current_server_state!(|state: &ServerState| {
+        state
+            .process
+            .get()
+            .map_or(ptr::null_mut(), NonNull::as_ptr)
+    })
+}
+
+pub(crate) fn current_time() -> i64 {
+    with_current_server_state!(ServerState::current_time)
+}
+
+pub(crate) fn marked_pane_state() -> FindState {
+    with_current_server_state!(|state: &ServerState| state
+        .marked_pane
+        .get())
+}
+
+pub(crate) fn update_marked_pane_state(update: impl FnOnce(&mut FindState)) {
+    with_current_server_state!(|state: &ServerState| {
+        let mut marked = state
+            .marked_pane
+            .get();
+        update(&mut marked);
+        state
+            .marked_pane
+            .set(marked);
+    });
+}
 
 struct ServerListenerState {
     active: Option<(ResourceId, ResourceEpoch, watch::Sender<bool>)>,
@@ -130,36 +206,22 @@ impl ServerListenerState {
         }
     }
 
+    /// Takes ownership of the live descriptor returned by `server_create_socket`.
     unsafe fn install(&mut self, fd: i32, driver: &mut RoleDriver) {
         let listener = StdUnixListener::from_raw_fd(fd);
-        listener
-            .set_nonblocking(true)
-            .unwrap_or_else(|_| {
-                fatal(
-                    b"set listener nonblocking\0"
-                        .as_ptr()
-                        .cast(),
-                )
-            });
-        let listener = UnixListener::from_std(listener).unwrap_or_else(|_| {
-            fatal(
-                b"register server listener\0"
-                    .as_ptr()
-                    .cast(),
-            )
-        });
+        if let Err(error) = listener.set_nonblocking(true) {
+            crate::fatal!(io_errno(&error), "set listener nonblocking");
+        }
+        let listener = match UnixListener::from_std(listener) {
+            Ok(listener) => listener,
+            Err(error) => crate::fatal!(io_errno(&error), "register server listener"),
+        };
         let (resource, source, lease, accepted, data) = {
             let mut io = driver.io_context();
             let resource = io
                 .resources_mut()
                 .try_register(UnregisteredResource::listener(listener), ModelLink::Role)
-                .unwrap_or_else(|_| {
-                    fatal(
-                        b"register listener root\0"
-                            .as_ptr()
-                            .cast(),
-                    )
-                });
+                .unwrap_or_else(|_| crate::fatal!(Errno::last(), "register listener root"));
             let source = io
                 .resources()
                 .source(resource)
@@ -167,13 +229,7 @@ impl ServerListenerState {
             let lease = io
                 .resources()
                 .try_lease_transport(resource)
-                .unwrap_or_else(|_| {
-                    fatal(
-                        b"lease listener root\0"
-                            .as_ptr()
-                            .cast(),
-                    )
-                });
+                .unwrap_or_else(|_| crate::fatal!(Errno::last(), "lease listener root"));
             (resource, source, lease, io.accepted_input(), io.data_entry())
         };
         let (cancel, cancel_receiver) = watch::channel(false);
@@ -182,13 +238,7 @@ impl ServerListenerState {
                 TaskMetadata::new(source, IoTaskKind::ListenerAccept),
                 run_listener(source, lease, accepted, cancel_receiver, ResourceFlowProducer::new(source, data)),
             )
-            .unwrap_or_else(|_| {
-                fatal(
-                    b"spawn listener task\0"
-                        .as_ptr()
-                        .cast(),
-                )
-            });
+            .unwrap_or_else(|_| crate::fatal!(Errno::last(), "spawn listener task"));
         if let Some((old_resource, _, old_cancel)) = self
             .active
             .replace((resource, source, cancel))
@@ -201,7 +251,6 @@ impl ServerListenerState {
             self.retired
                 .push(old_resource);
         }
-        server_fd = 0;
     }
 
     unsafe fn drive(&mut self, driver: &mut RoleDriver) {
@@ -216,19 +265,29 @@ impl ServerListenerState {
                 Ok(ResourceLifecycle::Faulted(_))
             )
         {
-            fatal(
-                b"server listener task failed\0"
-                    .as_ptr()
-                    .cast(),
-            );
+            crate::fatal!(Errno::last(), "server listener task failed");
         }
-        if server_fd == -2 {
-            let fd = server_create_socket(server_client_flags, ptr::null_mut());
-            if fd != -1 {
+        let core = driver
+            .io_context()
+            .core_handle();
+        let rebuild_requested = core
+            .state()
+            .with_server_state(|state| {
+                state
+                    .listener_rebuild_requested
+                    .replace(false)
+            });
+        if rebuild_requested {
+            let flags = core
+                .state()
+                .with_server_state(|state| {
+                    state
+                        .client_flags
+                        .get()
+                });
+            if let Ok(fd) = server_create_socket(flags) {
                 self.install(fd, driver);
                 server_update_socket();
-            } else {
-                server_fd = 0;
             }
         }
         let active_source = self
@@ -240,15 +299,25 @@ impl ServerListenerState {
             let Some(accepted) = driver.take_accepted() else {
                 break;
             };
-            if Some(accepted.source) != active_source || server_exit != 0 {
+            let exit_requested = core
+                .state()
+                .with_server_state(|state| {
+                    state
+                        .exit_requested
+                        .get()
+                });
+            if Some(accepted.source) != active_source || exit_requested {
                 accepted_count += 1;
                 continue;
             }
             let c = server_client_create_connection(accepted.connection, driver);
-            if server_acl_join(c) == 0 {
-                (*c).exit_message = xstrdup(b"access not allowed\0".as_ptr() as *const core::ffi::c_char);
-                (*c).retval = 1;
-                (*c).flags |= CLIENT_EXIT as u64;
+            let client = &mut *c;
+            if !server_acl_join(client) {
+                client.exit_message = Some(BString::from(b"access not allowed"));
+                client.retval = 1;
+                client
+                    .flags
+                    .insert(crate::app::server_client::ClientFlags::EXIT);
             }
             accepted_count += 1;
         }
@@ -279,26 +348,26 @@ impl ServerListenerState {
         }
     }
 }
-pub static mut current_time: time_t = 0;
-pub unsafe fn server_set_marked(session: *mut session, winlink: *mut winlink, pane: *mut window_pane) {
-    let marked = marked_pane_state();
-    cmd_find_clear_state(marked, FindFlags::empty());
-    marked.set_session(session.as_ref());
-    let winlink = winlink.as_ref();
-    marked.set_winlink(winlink);
-    if let Some(winlink) = winlink {
-        marked.set_window(
-            winlink
-                .window()
-                .as_ref(),
-        );
-    }
-    marked.set_pane(pane.as_ref());
+pub unsafe fn server_set_marked(session: *mut Session, winlink: *mut WinLink, pane: *mut Pane) {
+    update_marked_pane_state(|marked| {
+        cmd_find_clear_state(marked, FindFlags::empty());
+        marked.set_session(session.as_ref());
+        let winlink = winlink.as_ref();
+        marked.set_winlink(winlink);
+        if let Some(winlink) = winlink {
+            marked.set_window(
+                winlink
+                    .window()
+                    .as_ref(),
+            );
+        }
+        marked.set_pane(pane.as_ref());
+    });
 }
-pub unsafe fn server_clear_marked() {
-    cmd_find_clear_state(marked_pane_state(), FindFlags::empty());
+pub fn server_clear_marked() {
+    update_marked_pane_state(|marked| cmd_find_clear_state(marked, FindFlags::empty()));
 }
-pub unsafe fn server_is_marked(session: *mut session, winlink: *mut winlink, pane: *mut window_pane) -> i32 {
+pub unsafe fn server_is_marked(session: *mut Session, winlink: *mut WinLink, pane: *mut Pane) -> i32 {
     if session.is_null() || winlink.is_null() || pane.is_null() {
         return 0;
     }
@@ -309,273 +378,282 @@ pub unsafe fn server_is_marked(session: *mut session, winlink: *mut winlink, pan
     server_check_marked()
 }
 pub unsafe fn server_check_marked() -> i32 {
-    cmd_find_valid_state(marked_pane_state())
+    let mut marked = marked_pane_state();
+    cmd_find_valid_state(&mut marked)
 }
-pub unsafe fn server_create_socket(
-    mut flags: u64,
-    mut cause: *mut *mut ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
+fn io_errno(error: &std::io::Error) -> Errno {
+    match error.raw_os_error() {
+        Some(raw) => Errno::from_raw(raw),
+        None => Errno::EINVAL,
+    }
+}
+
+fn server_socket_error(socket_path: &[u8], error: Errno) -> BString {
+    let reason = unsafe { c_bytes!(strerror(error as i32)) };
+    let message = match try_build_bytes(|message| {
+        message.bytes(b"error creating ");
+        message.bytes(socket_path);
+        message.bytes(b" (");
+        message.bytes(reason);
+        message.bytes(b")");
+    }) {
+        Ok(message) => message,
+        Err(_) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
+    };
+    BString::from(message)
+}
+
+pub unsafe fn server_create_socket(flags: crate::app::server_client::ClientFlags) -> Result<i32, BString> {
+    let socket_path = crate::app::core::current_core()
+        .state()
+        .socket_path();
+    let socket_path_c = build_c_string_or_fatal(|value| value.bytes(&socket_path));
     let mut sa: sockaddr_un = sockaddr_un {
         sun_family: 0,
         sun_path: [0; 108],
     };
-    let mut size: usize = 0;
-    let mut mask: u32 = 0;
-    let mut fd: i32 = 0;
-    let mut saved_errno: i32 = 0;
     sa.sun_family = AF_UNIX as sa_family_t;
-    size = strlcpy(
-        &raw mut sa.sun_path as *mut ::core::ffi::c_char,
-        socket_path,
-        size_of::<[::core::ffi::c_char; 108]>(),
-    ) as usize;
-    if size >= size_of::<[::core::ffi::c_char; 108]>() {
-        *__errno_location() = ENAMETOOLONG;
+    if socket_path.len()
+        >= sa
+            .sun_path
+            .len()
+    {
+        return Err(server_socket_error(&socket_path, Errno::ENAMETOOLONG));
+    }
+    ptr::copy_nonoverlapping(
+        socket_path.as_ptr(),
+        sa.sun_path
+            .as_mut_ptr()
+            .cast::<u8>(),
+        socket_path.len(),
+    );
+    unlink(socket_path_c.as_ptr());
+
+    let fd = socket(AF_UNIX, __socket_type::SOCK_STREAM.0 as i32, 0);
+    if fd == -1 {
+        return Err(server_socket_error(&socket_path, Errno::last()));
+    }
+    let mask = if flags.intersects(crate::app::server_client::ClientFlags::DEFAULT_SOCKET) {
+        umask((S_IXUSR | S_IXGRP | S_IRWXO) as __mode_t)
     } else {
-        unlink(&raw mut sa.sun_path as *mut ::core::ffi::c_char);
-        fd = socket(AF_UNIX, __socket_type::SOCK_STREAM.0 as i32, 0 as i32);
-        if fd != -1 as i32 {
-            if flags & CLIENT_DEFAULTSOCKET as u64 != 0 {
-                mask = umask((S_IXUSR | S_IXGRP | S_IRWXO) as __mode_t) as u32;
-            } else {
-                mask = umask((S_IXUSR | S_IRWXG | S_IRWXO) as __mode_t) as u32;
-            }
-            if bind(
-                fd,
-                __CONST_SOCKADDR_ARG {
-                    __sockaddr__: &raw mut sa as *mut sockaddr as *const sockaddr,
-                },
-                size_of::<sockaddr_un>() as socklen_t,
-            ) == -1 as i32
-            {
-                saved_errno = *__errno_location();
-                umask(mask);
-                close(fd);
-                *__errno_location() = saved_errno;
-            } else {
-                umask(mask);
-                if listen(fd, 128 as i32) == -1 as i32 {
-                    saved_errno = *__errno_location();
-                    close(fd);
-                    *__errno_location() = saved_errno;
-                } else {
-                    setblocking(fd, 0 as i32);
-                    return fd;
-                }
-            }
-        }
+        umask((S_IXUSR | S_IRWXG | S_IRWXO) as __mode_t)
+    };
+    if bind(
+        fd,
+        __CONST_SOCKADDR_ARG {
+            __sockaddr__: ptr::from_mut(&mut sa)
+                .cast::<sockaddr>()
+                .cast_const(),
+        },
+        size_of::<sockaddr_un>() as socklen_t,
+    ) == -1
+    {
+        let error = Errno::last();
+        umask(mask);
+        close(fd);
+        return Err(server_socket_error(&socket_path, error));
     }
-    if !cause.is_null() {
-        xasprintf(
-            cause,
-            b"error creating %s (%s)\0".as_ptr() as *const ::core::ffi::c_char,
-            socket_path,
-            strerror(*__errno_location()),
-        );
+    umask(mask);
+    if listen(fd, 128) == -1 {
+        let error = Errno::last();
+        close(fd);
+        return Err(server_socket_error(&socket_path, error));
     }
-    return -1 as i32;
+    setblocking(fd, 0);
+    Ok(fd)
 }
 unsafe fn server_arm_tidy(core: crate::app::core::CoreHandle) {
     use crate::runtime::deadline::{DeadlineKind, DeadlineOwner};
     let order = core
         .role_deadline_order(DeadlineKind::ServerTidy)
-        .unwrap_or_else(|_| {
-            fatal(
-                b"deadline order exhausted\0"
-                    .as_ptr()
-                    .cast(),
-            )
-        });
+        .unwrap_or_else(|_| crate::fatal!(Errno::last(), "deadline order exhausted"));
     core.try_arm(
         DeadlineOwner::Role,
         DeadlineKind::ServerTidy,
         order,
         tokio::time::Instant::now() + std::time::Duration::from_secs(3600),
     )
-    .unwrap_or_else(|_| {
-        fatal(
-            b"out of memory\0"
-                .as_ptr()
-                .cast(),
-        )
-    });
+    .unwrap_or_else(|_| crate::fatal!(Errno::last(), "out of memory"));
 }
 
 pub(crate) unsafe fn server_handle_tidy_due(core: crate::app::core::CoreHandle) {
-    let mut t: u64 = get_timer();
+    let started = get_timer();
     format_tidy_jobs(core);
-    malloc_trim(0 as usize);
-    log_debug(
-        b"%s: took %llu milliseconds\0".as_ptr() as *const ::core::ffi::c_char,
-        b"server_tidy_event\0".as_ptr() as *const ::core::ffi::c_char,
+    malloc_trim(0);
+    crate::log_debug!(
+        "server_tidy_event: took {} milliseconds",
         // Wraps like C: a stepped-back clock subtracts modulo 2^64.
-        get_timer().wrapping_sub(t) as u64,
+        get_timer().wrapping_sub(started),
     );
     server_arm_tidy(core);
 }
 pub unsafe fn server_start(
-    mut client: *mut tmuxproc,
-    mut flags: u64,
-    mut lockfd: ::core::ffi::c_int,
-    mut lockfile: *mut ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
-    let mut fd: i32 = 0;
-    if !flags & CLIENT_NOFORK as u64 != 0 {
-        if proc_fork_and_daemon(&raw mut fd) != 0 as i32 {
-            return fd;
+    mut core: CoreOwner,
+    flags: crate::app::server_client::ClientFlags,
+    lockfd: i32,
+    lockfile: *mut ::core::ffi::c_char,
+) -> (i32, CoreOwner) {
+    let mut fd = 0;
+    if !flags.intersects(crate::app::server_client::ClientFlags::NO_FORK) {
+        core.unbind_for_fork();
+        let fork_result = proc_fork_and_daemon();
+        core.rebind_after_fork();
+        match fork_result {
+            DaemonFork::Parent(descriptor) => return (descriptor, core),
+            DaemonFork::Child(descriptor) => fd = descriptor,
         }
     }
-    proc_clear_signals(client, 0 as i32);
-    if let Err(error) = run_role(|| server_role_main(fd, flags, lockfd, lockfile)) {
-        *__errno_location() = error
-            .raw_os_error()
-            .unwrap_or(EINVAL);
-        fatal(b"creating Tokio server runtime failed\0".as_ptr() as *const ::core::ffi::c_char);
+    proc_clear_signals(false);
+    if let Err(error) = run_role(|| server_role_main(core, fd, flags, lockfd, lockfile)) {
+        crate::fatal!(io_errno(&error), "creating Tokio server runtime failed");
     }
-    exit(0 as i32);
+    exit(0);
 }
 
-async unsafe fn server_role_main(fd: i32, flags: u64, lockfd: i32, lockfile: *mut ::core::ffi::c_char) {
+async unsafe fn server_role_main(
+    core: CoreOwner,
+    fd: i32,
+    flags: crate::app::server_client::ClientFlags,
+    lockfd: i32,
+    lockfile: *mut ::core::ffi::c_char,
+) {
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__start!(|| crate::runtime::trace::ROLE_SERVER);
-    let mut driver = match RoleDriver::start() {
+    let mut driver = match RoleDriver::start(core) {
         Ok(driver) => driver,
-        Err(error) => {
-            *__errno_location() = error
-                .raw_os_error()
-                .unwrap_or(EINVAL);
-            fatal(b"starting Tokio server backend failed\0".as_ptr() as *const ::core::ffi::c_char);
-        }
+        Err(error) => crate::fatal!(io_errno(&error), "starting Tokio server backend failed"),
     };
-    server_client_flags = flags;
-    server_proc = proc_start(b"server\0".as_ptr() as *const ::core::ffi::c_char);
-    proc_set_original_signal_mask(
-        server_proc as *mut crate::process::proc::tmuxproc,
-        crate::runtime::bootstrap::original_mask().expect("Tokio server created outside bootstrap signal guard"),
-    );
-    proc_prepare_signals(server_proc as *mut crate::process::proc::tmuxproc, Some(server_signal));
+    let core_handle = driver
+        .io_context()
+        .core_handle();
+    core_handle
+        .state()
+        .with_server_state(|state| {
+            state
+                .client_flags
+                .set(flags)
+        });
+    let original_signal_mask =
+        crate::runtime::bootstrap::original_mask().expect("Tokio server created outside bootstrap signal guard");
+    let mut process_owner = proc_start(b"server", original_signal_mask, server_signal);
+    let process = ptr::from_mut(process_owner.as_mut());
+    core_handle
+        .state()
+        .with_server_state(|state| {
+            state
+                .process
+                .set(NonNull::new(process))
+        });
     server_signal(SIGCHLD, &mut driver.io_context());
     if let Err(error) = crate::runtime::bootstrap::restore_signals() {
-        *__errno_location() = error
-            .raw_os_error()
-            .unwrap_or(EINVAL);
-        fatal(b"restoring Tokio server signals failed\0".as_ptr() as *const ::core::ffi::c_char);
+        crate::fatal!(io_errno(&error), "restoring Tokio server signals failed");
     }
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__ready!(|| crate::runtime::trace::ROLE_SERVER);
-    if log_get_level() > 1 as i32 {
-        tty_create_log();
+    if log_get_level() > 1 {
+        tty_create_log(core_handle);
     }
-    if 0 as i32 != 0 as i32 {
-        fatal(b"pledge failed\0".as_ptr() as *const ::core::ffi::c_char);
+    if 0 != 0 {
+        crate::fatal!(Errno::last(), "pledge failed");
     }
     input_key_build();
-    utf8_update_width_cache();
-    windows_clear();
-    all_window_panes_clear();
-    clients.tqh_first = ptr::null_mut();
-    clients.tqh_last = &raw mut clients.tqh_first;
-    sessions_clear();
+    utf8_update_width_cache(core_handle);
+    windows_clear(core_handle);
+    all_window_panes_clear(core_handle);
+    sessions_clear(core_handle);
     key_bindings_init();
     control_build_events();
     hooks_build_events();
-    // `TAILQ_INIT` only reset the head here because the list was empty in a
-    // fresh server process; clearing releases whatever a reused process holds.
-    (*(&raw mut MESSAGE_LOG)).clear();
-    gettimeofday(&raw mut start_time, NULL);
+    let core_handle = driver
+        .io_context()
+        .core_handle();
+    let mut started_at = timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    gettimeofday(&raw mut started_at, NULL);
+    core_handle
+        .state()
+        .set_start_time(started_at);
 
-    let mut cause = ptr::null_mut();
-    let listener_fd = server_create_socket(flags, &raw mut cause);
+    let listener_result = server_create_socket(flags);
     let mut listener = ServerListenerState::empty();
-    if listener_fd != -1 as i32 {
-        listener.install(listener_fd, &mut driver);
+    if let Ok(listener_fd) = &listener_result {
+        listener.install(*listener_fd, &mut driver);
         server_update_socket();
     }
-    let c = if !flags & CLIENT_NOFORK as u64 != 0 {
+    let c = if !flags.intersects(crate::app::server_client::ClientFlags::NO_FORK) {
         server_client_create(fd, &mut driver)
     } else {
-        let options = &mut *global_options;
-        options.set_number(b"exit-empty", 0);
+        core_handle
+            .state()
+            .global_options()
+            .borrow_mut()
+            .set_number(b"exit-empty", 0);
         ptr::null_mut()
     };
-    if lockfd >= 0 as i32 {
+    if lockfd >= 0 {
         unlink(lockfile);
-        free(lockfile as *mut ::core::ffi::c_void);
+        free(lockfile.cast());
         close(lockfd);
     }
-    if !cause.is_null() {
+    if let Err(cause) = listener_result {
         if !c.is_null() {
-            (*c).exit_message = cause;
-            (*c).retval = 1 as i32;
-            (*c).flags |= CLIENT_EXIT as u64;
+            (*c).exit_message = Some(cause);
+            (*c).retval = 1;
+            (*c).flags
+                .insert(crate::app::server_client::ClientFlags::EXIT);
         } else {
-            fprintf(stderr, b"%s\n\0".as_ptr() as *const ::core::ffi::c_char, cause);
-            exit(1 as i32);
+            write_stderr(&[&cause, b"\n"]);
+            exit(1);
         }
     }
 
-    server_arm_tidy(
-        driver
-            .io_context()
-            .core_handle(),
-    );
+    server_arm_tidy(core_handle);
     server_acl_init();
-    if let Err(error) = proc_loop(server_proc, &mut driver, |driver| {
+    if let Err(error) = proc_loop(process, &mut driver, |driver| {
         listener.drive(driver);
         server_loop(driver)
     })
     .await
     {
-        *__errno_location() = error
-            .raw_os_error()
-            .unwrap_or(EINVAL);
-        fatal(b"Tokio server role loop failed\0".as_ptr() as *const ::core::ffi::c_char);
+        crate::fatal!(io_errno(&error), "Tokio server role loop failed");
     }
     listener.cancel(&mut driver);
     if let Err(error) = driver
         .close_pending_owners()
         .await
     {
-        *__errno_location() = error
-            .raw_os_error()
-            .unwrap_or(EINVAL);
-        fatal(
-            b"closing server file and format owners failed\0"
-                .as_ptr()
-                .cast(),
-        );
+        crate::fatal!(io_errno(&error), "closing server file and format owners failed");
     }
     let deferred_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     while driver.has_deferred_frees() {
         server_dispatch_deferred_frees(&mut driver);
         if tokio::time::Instant::now() >= deferred_deadline {
-            fatal(
-                b"server deferred frees did not close before shutdown deadline\0"
-                    .as_ptr()
-                    .cast(),
-            );
+            crate::fatal!(Errno::last(), "server deferred frees did not close before shutdown deadline");
         }
         tokio::task::yield_now().await;
     }
-    if let Err(error) = proc_shutdown(server_proc, &mut driver).await {
-        *__errno_location() = error
-            .raw_os_error()
-            .unwrap_or(EINVAL);
-        fatal(b"flushing Tokio server role failed\0".as_ptr() as *const ::core::ffi::c_char);
+    if let Err(error) = proc_shutdown(process, &mut driver).await {
+        crate::fatal!(io_errno(&error), "flushing Tokio server role failed");
     }
-    prompt_save_history();
+    prompt_save_history(core_handle);
     if let Err(error) = driver
         .shutdown()
         .await
     {
-        *__errno_location() = error
-            .raw_os_error()
-            .unwrap_or(EINVAL);
-        fatal(b"joining Tokio server tasks failed\0".as_ptr() as *const ::core::ffi::c_char);
+        crate::fatal!(io_errno(&error), "joining Tokio server tasks failed");
     }
-    crate::process::proc::proc_free(server_proc);
-    server_proc = ptr::null_mut();
-    crate::app::driver::record_shutdown_completed();
+    drop(process_owner);
+    core_handle
+        .state()
+        .with_server_state(|state| {
+            state
+                .process
+                .set(None)
+        });
+    drop(driver);
+    crate::runtime::probe::record_shutdown_completed();
     #[cfg(feature = "usdt-probes")]
     crate::runtime::trace::probes::runtime__stop!(|| ());
     #[cfg(feature = "usdt-probes")]
@@ -584,28 +662,41 @@ async unsafe fn server_role_main(fd: i32, flags: u64, lockfd: i32, lockfile: *mu
 unsafe fn server_loop(driver: &mut RoleDriver) -> i32 {
     let mut format_remaining = driver.format_start_turn_cutoff();
     let mut file_remaining = driver.file_done_turn_cutoff();
-    let mut c: *mut client = ptr::null_mut();
-    let mut items: u32 = 0;
+    let mut job_remaining = driver.job_request_turn_cutoff();
     server_dispatch_deferred_frees(driver);
-    current_time = time(ptr::null_mut());
+    let core = driver
+        .io_context()
+        .core_handle();
+    core.state()
+        .with_server_state(|state| {
+            state
+                .current_time
+                .set(time(ptr::null_mut()))
+        });
     server_client_dispatch_tty(driver);
+    job_request_dispatch(driver, &mut job_remaining);
     job_dispatch(driver);
     endpoint_dispatch(driver);
     crate::mux::window::window_pane_lifecycle_dispatch(&mut driver.io_context());
     format_job_dispatch(driver, &mut format_remaining);
     file_dispatch(driver, &mut file_remaining);
     loop {
-        items = cmdq_next(ptr::null_mut(), &mut driver.io_context());
-        c = clients.tqh_first;
-        while !c.is_null() {
-            if (*c).flags & CLIENT_IDENTIFIED as u64 != 0 && (*c).flags & CLIENT_DEAD as u64 == 0 {
-                items += cmdq_next(c, &mut driver.io_context());
+        let mut items = cmdq_next(ptr::null_mut(), &mut driver.io_context());
+        for client_pointer in server_clients!(snapshot) {
+            let dispatch = {
+                let client = &*client_pointer;
+                client
+                    .flags
+                    .contains(crate::app::server_client::ClientFlags::IDENTIFIED)
+                    && !client
+                        .flags
+                        .contains(crate::app::server_client::ClientFlags::DEAD)
+            };
+            if dispatch {
+                items += cmdq_next(client_pointer, &mut driver.io_context());
             }
-            c = (*c)
-                .entry
-                .tqe_next;
         }
-        if items == 0 as u32 {
+        if items == 0 {
             break;
         }
     }
@@ -613,60 +704,77 @@ unsafe fn server_loop(driver: &mut RoleDriver) -> i32 {
     crate::mux::window::window_pane_lifecycle_dispatch(&mut driver.io_context());
     crate::control::control_lifecycle_dispatch(&mut driver.io_context());
     control_dispatch();
-    if driver.has_pending_file_done() || driver.has_pending_format_start() {
+    if driver.has_pending_file_done() || driver.has_pending_format_start() || driver.has_pending_job_request() {
         driver
             .io_context()
             .request_core_turn();
     }
-    let options = &mut *global_options;
-    if options.number(b"exit-empty") == 0 && server_exit == 0 {
-        return 0 as i32;
+    let state = core.state();
+    let owner = OptionOwner::Global;
+    let exit_empty = option_number(state, owner, b"exit-empty");
+    let exit_unattached = option_number(state, owner, b"exit-unattached");
+    let exit_requested = state.with_server_state(|state| {
+        state
+            .exit_requested
+            .get()
+    });
+    if exit_empty == 0 && !exit_requested {
+        return 0;
     }
-    if options.number(b"exit-unattached") == 0 {
+    if exit_unattached == 0 {
         if sessions_empty() == 0 {
-            return 0 as i32;
+            return 0;
         }
     }
-    c = clients.tqh_first;
-    while !c.is_null() {
-        if !(*c)
-            .session
+    for client_pointer in server_clients!(snapshot) {
+        let client = &*client_pointer;
+        if !client
+            .session()
             .is_null()
         {
-            return 0 as i32;
+            return 0;
         }
-        c = (*c)
-            .entry
-            .tqe_next;
     }
-    cmd_wait_for_flush();
-    if !clients
-        .tqh_first
-        .is_null()
-    {
-        return 0 as i32;
+    cmd_wait_for_flush(state);
+    if !server_clients!(is_empty) {
+        return 0;
     }
     if job_still_running(&driver.io_context()) != 0 {
-        return 0 as i32;
+        return 0;
     }
-    if driver.has_pending_file_done() || driver.has_pending_format_start() {
-        return 0 as i32;
+    if driver.has_pending_file_done() || driver.has_pending_format_start() || driver.has_pending_job_request() {
+        return 0;
     }
     if driver.has_deferred_frees() {
-        return 0 as i32;
+        return 0;
     }
-    return 1 as i32;
+    1
 }
 
-unsafe fn server_dispatch_deferred_frees(driver: &mut RoleDriver) {
+fn server_dispatch_deferred_frees(driver: &mut RoleDriver) {
     driver.dispatch_deferred_free_turn(|io, deferred| unsafe {
         match deferred {
             crate::app::core::DeferredFree::Client(key) => {
                 let client = io
                     .core_handle()
-                    .with_registry(|registry| registry.client(key));
+                    .with_registry(|registry| {
+                        registry
+                            .client(key)
+                            .map(|client| ptr::from_ref(client).cast_mut())
+                    });
                 if let Some(client) = client {
-                    crate::app::server_client::server_client_free_deferred(client.as_ptr());
+                    crate::app::server_client::server_client_free_deferred(client);
+                }
+            }
+            crate::app::core::DeferredFree::Pane(key) => {
+                let pane = io
+                    .core_handle()
+                    .with_registry(|registry| {
+                        let pane = registry.pane_mut(key)?;
+                        Some(ptr::from_mut(pane))
+                    });
+                if let Some(pane) = pane {
+                    crate::mux::window::window_pane_reclaim_deferred(pane);
                 }
             }
             crate::app::core::DeferredFree::Session(key) => {
@@ -675,7 +783,7 @@ unsafe fn server_dispatch_deferred_frees(driver: &mut RoleDriver) {
                     .with_registry(|registry| {
                         registry
                             .session_mut(key)
-                            .map(|session| session as *mut session)
+                            .map(|session| ptr::from_mut(session))
                     });
                 if let Some(session) = session {
                     crate::mux::session::session_free_deferred(session);
@@ -691,207 +799,193 @@ unsafe fn server_dispatch_deferred_frees(driver: &mut RoleDriver) {
     });
 }
 unsafe fn server_send_exit() {
-    let mut c: *mut client = ptr::null_mut();
-    let mut c1: *mut client = ptr::null_mut();
-    let mut s: *mut session = ptr::null_mut();
-    let mut s1: *mut session = ptr::null_mut();
-    cmd_wait_for_flush();
-    c = clients.tqh_first;
-    while !c.is_null() && {
-        c1 = (*c)
-            .entry
-            .tqe_next;
-        1 as i32 != 0
-    } {
-        if (*c).flags & CLIENT_SUSPENDED as u64 != 0 {
-            server_client_lost(c);
+    cmd_wait_for_flush(crate::app::core::current_core().state());
+    for client_pointer in server_clients!(snapshot) {
+        let suspended = (*client_pointer)
+            .flags
+            .contains(crate::app::server_client::ClientFlags::SUSPENDED);
+        if suspended {
+            server_client_lost(client_pointer);
         } else {
-            (*c).flags |= CLIENT_EXIT as u64;
-            (*c).exit_type = crate::app::server_client::C2Rust_Unnamed_34::CLIENT_EXIT_SHUTDOWN;
+            let client = &mut *client_pointer;
+            client
+                .flags
+                .insert(crate::app::server_client::ClientFlags::EXIT);
+            client.exit_type = crate::app::server_client::ClientExitType::Shutdown;
         }
-        (*c).session = ptr::null_mut();
-        c = c1;
+        (&mut *client_pointer).set_session(None);
     }
-    s = sessions_first();
-    while !s.is_null() && {
-        s1 = sessions_next(s);
-        1 as i32 != 0
-    } {
-        session_destroy(s, 1 as i32, b"server_send_exit\0".as_ptr() as *const ::core::ffi::c_char);
-        s = s1;
+    let mut session_pointer = sessions_first();
+    while !session_pointer.is_null() {
+        let next_session = sessions_next(session_pointer);
+        session_destroy(session_pointer, 1, c"server_send_exit".as_ptr());
+        session_pointer = next_session;
     }
 }
 pub unsafe fn server_update_socket() {
-    let mut s: *mut session = ptr::null_mut();
-    static mut last: i32 = -1 as i32;
-    let mut n: i32 = 0;
-    let mut mode: i32 = 0;
-    let mut sb: stat = stat {
-        st_dev: 0,
-        st_ino: 0,
-        st_nlink: 0,
-        st_mode: 0,
-        st_uid: 0,
-        st_gid: 0,
-        __pad0: 0,
-        st_rdev: 0,
-        st_size: 0,
-        st_blksize: 0,
-        st_blocks: 0,
-        st_atim: timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        },
-        st_mtim: timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        },
-        st_ctim: timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        },
-        __glibc_reserved: [0; 3],
+    let mut metadata: stat = std::mem::zeroed();
+    let mut session_pointer = sessions_first();
+    let attached = loop {
+        if session_pointer.is_null() {
+            break false;
+        }
+        if (*session_pointer).attached != 0 {
+            break true;
+        } else {
+            session_pointer = sessions_next(session_pointer);
+        }
     };
-    n = 0 as i32;
-    s = sessions_first();
-    while !s.is_null() {
-        if (*s).attached != 0 as u32 {
-            n += 1;
-            break;
-        } else {
-            s = sessions_next(s);
-        }
+    let core = crate::app::core::current_core();
+    let unchanged = core
+        .state()
+        .with_server_state(|state| {
+            if state
+                .socket_attached
+                .get()
+                == Some(attached)
+            {
+                return true;
+            }
+            state
+                .socket_attached
+                .set(Some(attached));
+            false
+        });
+    let socket_path = core
+        .state()
+        .socket_path();
+    let socket_path = build_c_string_or_fatal(|value| value.bytes(&socket_path));
+    if unchanged || stat(socket_path.as_ptr(), &raw mut metadata) != 0 {
+        return;
     }
-    if n != last {
-        last = n;
-        if stat(socket_path, &raw mut sb) != 0 as i32 {
-            return;
+    let mut mode = (metadata.st_mode & ACCESSPERMS as __mode_t) as i32;
+    if attached {
+        if mode & S_IRUSR != 0 {
+            mode |= S_IXUSR;
         }
-        mode = (sb.st_mode & ACCESSPERMS as __mode_t) as i32;
-        if n != 0 as i32 {
-            if mode & S_IRUSR != 0 {
-                mode |= S_IXUSR;
-            }
-            if mode & S_IRGRP != 0 {
-                mode |= S_IXGRP;
-            }
-            if mode & S_IROTH != 0 {
-                mode |= S_IXOTH;
-            }
-        } else {
-            mode &= !(S_IXUSR | S_IXGRP | S_IXOTH);
+        if mode & S_IRGRP != 0 {
+            mode |= S_IXGRP;
         }
-        chmod(socket_path, mode as __mode_t);
+        if mode & S_IROTH != 0 {
+            mode |= S_IXOTH;
+        }
+    } else {
+        mode &= !(S_IXUSR | S_IXGRP | S_IXOTH);
     }
+    chmod(socket_path.as_ptr(), mode as __mode_t);
 }
-unsafe fn server_signal(mut sig: i32, io: &mut crate::app::driver::IoContext<'_>) {
-    log_debug(
-        b"%s: %s\0".as_ptr() as *const ::core::ffi::c_char,
-        b"server_signal\0".as_ptr() as *const ::core::ffi::c_char,
-        strsignal(sig),
-    );
-    match sig {
+unsafe fn server_signal(signal: i32, io: &mut crate::app::driver::IoContext<'_>) {
+    crate::log_debug!("server_signal: {}", LogBytes(c_bytes!(strsignal(signal))));
+    let core = io.core_handle();
+    match signal {
         SIGINT | SIGTERM => {
-            server_exit = 1 as i32;
+            core.state()
+                .with_server_state(|state| {
+                    state
+                        .exit_requested
+                        .set(true)
+                });
             server_send_exit();
         }
         SIGCHLD => {
             server_child_signal(io);
         }
         SIGUSR1 => {
-            server_fd = -2;
+            core.state()
+                .with_server_state(|state| {
+                    state
+                        .listener_rebuild_requested
+                        .set(true)
+                });
         }
         SIGUSR2 => {
-            proc_toggle_log(server_proc);
+            let process = core
+                .state()
+                .with_server_state(|state| {
+                    state
+                        .process
+                        .get()
+                        .map_or(ptr::null_mut(), NonNull::as_ptr)
+                });
+            proc_toggle_log(process);
         }
         _ => {}
     };
 }
 unsafe fn server_child_signal(io: &mut crate::app::driver::IoContext<'_>) {
     let mut status: i32 = 0;
-    let mut pid: i32 = 0;
     loop {
-        pid = waitpid(WAIT_ANY, &raw mut status, WNOHANG | WUNTRACED) as i32;
+        let pid = waitpid(WAIT_ANY, &raw mut status, WNOHANG | WUNTRACED);
         match pid {
             -1 => {
-                if *__errno_location() == ECHILD {
+                let error = Errno::last();
+                if error == Errno::ECHILD {
                     return;
                 }
-                fatal(b"waitpid failed\0".as_ptr() as *const ::core::ffi::c_char);
+                crate::fatal!(error, "waitpid failed");
             }
             0 => return,
             _ => {}
         }
-        if status & 0xff as i32 == 0x7f as i32 {
+        if status & 0xff == 0x7f {
             server_child_stopped(pid, status, io);
-        } else if status & 0x7f as i32 == 0 as i32
+        } else if status & 0x7f == 0
             // C `WIFSIGNALED`: truncate to i8 so bit 7 of the 7-bit status becomes the sign.
-            || ((status & 0x7f) + 1) as i8
-                as i32
-                >> 1 as i32
-                > 0 as i32
+            || ((status & 0x7f) + 1) as i8 as i32 >> 1 > 0
         {
             server_child_exited(pid, status, io);
         }
     }
 }
-unsafe fn server_child_exited(mut pid: i32, mut status: i32, io: &mut crate::app::driver::IoContext<'_>) {
-    let mut w: *mut window = ptr::null_mut();
-    let mut w1: *mut window = ptr::null_mut();
-    let mut wp: *mut window_pane = ptr::null_mut();
-    w = windows_first();
-    while !w.is_null() && {
-        w1 = windows_next(w);
-        1 as i32 != 0
-    } {
-        wp = crate::mux::window::window_pane_first(w);
-        while !wp.is_null() {
-            if (*wp).pid == pid {
-                (*wp).status = status;
-                (*wp)
-                    .flags
+unsafe fn server_child_exited(pid: i32, status: i32, io: &mut crate::app::driver::IoContext<'_>) {
+    let mut window_pointer = windows_first();
+    while !window_pointer.is_null() {
+        let next_window = windows_next(window_pointer);
+        let mut pane_pointer = crate::mux::window::window_pane_first(window_pointer);
+        while !pane_pointer.is_null() {
+            let pane = &mut *pane_pointer;
+            if pane.pid == pid {
+                pane.status = status;
+                pane.flags
                     .insert(crate::mux::window::PaneFlags::STATUSREADY);
-                log_debug(
-                    b"%%%u exited\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*wp)
-                        .id
-                        .get(),
+                crate::log_debug!(
+                    "%{} exited",
+                    pane.id
+                        .get()
                 );
-                (*wp)
-                    .flags
+                pane.flags
                     .insert(crate::mux::window::PaneFlags::EXITED);
-                window_pane_wait_finish(wp);
-                spawn_editor_finish(&mut *wp);
-                if window_pane_destroy_ready(wp) != 0 {
-                    server_destroy_pane(wp, 1 as i32);
+                window_pane_wait_finish(pane_pointer);
+                spawn_editor_finish(&mut *pane_pointer);
+                if window_pane_destroy_ready(pane_pointer) != 0 {
+                    server_destroy_pane(pane_pointer, true);
                 }
                 break;
             } else {
-                wp = crate::mux::window::window_pane_next(w, wp);
+                pane_pointer = crate::mux::window::window_pane_next(window_pointer, pane_pointer);
             }
         }
-        w = w1;
+        window_pointer = next_window;
     }
     job_check_died(io, pid, status);
 }
-unsafe fn server_child_stopped(mut pid: i32, mut status: i32, io: &mut crate::app::driver::IoContext<'_>) {
-    let mut w: *mut window = ptr::null_mut();
-    let mut wp: *mut window_pane = ptr::null_mut();
-    if (status & 0xff00 as i32) >> 8 as i32 == SIGTTIN || (status & 0xff00 as i32) >> 8 as i32 == SIGTTOU {
+unsafe fn server_child_stopped(pid: i32, status: i32, io: &mut crate::app::driver::IoContext<'_>) {
+    let stop_signal = (status & 0xff00) >> 8;
+    if stop_signal == SIGTTIN || stop_signal == SIGTTOU {
         return;
     }
-    w = windows_first();
-    while !w.is_null() {
-        wp = crate::mux::window::window_pane_first(w);
-        while !wp.is_null() {
-            if (*wp).pid == pid {
-                if killpg(pid, SIGCONT) != 0 as i32 {
+    let mut window_pointer = windows_first();
+    while !window_pointer.is_null() {
+        let mut pane_pointer = crate::mux::window::window_pane_first(window_pointer);
+        while !pane_pointer.is_null() {
+            if (*pane_pointer).pid == pid {
+                if killpg(pid, SIGCONT) != 0 {
                     kill(pid, SIGCONT);
                 }
             }
-            wp = crate::mux::window::window_pane_next(w, wp);
+            pane_pointer = crate::mux::window::window_pane_next(window_pointer, pane_pointer);
         }
-        w = windows_next(w);
+        window_pointer = windows_next(window_pointer);
     }
     job_check_died(io, pid, status);
 }
@@ -899,13 +993,18 @@ unsafe fn server_child_stopped(mut pid: i32, mut status: i32, io: &mut crate::ap
 /// no longer covers.
 ///
 /// The message is assembled in full before it is stored, the way `xvasprintf`
-/// produced it, and it ends at its first NUL because every reader still formats
-/// it with `%s`. A refused allocation is fatal for the same reason it was in C:
+/// produced it, and it ends at its first NUL as the C string did. A refused
+/// allocation is fatal for the same reason it was in C:
 /// there is no partial message worth keeping, and an abandoned one never enters
 /// the log.
 pub(crate) unsafe fn server_add_message(build: impl FnOnce(&mut ByteWriter)) {
-    let text = build_c_string_or_fatal(build);
-    log_debug(b"message: %s\0".as_ptr() as *const ::core::ffi::c_char, text.as_ptr());
+    let mut text = match try_build_bytes(build) {
+        Ok(text) => text,
+        Err(_) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
+    };
+    text.truncate(c_string_bytes(&text).len());
+    let text = BString::from(text);
+    crate::log_debug!("message: {}", LogBytes(&text));
 
     let mut time = timeval {
         tv_sec: 0,
@@ -913,30 +1012,38 @@ pub(crate) unsafe fn server_add_message(build: impl FnOnce(&mut ByteWriter)) {
     };
     gettimeofday(&raw mut time, NULL);
 
-    let number = MESSAGE_NEXT;
-    // Wraps like C: message numbers are a u_int serial, and the trim below uses that wrap.
-    MESSAGE_NEXT = MESSAGE_NEXT.wrapping_add(1);
+    let core = crate::app::core::current_core();
+    let state = core.state();
+    let limit = option_number(state, OptionOwner::Global, b"message-limit") as u32;
+    state.with_server_state(|state| {
+        let mut messages = state
+            .messages
+            .borrow_mut();
+        let number = messages.next;
+        // Wraps like C: message numbers are a u_int serial, and the trim below uses that wrap.
+        messages.next = messages
+            .next
+            .wrapping_add(1);
 
-    let log = &mut *(&raw mut MESSAGE_LOG);
-    if log
-        .try_reserve(1)
-        .is_err()
-    {
-        // `xcalloc` allocated one entry here and reported the bytes it asked
-        // for; the native log reports the entry it could not add.
-        *__errno_location() = ENOMEM;
-        fatal(
-            b"xcalloc: allocating %zu bytes\0".as_ptr() as *const ::core::ffi::c_char,
-            size_of::<MessageEntry>(),
-        );
-    }
-    log.push_back(MessageEntry {
-        text,
-        number,
-        time,
+        if messages
+            .entries
+            .try_reserve(1)
+            .is_err()
+        {
+            // `xcalloc` allocated one entry here and reported the bytes it asked
+            // for; the native log reports the entry it could not add.
+            crate::fatal!(Errno::ENOMEM, "xcalloc: allocating {} bytes", size_of::<MessageEntry>());
+        }
+        messages
+            .entries
+            .push_back(MessageEntry {
+                text,
+                number,
+                time,
+            });
+
+        server_trim_messages(&mut messages, limit);
     });
-
-    server_trim_messages(log);
 }
 
 /// Drops the messages `message-limit` no longer covers.
@@ -951,32 +1058,37 @@ pub(crate) unsafe fn server_add_message(build: impl FnOnce(&mut ByteWriter)) {
 ///
 /// Numbers only grow along the log, so the first message still covered ends
 /// the sweep.
-unsafe fn server_trim_messages(log: &mut VecDeque<MessageEntry>) {
-    let options = &mut *global_options;
-    let limit = options.number(b"message-limit") as u32;
-
-    while let Some(oldest) = log.front() {
+fn server_trim_messages(messages: &mut ServerMessages, limit: u32) {
+    while let Some(oldest) = messages
+        .entries
+        .front()
+    {
         if oldest
             .number
             // Wraps like C: message-limit added to a serial number empties the log at overflow.
             .wrapping_add(limit)
-            >= MESSAGE_NEXT
+            >= messages.next
         {
             break;
         }
-        log.pop_front();
+        messages
+            .entries
+            .pop_front();
     }
 }
 
 /// The kept messages, newest first, which is the order `show-messages` prints.
-///
-/// # Safety
-/// The items borrow the process-wide log, so nothing may add or drop a message
-/// while the iterator is alive.
-pub(crate) unsafe fn server_messages_newest_first() -> impl Iterator<Item = &'static MessageEntry> {
-    (*(&raw const MESSAGE_LOG))
-        .iter()
-        .rev()
+pub(crate) fn server_messages_newest_first() -> Vec<MessageEntry> {
+    with_current_server_state!(|state: &ServerState| {
+        state
+            .messages
+            .borrow()
+            .entries
+            .iter()
+            .rev()
+            .cloned()
+            .collect()
+    })
 }
 
 #[cfg(test)]
@@ -996,8 +1108,7 @@ pub(crate) mod tests {
         use std::sync::{Mutex, MutexGuard, TryLockError};
 
         use crate::app::log::{log_add_level, log_open};
-        use crate::app::tmux::global_options;
-        use crate::config::options::{options_create, options_default, options_free, options_search};
+        use crate::config::options::OptionDef;
         use crate::platform::alloc_failure_harness::{
             arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
         };
@@ -1031,23 +1142,39 @@ pub(crate) mod tests {
         /// of the process-wide server options.
         pub(crate) struct MessageLog {
             _guard: MutexGuard<'static, ()>,
+            _core: CoreOwner,
         }
 
         impl MessageLog {
             pub(crate) unsafe fn new(limit: i64, first_number: u32) -> Self {
                 let guard = global_options_guard();
+                let core = crate::app::core::test_core();
 
-                assert!(global_options.is_null(), "another test left server options behind",);
-                global_options = options_create(None);
-                let entry = options_search(c"message-limit".as_ptr());
-                assert!(!entry.is_null(), "message-limit is not a known option");
-                assert!(!options_default(global_options, entry).is_null());
+                let definition = OptionDef::find(b"message-limit").expect("message-limit is a known option");
+                {
+                    let mut options = core
+                        .handle()
+                        .state()
+                        .global_options()
+                        .borrow_mut();
+                    options.set_default(definition);
+                }
 
-                (*(&raw mut MESSAGE_LOG)).clear();
-                MESSAGE_NEXT = first_number;
+                core.handle()
+                    .state()
+                    .with_server_state(|state| {
+                        let mut messages = state
+                            .messages
+                            .borrow_mut();
+                        messages
+                            .entries
+                            .clear();
+                        messages.next = first_number;
+                    });
 
                 let log = Self {
                     _guard: guard,
+                    _core: core,
                 };
                 log.set_limit(limit);
                 log
@@ -1055,35 +1182,52 @@ pub(crate) mod tests {
 
             fn set_limit(&self, limit: i64) {
                 unsafe {
-                    let options = &mut *global_options;
-                    options.set_number(b"message-limit", limit);
+                    let state = self
+                        ._core
+                        .handle()
+                        .state();
+                    state
+                        .global_options()
+                        .borrow_mut()
+                        .set_number(b"message-limit", limit);
                 }
             }
 
             /// The stored messages as the bytes and numbers a reader sees, oldest first.
             pub(crate) fn stored(&self) -> Vec<(Vec<u8>, u32)> {
-                unsafe { &*(&raw const MESSAGE_LOG) }
-                    .iter()
-                    .map(|message| {
-                        (
-                            message
-                                .text
-                                .as_bytes()
-                                .to_vec(),
-                            message.number,
-                        )
-                    })
-                    .collect()
+                unsafe {
+                    self._core
+                        .handle()
+                        .state()
+                        .with_server_state(|state| {
+                            state
+                                .messages
+                                .borrow()
+                                .entries
+                                .iter()
+                                .map(|message| {
+                                    (
+                                        message
+                                            .text
+                                            .as_slice()
+                                            .to_vec(),
+                                        message.number,
+                                    )
+                                })
+                                .collect()
+                        })
+                }
             }
 
             /// The same messages in the order `show-messages` prints them.
             fn newest_first(&self) -> Vec<(Vec<u8>, u32)> {
-                unsafe { server_messages_newest_first() }
+                server_messages_newest_first()
+                    .into_iter()
                     .map(|message| {
                         (
                             message
                                 .text
-                                .as_bytes()
+                                .as_slice()
                                 .to_vec(),
                             message.number,
                         )
@@ -1093,17 +1237,6 @@ pub(crate) mod tests {
 
             fn add(&self, text: &[u8]) {
                 unsafe { server_add_message(|message| message.bytes(text)) };
-            }
-        }
-
-        impl Drop for MessageLog {
-            fn drop(&mut self) {
-                unsafe {
-                    (*(&raw mut MESSAGE_LOG)).clear();
-                    MESSAGE_NEXT = 0;
-                    options_free(global_options);
-                    global_options = ptr::null_mut();
-                }
             }
         }
 
@@ -1218,9 +1351,8 @@ pub(crate) mod tests {
             assert_eq!(log.stored(), vec![owned(b"broken \xff\xfe utf-8", 0)]);
         }
 
-        /// `xvasprintf` produced a C string and every reader still formats it with
-        /// `%s`, so a message ends at its first NUL rather than carrying bytes no
-        /// reader could reach.
+        /// `xvasprintf` produced a C string, so a message ends at its first NUL
+        /// rather than carrying bytes no reader could reach.
         #[test]
         fn a_message_ends_at_its_first_nul() {
             let log = unsafe { MessageLog::new(1000, 0) };
@@ -1243,7 +1375,18 @@ pub(crate) mod tests {
 
             log.add(b"timed");
 
-            let recorded = unsafe { &*(&raw const MESSAGE_LOG) }[0].time;
+            let recorded = unsafe {
+                log._core
+                    .handle()
+                    .state()
+                    .with_server_state(|state| {
+                        state
+                            .messages
+                            .borrow()
+                            .entries[0]
+                            .time
+                    })
+            };
             assert!(
                 recorded.tv_sec >= before.tv_sec,
                 "message time {} predates the call at {}",
@@ -1276,14 +1419,6 @@ pub(crate) mod tests {
         fn message_allocation_failure_exits_like_fatal() {
             // `xvasprintf` is what the fixed C tmux reported for this same failure.
             prove_fatal("server-message", MESSAGE_SIZE, "fatal: Cannot allocate memory: xvasprintf");
-        }
-
-        /// `try_build_c_string` copies the assembled bytes into a second, independent
-        /// NUL-terminated buffer. Failing that reservation is a different allocation
-        /// from the ByteWriter that built the message.
-        #[test]
-        fn nul_buffer_allocation_failure_exits_like_fatal() {
-            prove_fatal("server-message-nul", MESSAGE_SIZE + 1, "fatal: Cannot allocate memory: xvasprintf");
         }
 
         #[test]
@@ -1373,10 +1508,8 @@ pub(crate) mod tests {
                 return;
             }
             // `fatal` reports to the log file rather than to a standard stream.
-            unsafe {
-                log_add_level();
-                log_open(c"server-message-allocation".as_ptr());
-            }
+            log_add_level();
+            log_open(b"server-message-allocation");
 
             let log = unsafe { MessageLog::new(1000, 0) };
 

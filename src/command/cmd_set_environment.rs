@@ -1,30 +1,26 @@
-use crate::app::tmux::global_environ;
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::{cmdq_error_fmt, cmdq_get_target};
 use crate::environment::Environment;
-use crate::format::format_single_from_target_bytes;
+use crate::format::format_single_from_target;
 use bstr::ByteSlice;
-use std::ptr;
 
-pub use crate::command::arguments::args_parse;
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::{FindFlags, TargetKind, cmd_entry_flag};
+pub use crate::command::arguments::ArgumentParseSpec;
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-pub static cmd_set_environment_entry: cmd_entry = cmd_entry {
+pub static cmd_set_environment_entry: CommandEntry = CommandEntry {
     name: c"set-environment",
     alias: Some(c"setenv"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"Fhgrt:u",
         lower: 1,
         upper: 2,
         cb: None,
     },
     usage: c"[-Fhgru] [-t target-session] variable [value]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag {
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec {
         flag: Some(b't'),
         r#type: TargetKind::Session,
         flags: FindFlags::CAN_FAIL,
@@ -34,28 +30,25 @@ pub static cmd_set_environment_entry: cmd_entry = cmd_entry {
 };
 unsafe fn cmd_set_environment_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     let arguments = &*cmd_get_args((command as *const Command).cast_mut());
-    let target = cmdq_get_target(item);
-    let mut env: *mut Environment = ptr::null_mut();
+    let target = ctx.target();
     let name = arguments
         .string(0)
         .expect("set-environment requires a variable name");
-    let mut retval: CmdResult = Ok(CmdFlow::Normal);
     if name.is_empty() {
-        cmdq_error_fmt(item, |message| message.bytes(b"empty variable name"));
+        ctx.error_fmt(|message| message.bytes(b"empty variable name"));
         return Err(CmdError);
     }
     if name.contains(&b'=') {
-        cmdq_error_fmt(item, |message| message.bytes(b"variable name contains ="));
+        ctx.error_fmt(|message| message.bytes(b"variable name contains ="));
         return Err(CmdError);
     }
     let mut value = arguments.string(1);
     let expanded = if arguments.flag_count(b'F') != 0 {
         match value {
-            Some(value) => Some(format_single_from_target_bytes(io.core_handle(), item, value)),
+            Some(value) => Some(format_single_from_target(ctx.core_handle(), ctx.item_id(), value)),
             None => None,
         }
     } else {
@@ -64,49 +57,56 @@ unsafe fn cmd_set_environment_exec(
     if let Some(expanded) = expanded.as_ref() {
         value = Some(expanded.as_bstr());
     }
-    '_out: {
-        if arguments.flag_count(b'g') != 0 {
-            env = global_environ;
-        } else if target
-            .session()
-            .is_null()
-        {
-            if let Some(target_name) = arguments.get(b't') {
-                cmdq_error_fmt(item, |message| {
-                    message.bytes(b"no such session: ");
-                    message.bytes(target_name);
-                });
-            } else {
-                cmdq_error_fmt(item, |message| message.bytes(b"no current session"));
-            }
-            retval = Err(CmdError);
-            break '_out;
-        } else {
-            env = (*target.session())
-                .environ
-                .as_mut();
-        }
-        let environment = &mut *env;
-        if arguments.flag_count(b'u') != 0 {
-            if value.is_some() {
-                cmdq_error_fmt(item, |message| message.bytes(b"can't specify a value with -u"));
-                retval = Err(CmdError);
-            } else {
-                environment.unset_bytes(name);
-            }
-        } else if arguments.flag_count(b'r') != 0 {
-            if value.is_some() {
-                cmdq_error_fmt(item, |message| message.bytes(b"can't specify a value with -r"));
-                retval = Err(CmdError);
-            } else {
-                environment.clear_bytes(name);
-            }
-        } else if value.is_none() {
-            cmdq_error_fmt(item, |message| message.bytes(b"no value specified"));
-            retval = Err(CmdError);
-        } else {
-            environment.set_bytes(name, value.expect("the value was checked"), arguments.flag_count(b'h') != 0);
-        }
+    let unset = arguments.flag_count(b'u') != 0;
+    let clear = arguments.flag_count(b'r') != 0;
+    if unset && value.is_some() {
+        ctx.error_fmt(|message| message.bytes(b"can't specify a value with -u"));
+        return Err(CmdError);
     }
-    return retval;
+    if clear && value.is_some() {
+        ctx.error_fmt(|message| message.bytes(b"can't specify a value with -r"));
+        return Err(CmdError);
+    }
+    if !unset && !clear && value.is_none() {
+        ctx.error_fmt(|message| message.bytes(b"no value specified"));
+        return Err(CmdError);
+    }
+
+    let hidden = arguments.flag_count(b'h') != 0;
+    let apply = |environment: &mut Environment| {
+        if unset {
+            environment.unset(name);
+        } else if clear {
+            environment.clear(name);
+        } else {
+            environment.set(name, value.expect("the value was checked"), hidden);
+        }
+    };
+    if arguments.flag_count(b'g') != 0 {
+        let state = ctx
+            .core_handle()
+            .state();
+        apply(
+            &mut state
+                .global_environment()
+                .borrow_mut(),
+        );
+        return Ok(CmdFlow::Normal);
+    }
+    if target
+        .session()
+        .is_null()
+    {
+        if let Some(target_name) = arguments.get(b't') {
+            ctx.error_fmt(|message| {
+                message.bytes(b"no such session: ");
+                message.bytes(target_name);
+            });
+        } else {
+            ctx.error_fmt(|message| message.bytes(b"no current session"));
+        }
+        return Err(CmdError);
+    }
+    apply(&mut (*target.session()).environ);
+    Ok(CmdFlow::Normal)
 }

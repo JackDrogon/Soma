@@ -1,30 +1,29 @@
-pub use crate::app::server_client::client;
+pub use crate::app::server_client::Client;
 use crate::app::server_client::{server_client_remove_pane, server_client_set_session};
-pub use crate::command::cmd_find::cmd_find_state;
-use crate::command::cmd_find::{FindFlags, cmd_find_from_pane};
+use crate::config::options::{OptionOwner, number as option_number, string as option_string};
 use crate::format::draw::format_draw;
-use crate::format::format_single_bytes;
-pub use crate::mux::session::session;
+use crate::format::format_single;
+pub use crate::mux::session::Session;
 use crate::mux::session::{
-    session_attach, session_destroy, session_detach, session_group, session_group_contains, session_group_count,
-    session_has, session_next_session, session_previous_session, session_renumber_windows, session_select,
-    sessions_first, sessions_next,
+    session_attach, session_destroy, session_detach, session_group_contains, session_group_count, session_has,
+    session_next_session, session_previous_session, session_renumber_windows, session_select, sessions_first,
+    sessions_next,
 };
 use crate::mux::window::PaneFlags;
 
-pub use crate::mux::window::{window, window_pane, winlink};
+pub use crate::mux::window::{Pane, WinLink, Window};
 use crate::terminal::colour::Colour;
 use crate::terminal::grid::{Cell, grid_default_cell};
 use crate::terminal::screen::ScreenMode;
 pub use crate::terminal::screen_write::ScreenWriter;
 use crate::terminal::tty::tty_stop_tty;
-use crate::ui::sort::{sort_criteria, sort_order};
+use crate::ui::sort::{SortCriteria, SortOrder};
+use bstr::BString;
+use nix::errno::Errno;
 use std::ptr;
 
-use crate::app::server::{clients as server_clients, marked_pane_state};
-pub use crate::events::payload::event_payload;
-use crate::events::payload::{event_payload_create, event_payload_set_target};
-use crate::events::{events_fire, events_fire_winlink};
+use crate::app::server::{marked_pane_state, server_clients, update_marked_pane_state};
+use crate::events::{Notification, NotificationData, events_fire};
 use crate::mux::layout::layout_close_pane;
 
 use crate::mux::window::{
@@ -37,214 +36,188 @@ use crate::terminal::screen_write::{screen_write_cursormove, screen_write_linefe
 use crate::app::tmux::{c_bytes, sig2name};
 use crate::ipc::codec::{MAX_IMSGSIZE, WIRE_HEADER_LEN};
 use crate::mux::resize::recalculate_sizes;
-use crate::platform::bytes::build_c_string_or_fatal;
-use crate::platform::libc_bindings::{memcpy, time};
-use crate::platform::xmalloc::xasprintf;
-pub const WINLINK_BELL: i32 = 0x1 as i32;
-pub const WINLINK_ACTIVITY: i32 = 0x2 as i32;
-pub const WINLINK_SILENCE: i32 = 0x4 as i32;
+use crate::platform::bytes::{ByteWriter, try_build_bytes};
+use crate::platform::libc_bindings::{free, time};
+pub const WINLINK_BELL: i32 = 0x1;
+pub const WINLINK_ACTIVITY: i32 = 0x2;
+pub const WINLINK_SILENCE: i32 = 0x4;
 pub const WINLINK_ALERTFLAGS: i32 = WINLINK_BELL | WINLINK_ACTIVITY | WINLINK_SILENCE;
-pub const CLIENT_EXIT: i32 = 0x4 as i32;
-pub const CLIENT_REDRAWWINDOW: i32 = 0x8 as i32;
-pub const CLIENT_REDRAWSTATUS: i32 = 0x10 as i32;
-pub const CLIENT_SUSPENDED: i32 = 0x40 as i32;
-pub const CLIENT_REDRAWBORDERS: i32 = 0x400 as i32;
-pub const CLIENT_CONTROL: i32 = 0x2000 as i32;
-pub const CLIENT_REDRAWSTATUSALWAYS: i32 = 0x1000000 as i32;
-pub const CLIENT_REDRAWOVERLAY: i32 = 0x2000000 as i32;
-pub const CLIENT_REDRAWMENU: i32 = 0x20000000 as i32;
-pub const CLIENT_NO_DETACH_ON_DESTROY: u64 = 0x8000000000 as u64;
-pub const CLIENT_ALLREDRAWFLAGS: i32 = CLIENT_REDRAWWINDOW
-    | CLIENT_REDRAWSTATUS
-    | CLIENT_REDRAWSTATUSALWAYS
-    | CLIENT_REDRAWBORDERS
-    | CLIENT_REDRAWOVERLAY
-    | CLIENT_REDRAWMENU;
-unsafe fn server_fire_pane_exit(mut name: *const ::core::ffi::c_char, mut wp: *mut window_pane) {
-    let mut ep: *mut event_payload = ptr::null_mut();
-    let mut target = cmd_find_state::default();
-    let mut status: i32 = (*wp).status;
-    let mut signame: *const ::core::ffi::c_char = ptr::null();
+
+enum PaneExitNotification {
+    Died,
+    Exited,
+}
+
+unsafe fn server_fire_pane_exit(kind: PaneExitNotification, pane: &mut Pane) {
+    let status = pane.status;
     // C `WIFSIGNALED`: truncate to i8 so bit 7 of the 7-bit status becomes the sign.
-    if ((status & 0x7f) + 1) as i8 as i32 >> 1 as i32 > 0 as i32 {
-        signame = sig2name(status & 0x7f as i32);
-    }
-    ep = event_payload_create();
-    cmd_find_from_pane(&mut target, wp, FindFlags::empty());
-    event_payload_set_target(ep, &target);
-    let payload = &mut *ep;
-    payload.set_pane(b"pane", &mut *wp);
-    let pane = &*wp;
+    let signal_name = if ((status & 0x7f) + 1) as i8 as i32 >> 1 > 0 {
+        Some(sig2name(status & 0x7f))
+    } else {
+        None
+    };
+    let mut payload = NotificationData::for_pane(pane);
+    payload.set_pane(b"pane", pane);
     payload.set_window(b"window", &*pane.window());
-    if status & 0x7f as i32 == 0 as i32 {
-        payload.set_int(b"exit_status", (status & 0xff00 as i32) >> 8 as i32);
-    } else if ((status & 0x7f) + 1) as i8 as i32 >> 1 as i32 > 0 as i32 {
-        payload.set(b"exit_signal", c_bytes!(signame));
+    if status & 0x7f == 0 {
+        payload.set_int(b"exit_status", (status & 0xff00) >> 8);
+    } else if let Some(signal_name) = signal_name {
+        payload.set(b"exit_signal", &signal_name);
     }
-    payload.set_int(b"exit_success", (status == 0 as i32) as i32);
-    events_fire(name, ep);
+    payload.set_int(b"exit_success", i32::from(status == 0));
+    let notification = match kind {
+        PaneExitNotification::Died => Notification::PaneDied(payload),
+        PaneExitNotification::Exited => Notification::PaneExited(payload),
+    };
+    events_fire(notification);
 }
-pub unsafe fn server_redraw_client(mut c: *mut client) {
-    (*c).flags |= CLIENT_ALLREDRAWFLAGS as u64;
+pub unsafe fn server_redraw_client(client_pointer: *mut Client) {
+    let client = &mut *client_pointer;
+    client
+        .flags
+        .insert(crate::app::server_client::ClientFlags::ALL_REDRAW);
 }
-pub unsafe fn server_status_client(mut c: *mut client) {
-    (*c).flags |= CLIENT_REDRAWSTATUS as u64;
+pub unsafe fn server_status_client(client_pointer: *mut Client) {
+    let client = &mut *client_pointer;
+    client
+        .flags
+        .insert(crate::app::server_client::ClientFlags::REDRAW_STATUS);
 }
-pub unsafe fn server_redraw_session(mut s: *mut session) {
-    let mut c: *mut client = ptr::null_mut();
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if (*c).session == s {
-            server_redraw_client(c);
+pub unsafe fn server_redraw_session(session_pointer: *mut Session) {
+    for client_pointer in server_clients!(snapshot) {
+        let client = &*client_pointer;
+        if client.session() == session_pointer {
+            server_redraw_client(client_pointer);
         }
-        c = (*c)
-            .entry
-            .tqe_next;
     }
 }
-pub unsafe fn server_redraw_session_group(mut s: *mut session) {
-    let mut sg: *mut session_group = ptr::null_mut();
-    sg = session_group_contains(s);
-    if sg.is_null() {
-        server_redraw_session(s);
+pub unsafe fn server_redraw_session_group(session_pointer: *mut Session) {
+    let group_pointer = session_group_contains(session_pointer);
+    if group_pointer.is_null() {
+        server_redraw_session(session_pointer);
     } else {
-        s = crate::mux::session::session_group_member(sg, 0);
-        while !s.is_null() {
-            server_redraw_session(s);
-            s = crate::mux::session::session_group_next_member(sg, s);
+        let mut member_pointer = crate::mux::session::session_group_member(group_pointer, 0);
+        while !member_pointer.is_null() {
+            server_redraw_session(member_pointer);
+            member_pointer = crate::mux::session::session_group_next_member(group_pointer, member_pointer);
         }
     };
 }
-pub unsafe fn server_status_session(mut s: *mut session) {
-    let mut c: *mut client = ptr::null_mut();
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if (*c).session == s {
-            server_status_client(c);
+pub unsafe fn server_status_session(session_pointer: *mut Session) {
+    for client_pointer in server_clients!(snapshot) {
+        let client = &*client_pointer;
+        if client.session() == session_pointer {
+            server_status_client(client_pointer);
         }
-        c = (*c)
-            .entry
-            .tqe_next;
     }
 }
-pub unsafe fn server_status_session_group(mut s: *mut session) {
-    let mut sg: *mut session_group = ptr::null_mut();
-    sg = session_group_contains(s);
-    if sg.is_null() {
-        server_status_session(s);
+pub unsafe fn server_status_session_group(session_pointer: *mut Session) {
+    let group_pointer = session_group_contains(session_pointer);
+    if group_pointer.is_null() {
+        server_status_session(session_pointer);
     } else {
-        s = crate::mux::session::session_group_member(sg, 0);
-        while !s.is_null() {
-            server_status_session(s);
-            s = crate::mux::session::session_group_next_member(sg, s);
+        let mut member_pointer = crate::mux::session::session_group_member(group_pointer, 0);
+        while !member_pointer.is_null() {
+            server_status_session(member_pointer);
+            member_pointer = crate::mux::session::session_group_next_member(group_pointer, member_pointer);
         }
     };
 }
-pub unsafe fn server_redraw_window(mut w: *mut window) {
-    let mut c: *mut client = ptr::null_mut();
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if let Some(session) = (*c)
-            .session
+pub unsafe fn server_redraw_window(window_pointer: *mut Window) {
+    for client_pointer in server_clients!(snapshot) {
+        let client = &*client_pointer;
+        if let Some(session) = client
+            .session()
             .as_ref()
             && let Some(current) = session
                 .current()
                 .as_ref()
-            && current.window() == w
+            && current.window() == window_pointer
         {
-            server_redraw_client(c);
+            server_redraw_client(client_pointer);
         }
-        c = (*c)
-            .entry
-            .tqe_next;
     }
 }
-pub unsafe fn server_redraw_window_menu(mut w: *mut window) {
-    let mut c: *mut client = ptr::null_mut();
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if let Some(session) = (*c)
-            .session
+pub unsafe fn server_redraw_window_menu(window_pointer: *mut Window) {
+    for client_pointer in server_clients!(snapshot) {
+        let client = &mut *client_pointer;
+        if let Some(session) = client
+            .session()
             .as_ref()
             && let Some(current) = session
                 .current()
                 .as_ref()
-            && current.window() == w
+            && current.window() == window_pointer
         {
-            (*c).flags |= CLIENT_REDRAWMENU as u64;
+            client
+                .flags
+                .insert(crate::app::server_client::ClientFlags::REDRAW_MENU);
         }
-        c = (*c)
-            .entry
-            .tqe_next;
     }
 }
-pub unsafe fn server_redraw_window_borders(mut w: *mut window) {
-    let mut c: *mut client = ptr::null_mut();
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if let Some(session) = (*c)
-            .session
+pub unsafe fn server_redraw_window_borders(window_pointer: *mut Window) {
+    for client_pointer in server_clients!(snapshot) {
+        let client = &mut *client_pointer;
+        if let Some(session) = client
+            .session()
             .as_ref()
             && let Some(current) = session
                 .current()
                 .as_ref()
-            && current.window() == w
+            && current.window() == window_pointer
         {
-            (*c).flags |= CLIENT_REDRAWBORDERS as u64;
+            client
+                .flags
+                .insert(crate::app::server_client::ClientFlags::REDRAW_BORDERS);
         }
-        c = (*c)
-            .entry
-            .tqe_next;
     }
 }
-pub unsafe fn server_status_window(mut w: *mut window) {
-    let mut s: *mut session = ptr::null_mut();
-    s = sessions_first();
-    while !s.is_null() {
-        if session_has(s, w) != 0 {
-            server_status_session(s);
+pub unsafe fn server_status_window(window_pointer: *mut Window) {
+    let mut session_pointer = sessions_first();
+    while !session_pointer.is_null() {
+        if session_has(session_pointer, window_pointer) != 0 {
+            server_status_session(session_pointer);
         }
-        s = sessions_next(s);
+        session_pointer = sessions_next(session_pointer);
     }
 }
 pub unsafe fn server_lock() {
-    let mut c: *mut client = ptr::null_mut();
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if !(*c)
-            .session
+    for client_pointer in server_clients!(snapshot) {
+        let client = &*client_pointer;
+        if !client
+            .session()
             .is_null()
         {
-            server_lock_client(c);
+            server_lock_client(client_pointer);
         }
-        c = (*c)
-            .entry
-            .tqe_next;
     }
 }
-pub unsafe fn server_lock_session(mut s: *mut session) {
-    let mut c: *mut client = ptr::null_mut();
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if (*c).session == s {
-            server_lock_client(c);
+pub unsafe fn server_lock_session(session_pointer: *mut Session) {
+    for client_pointer in server_clients!(snapshot) {
+        let client = &*client_pointer;
+        if client.session() == session_pointer {
+            server_lock_client(client_pointer);
         }
-        c = (*c)
-            .entry
-            .tqe_next;
     }
 }
-pub unsafe fn server_lock_client(mut c: *mut client) {
-    let client = &mut *c;
-    if client.flags & CLIENT_CONTROL as u64 != 0 {
+pub unsafe fn server_lock_client(client_pointer: *mut Client) {
+    let client = &mut *client_pointer;
+    if client
+        .flags
+        .intersects(crate::app::server_client::ClientFlags::CONTROL)
+    {
         return;
     }
-    if client.flags & CLIENT_SUSPENDED as u64 != 0 {
+    if client
+        .flags
+        .intersects(crate::app::server_client::ClientFlags::SUSPENDED)
+    {
         return;
     }
-    let session = &*client.session;
-    let options = &mut *session.options;
-    let command = options.string(b"lock-command");
+    let session = &*client.session();
+    let model = session.model();
+    let owner = session.option_owner();
+    let command = option_string(model.state(), owner, b"lock-command");
     if command.is_empty() || command.len() + 1 > (MAX_IMSGSIZE as usize) - WIRE_HEADER_LEN {
         return;
     }
@@ -255,183 +228,194 @@ pub unsafe fn server_lock_client(mut c: *mut client) {
     command.push(0);
     native_tty.pending_lock = Some(command);
 }
-pub unsafe fn server_kill_pane(mut wp: *mut window_pane) {
-    let pane = &*wp;
-    let mut w: *mut window = pane.window();
-    if window_count_panes(w, 1 as i32) == 1 as u32 {
-        server_kill_window(w, 1 as i32);
+pub unsafe fn server_kill_pane(pane_pointer: *mut Pane) {
+    let pane = &*pane_pointer;
+    let window_pointer = pane.window();
+    if window_count_panes(window_pointer, 1) == 1 {
+        server_kill_window(window_pointer, true);
         recalculate_sizes();
     } else {
         window_push_zoom(
-            w,
-            0 as i32,
-            pane.flags
-                .contains(PaneFlags::FLOATOVERZOOM) as i32,
+            window_pointer,
+            0,
+            i32::from(
+                pane.flags
+                    .contains(PaneFlags::FLOATOVERZOOM),
+            ),
         );
-        server_client_remove_pane(wp);
-        layout_close_pane(wp);
-        window_remove_pane(w, wp);
-        window_pop_zoom(w);
-        server_redraw_window(w);
+        server_client_remove_pane(pane_pointer);
+        layout_close_pane(pane_pointer);
+        window_remove_pane(window_pointer, pane_pointer);
+        window_pop_zoom(window_pointer);
+        server_redraw_window(window_pointer);
     };
 }
-pub unsafe fn server_kill_window(mut w: *mut window, mut renumber: ::core::ffi::c_int) {
-    let mut s: *mut session = ptr::null_mut();
-    let mut s1: *mut session = ptr::null_mut();
-    let mut wl: *mut winlink = ptr::null_mut();
-    window_add_ref(w, b"server_kill_window\0".as_ptr() as *const ::core::ffi::c_char);
-    s = sessions_first();
-    while !s.is_null() && {
-        s1 = sessions_next(s);
-        1 as i32 != 0
-    } {
-        if session_has(s, w) != 0 {
-            server_unzoom_window(w);
+pub unsafe fn server_kill_window(window_pointer: *mut Window, renumber: bool) {
+    window_add_ref(window_pointer, c"server_kill_window".as_ptr());
+    let mut session_pointer = sessions_first();
+    while !session_pointer.is_null() {
+        let next_session = sessions_next(session_pointer);
+        if session_has(session_pointer, window_pointer) != 0 {
+            server_unzoom_window(window_pointer);
             loop {
-                wl = winlink_find_by_window(&raw mut (*s).windows, w);
-                if wl.is_null() {
+                let session = &mut *session_pointer;
+                let winlink_pointer = winlink_find_by_window(&raw mut session.windows, window_pointer);
+                if winlink_pointer.is_null() {
                     break;
                 }
-                if session_detach(s, wl) != 0 {
-                    server_destroy_session_group(s);
+                if session_detach(session_pointer, winlink_pointer) != 0 {
+                    server_destroy_session_group(session_pointer);
                     break;
                 } else {
-                    server_redraw_session_group(s);
+                    server_redraw_session_group(session_pointer);
                 }
             }
-            if renumber != 0 {
-                server_renumber_session(s);
+            if renumber {
+                server_renumber_session(session_pointer);
             }
         }
-        s = s1;
+        session_pointer = next_session;
     }
     recalculate_sizes();
-    window_remove_ref(w, b"server_kill_window\0".as_ptr() as *const ::core::ffi::c_char);
+    window_remove_ref(window_pointer, c"server_kill_window".as_ptr());
 }
-pub unsafe fn server_renumber_session(mut s: *mut session) {
-    let mut sg: *mut session_group = ptr::null_mut();
-    let session = &mut *s;
-    let options = &mut *session.options;
-    if options.number(b"renumber-windows") != 0 {
-        sg = session_group_contains(s);
-        if !sg.is_null() {
-            s = crate::mux::session::session_group_member(sg, 0);
-            while !s.is_null() {
-                session_renumber_windows(s);
-                s = crate::mux::session::session_group_next_member(sg, s);
+pub unsafe fn server_renumber_session(session_pointer: *mut Session) {
+    let session = &mut *session_pointer;
+    let model = session.model();
+    let owner = session.option_owner();
+    if option_number(model.state(), owner, b"renumber-windows") != 0 {
+        let group_pointer = session_group_contains(session_pointer);
+        if !group_pointer.is_null() {
+            let mut member_pointer = crate::mux::session::session_group_member(group_pointer, 0);
+            while !member_pointer.is_null() {
+                session_renumber_windows(member_pointer);
+                member_pointer = crate::mux::session::session_group_next_member(group_pointer, member_pointer);
             }
         } else {
-            session_renumber_windows(s);
+            session_renumber_windows(session_pointer);
         }
     }
 }
 pub unsafe fn server_renumber_all() {
-    let mut s: *mut session = ptr::null_mut();
-    s = sessions_first();
-    while !s.is_null() {
-        server_renumber_session(s);
-        s = sessions_next(s);
+    let mut session_pointer = sessions_first();
+    while !session_pointer.is_null() {
+        server_renumber_session(session_pointer);
+        session_pointer = sessions_next(session_pointer);
     }
 }
+
+fn link_window_error(build: impl FnOnce(&mut ByteWriter)) -> BString {
+    let message = match try_build_bytes(build) {
+        Ok(message) => message,
+        Err(_) => crate::fatal!(Errno::ENOMEM, "xvasprintf"),
+    };
+    BString::from(message)
+}
+
+unsafe fn session_attach_result(
+    session_pointer: *mut Session,
+    window_pointer: *mut Window,
+    index: i32,
+) -> Result<*mut WinLink, BString> {
+    let mut cause = ptr::null_mut();
+    let winlink_pointer = session_attach(session_pointer, window_pointer, index, &raw mut cause);
+    if !winlink_pointer.is_null() {
+        return Ok(winlink_pointer);
+    }
+    let error = BString::from(c_bytes!(cause));
+    free(cause.cast());
+    Err(error)
+}
+
 pub unsafe fn server_link_window(
-    mut src: *mut session,
-    mut srcwl: *mut winlink,
-    mut dst: *mut session,
-    mut dstidx: ::core::ffi::c_int,
-    mut killflag: ::core::ffi::c_int,
-    mut selectflag: ::core::ffi::c_int,
-    mut cause: *mut *mut ::core::ffi::c_char,
-) -> ::core::ffi::c_int {
-    let mut dstwl: *mut winlink = ptr::null_mut();
-    let mut srcsg: *mut session_group = ptr::null_mut();
-    let mut dstsg: *mut session_group = ptr::null_mut();
-    srcsg = session_group_contains(src);
-    dstsg = session_group_contains(dst);
-    if src != dst && !srcsg.is_null() && !dstsg.is_null() && srcsg == dstsg {
-        xasprintf(cause, b"sessions are grouped\0".as_ptr() as *const ::core::ffi::c_char);
-        return -1 as i32;
+    source_session: *mut Session,
+    source_winlink: *mut WinLink,
+    destination_session: *mut Session,
+    destination_index: Option<i32>,
+    kill_existing: bool,
+    mut select: bool,
+) -> Result<(), BString> {
+    let source_group = session_group_contains(source_session);
+    let destination_group = session_group_contains(destination_session);
+    if source_session != destination_session && !source_group.is_null() && source_group == destination_group {
+        return Err(link_window_error(|message| message.bytes(b"sessions are grouped")));
     }
-    // Only the destination link and session change below; the source link is read.
-    let source = &*srcwl;
-    dstwl = ptr::null_mut();
-    if dstidx != -1 as i32 {
-        dstwl = winlink_find_by_index(&raw mut (*dst).windows, dstidx);
-    }
-    if let Some(existing) = dstwl.as_ref() {
-        if existing.window() == source.window() {
-            xasprintf(cause, b"same index: %d\0".as_ptr() as *const ::core::ffi::c_char, dstidx);
-            return -1 as i32;
-        }
-        if killflag != 0 {
-            events_fire_winlink(b"window-unlinked\0".as_ptr() as *const ::core::ffi::c_char, dstwl);
-            (*dstwl).flags &= !WINLINK_ALERTFLAGS;
-            winlink_stack_remove(&raw mut (*dst).lastw, dstwl);
-            winlink_remove(&raw mut (*dst).windows, dstwl);
-            let destination = &mut *dst;
-            if dstwl == destination.current() {
-                selectflag = 1 as i32;
-                destination.assign_current(None);
+    let source_window = (*source_winlink).window();
+    if let Some(index) = destination_index {
+        let destination = &mut *destination_session;
+        let existing_winlink = winlink_find_by_index(&raw mut destination.windows, index);
+        if let Some(existing) = existing_winlink.as_ref() {
+            if existing.window() == source_window {
+                return Err(link_window_error(|message| message.write_fmt(format_args!("same index: {index}"))));
+            }
+            if kill_existing {
+                events_fire(Notification::WindowUnlinked(NotificationData::for_winlink(&mut *existing_winlink)));
+                (*existing_winlink).flags &= !WINLINK_ALERTFLAGS;
+                let destination = &mut *destination_session;
+                winlink_stack_remove(&raw mut destination.lastw, existing_winlink);
+                winlink_remove(&raw mut destination.windows, existing_winlink);
+                if existing_winlink == destination.current() {
+                    select = true;
+                    destination.assign_current(None);
+                }
             }
         }
     }
-    if dstidx == -1 as i32 {
-        let destination = &mut *dst;
-        let options = &mut *destination.options;
-        dstidx = (-1 as i64 - options.number(b"base-index")) as i32;
+    let destination_index = match destination_index {
+        Some(index) => index,
+        None => {
+            let destination = &mut *destination_session;
+            let model = destination.model();
+            let owner = destination.option_owner();
+            (-1 - option_number(model.state(), owner, b"base-index")) as i32
+        }
+    };
+    let destination_winlink = session_attach_result(destination_session, source_window, destination_index)?;
+    if marked_pane_state().winlink() == source_winlink {
+        update_marked_pane_state(|marked| marked.set_winlink(destination_winlink.as_ref()));
     }
-    dstwl = session_attach(dst, source.window(), dstidx, cause);
-    if dstwl.is_null() {
-        return -1 as i32;
+    if select {
+        session_select(destination_session, (*destination_winlink).idx);
     }
-    let marked = marked_pane_state();
-    if marked.winlink() == srcwl {
-        marked.set_winlink(dstwl.as_ref());
-    }
-    if selectflag != 0 {
-        session_select(dst, (*dstwl).idx);
-    }
-    server_redraw_session_group(dst);
-    return 0 as i32;
+    server_redraw_session_group(destination_session);
+    Ok(())
 }
-pub unsafe fn server_unlink_window(mut s: *mut session, mut wl: *mut winlink) {
-    if session_detach(s, wl) != 0 {
-        server_destroy_session_group(s);
+pub unsafe fn server_unlink_window(session_pointer: *mut Session, winlink_pointer: *mut WinLink) {
+    if session_detach(session_pointer, winlink_pointer) != 0 {
+        server_destroy_session_group(session_pointer);
     } else {
-        server_redraw_session_group(s);
+        server_redraw_session_group(session_pointer);
     };
 }
-pub unsafe fn server_destroy_pane(mut wp: *mut window_pane, mut notify: ::core::ffi::c_int) {
-    match window_pane_request_server_destroy(wp, notify != 0) {
-        PaneLifecycleResult::Ready => server_destroy_pane_after_close(wp, notify),
+pub unsafe fn server_destroy_pane(pane_pointer: *mut Pane, notify: bool) {
+    match window_pane_request_server_destroy(pane_pointer, notify) {
+        PaneLifecycleResult::Ready => server_destroy_pane_after_close(pane_pointer, notify),
         PaneLifecycleResult::Pending | PaneLifecycleResult::Busy => {}
     }
 }
 
-pub(crate) unsafe fn server_destroy_pane_after_close(mut wp: *mut window_pane, mut notify: i32) {
-    let pane = &*wp;
-    let mut w: *mut window = pane.window();
-    let mut ctx = ScreenWriter::default();
-    let mut gc: Cell = Cell::default();
-    let mut remain_on_exit: i32 = 0;
-    let grid = &*pane
+pub(crate) unsafe fn server_destroy_pane_after_close(pane_pointer: *mut Pane, notify: bool) {
+    let pane = &*pane_pointer;
+    let window_pointer = pane.window();
+    let grid = pane
         .base
-        .grid;
-    let mut sx: u32 = grid.width;
-    let mut sy: u32 = grid.height;
+        .grid();
+    let width = grid.width;
+    let height = grid.height;
     if !pane
         .flags
         .contains(PaneFlags::STATUSREADY)
     {
         return;
     }
-    let options = &mut *(*wp).options;
-    remain_on_exit = options.number(b"remain-on-exit") as i32;
+    let model = pane.model();
+    let owner = OptionOwner::Pane(pane.model_key());
+    let remain_on_exit = option_number(model.state(), owner, b"remain-on-exit");
     's_157: {
         match remain_on_exit {
             2 | 4 => {
-                if (*wp).status & 0x7f as i32 == 0 as i32
-                    && ((*wp).status & 0xff00 as i32) >> 8 as i32 == 0 as i32
-                {
+                let status = (*pane_pointer).status;
+                if status & 0x7f == 0 && (status & 0xff00) >> 8 == 0 {
                     break 's_157;
                 }
             }
@@ -440,246 +424,204 @@ pub(crate) unsafe fn server_destroy_pane_after_close(mut wp: *mut window_pane, m
                 break 's_157;
             }
         }
-        if (*wp)
+        if (*pane_pointer)
             .flags
             .contains(PaneFlags::STATUSDRAWN)
         {
             return;
         }
-        (*wp)
+        (*pane_pointer)
             .flags
             .insert(PaneFlags::STATUSDRAWN);
-        (*wp).dead_time = Some(time(ptr::null_mut()));
-        if notify != 0 {
-            server_fire_pane_exit(b"pane-died\0".as_ptr() as *const ::core::ffi::c_char, wp);
+        (*pane_pointer).dead_time = Some(time(ptr::null_mut()));
+        if notify {
+            server_fire_pane_exit(PaneExitNotification::Died, &mut *pane_pointer);
         }
-        let options = &mut *(*wp).options;
-        let format = options.string(b"remain-on-exit-format");
+        let format = option_string(model.state(), owner, b"remain-on-exit-format");
         if !format.is_empty() {
-            ctx = ScreenWriter::start_pane(wp, &raw mut (*wp).base);
-            let last_row = sy - 1;
-            screen_write_scrollregion(&raw mut ctx, 0, last_row);
-            screen_write_cursormove(&raw mut ctx, Some(0), Some(last_row), false);
-            screen_write_linefeed(&raw mut ctx, 1 as i32, Colour::Default);
-            memcpy(
-                &raw mut gc as *mut ::core::ffi::c_void,
-                &raw const grid_default_cell as *const ::core::ffi::c_void,
-                size_of::<Cell>(),
-            );
-            let expanded = format_single_bytes(
-                (*wp)
-                    .model
-                    .expect("remain-on-exit pane missing model handle"),
-                ptr::null_mut(),
+            let mut writer = ScreenWriter::start_pane(pane_pointer, &mut (*pane_pointer).base);
+            let mut cell: Cell = grid_default_cell;
+            let last_row = height - 1;
+            screen_write_scrollregion(&mut writer, 0, last_row);
+            screen_write_cursormove(&mut writer, Some(0), Some(last_row), false);
+            screen_write_linefeed(&mut writer, 1, Colour::Default);
+            let expanded = format_single(
+                (*pane_pointer).model(),
+                None,
                 &format,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 ptr::null_mut(),
-                wp,
+                pane_pointer,
             );
-            format_draw(
-                &raw mut ctx,
-                &raw mut gc,
-                sx,
-                build_c_string_or_fatal(|writer| writer.bytes(&expanded)).as_ptr(),
-                ptr::null_mut(),
-                0 as i32,
-            );
-            ctx.finish();
+            format_draw(&mut writer, &cell, width, &expanded, None, false);
+            writer.finish();
         }
-        (*wp)
+        (*pane_pointer)
             .base
             .mode
             .remove(ScreenMode::CURSOR);
-        (*wp)
+        (*pane_pointer)
             .flags
             .insert(PaneFlags::REDRAW);
         return;
     }
-    if notify != 0 {
-        server_fire_pane_exit(b"pane-exited\0".as_ptr() as *const ::core::ffi::c_char, wp);
+    if notify {
+        server_fire_pane_exit(PaneExitNotification::Exited, &mut *pane_pointer);
     }
     window_push_zoom(
-        w,
-        0 as i32,
-        (*wp)
-            .flags
-            .contains(PaneFlags::FLOATOVERZOOM) as i32,
+        window_pointer,
+        0,
+        i32::from(
+            (*pane_pointer)
+                .flags
+                .contains(PaneFlags::FLOATOVERZOOM),
+        ),
     );
-    server_client_remove_pane(wp);
-    layout_close_pane(wp);
-    window_remove_pane(w, wp);
-    if crate::mux::window::window_pane_first(w).is_null() {
-        server_kill_window(w, 1 as i32);
+    server_client_remove_pane(pane_pointer);
+    layout_close_pane(pane_pointer);
+    window_remove_pane(window_pointer, pane_pointer);
+    if crate::mux::window::window_pane_first(window_pointer).is_null() {
+        server_kill_window(window_pointer, true);
     } else {
-        window_pop_zoom(w);
-        server_redraw_window(w);
+        window_pop_zoom(window_pointer);
+        server_redraw_window(window_pointer);
     };
 }
-unsafe fn server_destroy_session_group(mut s: *mut session) {
-    let mut sg: *mut session_group = ptr::null_mut();
-    let mut s1: *mut session = ptr::null_mut();
-    sg = session_group_contains(s);
-    if sg.is_null() {
-        server_destroy_session(s);
-        session_destroy(s, 1 as i32, b"server_destroy_session_group\0".as_ptr() as *const ::core::ffi::c_char);
+unsafe fn server_destroy_session_group(session_pointer: *mut Session) {
+    let group_pointer = session_group_contains(session_pointer);
+    if group_pointer.is_null() {
+        server_destroy_session(session_pointer);
+        session_destroy(session_pointer, 1, c"server_destroy_session_group".as_ptr());
     } else {
-        s = crate::mux::session::session_group_member(sg, 0);
-        while !s.is_null() && {
-            s1 = crate::mux::session::session_group_next_member(sg, s);
-            1 as i32 != 0
-        } {
-            server_destroy_session(s);
-            session_destroy(
-                s,
-                1 as i32,
-                b"server_destroy_session_group\0".as_ptr() as *const ::core::ffi::c_char,
-            );
-            s = s1;
+        let mut member_pointer = crate::mux::session::session_group_member(group_pointer, 0);
+        while !member_pointer.is_null() {
+            let next_member = crate::mux::session::session_group_next_member(group_pointer, member_pointer);
+            server_destroy_session(member_pointer);
+            session_destroy(member_pointer, 1, c"server_destroy_session_group".as_ptr());
+            member_pointer = next_member;
         }
     };
 }
 unsafe fn server_find_session(
-    mut s: *mut session,
-    mut f: Option<unsafe fn(*mut session, *mut session) -> i32>,
-) -> *mut session {
-    let mut s_loop: *mut session = ptr::null_mut();
-    let mut s_out: *mut session = ptr::null_mut();
-    s_loop = sessions_first();
-    while !s_loop.is_null() {
-        if s_loop != s && f.expect("non-null function pointer")(s_loop, s_out) != 0 {
-            s_out = s_loop;
+    excluded: *mut Session,
+    is_better: fn(&Session, Option<&Session>) -> bool,
+) -> *mut Session {
+    let mut best: *mut Session = ptr::null_mut();
+    let mut candidate = sessions_first();
+    while !candidate.is_null() {
+        if candidate != excluded && is_better(&*candidate, best.as_ref()) {
+            best = candidate;
         }
-        s_loop = sessions_next(s_loop);
+        candidate = sessions_next(candidate);
     }
-    return s_out;
+    best
 }
-unsafe fn server_newer_session(mut s_loop: *mut session, mut s_out: *mut session) -> i32 {
-    if s_out.is_null() {
-        return 1 as i32;
-    }
-    return if (*s_loop)
-        .activity_time
-        .tv_sec
-        == (*s_out)
-            .activity_time
-            .tv_sec
-    {
-        ((*s_loop)
-            .activity_time
-            .tv_usec
-            > (*s_out)
-                .activity_time
-                .tv_usec) as i32
-    } else {
-        ((*s_loop)
-            .activity_time
-            .tv_sec
-            > (*s_out)
-                .activity_time
-                .tv_sec) as i32
+fn server_newer_session(candidate: &Session, current: Option<&Session>) -> bool {
+    let Some(current) = current else {
+        return true;
     };
+    let candidate_time = (
+        candidate
+            .activity_time
+            .tv_sec,
+        candidate
+            .activity_time
+            .tv_usec,
+    );
+    let current_time = (
+        current
+            .activity_time
+            .tv_sec,
+        current
+            .activity_time
+            .tv_usec,
+    );
+    candidate_time > current_time
 }
-unsafe fn server_newer_detached_session(mut s_loop: *mut session, mut s_out: *mut session) -> i32 {
-    if (*s_loop).attached != 0 {
-        return 0 as i32;
-    }
-    return server_newer_session(s_loop, s_out);
+fn server_newer_detached_session(candidate: &Session, current: Option<&Session>) -> bool {
+    candidate.attached == 0 && server_newer_session(candidate, current)
 }
-pub unsafe fn server_destroy_session(mut s: *mut session) {
-    let mut c: *mut client = ptr::null_mut();
-    let mut s_new: *mut session = ptr::null_mut();
-    let mut cs_new: *mut session = ptr::null_mut();
-    let mut use_s: *mut session = ptr::null_mut();
-    let mut sort_crit: sort_criteria = sort_criteria {
-        order: sort_order::SORT_NAME,
+pub unsafe fn server_destroy_session(session_pointer: *mut Session) {
+    let mut criteria = SortCriteria {
+        order: SortOrder::SORT_NAME,
         reversed: 0,
         order_seq: ptr::null_mut(),
     };
-    let mut detach_on_destroy: i32 = 0;
-    let session = &mut *s;
-    let options = &mut *session.options;
-    detach_on_destroy = options.number(b"detach-on-destroy") as i32;
-    if detach_on_destroy == 0 as i32 {
-        s_new =
-            server_find_session(s, Some(server_newer_session as unsafe fn(*mut session, *mut session) -> i32));
-    } else if detach_on_destroy == 2 as i32 {
-        s_new = server_find_session(
-            s,
-            Some(server_newer_detached_session as unsafe fn(*mut session, *mut session) -> i32),
-        );
-    } else if detach_on_destroy == 3 as i32 {
-        s_new = session_previous_session(s, &raw mut sort_crit);
-    } else if detach_on_destroy == 4 as i32 {
-        s_new = session_next_session(s, &raw mut sort_crit);
+    let session = &mut *session_pointer;
+    let model = session.model();
+    let owner = session.option_owner();
+    let detach_on_destroy = option_number(model.state(), owner, b"detach-on-destroy");
+    let mut replacement = match detach_on_destroy {
+        0 => server_find_session(session_pointer, server_newer_session),
+        2 => server_find_session(session_pointer, server_newer_detached_session),
+        3 => session_previous_session(session_pointer, &raw mut criteria),
+        4 => session_next_session(session_pointer, &raw mut criteria),
+        _ => ptr::null_mut(),
+    };
+    if replacement == session_pointer {
+        replacement = ptr::null_mut();
     }
-    if s_new == s {
-        s_new = ptr::null_mut();
-    }
-    if s_new.is_null() && (detach_on_destroy == 1 as i32 || detach_on_destroy == 2 as i32) {
-        cs_new =
-            server_find_session(s, Some(server_newer_session as unsafe fn(*mut session, *mut session) -> i32));
-    }
-    c = server_clients.tqh_first;
-    while !c.is_null() {
-        if (*c).session == s {
-            use_s = s_new;
-            if use_s.is_null() && (*c).flags as u64 & CLIENT_NO_DETACH_ON_DESTROY != 0 {
-                use_s = cs_new;
+    let fallback = if replacement.is_null() && matches!(detach_on_destroy, 1 | 2) {
+        server_find_session(session_pointer, server_newer_session)
+    } else {
+        ptr::null_mut()
+    };
+    for client_pointer in server_clients!(snapshot) {
+        let client = &mut *client_pointer;
+        if client.session() == session_pointer {
+            let mut next_session = replacement;
+            if next_session.is_null()
+                && client
+                    .flags
+                    .intersects(crate::app::server_client::ClientFlags::NO_DETACH_ON_DESTROY)
+            {
+                next_session = fallback;
             }
-            (*c).session = ptr::null_mut();
-            (*c).last_session = ptr::null_mut();
-            server_client_set_session(c, use_s);
-            if use_s.is_null() {
-                (*c).flags |= CLIENT_EXIT as u64;
+            client.set_session(None);
+            client.set_last_session(None);
+            server_client_set_session(client_pointer, next_session);
+            if next_session.is_null() {
+                client
+                    .flags
+                    .insert(crate::app::server_client::ClientFlags::EXIT);
             }
         }
-        c = (*c)
-            .entry
-            .tqe_next;
     }
     recalculate_sizes();
 }
 pub unsafe fn server_check_unattached() {
-    let mut s: *mut session = ptr::null_mut();
-    let mut sg: *mut session_group = ptr::null_mut();
-    s = sessions_first();
-    while !s.is_null() {
-        's_8: {
-            if (*s).attached == 0 as u32 {
-                let session = &mut *s;
-                let options = &mut *session.options;
-                match options.number(b"destroy-unattached") {
-                    0 => {
-                        break 's_8;
-                    }
-                    2 => {
-                        sg = session_group_contains(s);
-                        if sg.is_null() || session_group_count(sg) <= 1 as u32 {
-                            break 's_8;
-                        }
-                    }
-                    3 => {
-                        sg = session_group_contains(s);
-                        if !sg.is_null() && session_group_count(sg) == 1 as u32 {
-                            break 's_8;
-                        }
-                    }
-                    1 | _ => {}
+    let mut session_pointer = sessions_first();
+    while !session_pointer.is_null() {
+        let next_session = sessions_next(session_pointer);
+        let session = &mut *session_pointer;
+        let destroy = if session.attached != 0 {
+            false
+        } else {
+            let model = session.model();
+            let owner = session.option_owner();
+            match option_number(model.state(), owner, b"destroy-unattached") {
+                0 => false,
+                2 => {
+                    let group = session_group_contains(session_pointer);
+                    !group.is_null() && session_group_count(group) > 1
                 }
-                server_destroy_session(s);
-                session_destroy(
-                    s,
-                    1 as i32,
-                    b"server_check_unattached\0".as_ptr() as *const ::core::ffi::c_char,
-                );
+                3 => {
+                    let group = session_group_contains(session_pointer);
+                    group.is_null() || session_group_count(group) != 1
+                }
+                _ => true,
             }
+        };
+        if destroy {
+            server_destroy_session(session_pointer);
+            session_destroy(session_pointer, 1, c"server_check_unattached".as_ptr());
         }
-        s = sessions_next(s);
+        session_pointer = next_session;
     }
 }
-pub unsafe fn server_unzoom_window(mut w: *mut window) {
-    if window_unzoom(w, 1 as i32) == 0 as i32 {
-        server_redraw_window(w);
+pub unsafe fn server_unzoom_window(window_pointer: *mut Window) {
+    if window_unzoom(window_pointer, 1) == 0 {
+        server_redraw_window(window_pointer);
     }
 }

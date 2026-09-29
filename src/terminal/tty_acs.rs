@@ -1,6 +1,4 @@
-use crate::app::server_client::CLIENT_UTF8;
-use crate::terminal::tty::{tty, tty_code_code};
-use crate::terminal::tty_term::{tty_term_has, tty_term_number};
+use crate::terminal::tty::{Tty, TtyCode};
 use crate::terminal::utf8::Utf8Char;
 use std::slice;
 
@@ -158,17 +156,18 @@ pub fn tty_acs_rounded_borders(cell_type: i32) -> &'static Utf8Char {
 /// Whether the terminal draws line characters from its own alternate
 /// character set rather than being sent UTF-8: always without a tty, and
 /// when the terminal says `U8#0` or the client is not UTF-8.
-pub unsafe fn tty_acs_needed(tty: *mut tty) -> bool {
+pub unsafe fn tty_acs_needed(tty: *mut Tty) -> bool {
     if tty.is_null() {
         return false;
     }
     let terminal = &*tty;
-    let term = terminal.term;
-    if tty_term_has(term, tty_code_code::TTYC_U8) != 0 && tty_term_number(term, tty_code_code::TTYC_U8) == 0 {
+    let term = terminal.term();
+    if term.has(TtyCode::TTYC_U8) && term.number(TtyCode::TTYC_U8) == 0 {
         return true;
     }
-    let client = &*terminal.client;
-    client.flags & CLIENT_UTF8 as u64 == 0
+    !terminal
+        .client_flags()
+        .intersects(crate::app::server_client::ClientFlags::UTF8)
 }
 
 /// What to send for alternate character set character `character`: the
@@ -179,10 +178,10 @@ pub unsafe fn tty_acs_needed(tty: *mut tty) -> bool {
 /// `tty` must be null or a live tty with a description. The bytes borrow from
 /// that description or from a static table and must not outlive the
 /// description.
-pub unsafe fn tty_acs_get<'a>(tty: *mut tty, character: u8) -> Option<&'a [u8]> {
+pub unsafe fn tty_acs_get<'a>(tty: *mut Tty, character: u8) -> Option<&'a [u8]> {
     if tty_acs_needed(tty) {
         let terminal = &*tty;
-        let term = &*terminal.term;
+        let term = terminal.term();
         let mapped = &term.acs[character as usize];
         return (*mapped != 0).then(|| slice::from_ref(mapped));
     }

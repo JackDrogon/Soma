@@ -8,10 +8,15 @@ tmux control mode（`-C`/`-CC`）的公开文本协议：命令行读入、回�
 
 | 关注点 | 位置 |
 | --- | --- |
-| 每 client control 状态、命令行读入 `control_read_lines`、`%begin`/`%end`/`%error` guard | `mod.rs` |
-| pane 输出 `%output`/`%extended-output`、流控 `%pause`、block 队列与 `control_ready` | `mod.rs` |
-| 非 pollable 输出的同步写 `ImmediateControlOutput`；`%subscribe` 的 monitor 集 | `mod.rs` |
-| 事件到 `%window-add`、`%session-changed` 等通知的映射 | `notify.rs` |
+| 模块声明、对外门面导出、跨文件测试 fixture | `mod.rs` |
+| 每 client 状态、pane/window/block 注册与所有权 | `state.rs` |
+| `ControlLine`、回复预算、guard 与延迟通知 | `reply.rs` |
+| `%output`/`%extended-output` 编码、pending 调度与 age 流控 | `output.rs` |
+| endpoint 所有权、事件、打开/关闭、退出等待 | `transport.rs` |
+| LF 分行、命令提交与 parse-error framing | `input.rs` |
+| `%subscribe` 增删与 monitor change 映射 | `subscription.rs` |
+| 事件路由与 control client 选择 | `notify.rs` |
+| 通知字节编码及 golden tests | `notification.rs` |
 
 描述符 I/O 经 `src/app/endpoint.rs`；上游对照 `control.c`、`control-notify.c` 与 `regress/control-client-sanity.sh`。
 

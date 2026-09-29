@@ -6,12 +6,14 @@
 //! sends to the outer terminal instead. Anonymous links (no internal ID) are
 //! never shared, even for the same URI: terminals should not tie them together.
 
+use crate::platform::bytes::c_string_bytes;
 use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_OCTAL};
 use crate::terminal::utf8::strvis_bytes;
+use bstr::BString;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::ffi::{CStr, CString, c_char};
-use std::marker::PhantomData;
 use std::num::{NonZeroU32, TryFromIntError};
+use std::rc::Rc;
 
 /// Adding the link that brings the total, across every registry, to this many
 /// evicts the oldest one.
@@ -58,30 +60,32 @@ impl TryFrom<u32> for LinkId {
     }
 }
 
-/// One stored hyperlink. Its strings are escaped as tmux stores them and stay
-/// NUL-terminated because they go straight to `%s` and terminfo sinks.
+/// One stored hyperlink. Its strings are escaped as tmux stores them.
 pub struct Hyperlink {
-    uri: CString,
+    uri: BString,
     /// Empty for an anonymous link.
-    internal_id: CString,
+    internal_id: BString,
     /// `tmux<hex>`: the ID the outer terminal sees.
-    external_id: CString,
+    external_id: BString,
     /// This link's key in [`HyperlinkStore::by_age`].
     age: u64,
 }
 
 impl Hyperlink {
-    pub fn uri(&self) -> &CStr {
-        &self.uri
+    pub fn uri(&self) -> &[u8] {
+        self.uri
+            .as_slice()
     }
 
     /// Empty for an anonymous link.
-    pub fn internal_id(&self) -> &CStr {
-        &self.internal_id
+    pub fn internal_id(&self) -> &[u8] {
+        self.internal_id
+            .as_slice()
     }
 
-    pub fn external_id(&self) -> &CStr {
-        &self.external_id
+    pub fn external_id(&self) -> &[u8] {
+        self.external_id
+            .as_slice()
     }
 }
 
@@ -93,18 +97,18 @@ struct Registry {
     /// Handles to this registry still alive (tmux's `references`).
     references: u32,
     next_link: LinkId,
-    links: BTreeMap<LinkId, Hyperlink>,
+    links: BTreeMap<LinkId, Rc<Hyperlink>>,
     /// Links with an internal ID by (internal ID, URI): that pair always gets
     /// the same link.
-    named: BTreeMap<(CString, CString), LinkId>,
+    named: BTreeMap<(BString, BString), LinkId>,
 }
 
 const LIVE_REGISTRY: &str = "a live Hyperlinks handle has a registry";
 
 /// Every registry's links. They live together because the limit and the
-/// eviction order are process-wide (tmux's `global_hyperlinks`): adding a link
-/// to one registry can evict one from another.
-struct HyperlinkStore {
+/// eviction order span the role (tmux's `global_hyperlinks`): adding a link to
+/// one registry can evict one from another.
+pub(crate) struct HyperlinkStore {
     registries: BTreeMap<RegistryId, Registry>,
     /// Every stored link, oldest first.
     by_age: BTreeMap<u64, (RegistryId, LinkId)>,
@@ -115,7 +119,7 @@ struct HyperlinkStore {
 }
 
 impl HyperlinkStore {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             registries: BTreeMap::new(),
             by_age: BTreeMap::new(),
@@ -182,14 +186,10 @@ impl HyperlinkStore {
 
     /// Stores a link, or finds the one the same internal ID and URI already
     /// have. `None` when the escaped URI is too long.
-    fn put(&mut self, registry: RegistryId, uri: &CStr, internal_id: Option<&CStr>) -> Option<LinkId> {
+    fn put(&mut self, registry: RegistryId, uri: &[u8], internal_id: Option<&[u8]>) -> Option<LinkId> {
         // Step 1: escape both strings, rejecting a URI too long to keep.
         let uri = escaped(uri);
-        if uri
-            .as_bytes()
-            .len()
-            > MAX_HYPERLINK_URI
-        {
+        if uri.len() > MAX_HYPERLINK_URI {
             return None;
         }
         let internal_id = escaped(internal_id.unwrap_or_default());
@@ -211,7 +211,7 @@ impl HyperlinkStore {
         }
         let (internal_id, uri) = key;
 
-        // Step 3: store a new link as the newest in the global order.
+        // Step 3: store a new link as the newest in the role-wide order.
         let link = entry.next_link;
         entry.next_link = link.next();
         if !internal_id.is_empty() {
@@ -219,8 +219,7 @@ impl HyperlinkStore {
                 .named
                 .insert((internal_id.clone(), uri.clone()), link);
         }
-        let external_id =
-            CString::new(format!("tmux{:X}", self.next_external_id)).expect("hex digits have no NUL");
+        let external_id = BString::from(format!("tmux{:X}", self.next_external_id));
         self.next_external_id += 1;
         let age = self.next_age;
         self.next_age += 1;
@@ -228,12 +227,12 @@ impl HyperlinkStore {
             .links
             .insert(
                 link,
-                Hyperlink {
+                Rc::new(Hyperlink {
                     uri,
                     internal_id,
                     external_id,
                     age,
-                },
+                }),
             );
         self.by_age
             .insert(age, (registry, link));
@@ -266,30 +265,27 @@ impl HyperlinkStore {
             .expect("every aged link is stored");
         entry
             .named
-            .remove(&(evicted.internal_id, evicted.uri));
+            .remove(&(
+                evicted
+                    .internal_id
+                    .clone(),
+                evicted
+                    .uri
+                    .clone(),
+            ));
     }
 
-    fn get(&self, registry: RegistryId, link: LinkId) -> Option<&Hyperlink> {
+    fn get(&self, registry: RegistryId, link: LinkId) -> Option<Rc<Hyperlink>> {
         self.registries[&registry]
             .links
             .get(&link)
+            .cloned()
     }
 }
 
 /// `text` escaped (`VIS_OCTAL | VIS_CSTYLE`) as tmux stores link strings.
-fn escaped(text: &CStr) -> CString {
-    CString::new(strvis_bytes(text.to_bytes(), VIS_OCTAL | VIS_CSTYLE)).expect("vis output has no NUL")
-}
-
-/// The one store, as tmux's globals were. Mutable process-global state, so it
-/// stays a `static mut` reached only through [`store`] until the server state
-/// takes over the globals.
-static mut HYPERLINK_STORE: HyperlinkStore = HyperlinkStore::new();
-
-/// # Safety
-/// Server thread only, and the borrow must end before the store is reached again.
-unsafe fn store() -> &'static mut HyperlinkStore {
-    unsafe { &mut *(&raw mut HYPERLINK_STORE) }
+fn escaped(text: &[u8]) -> BString {
+    strvis_bytes(c_string_bytes(text), VIS_OCTAL | VIS_CSTYLE).into()
 }
 
 /// One reference to a hyperlink registry (tmux's `struct hyperlinks`).
@@ -298,76 +294,75 @@ unsafe fn store() -> &'static mut HyperlinkStore {
 /// screen's cells, so it must resolve their links) and dropping releases one
 /// reference; the last one takes the registry's links with it.
 ///
-/// Not `Send`: the store behind every handle is reached without locking, so a
-/// handle, made on the server thread by [`Hyperlinks::new`], stays there.
+/// The shared store belongs to one role root. Keeping it in the handle means
+/// clone and drop never depend on whichever root is currently installed.
 pub struct Hyperlinks {
+    store: Rc<RefCell<HyperlinkStore>>,
     registry: RegistryId,
-    server_thread_only: PhantomData<*const ()>,
 }
 
 impl Hyperlinks {
-    /// A new, empty registry.
-    ///
-    /// # Safety
-    /// Server thread only.
-    #[must_use]
-    pub unsafe fn new() -> Self {
-        let registry = unsafe { store() }.create_registry();
+    /// Creates an empty registry in `store`.
+    pub(super) fn new(store: Rc<RefCell<HyperlinkStore>>) -> Self {
+        let registry = store
+            .borrow_mut()
+            .create_registry();
         Self {
+            store,
             registry,
-            server_thread_only: PhantomData,
         }
+    }
+
+    /// A new, empty registry.
+    /// The current role root must be installed on this thread.
+    #[must_use]
+    pub(crate) fn new_for_current_role() -> Self {
+        let store = unsafe {
+            crate::app::core::current_core()
+                .state()
+                .hyperlink_store()
+        };
+        Self::new(store)
+    }
+
+    pub(crate) fn put(&self, uri: &[u8], internal_id: Option<&[u8]>) -> Option<LinkId> {
+        self.store
+            .borrow_mut()
+            .put(self.registry, uri, internal_id)
+    }
+
+    pub(crate) fn get(&self, link: LinkId) -> Option<Rc<Hyperlink>> {
+        self.store
+            .borrow()
+            .get(self.registry, link)
     }
 
     /// Forgets every link but keeps the registry.
     pub fn reset(&self) {
-        // SAFETY: handles never leave the server thread, and the store borrow
-        // ends before this returns.
-        unsafe { store() }.reset(self.registry);
+        self.store
+            .borrow_mut()
+            .reset(self.registry);
     }
 }
 
 impl Clone for Hyperlinks {
     fn clone(&self) -> Self {
-        // SAFETY: as in `reset`.
-        unsafe { store() }.share(self.registry);
+        self.store
+            .borrow_mut()
+            .share(self.registry);
         Self {
+            store: Rc::clone(&self.store),
             registry: self.registry,
-            server_thread_only: PhantomData,
         }
     }
 }
 
 impl Drop for Hyperlinks {
     fn drop(&mut self) {
-        // SAFETY: as in `reset`.
-        unsafe { store() }.release(self.registry);
+        self.store
+            .borrow_mut()
+            .release(self.registry);
     }
-}
-
-/// Stores `uri` under `internal_id` (null for an anonymous link), or finds the
-/// link the same pair already has. `None` when the URI is too long.
-///
-/// # Safety
-/// `hl` points to a live handle; `uri` and a non-null `internal_id` are NUL-terminated.
-pub unsafe fn hyperlinks_put(
-    hl: *mut Hyperlinks,
-    uri: *const c_char,
-    internal_id: *const c_char,
-) -> Option<LinkId> {
-    unsafe {
-        let internal_id = (!internal_id.is_null()).then(|| CStr::from_ptr(internal_id));
-        store().put((*hl).registry, CStr::from_ptr(uri), internal_id)
-    }
-}
-
-/// The link `link` names in `hl`, if it is still stored.
-///
-/// # Safety
-/// `hl` points to a live handle; the result is not used after the next put,
-/// reset or release on any registry, since those can evict it.
-pub unsafe fn hyperlinks_get<'a>(hl: *mut Hyperlinks, link: LinkId) -> Option<&'a Hyperlink> {
-    unsafe { store().get((*hl).registry, link) }
 }
 
 #[cfg(test)]
@@ -387,15 +382,15 @@ mod tests {
     #[test]
     fn a_stored_link_reads_back_escaped() {
         let (mut store, registry) = store_with_registry();
-        let stored = store.put(registry, c"https://example.invalid/\x01", Some(c"id"));
+        let stored = store.put(registry, b"https://example.invalid/\x01", Some(b"id"));
         assert_eq!(stored, Some(link(1)));
 
         let hyperlink = store
             .get(registry, link(1))
             .expect("the link is stored");
-        assert_eq!(hyperlink.uri(), c"https://example.invalid/\\001");
-        assert_eq!(hyperlink.internal_id(), c"id");
-        assert_eq!(hyperlink.external_id(), c"tmux1");
+        assert_eq!(hyperlink.uri(), b"https://example.invalid/\\001");
+        assert_eq!(hyperlink.internal_id(), b"id");
+        assert_eq!(hyperlink.external_id(), b"tmux1");
         assert!(
             store
                 .get(registry, link(2))
@@ -406,16 +401,16 @@ mod tests {
     #[test]
     fn the_same_named_pair_shares_one_link() {
         let (mut store, registry) = store_with_registry();
-        let first = store.put(registry, c"https://a.invalid/", Some(c"id"));
-        assert_eq!(store.put(registry, c"https://a.invalid/", Some(c"id")), first);
+        let first = store.put(registry, b"https://a.invalid/", Some(b"id"));
+        assert_eq!(store.put(registry, b"https://a.invalid/", Some(b"id")), first);
 
         // A different URI or ID is a different link, and a new external ID:
         // the shared lookup consumed none.
         let other_uri = store
-            .put(registry, c"https://b.invalid/", Some(c"id"))
+            .put(registry, b"https://b.invalid/", Some(b"id"))
             .unwrap();
         let other_id = store
-            .put(registry, c"https://a.invalid/", Some(c"id2"))
+            .put(registry, b"https://a.invalid/", Some(b"id2"))
             .unwrap();
         assert_eq!((first, other_uri, other_id), (Some(link(1)), link(2), link(3)));
         assert_eq!(
@@ -423,7 +418,7 @@ mod tests {
                 .get(registry, other_id)
                 .unwrap()
                 .external_id(),
-            c"tmux3"
+            b"tmux3"
         );
     }
 
@@ -431,9 +426,9 @@ mod tests {
     fn anonymous_links_are_never_shared() {
         let (mut store, registry) = store_with_registry();
         let links = [
-            store.put(registry, c"https://a.invalid/", None),
-            store.put(registry, c"https://a.invalid/", None),
-            store.put(registry, c"https://a.invalid/", Some(c"")),
+            store.put(registry, b"https://a.invalid/", None),
+            store.put(registry, b"https://a.invalid/", None),
+            store.put(registry, b"https://a.invalid/", Some(b"")),
         ];
         assert_eq!(links, [Some(link(1)), Some(link(2)), Some(link(3))]);
         assert_eq!(
@@ -441,16 +436,16 @@ mod tests {
                 .get(registry, link(3))
                 .unwrap()
                 .internal_id(),
-            c""
+            b""
         );
     }
 
     #[test]
     fn a_uri_too_long_once_escaped_gets_no_link() {
         let (mut store, registry) = store_with_registry();
-        let longest = CString::new(vec![b'a'; MAX_HYPERLINK_URI]).unwrap();
+        let longest = vec![b'a'; MAX_HYPERLINK_URI];
         // Escaping turns the byte into four, pushing the URI over the limit.
-        let too_long = CString::new([&[b'a'; MAX_HYPERLINK_URI - 3][..], b"\x01".as_slice()].concat()).unwrap();
+        let too_long = [&[b'a'; MAX_HYPERLINK_URI - 3][..], b"\x01".as_slice()].concat();
 
         assert_eq!(store.put(registry, &too_long, None), None);
         assert_eq!(store.put(registry, &longest, None), Some(link(1)));
@@ -460,8 +455,20 @@ mod tests {
                 .get(registry, link(1))
                 .unwrap()
                 .external_id(),
-            c"tmux1"
+            b"tmux1"
         );
+    }
+
+    #[test]
+    fn input_ends_at_the_first_nul() {
+        let (mut store, registry) = store_with_registry();
+        let stored = store.put(registry, b"https://a.invalid/\0ignored", Some(b"id\0ignored"));
+        let hyperlink = store
+            .get(registry, stored.unwrap())
+            .unwrap();
+
+        assert_eq!(hyperlink.uri(), b"https://a.invalid/");
+        assert_eq!(hyperlink.internal_id(), b"id");
     }
 
     #[test]
@@ -469,10 +476,10 @@ mod tests {
         let mut store = HyperlinkStore::new();
         let first = store.create_registry();
         let second = store.create_registry();
-        assert_eq!(store.put(first, c"https://oldest.invalid/", Some(c"id")), Some(link(1)));
+        assert_eq!(store.put(first, b"https://oldest.invalid/", Some(b"id")), Some(link(1)));
         for _ in 1..MAX_HYPERLINKS - 1 {
             store
-                .put(second, c"https://other.invalid/", None)
+                .put(second, b"https://other.invalid/", None)
                 .unwrap();
         }
         assert_eq!(
@@ -491,7 +498,7 @@ mod tests {
         // The link that reaches the limit is kept; the oldest, in another
         // registry, goes, and its pair is no longer shared.
         let newest = store
-            .put(second, c"https://newest.invalid/", None)
+            .put(second, b"https://newest.invalid/", None)
             .unwrap();
         assert_eq!(
             store
@@ -515,7 +522,7 @@ mod tests {
                 .get(second, newest)
                 .is_some()
         );
-        assert_eq!(store.put(first, c"https://oldest.invalid/", Some(c"id")), Some(link(2)));
+        assert_eq!(store.put(first, b"https://oldest.invalid/", Some(b"id")), Some(link(2)));
 
         // That put reached the limit again, so the next oldest went.
         assert!(
@@ -536,10 +543,10 @@ mod tests {
         let reset = store.create_registry();
         let kept = store.create_registry();
         store
-            .put(reset, c"https://a.invalid/", Some(c"id"))
+            .put(reset, b"https://a.invalid/", Some(b"id"))
             .unwrap();
         store
-            .put(kept, c"https://a.invalid/", Some(c"id"))
+            .put(kept, b"https://a.invalid/", Some(b"id"))
             .unwrap();
 
         store.reset(reset);
@@ -560,7 +567,7 @@ mod tests {
             1
         );
         // The pair is forgotten too, and numbering carries on as in tmux.
-        assert_eq!(store.put(reset, c"https://a.invalid/", Some(c"id")), Some(link(2)));
+        assert_eq!(store.put(reset, b"https://a.invalid/", Some(b"id")), Some(link(2)));
     }
 
     #[test]
@@ -568,7 +575,7 @@ mod tests {
         let (mut store, registry) = store_with_registry();
         store.share(registry);
         store
-            .put(registry, c"https://a.invalid/", None)
+            .put(registry, b"https://a.invalid/", None)
             .unwrap();
 
         assert!(!store.release(registry));
@@ -595,5 +602,46 @@ mod tests {
         assert!(LinkId::try_from(0).is_err());
         assert_eq!(u32::from(link(7)), 7);
         assert_eq!(link(u32::MAX).next(), LinkId::FIRST);
+    }
+
+    #[test]
+    fn handles_keep_their_store_after_the_role_root_is_gone() {
+        let (mut hyperlinks, stored) = {
+            let _core = crate::app::core::test_core();
+            let hyperlinks = Hyperlinks::new_for_current_role();
+            let stored = hyperlinks
+                .put(b"https://example.invalid/", Some(b"id"))
+                .expect("the link is stored");
+            (hyperlinks, stored)
+        };
+
+        let shared = hyperlinks.clone();
+        drop(hyperlinks);
+        let hyperlink = shared
+            .get(stored)
+            .expect("the shared registry is still live");
+        assert_eq!(hyperlink.uri(), b"https://example.invalid/");
+        drop(shared);
+    }
+
+    #[test]
+    fn each_role_root_has_its_own_external_id_sequence() {
+        let first = role_first_external_id();
+        let second = role_first_external_id();
+        assert_eq!(first, b"tmux1");
+        assert_eq!(second, b"tmux1");
+    }
+
+    fn role_first_external_id() -> BString {
+        let _core = crate::app::core::test_core();
+        let hyperlinks = Hyperlinks::new_for_current_role();
+        let stored = hyperlinks
+            .put(b"https://example.invalid/", None)
+            .expect("the link is stored");
+        hyperlinks
+            .get(stored)
+            .expect("the link is present")
+            .external_id
+            .clone()
     }
 }

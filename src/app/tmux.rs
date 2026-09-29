@@ -1,69 +1,40 @@
-use crate::config::options::OptionStore;
-use crate::environment::{self as environment, Environment};
-use bstr::BString;
+use bstr::{BString, ByteSlice};
 use nix::unistd::{AccessFlags, access as nix_access};
-use std::ffi::OsStr;
+use std::ffi::{CStr, OsStr};
+use std::fs::{self, DirBuilder};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
-use std::{mem, ptr};
+use std::ptr;
 
 use crate::app::client::client_main;
-use crate::app::log::{log_add_level, log_debug};
-use crate::config::cfg::{cfg_files, cfg_nfiles, cfg_quiet};
-use crate::platform::bytes::{build_c_string_or_fatal, c_string_bytes};
-use crate::platform::compat::fdforkpty::getptmfd;
-pub use crate::platform::libc_bindings::LanginfoItem as C2Rust_Unnamed;
-pub use crate::platform::libc_bindings::{
-    __S_IFMT, __mode_t, CLOCK_MONOTONIC, CLOCK_REALTIME, EEXIST, F_GETFL, F_SETFL, LC_CTYPE, LC_TIME,
-    O_NONBLOCK, S_IRWXU, nl_item, stat, timespec, timeval,
+use crate::app::core::{CoreHandle, CoreOwner, current_core};
+use crate::app::log::{LogBytes, log_add_level};
+use crate::app::server_client::ClientFlags;
+use crate::environment::Environment;
+use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes};
+use crate::platform::libc_bindings::LanginfoItem;
+use crate::platform::libc_bindings::{
+    __errno_location, clock_gettime, fcntl, getprogname, getpwuid, getuid, nl_langinfo, setlocale, strcasecmp,
+    strerror, tzset,
 };
 use crate::platform::libc_bindings::{
-    __errno_location, clock_gettime, environ, err, errx, exit, fcntl, fprintf, free, getcwd, getenv,
-    getprogname, getpwuid, getuid, lstat, mkdir, nl_langinfo, printf, realpath, setlocale, stderr, stdout,
-    strcasecmp, strcasestr, strchr, strcmp, strcspn, strerror, strncmp, strrchr, strsep, strstr, tzset,
+    CLOCK_MONOTONIC, CLOCK_REALTIME, EINVAL, F_GETFL, F_SETFL, LC_CTYPE, LC_TIME, O_NONBLOCK, X_OK, nl_item,
+    timespec,
 };
-use crate::platform::xmalloc::{xasprintf, xreallocarray, xsnprintf, xstrdup, xstrndup};
-use crate::terminal::tty_features::tty_parse_features;
+use crate::platform::{write_stderr, write_stdout};
+use crate::terminal::tty_features::{TerminalFeatures, tty_parse_features};
 use crate::terminal::utf8::strvis_bytes;
 
 use crate::platform::compat::getopt_long::GetOpt;
 
-use crate::config::options::{options_create, options_default};
-use crate::config::options_table::{OPTIONS_TABLE, OptionScope};
-pub use crate::platform::libc_bindings::{_PATH_BSHELL, X_OK};
-pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
-pub const TMUX_SOCK: [::core::ffi::c_char; 19] =
-    unsafe { mem::transmute::<[u8; 19], [::core::ffi::c_char; 19]>(*b"$TMUX_TMPDIR:/tmp/\0") };
-pub const TMUX_SOCK_PERM: i32 = 7 as i32;
-pub const MODEKEY_EMACS: i32 = 0 as i32;
-pub const MODEKEY_VI: i32 = 1 as i32;
-pub const CLIENT_LOGIN: i32 = 0x2 as i32;
-pub const CLIENT_NOSTARTSERVER: i32 = 0x1000 as i32;
-pub const CLIENT_CONTROL: i32 = 0x2000 as i32;
-pub const CLIENT_CONTROLCONTROL: i32 = 0x4000 as i32;
-pub const CLIENT_UTF8: i32 = 0x10000 as i32;
-pub const CLIENT_DEFAULTSOCKET: i32 = 0x8000000 as i32;
-pub const CLIENT_NOFORK: i32 = 0x40000000 as i32;
-pub static mut global_options: *mut OptionStore = ptr::null_mut();
-pub static mut global_s_options: *mut OptionStore = ptr::null_mut();
-pub static mut global_w_options: *mut OptionStore = ptr::null_mut();
-pub static mut global_environ: *mut Environment = ptr::null_mut();
-pub static mut start_time: timeval = timeval {
-    tv_sec: 0,
-    tv_usec: 0,
-};
-pub static mut socket_path: *const ::core::ffi::c_char = ptr::null();
-pub static mut ptm_fd: ::core::ffi::c_int = -1 as ::core::ffi::c_int;
-pub static mut shell_command: *const ::core::ffi::c_char = ptr::null();
-static mut FIND_HOME_CACHE: *const ::core::ffi::c_char = ptr::null();
-
-#[derive(Clone, Copy)]
-pub(crate) enum HomeCandidate {
-    Cached(*const ::core::ffi::c_char),
-    ParentEnvironment(*const ::core::ffi::c_char),
-    PasswordDatabase(*const ::core::ffi::c_char),
-    Missing,
-}
+use crate::config::options::{OPTIONS_TABLE, OptionScope};
+use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
+const TMUX_SOCK: &[u8] = b"$TMUX_TMPDIR:/tmp/";
+const TMUX_SOCK_PERM: u32 = 0o7;
+const TMUX_CONF: &[u8] = b"/etc/tmux.conf:~/.tmux.conf:$XDG_CONFIG_HOME/tmux/tmux.conf:~/.config/tmux/tmux.conf";
+const MODEKEY_EMACS: i64 = 0;
+const MODEKEY_VI: i64 = 1;
 
 macro_rules! c_bytes {
     ($value:expr) => {
@@ -72,288 +43,238 @@ macro_rules! c_bytes {
 }
 pub(crate) use c_bytes;
 
-fn usage(mut status: i32) -> ! {
-    // SAFETY: the format string is static and `getprogname` returns a C string.
-    unsafe {
-        fprintf(
-            if status != 0 { stderr } else { stdout },
-            b"usage: %s [-2CDhlNuVv] [-c shell-command] [-f file] [-L socket-name]\n            [-S socket-path] [-T features] [command [flags]]\n\0"
-                .as_ptr() as *const ::core::ffi::c_char,
-            getprogname(),
-        );
-        exit(status);
+fn print_usage(status: i32) {
+    let program_name = getprogname();
+    let output = [
+        b"usage: ".as_slice(),
+        &program_name,
+        b" [-2CDhlNuVv] [-c shell-command] [-f file] [-L socket-name]\n            [-S socket-path] [-T features] [command [flags]]\n",
+    ];
+    if status != 0 {
+        write_stderr(&output);
+    } else {
+        write_stdout(&output);
     }
 }
-unsafe fn getshell() -> *const ::core::ffi::c_char {
-    let shell = getenv(b"SHELL\0".as_ptr() as *const ::core::ffi::c_char);
-    if !shell.is_null() && checkshell_bytes(c_bytes!(shell)) {
-        return shell;
+
+fn exit_error(status: i32, message: &[u8], detail: Option<&[u8]>, error: Option<&[u8]>) -> ! {
+    let program_name = getprogname();
+    let detail = if let Some(detail) = detail { detail } else { b"" };
+    let (error_separator, error) = if let Some(error) = error {
+        (b": ".as_slice(), error)
+    } else {
+        (b"".as_slice(), b"".as_slice())
+    };
+    write_stderr(&[&program_name, b": ", message, detail, error_separator, error, b"\n"]);
+    std::process::exit(status)
+}
+fn get_shell() -> BString {
+    if let Some(shell) = std::env::var_os("SHELL") {
+        let shell = shell.into_vec();
+        if checkshell(&shell) {
+            return shell.into();
+        }
     }
-    let pw = getpwuid(getuid());
-    if !pw.is_null()
-        && !(*pw)
-            .pw_shell
-            .is_null()
-        && checkshell_bytes(c_bytes!((*pw).pw_shell))
-    {
-        return (*pw).pw_shell;
+
+    // SAFETY: the password entry is copied before another lookup can replace libc's storage.
+    unsafe {
+        let password_entry = getpwuid(getuid());
+        if !password_entry.is_null()
+            && !(*password_entry)
+                .pw_shell
+                .is_null()
+        {
+            let shell = c_bytes!((*password_entry).pw_shell);
+            if checkshell(shell) {
+                return shell.into();
+            }
+        }
     }
-    return _PATH_BSHELL.as_ptr() as *const ::core::ffi::c_char;
+    b"/bin/sh"
+        .as_slice()
+        .into()
 }
 /// Whether `shell` is an executable absolute path other than this program.
-pub(crate) fn checkshell_bytes(shell: &[u8]) -> bool {
+pub(crate) fn checkshell(shell: &[u8]) -> bool {
     let shell = c_string_bytes(shell);
-    if !shell.starts_with(b"/") || areshell_bytes(shell) {
-        return false;
-    }
     let path = Path::new(OsStr::from_bytes(shell));
-    nix_access(path, AccessFlags::from_bits_retain(X_OK)).is_ok()
+    shell.starts_with(b"/") && !areshell(shell) && nix_access(path, AccessFlags::from_bits_retain(X_OK)).is_ok()
 }
 
-pub unsafe fn checkshell(shell: *const ::core::ffi::c_char) -> i32 {
-    if shell.is_null() {
-        return 0;
-    }
-    checkshell_bytes(c_bytes!(shell)).into()
-}
-
-fn areshell_bytes(shell: &[u8]) -> bool {
-    let name = match shell
-        .iter()
-        .rposition(|&byte| byte == b'/')
-    {
-        Some(slash) => &shell[slash + 1..],
-        None => shell,
-    };
+fn areshell(shell: &[u8]) -> bool {
+    let name = basename(shell);
     let Some(progname) = std::env::args_os().next() else {
         return false;
     };
     let progname = progname.into_vec();
-    let mut progname = match progname
-        .iter()
-        .rposition(|&byte| byte == b'/')
-    {
-        Some(slash) => &progname[slash + 1..],
-        None => &progname,
+    let progname = basename(&progname);
+    let progname = match progname.strip_prefix(b"-") {
+        Some(progname) => progname,
+        None => progname,
     };
-    if progname.starts_with(b"-") {
-        progname = &progname[1..];
-    }
     name == progname
 }
-unsafe fn expand_path(
-    mut path: *const ::core::ffi::c_char,
-    mut home: *const ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_char {
-    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut name: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut end: *const ::core::ffi::c_char = ptr::null();
-    if strncmp(path, b"~/\0".as_ptr() as *const ::core::ffi::c_char, 2 as usize) == 0 as i32 {
-        if home.is_null() {
-            return ptr::null_mut();
-        }
-        xasprintf(
-            &raw mut expanded,
-            b"%s%s\0".as_ptr() as *const ::core::ffi::c_char,
-            home,
-            path.offset(1 as i32 as isize),
-        );
-        return expanded;
+
+fn basename(path: &[u8]) -> &[u8] {
+    match path
+        .iter()
+        .rposition(|byte| *byte == b'/')
+    {
+        Some(slash) => &path[slash + 1..],
+        None => path,
     }
-    if *path as i32 == '$' as i32 {
-        end = strchr(path, '/' as i32) as *const ::core::ffi::c_char;
-        if end.is_null() {
-            name = xstrdup(path.offset(1 as i32 as isize));
-        } else {
-            name = xstrndup(path.offset(1 as i32 as isize), (end.offset_from(path) - 1isize) as usize);
-        }
-        let environment = &*global_environ;
-        let value = environment.find_bytes(c_bytes!(name));
-        free(name as *mut ::core::ffi::c_void);
-        let Some(value) = value else {
-            return ptr::null_mut();
-        };
-        if end.is_null() {
-            end = b"\0".as_ptr() as *const ::core::ffi::c_char;
-        }
-        match value.value_bytes() {
-            Some(value) => xasprintf(
-                &raw mut expanded,
-                b"%s%s\0".as_ptr() as *const ::core::ffi::c_char,
-                build_c_string_or_fatal(|writer| writer.bytes(&value)).as_ptr(),
-                end,
-            ),
-            None => xasprintf(
-                &raw mut expanded,
-                b"%s%s\0".as_ptr() as *const ::core::ffi::c_char,
-                ptr::null::<::core::ffi::c_char>(),
-                end,
-            ),
-        };
-        return expanded;
-    }
-    return xstrdup(path);
 }
-unsafe fn expand_paths(
-    mut s: *const ::core::ffi::c_char,
-    mut paths: *mut *mut *mut ::core::ffi::c_char,
-    mut n: *mut u32,
-    mut no_realpath: i32,
-) {
-    let home = find_home_bytes();
-    let mut copy: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut next: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut tmp: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut resolved: [::core::ffi::c_char; 4096] = [0; 4096];
-    let mut expanded: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut path: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut i: u32 = 0;
-    *paths = ptr::null_mut();
-    *n = 0 as u32;
-    tmp = xstrdup(s);
-    copy = tmp;
-    loop {
-        next = strsep(&raw mut tmp, b":\0".as_ptr() as *const ::core::ffi::c_char);
-        if next.is_null() {
-            break;
-        }
-        expanded = match home.as_ref() {
-            Some(home) => expand_path(next, build_c_string_or_fatal(|writer| writer.bytes(home)).as_ptr()),
-            None => expand_path(next, ptr::null()),
-        };
-        if expanded.is_null() {
-            log_debug(
-                b"%s: invalid path: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                b"expand_paths\0".as_ptr() as *const ::core::ffi::c_char,
-                next,
-            );
-        } else {
-            if no_realpath != 0 {
-                path = expanded;
-            } else if realpath(expanded, &raw mut resolved as *mut ::core::ffi::c_char).is_null() {
-                log_debug(
-                    b"%s: realpath(\"%s\") failed: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"expand_paths\0".as_ptr() as *const ::core::ffi::c_char,
-                    expanded,
-                    strerror(*__errno_location()),
-                );
-                free(expanded as *mut ::core::ffi::c_void);
-                continue;
-            } else {
-                path = xstrdup(&raw mut resolved as *mut ::core::ffi::c_char);
-                free(expanded as *mut ::core::ffi::c_void);
-            }
-            i = 0 as u32;
-            while i < *n {
-                if strcmp(path, *(*paths).offset(i as isize)) == 0 as i32 {
-                    break;
-                }
-                i += 1;
-            }
-            if i != *n {
-                log_debug(
-                    b"%s: duplicate path: %s\0".as_ptr() as *const ::core::ffi::c_char,
-                    b"expand_paths\0".as_ptr() as *const ::core::ffi::c_char,
-                    path,
-                );
-                free(path as *mut ::core::ffi::c_void);
-            } else {
-                *paths = xreallocarray(
-                    *paths as *mut ::core::ffi::c_void,
-                    (*n + 1) as usize,
-                    size_of::<*mut *mut ::core::ffi::c_char>(),
-                ) as *mut *mut ::core::ffi::c_char;
-                let c2rust_fresh0 = *n;
-                *n += 1;
-                *(*paths).offset(c2rust_fresh0 as isize) = path;
-            }
-        }
+fn expand_path(path: &[u8], home: Option<&[u8]>, environment: &Environment) -> Option<BString> {
+    if let Some(suffix) = path.strip_prefix(b"~/") {
+        let mut expanded = home?.to_vec();
+        expanded.push(b'/');
+        expanded.extend_from_slice(suffix);
+        return Some(expanded.into());
     }
-    free(copy as *mut ::core::ffi::c_void);
-}
-unsafe fn make_label(
-    mut label: *const ::core::ffi::c_char,
-    mut cause: *mut *mut ::core::ffi::c_char,
-) -> *mut ::core::ffi::c_char {
-    let mut paths: *mut *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut path: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut base: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut i: u32 = 0;
-    let mut n: u32 = 0;
-    let mut sb: stat = stat {
-        st_dev: 0,
-        st_ino: 0,
-        st_nlink: 0,
-        st_mode: 0,
-        st_uid: 0,
-        st_gid: 0,
-        __pad0: 0,
-        st_rdev: 0,
-        st_size: 0,
-        st_blksize: 0,
-        st_blocks: 0,
-        st_atim: timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        },
-        st_mtim: timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        },
-        st_ctim: timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        },
-        __glibc_reserved: [0; 3],
+    if path.first() != Some(&b'$') {
+        return Some(path.into());
+    }
+
+    let slash = match path.find_byte(b'/') {
+        Some(slash) => slash,
+        None => path.len(),
     };
-    let mut uid: u32 = 0;
-    *cause = ptr::null_mut();
-    if label.is_null() {
-        label = b"default\0".as_ptr() as *const ::core::ffi::c_char;
+    let value = environment.find(&path[1..slash])?;
+    let mut expanded = match value.value() {
+        Some(value) => value.to_vec(),
+        None => b"(null)".to_vec(),
+    };
+    expanded.extend_from_slice(&path[slash..]);
+    Some(expanded.into())
+}
+
+fn expand_paths(
+    list: &[u8],
+    home: Option<&[u8]>,
+    environment: &Environment,
+    canonicalize: bool,
+) -> Vec<BString> {
+    let mut paths = Vec::new();
+    for candidate in list.split(|byte| *byte == b':') {
+        let Some(expanded) = expand_path(candidate, home, environment) else {
+            crate::log_debug!("expand_paths: invalid path: {}", LogBytes::new(candidate));
+            continue;
+        };
+        let path = if canonicalize {
+            let path = Path::new(OsStr::from_bytes(&expanded));
+            let resolved = match fs::canonicalize(path) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    crate::log_debug!(
+                        "expand_paths: realpath(\"{}\") failed: {}",
+                        LogBytes::new(&expanded),
+                        error_text(&error)
+                    );
+                    continue;
+                }
+            };
+            BString::from(
+                resolved
+                    .into_os_string()
+                    .into_vec(),
+            )
+        } else {
+            expanded
+        };
+        if paths.contains(&path) {
+            crate::log_debug!("expand_paths: duplicate path: {}", LogBytes::new(&path));
+        } else {
+            paths.push(path);
+        }
     }
-    uid = getuid() as u32;
-    expand_paths(TMUX_SOCK.as_ptr(), &raw mut paths, &raw mut n, 0 as i32);
-    if n == 0 as u32 {
-        xasprintf(cause, b"no suitable socket path\0".as_ptr() as *const ::core::ffi::c_char);
-        return ptr::null_mut();
+    paths
+}
+
+#[derive(Debug)]
+struct SocketPathError(BString);
+
+struct SocketPathSelection {
+    path: BString,
+    is_default: bool,
+}
+
+fn built_bytes(build: impl FnOnce(&mut ByteWriter)) -> BString {
+    build_c_string_or_fatal(build)
+        .into_bytes()
+        .into()
+}
+
+fn socket_error(parts: &[&[u8]]) -> SocketPathError {
+    SocketPathError(built_bytes(|message| {
+        for part in parts {
+            message.bytes(part);
+        }
+    }))
+}
+
+fn error_text(error: &std::io::Error) -> BString {
+    let errno = match error.raw_os_error() {
+        Some(errno) => errno,
+        None => EINVAL,
+    };
+    // SAFETY: `strerror` returns a NUL-terminated diagnostic for this immediate copy.
+    unsafe { c_bytes!(strerror(errno)).into() }
+}
+
+fn make_label(
+    label: Option<&[u8]>,
+    user_id: u32,
+    home: Option<&[u8]>,
+    environment: &Environment,
+) -> Result<BString, SocketPathError> {
+    let mut paths = expand_paths(TMUX_SOCK, home, environment, true);
+    if paths.is_empty() {
+        return Err(SocketPathError(
+            b"no suitable socket path"
+                .as_slice()
+                .into(),
+        ));
+    };
+    let path = paths.swap_remove(0);
+    let base = built_bytes(|message| {
+        message.bytes(&path);
+        message.bytes(b"/tmux-");
+        message.write_fmt(format_args!("{user_id}"));
+    });
+    let base_path = Path::new(OsStr::from_bytes(&base));
+    if let Err(error) = DirBuilder::new()
+        .mode(0o700)
+        .create(base_path)
+        && error.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        let error = error_text(&error);
+        return Err(socket_error(&[b"couldn't create directory ", &base, b" (", &error, b")"]));
     }
-    path = *paths.offset(0isize);
-    i = 1 as u32;
-    while i < n {
-        free(*paths.offset(i as isize) as *mut ::core::ffi::c_void);
-        i += 1;
+    let metadata = fs::symlink_metadata(base_path).map_err(|error| {
+        let error = error_text(&error);
+        socket_error(&[b"couldn't read directory ", &base, b" (", &error, b")"])
+    })?;
+    if !metadata
+        .file_type()
+        .is_dir()
+    {
+        return Err(socket_error(&[&base, b" is not a directory"]));
     }
-    free(paths as *mut ::core::ffi::c_void);
-    xasprintf(&raw mut base, b"%s/tmux-%ld\0".as_ptr() as *const ::core::ffi::c_char, path, uid as i64);
-    free(path as *mut ::core::ffi::c_void);
-    if mkdir(base, S_IRWXU as __mode_t) != 0 as i32 && *__errno_location() != EEXIST {
-        xasprintf(
-            cause,
-            b"couldn't create directory %s (%s)\0".as_ptr() as *const ::core::ffi::c_char,
-            base,
-            strerror(*__errno_location()),
-        );
-    } else if lstat(base, &raw mut sb) != 0 as i32 {
-        xasprintf(
-            cause,
-            b"couldn't read directory %s (%s)\0".as_ptr() as *const ::core::ffi::c_char,
-            base,
-            strerror(*__errno_location()),
-        );
-    } else if !(sb.st_mode & __S_IFMT as __mode_t == 0o40000 as __mode_t) {
-        xasprintf(cause, b"%s is not a directory\0".as_ptr() as *const ::core::ffi::c_char, base);
-    } else if sb.st_uid != uid || sb.st_mode & TMUX_SOCK_PERM as __mode_t != 0 as __mode_t {
-        xasprintf(cause, b"directory %s has unsafe permissions\0".as_ptr() as *const ::core::ffi::c_char, base);
-    } else {
-        xasprintf(&raw mut path, b"%s/%s\0".as_ptr() as *const ::core::ffi::c_char, base, label);
-        free(base as *mut ::core::ffi::c_void);
-        return path;
+    if metadata.uid() != user_id || metadata.mode() & TMUX_SOCK_PERM != 0 {
+        return Err(socket_error(&[b"directory ", &base, b" has unsafe permissions"]));
     }
-    free(base as *mut ::core::ffi::c_void);
-    return ptr::null_mut();
+
+    Ok(built_bytes(|path| {
+        path.bytes(&base);
+        path.bytes(b"/");
+        path.bytes(match label {
+            Some(label) => label,
+            None => b"default",
+        });
+    }))
 }
 /// Returns the shell basename, except that a trailing slash keeps the full path.
-pub(crate) fn shell_argv0_name_bytes(shell: &[u8]) -> &[u8] {
+pub(crate) fn shell_argv0_name(shell: &[u8]) -> &[u8] {
     let shell = c_string_bytes(shell);
     let Some(slash) = shell
         .iter()
@@ -368,15 +289,9 @@ pub(crate) fn shell_argv0_name_bytes(shell: &[u8]) -> &[u8] {
     }
 }
 
-pub(crate) unsafe fn shell_argv0_name(shell: *const ::core::ffi::c_char) -> *const ::core::ffi::c_char {
-    let shell_bytes = c_bytes!(shell);
-    let name = shell_argv0_name_bytes(shell_bytes);
-    shell.add(shell_bytes.len() - name.len())
-}
-
 /// Builds the shell's argv[0], prefixed with `-` for a login shell.
-pub(crate) fn shell_argv0_bytes(shell: &[u8], is_login: bool) -> BString {
-    let name = shell_argv0_name_bytes(shell);
+pub(crate) fn shell_argv0(shell: &[u8], is_login: bool) -> BString {
+    let name = shell_argv0_name(shell);
     let mut argv0 = Vec::with_capacity(name.len() + usize::from(is_login));
     if is_login {
         argv0.push(b'-');
@@ -384,25 +299,19 @@ pub(crate) fn shell_argv0_bytes(shell: &[u8], is_login: bool) -> BString {
     argv0.extend_from_slice(name);
     argv0.into()
 }
-
-pub unsafe fn shell_argv0(shell: *const ::core::ffi::c_char, is_login: i32) -> *mut ::core::ffi::c_char {
-    let argv0 = shell_argv0_bytes(c_bytes!(shell), is_login != 0);
-    let argv0 = build_c_string_or_fatal(|value| value.bytes(&argv0));
-    xstrdup(argv0.as_ptr())
-}
-pub fn setblocking(mut fd: i32, mut state: i32) {
-    let mut mode: i32 = 0;
+pub fn setblocking(fd: i32, state: i32) {
     // SAFETY: `fcntl` accepts any descriptor value and the command arguments match its ABI.
     unsafe {
-        mode = fcntl(fd, F_GETFL);
-        if mode != -1 as i32 {
-            if state == 0 {
-                mode |= O_NONBLOCK;
-            } else {
-                mode &= !O_NONBLOCK;
-            }
-            fcntl(fd, F_SETFL, mode);
+        let mode = fcntl(fd, F_GETFL);
+        if mode == -1 {
+            return;
         }
+        let mode = if state == 0 {
+            mode | O_NONBLOCK
+        } else {
+            mode & !O_NONBLOCK
+        };
+        fcntl(fd, F_SETFL, mode);
     }
 }
 pub fn get_timer() -> u64 {
@@ -412,18 +321,16 @@ pub fn get_timer() -> u64 {
     };
     // SAFETY: `ts` is a valid out-parameter for both clock calls.
     unsafe {
-        if clock_gettime(CLOCK_MONOTONIC, &raw mut ts) != 0 as i32 {
+        if clock_gettime(CLOCK_MONOTONIC, &raw mut ts) != 0 {
             clock_gettime(CLOCK_REALTIME, &raw mut ts);
         }
     }
-    let seconds = ts.tv_sec as u64;
-    let millis = (ts.tv_nsec as u64) / 1_000_000;
-    return seconds * 1000 + millis;
+    ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000
 }
 /// Cleans a valid name and blocks format commands in untrusted input.
-pub(crate) fn clean_name_bytes(name: &[u8], untrusted: bool) -> Option<BString> {
+pub(crate) fn clean_name(name: &[u8], untrusted: bool) -> Option<BString> {
     let name = c_string_bytes(name);
-    if !check_name_bytes(name) {
+    if !check_name(name) {
         return None;
     }
     let mut copy = name.to_vec();
@@ -437,66 +344,23 @@ pub(crate) fn clean_name_bytes(name: &[u8], untrusted: bool) -> Option<BString> 
     Some(strvis_bytes(&copy, VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL).into())
 }
 
-pub unsafe fn clean_name(name: *const ::core::ffi::c_char, untrusted: i32) -> *mut ::core::ffi::c_char {
-    let Some(cleaned) = clean_name_bytes(c_bytes!(name), untrusted != 0) else {
-        return ptr::null_mut();
-    };
-    let cleaned = build_c_string_or_fatal(|value| value.bytes(&cleaned));
-    xstrdup(cleaned.as_ptr())
-}
-
 /// Whether a name contains only complete UTF-8 and printable ASCII bytes.
-pub(crate) fn check_name_bytes(name: &[u8]) -> bool {
+pub(crate) fn check_name(name: &[u8]) -> bool {
     let name = c_string_bytes(name);
-    std::str::from_utf8(name).is_ok()
-        && name
-            .iter()
-            .all(|&byte| !byte.is_ascii() || matches!(byte, 0x20..=0x7e))
+    let printable = name
+        .iter()
+        .all(|&byte| !byte.is_ascii() || matches!(byte, 0x20..=0x7e));
+    std::str::from_utf8(name).is_ok() && printable
 }
-
-pub unsafe fn check_name(name: *const ::core::ffi::c_char) -> i32 {
-    check_name_bytes(c_bytes!(name)).into()
+/// Returns a decimal signal number using tmux's fallback spelling.
+pub fn sig2name(signo: i32) -> BString {
+    signo
+        .to_string()
+        .into_bytes()
+        .into()
 }
-pub unsafe fn sig2name(mut signo: i32) -> *const ::core::ffi::c_char {
-    static mut s: [::core::ffi::c_char; 11] = [0; 11];
-    xsnprintf(
-        &raw mut s as *mut ::core::ffi::c_char,
-        size_of::<[::core::ffi::c_char; 11]>(),
-        b"%d\0".as_ptr() as *const ::core::ffi::c_char,
-        signo,
-    );
-    return &raw mut s as *mut ::core::ffi::c_char;
-}
-pub unsafe fn find_cwd() -> *const ::core::ffi::c_char {
-    let mut resolved1: [::core::ffi::c_char; 4096] = [0; 4096];
-    let mut resolved2: [::core::ffi::c_char; 4096] = [0; 4096];
-    static mut cwd: [::core::ffi::c_char; 4096] = [0; 4096];
-    let mut pwd: *const ::core::ffi::c_char = ptr::null();
-    if getcwd(&raw mut cwd as *mut ::core::ffi::c_char, size_of::<[::core::ffi::c_char; 4096]>()).is_null() {
-        return ptr::null();
-    }
-    pwd = getenv(b"PWD\0".as_ptr() as *const ::core::ffi::c_char);
-    if pwd.is_null() || *pwd as i32 == '\0' as i32 {
-        return &raw mut cwd as *mut ::core::ffi::c_char;
-    }
-    if realpath(pwd, &raw mut resolved1 as *mut ::core::ffi::c_char).is_null() {
-        return &raw mut cwd as *mut ::core::ffi::c_char;
-    }
-    if realpath(&raw mut cwd as *mut ::core::ffi::c_char, &raw mut resolved2 as *mut ::core::ffi::c_char)
-        .is_null()
-    {
-        return &raw mut cwd as *mut ::core::ffi::c_char;
-    }
-    if strcmp(&raw mut resolved1 as *mut ::core::ffi::c_char, &raw mut resolved2 as *mut ::core::ffi::c_char)
-        != 0 as i32
-    {
-        return &raw mut cwd as *mut ::core::ffi::c_char;
-    }
-    return pwd;
-}
-
 /// Returns the current directory bytes as an owned value.
-pub(crate) fn find_cwd_bytes() -> Option<BString> {
+pub(crate) fn find_cwd() -> Option<BString> {
     let cwd = std::env::current_dir().ok()?;
     let cwd_bytes = cwd
         .as_os_str()
@@ -506,29 +370,23 @@ pub(crate) fn find_cwd_bytes() -> Option<BString> {
     }
     let fallback = BString::from(cwd_bytes.to_vec());
 
-    let Some(pwd) = std::env::var_os("PWD") else {
+    let Some(pwd) = std::env::var_os("PWD").filter(|pwd| !pwd.is_empty()) else {
         return Some(fallback);
     };
-    if pwd.is_empty() {
-        return Some(fallback);
-    }
-    let Ok(resolved_pwd) = std::fs::canonicalize(&pwd) else {
+    let (Ok(resolved_pwd), Ok(resolved_cwd)) = (std::fs::canonicalize(&pwd), std::fs::canonicalize(&cwd)) else {
         return Some(fallback);
     };
-    let Ok(resolved_cwd) = std::fs::canonicalize(&cwd) else {
-        return Some(fallback);
-    };
-    if resolved_pwd
+    let pwd_too_long = resolved_pwd
         .as_os_str()
         .as_bytes()
         .len()
-        >= 4096
-        || resolved_cwd
-            .as_os_str()
-            .as_bytes()
-            .len()
-            >= 4096
-    {
+        >= 4096;
+    let cwd_too_long = resolved_cwd
+        .as_os_str()
+        .as_bytes()
+        .len()
+        >= 4096;
+    if pwd_too_long || cwd_too_long {
         return Some(fallback);
     }
     if resolved_pwd == resolved_cwd {
@@ -538,287 +396,347 @@ pub(crate) fn find_cwd_bytes() -> Option<BString> {
     }
 }
 
-pub unsafe fn find_home() -> *const ::core::ffi::c_char {
-    match find_home_candidate() {
-        HomeCandidate::Cached(home) => home,
-        HomeCandidate::ParentEnvironment(home) => {
-            FIND_HOME_CACHE = home;
-            home
-        }
-        HomeCandidate::PasswordDatabase(home) => {
-            FIND_HOME_CACHE = xstrdup(home);
-            FIND_HOME_CACHE
-        }
-        HomeCandidate::Missing => ptr::null(),
-    }
-}
-
-/// Returns the cached home directory bytes as an owned value.
+/// Returns the role-cached home directory bytes as an owned value.
 ///
 /// # Safety
-/// This must run on the role thread because `find_home` mutates its shared cache.
-pub(crate) unsafe fn find_home_bytes() -> Option<BString> {
-    let home = find_home();
-    if home.is_null() {
-        None
+/// This must run on the role thread because the cache and password entry are role-local borrows.
+pub(crate) unsafe fn find_home() -> Option<BString> {
+    find_home_for_core(current_core())
+}
+
+/// Returns the home directory through an explicit role root.
+pub(crate) unsafe fn find_home_for_core(core: CoreHandle) -> Option<BString> {
+    let state = core.state();
+    if let Some(home) = state.cached_home() {
+        return Some(home);
+    }
+
+    let home = if let Some(environment_home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+        BString::from(environment_home.into_vec())
     } else {
-        Some(BString::from(c_bytes!(home).to_vec()))
+        let password_entry = getpwuid(getuid());
+        if password_entry.is_null() {
+            return None;
+        }
+        BString::from(c_bytes!((*password_entry).pw_dir).to_vec())
+    };
+    state.cache_home(home.clone());
+    Some(home)
+}
+
+pub fn getversion() -> *const ::core::ffi::c_char {
+    c"next-3.9".as_ptr()
+}
+
+#[derive(Debug)]
+enum StartupExit {
+    Usage(i32),
+    Version,
+}
+
+struct StartupOptions {
+    flags: ClientFlags,
+    shell_command: Option<BString>,
+    config_files: Vec<BString>,
+    socket_label: Option<BString>,
+    socket_path: Option<BString>,
+    terminal_features: TerminalFeatures,
+    verbosity: usize,
+    config_quiet: bool,
+    arguments_index: usize,
+}
+
+impl StartupOptions {
+    fn parse(args: &[&CStr], flags: ClientFlags, config_files: Vec<BString>) -> Result<Self, StartupExit> {
+        let mut options = Self {
+            flags,
+            shell_command: None,
+            config_files,
+            socket_label: None,
+            socket_path: None,
+            terminal_features: TerminalFeatures::empty(),
+            verbosity: 0,
+            config_quiet: true,
+            arguments_index: 0,
+        };
+        let mut getopt = GetOpt::new(args, b"2c:CDdf:hlL:NqS:T:uUvV");
+        while let Some((option, argument)) = getopt.next_opt() {
+            let value = || CStr::to_bytes(argument.expect("required option value"));
+            match option {
+                b'2' => tty_parse_features(b"256", b":,", &mut options.terminal_features, None),
+                b'c' => options.shell_command = Some(value().into()),
+                b'C' => {
+                    if options
+                        .flags
+                        .contains(ClientFlags::CONTROL)
+                    {
+                        options.flags |= ClientFlags::CONTROL_CONTROL;
+                    } else {
+                        options.flags |= ClientFlags::CONTROL;
+                    }
+                }
+                b'D' => options.flags |= ClientFlags::NO_FORK,
+                b'f' => {
+                    if options.config_quiet {
+                        Vec::clear(&mut options.config_files);
+                        options.config_quiet = false;
+                    }
+                    Vec::push(&mut options.config_files, value().into());
+                }
+                b'h' => return Err(StartupExit::Usage(0)),
+                b'l' => options.flags |= ClientFlags::LOGIN,
+                b'L' => options.socket_label = Some(value().into()),
+                b'N' => options.flags |= ClientFlags::NO_START_SERVER,
+                b'q' => {}
+                b'S' => options.socket_path = Some(value().into()),
+                b'T' => tty_parse_features(value(), b":,", &mut options.terminal_features, None),
+                b'u' => options.flags |= ClientFlags::UTF8,
+                b'v' => options.verbosity += 1,
+                b'V' => return Err(StartupExit::Version),
+                _ => return Err(StartupExit::Usage(1)),
+            }
+        }
+        options.arguments_index = getopt.optind();
+        let command_count = args.len() - options.arguments_index;
+        let command_conflicts_with_shell = Option::is_some(&options.shell_command) && command_count != 0;
+        let command_conflicts_with_no_fork = options
+            .flags
+            .contains(ClientFlags::NO_FORK)
+            && command_count != 0;
+        if command_conflicts_with_shell || command_conflicts_with_no_fork {
+            return Err(StartupExit::Usage(1));
+        }
+        Ok(options)
     }
 }
 
-pub(crate) unsafe fn find_home_candidate() -> HomeCandidate {
-    if !FIND_HOME_CACHE.is_null() {
-        return HomeCandidate::Cached(FIND_HOME_CACHE);
+fn select_socket_path(
+    explicit_path: Option<BString>,
+    label: Option<&[u8]>,
+    tmux: Option<&[u8]>,
+    user_id: u32,
+    home: Option<&[u8]>,
+    environment: &Environment,
+) -> Result<SocketPathSelection, SocketPathError> {
+    if let Some(path) = explicit_path {
+        return Ok(SocketPathSelection {
+            path,
+            is_default: false,
+        });
     }
-    let home = getenv(c"HOME".as_ptr());
-    if !home.is_null() && *home != 0 {
-        return HomeCandidate::ParentEnvironment(home);
+    if label.is_none()
+        && let Some(tmux) = tmux
+        && !tmux.is_empty()
+        && tmux.first() != Some(&b',')
+    {
+        let end = match tmux.find_byte(b',') {
+            Some(end) => end,
+            None => tmux.len(),
+        };
+        return Ok(SocketPathSelection {
+            path: tmux[..end].into(),
+            is_default: false,
+        });
     }
-    let pw = getpwuid(getuid());
-    if pw.is_null() {
-        HomeCandidate::Missing
-    } else {
-        HomeCandidate::PasswordDatabase((*pw).pw_dir)
-    }
+    Ok(SocketPathSelection {
+        path: make_label(label, user_id, home, environment)?,
+        is_default: true,
+    })
 }
-pub fn getversion() -> *const ::core::ffi::c_char {
-    return TMUX_VERSION.as_ptr() as *const ::core::ffi::c_char;
+
+fn environment_uses_utf8() -> bool {
+    if std::env::var_os("TMUX").is_some() {
+        return true;
+    }
+    let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .into_iter()
+        .find_map(|name| std::env::var_os(name).filter(|value| !value.is_empty()));
+    let Some(locale) = locale else {
+        return false;
+    };
+    let locale = locale.as_bytes();
+    locale
+        .windows(5)
+        .any(|part| part.eq_ignore_ascii_case(b"UTF-8"))
+        || locale
+            .windows(4)
+            .any(|part| part.eq_ignore_ascii_case(b"UTF8"))
 }
+
 unsafe fn main_0(mut argc: i32, mut argv: *mut *mut ::core::ffi::c_char) -> i32 {
-    let mut path: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut label: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut var: *mut *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut s: *const ::core::ffi::c_char = ptr::null();
-    let mut keys: i32 = 0;
-    let mut feat: i32 = 0 as i32;
-    let mut fflag: i32 = 0 as i32;
-    let mut flags: u64 = 0 as u64;
-    let mut i: u32 = 0;
+    let mut locale_name: *const ::core::ffi::c_char;
     if setlocale(LC_CTYPE, b"en_US.UTF-8\0".as_ptr() as *const ::core::ffi::c_char).is_null()
         && setlocale(LC_CTYPE, b"C.UTF-8\0".as_ptr() as *const ::core::ffi::c_char).is_null()
     {
         if setlocale(LC_CTYPE, b"\0".as_ptr() as *const ::core::ffi::c_char).is_null() {
-            errx(1 as i32, b"invalid LC_ALL, LC_CTYPE or LANG\0".as_ptr() as *const ::core::ffi::c_char);
+            exit_error(1, b"invalid LC_ALL, LC_CTYPE or LANG", None, None);
         }
-        s = nl_langinfo(C2Rust_Unnamed::CODESET.0 as nl_item);
-        if strcasecmp(s, b"UTF-8\0".as_ptr() as *const ::core::ffi::c_char) != 0 as i32
-            && strcasecmp(s, b"UTF8\0".as_ptr() as *const ::core::ffi::c_char) != 0 as i32
+        locale_name = nl_langinfo(LanginfoItem::CODESET.0 as nl_item);
+        if strcasecmp(locale_name, b"UTF-8\0".as_ptr() as *const ::core::ffi::c_char) != 0
+            && strcasecmp(locale_name, b"UTF8\0".as_ptr() as *const ::core::ffi::c_char) != 0
         {
-            errx(
-                1 as i32,
-                b"need UTF-8 locale (LC_CTYPE) but have %s\0".as_ptr() as *const ::core::ffi::c_char,
-                s,
-            );
+            exit_error(1, b"need UTF-8 locale (LC_CTYPE) but have ", Some(c_bytes!(locale_name)), None);
         }
     }
     setlocale(LC_TIME, b"\0".as_ptr() as *const ::core::ffi::c_char);
     tzset();
+
+    let core = CoreOwner::new();
+    let core_handle = core.handle();
+    let state = core_handle.state();
+    let mut flags = ClientFlags::empty();
     if **argv as i32 == '-' as i32 {
-        flags = CLIENT_LOGIN as u64;
+        flags.insert(ClientFlags::LOGIN);
     }
-    global_environ = environment::environ_create();
-    let environment = &mut *global_environ;
-    var = environ;
-    while !(*var).is_null() {
-        environment.put_bytes(c_bytes!(*var), false);
-        var = var.offset(1);
-    }
-    if let Some(cwd) = find_cwd_bytes() {
-        environment.set_bytes(b"PWD", cwd, false);
-    }
-    expand_paths(TMUX_CONF.as_ptr(), &raw mut cfg_files, &raw mut cfg_nfiles, 1 as i32);
-    // `main` keeps the argument strings alive until the process exits, so the
-    // option arguments can be kept as raw pointers like the C globals were.
-    let args: Vec<&::core::ffi::CStr> = (0..argc as usize)
-        .map(|i| ::core::ffi::CStr::from_ptr(*argv.add(i)))
+    let home = find_home_for_core(core_handle);
+    let config_files = {
+        let mut environment = state
+            .global_environment()
+            .borrow_mut();
+        for (name, value) in std::env::vars_os() {
+            let mut variable = name.into_vec();
+            variable.push(b'=');
+            variable.extend_from_slice(&value.into_vec());
+            environment.put(&variable, false);
+        }
+        if let Some(cwd) = find_cwd() {
+            environment.set(b"PWD", cwd, false);
+        }
+        expand_paths(
+            TMUX_CONF,
+            home.as_ref()
+                .map(|value| &value[..]),
+            &mut environment,
+            false,
+        )
+    };
+    let args: Vec<&CStr> = (0..argc as usize)
+        .map(|index| CStr::from_ptr(*argv.add(index)))
         .collect();
-    let mut getopt = GetOpt::new(&args, b"2c:CDdf:hlL:NqS:T:uUvV");
-    while let Some((opt, optarg)) = getopt.next_opt() {
-        let optarg = optarg.map_or(ptr::null(), ::core::ffi::CStr::as_ptr);
-        match opt {
-            50 => {
-                tty_parse_features(b"256", b":,", &mut feat, None);
-            }
-            99 => {
-                shell_command = optarg;
-            }
-            68 => {
-                flags |= CLIENT_NOFORK as u64;
-            }
-            67 => {
-                if flags & CLIENT_CONTROL as u64 != 0 {
-                    flags |= CLIENT_CONTROLCONTROL as u64;
-                } else {
-                    flags |= CLIENT_CONTROL as u64;
-                }
-            }
-            102 => {
-                if fflag == 0 {
-                    fflag = 1 as i32;
-                    i = 0 as u32;
-                    while i < cfg_nfiles {
-                        free(*cfg_files.offset(i as isize) as *mut ::core::ffi::c_void);
-                        i += 1;
-                    }
-                    cfg_nfiles = 0 as u32;
-                }
-                cfg_files = xreallocarray(
-                    cfg_files as *mut ::core::ffi::c_void,
-                    (cfg_nfiles + 1) as usize,
-                    size_of::<*mut ::core::ffi::c_char>(),
-                ) as *mut *mut ::core::ffi::c_char;
-                let c2rust_fresh1 = cfg_nfiles;
-                cfg_nfiles += 1;
-                *cfg_files.offset(c2rust_fresh1 as isize) = xstrdup(optarg);
-                cfg_quiet = 0 as i32;
-            }
-            104 => {
-                usage(0 as i32);
-            }
-            86 => {
-                printf(b"tmux %s\n\0".as_ptr() as *const ::core::ffi::c_char, getversion());
-                exit(0 as i32);
-            }
-            108 => {
-                flags |= CLIENT_LOGIN as u64;
-            }
-            76 => {
-                free(label as *mut ::core::ffi::c_void);
-                label = xstrdup(optarg);
-            }
-            78 => {
-                flags |= CLIENT_NOSTARTSERVER as u64;
-            }
-            113 => {}
-            83 => {
-                free(path as *mut ::core::ffi::c_void);
-                path = xstrdup(optarg);
-            }
-            84 => {
-                tty_parse_features(c_bytes!(optarg), b":,", &mut feat, None);
-            }
-            117 => {
-                flags |= CLIENT_UTF8 as u64;
-            }
-            118 => {
-                log_add_level();
-            }
-            _ => {
-                usage(1 as i32);
-            }
+    let options = match StartupOptions::parse(&args, flags, config_files) {
+        Ok(options) => options,
+        Err(StartupExit::Usage(status)) => {
+            print_usage(status);
+            return status;
         }
+        Err(StartupExit::Version) => {
+            write_stdout(&[b"tmux ", c_bytes!(getversion()), b"\n"]);
+            return 0;
+        }
+    };
+    for _ in 0..options.verbosity {
+        log_add_level();
     }
-    let optind = getopt.optind();
-    argc -= optind as i32;
-    argv = argv.add(optind);
-    if !shell_command.is_null() && argc != 0 as i32 {
-        usage(1 as i32);
-    }
-    if flags & CLIENT_NOFORK as u64 != 0 && argc != 0 as i32 {
-        usage(1 as i32);
-    }
-    ptm_fd = getptmfd();
-    if ptm_fd == -1 as i32 {
-        err(1 as i32, b"getptmfd\0".as_ptr() as *const ::core::ffi::c_char);
-    }
+    state.with_config_state(|state| {
+        state.replace_files(options.config_files);
+        state.set_quiet(options.config_quiet);
+    });
+    flags = options.flags;
+    argc -= options.arguments_index as i32;
+    argv = argv.add(options.arguments_index);
     if 0 as i32 != 0 as i32 {
-        err(1 as i32, b"pledge\0".as_ptr() as *const ::core::ffi::c_char);
+        exit_error(1, b"pledge", None, Some(c_bytes!(strerror(*__errno_location()))));
     }
-    if !getenv(b"TMUX\0".as_ptr() as *const ::core::ffi::c_char).is_null() {
-        flags |= CLIENT_UTF8 as u64;
-    } else {
-        s = getenv(b"LC_ALL\0".as_ptr() as *const ::core::ffi::c_char);
-        if s.is_null() || *s as i32 == '\0' as i32 {
-            s = getenv(b"LC_CTYPE\0".as_ptr() as *const ::core::ffi::c_char);
-        }
-        if s.is_null() || *s as i32 == '\0' as i32 {
-            s = getenv(b"LANG\0".as_ptr() as *const ::core::ffi::c_char);
-        }
-        if s.is_null() || *s as i32 == '\0' as i32 {
-            s = b"\0".as_ptr() as *const ::core::ffi::c_char;
-        }
-        if !strcasestr(s, b"UTF-8\0".as_ptr() as *const ::core::ffi::c_char).is_null()
-            || !strcasestr(s, b"UTF8\0".as_ptr() as *const ::core::ffi::c_char).is_null()
-        {
-            flags |= CLIENT_UTF8 as u64;
-        }
+    if environment_uses_utf8() {
+        flags.insert(ClientFlags::UTF8);
     }
-    global_options = options_create(None);
-    global_s_options = options_create(None);
-    global_w_options = options_create(None);
-    for oe in OPTIONS_TABLE {
-        if oe
+    for option in OPTIONS_TABLE {
+        if option
             .scope
             .contains(OptionScope::SERVER)
         {
-            options_default(global_options, oe);
+            let prepared = option.default_command();
+            let mut options = state
+                .global_options()
+                .borrow_mut();
+            options.set_default_prepared(option, prepared);
         }
-        if oe
+        if option
             .scope
             .contains(OptionScope::SESSION)
         {
-            options_default(global_s_options, oe);
+            let prepared = option.default_command();
+            let mut options = state
+                .global_session_options()
+                .borrow_mut();
+            options.set_default_prepared(option, prepared);
         }
-        if oe
+        if option
             .scope
             .contains(OptionScope::WINDOW)
         {
-            options_default(global_w_options, oe);
+            let prepared = option.default_command();
+            let mut options = state
+                .global_window_options()
+                .borrow_mut();
+            options.set_default_prepared(option, prepared);
         }
     }
-    let server_options = &mut *global_options;
-    let session_options = &mut *global_s_options;
-    let window_options = &mut *global_w_options;
-    session_options.set_string(b"default-shell", c_bytes!(getshell()), false);
-    s = getenv(b"VISUAL\0".as_ptr() as *const ::core::ffi::c_char);
-    if !s.is_null() || {
-        s = getenv(b"EDITOR\0".as_ptr() as *const ::core::ffi::c_char);
-        !s.is_null()
-    } {
-        server_options.set_string(b"editor", c_bytes!(s), false);
-        if !(strrchr(s, '/' as i32) as *const ::core::ffi::c_char).is_null() {
-            s = (strrchr(s, '/' as i32) as *const ::core::ffi::c_char).offset(1 as i32 as isize);
-        }
-        if !(strstr(s, b"vi\0".as_ptr() as *const ::core::ffi::c_char) as *const ::core::ffi::c_char).is_null() {
-            keys = MODEKEY_VI;
+    let shell = get_shell();
+    state
+        .global_session_options()
+        .borrow_mut()
+        .set_string(b"default-shell", &shell, false);
+    let editor = match std::env::var_os("VISUAL") {
+        Some(editor) => Some(editor),
+        None => std::env::var_os("EDITOR"),
+    };
+    if let Some(editor) = editor {
+        let editor = editor.into_vec();
+        state
+            .global_options()
+            .borrow_mut()
+            .set_string(b"editor", &editor, false);
+        let name = basename(&editor);
+        let keys = if name
+            .windows(2)
+            .any(|part| part == b"vi")
+        {
+            MODEKEY_VI
         } else {
-            keys = MODEKEY_EMACS;
-        }
-        session_options.set_number(b"status-keys", keys as i64);
-        window_options.set_number(b"mode-keys", keys as i64);
+            MODEKEY_EMACS
+        };
+        state
+            .global_session_options()
+            .borrow_mut()
+            .set_number(b"status-keys", keys);
+        state
+            .global_window_options()
+            .borrow_mut()
+            .set_number(b"mode-keys", keys);
     }
-    if path.is_null() && label.is_null() {
-        s = getenv(b"TMUX\0".as_ptr() as *const ::core::ffi::c_char);
-        if !s.is_null() && *s as i32 != '\0' as i32 && *s as i32 != ',' as i32 {
-            path = xstrdup(s);
-            *path.offset(strcspn(path, b",\0".as_ptr() as *const ::core::ffi::c_char) as isize) =
-                '\0' as ::core::ffi::c_char;
+
+    let tmux = std::env::var_os("TMUX").map(|value| value.into_vec());
+    let socket = {
+        let environment = state
+            .global_environment()
+            .borrow();
+        select_socket_path(
+            options.socket_path,
+            options
+                .socket_label
+                .as_ref()
+                .map(|value| &value[..]),
+            tmux.as_deref(),
+            getuid(),
+            home.as_ref()
+                .map(|value| &value[..]),
+            &environment,
+        )
+    };
+    let socket = match socket {
+        Ok(socket) => socket,
+        Err(SocketPathError(message)) => {
+            write_stderr(&[&message, b"\n"]);
+            return 1;
         }
+    };
+    if socket.is_default {
+        flags.insert(ClientFlags::DEFAULT_SOCKET);
     }
-    if path.is_null() {
-        path = make_label(label, &raw mut cause);
-        if path.is_null() {
-            if !cause.is_null() {
-                fprintf(stderr, b"%s\n\0".as_ptr() as *const ::core::ffi::c_char, cause);
-                free(cause as *mut ::core::ffi::c_void);
-            }
-            exit(1 as i32);
-        }
-        flags |= CLIENT_DEFAULTSOCKET as u64;
-    }
-    socket_path = path;
-    free(label as *mut ::core::ffi::c_void);
-    let retval = client_main(argc, argv, flags, feat);
-    exit(retval);
+    state.set_socket_path(socket.path);
+    client_main(core, argc, argv, options.shell_command, flags, options.terminal_features)
 }
-pub const TMUX_VERSION: [::core::ffi::c_char; 9] =
-    unsafe { mem::transmute::<[u8; 9], [::core::ffi::c_char; 9]>(*b"next-3.9\0") };
-pub const TMUX_CONF: [::core::ffi::c_char; 85] = unsafe {
-    mem::transmute::<[u8; 85], [::core::ffi::c_char; 85]>(
-        *b"/etc/tmux.conf:~/.tmux.conf:$XDG_CONFIG_HOME/tmux/tmux.conf:~/.config/tmux/tmux.conf\0",
-    )
-};
 pub fn main() {
     use ::std::os::unix::ffi::OsStringExt;
 
@@ -847,68 +765,131 @@ mod tests {
     use super::*;
     use std::ffi::CString;
 
-    #[test]
-    fn shell_byte_helpers_keep_c_string_boundaries() {
-        assert_eq!(shell_argv0_name_bytes(b""), b"");
-        assert_eq!(shell_argv0_name_bytes(b"/bin/sh"), b"sh");
-        assert_eq!(shell_argv0_name_bytes(b"/bin/"), b"/bin/");
-        assert_eq!(shell_argv0_name_bytes(b"/bin/\xff"), b"\xff");
-        assert_eq!(shell_argv0_name_bytes(b"/bin/sh\0ignored"), b"sh");
-        assert_eq!(&shell_argv0_bytes(b"/bin/sh", false)[..], b"sh");
-        assert_eq!(&shell_argv0_bytes(b"/bin/sh\0ignored", true)[..], b"-sh");
+    fn parse_options(arguments: &[&[u8]], defaults: Vec<BString>) -> StartupOptions {
+        let arguments = arguments
+            .iter()
+            .map(|argument| CString::new(*argument).unwrap())
+            .collect::<Vec<_>>();
+        let arguments = arguments
+            .iter()
+            .map(CString::as_c_str)
+            .collect::<Vec<_>>();
+        StartupOptions::parse(&arguments, ClientFlags::empty(), defaults).unwrap()
     }
 
     #[test]
-    fn name_byte_helpers_match_the_c_adapters() {
-        assert!(check_name_bytes(b""));
-        assert!(check_name_bytes(b"caf\xc3\xa9"));
-        assert!(check_name_bytes(b"ok\0\xff"));
-        assert!(!check_name_bytes(b"bad\xff"));
-        assert!(!check_name_bytes(b"line\n"));
+    fn startup_options_own_every_command_line_value() {
+        let options = parse_options(
+            &[
+                b"tmux",
+                b"-2",
+                b"-C",
+                b"-C",
+                b"-D",
+                b"-f",
+                b"one",
+                b"-f",
+                b"two",
+                b"-l",
+                b"-L",
+                b"label",
+                b"-N",
+                b"-S",
+                b"socket",
+                b"-T",
+                b"clipboard",
+                b"-u",
+                b"-vv",
+            ],
+            vec![
+                b"default"
+                    .as_slice()
+                    .into(),
+            ],
+        );
 
-        assert_eq!(&clean_name_bytes(b"", false).unwrap()[..], b"");
-        assert_eq!(&clean_name_bytes(b"plain", false).unwrap()[..], b"plain");
-        assert_eq!(&clean_name_bytes(b"#(cmd)", true).unwrap()[..], b"_(cmd)");
-        assert_eq!(&clean_name_bytes(b"ok\0ignored", false).unwrap()[..], b"ok");
-        assert_eq!(clean_name_bytes(b"bad\xff", false), None);
+        assert!(
+            options
+                .flags
+                .contains(ClientFlags::CONTROL_CONTROL)
+        );
+        assert!(
+            options
+                .flags
+                .contains(ClientFlags::LOGIN | ClientFlags::NO_FORK)
+        );
+        assert!(
+            options
+                .flags
+                .contains(ClientFlags::NO_START_SERVER | ClientFlags::UTF8)
+        );
+        assert_eq!(options.config_files, [BString::from("one"), BString::from("two")]);
+        assert_eq!(options.socket_label, Some(BString::from("label")));
+        assert_eq!(options.socket_path, Some(BString::from("socket")));
+        assert_eq!(options.verbosity, 2);
+        assert!(!options.config_quiet);
+        assert_eq!(options.arguments_index, 19);
+    }
+
+    #[test]
+    fn explicit_socket_precedes_label_and_inherited_socket() {
+        let environment = Environment::default();
+        let selected = select_socket_path(
+            Some(
+                b"explicit"
+                    .as_slice()
+                    .into(),
+            ),
+            Some(b"label"),
+            Some(b"inherited,1,2"),
+            1,
+            None,
+            &environment,
+        )
+        .unwrap();
+        assert_eq!(selected.path, BString::from("explicit"));
+        assert!(!selected.is_default);
+
+        let inherited = select_socket_path(None, None, Some(b"inherited,1,2"), 1, None, &environment).unwrap();
+        assert_eq!(inherited.path, BString::from("inherited"));
+        assert!(!inherited.is_default);
+    }
+
+    #[test]
+    fn shell_byte_helpers_keep_c_string_boundaries() {
+        assert_eq!(shell_argv0_name(b""), b"");
+        assert_eq!(shell_argv0_name(b"/bin/sh"), b"sh");
+        assert_eq!(shell_argv0_name(b"/bin/"), b"/bin/");
+        assert_eq!(shell_argv0_name(b"/bin/\xff"), b"\xff");
+        assert_eq!(shell_argv0_name(b"/bin/sh\0ignored"), b"sh");
+        assert_eq!(&shell_argv0(b"/bin/sh", false)[..], b"sh");
+        assert_eq!(&shell_argv0(b"/bin/sh\0ignored", true)[..], b"-sh");
+    }
+
+    #[test]
+    fn name_helpers_keep_byte_semantics() {
+        assert!(check_name(b""));
+        assert!(check_name(b"caf\xc3\xa9"));
+        assert!(check_name(b"ok\0\xff"));
+        assert!(!check_name(b"bad\xff"));
+        assert!(!check_name(b"line\n"));
+
+        assert_eq!(&clean_name(b"", false).unwrap()[..], b"");
+        assert_eq!(&clean_name(b"plain", false).unwrap()[..], b"plain");
+        assert_eq!(&clean_name(b"#(cmd)", true).unwrap()[..], b"_(cmd)");
+        assert_eq!(&clean_name(b"ok\0ignored", false).unwrap()[..], b"ok");
+        assert_eq!(clean_name(b"bad\xff", false), None);
     }
 
     #[test]
     fn shell_check_and_directory_copies_cover_byte_inputs() {
-        assert!(!checkshell_bytes(b""));
-        assert!(!checkshell_bytes(b"bin/sh"));
-        assert!(!checkshell_bytes(b"/definitely/missing/\xff"));
-        assert_eq!(checkshell_bytes(b"/bin/sh\0ignored"), checkshell_bytes(b"/bin/sh"));
-    }
+        let _core = crate::app::core::test_core();
+        assert!(!checkshell(b""));
+        assert!(!checkshell(b"bin/sh"));
+        assert!(!checkshell(b"/definitely/missing/\xff"));
+        assert_eq!(checkshell(b"/bin/sh\0ignored"), checkshell(b"/bin/sh"));
 
-    #[test]
-    fn c_adapters_match_the_byte_helpers() {
-        unsafe {
-            let shell = CString::new("/bin/sh").unwrap();
-            let argv0 = shell_argv0(shell.as_ptr(), 1);
-            assert_eq!(c_bytes!(argv0), &shell_argv0_bytes(b"/bin/sh", true)[..]);
-            free(argv0.cast());
-
-            let name = CString::new("#(cmd)").unwrap();
-            let cleaned = clean_name(name.as_ptr(), 1);
-            assert_eq!(c_bytes!(cleaned), &clean_name_bytes(b"#(cmd)", true).unwrap()[..]);
-            free(cleaned.cast());
-
-            let cwd = find_cwd_bytes();
-            let cwd_pointer = find_cwd();
-            assert_eq!(
-                cwd.as_ref()
-                    .map(|value| &value[..]),
-                (!cwd_pointer.is_null()).then(|| c_bytes!(cwd_pointer)),
-            );
-
-            let home = find_home_bytes();
-            let home_pointer = find_home();
-            assert_eq!(
-                home.as_ref()
-                    .map(|value| &value[..]),
-                (!home_pointer.is_null()).then(|| c_bytes!(home_pointer)),
-            );
-        }
+        assert!(find_cwd().is_none_or(|cwd| !cwd.contains(&0)));
+        assert!(unsafe { find_home() }.is_none_or(|home| !home.contains(&0)));
     }
 }

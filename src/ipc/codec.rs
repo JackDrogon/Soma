@@ -976,6 +976,7 @@ mod tests {
         drop(occupied);
     }
 
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn codec_counts_a_passed_descriptor_once_until_the_write_that_closes_it() {
         let baseline = live_counts().descriptors;
@@ -1002,6 +1003,7 @@ mod tests {
         assert_descriptor_closed(&mut peer);
     }
 
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn codec_keeps_counting_a_passed_descriptor_a_failure_hands_back() {
         let encode_baseline = live_counts().descriptors;
@@ -1055,6 +1057,7 @@ mod tests {
     /// An encoded frame is owned by the writing task alone -- the message it came
     /// from is gone -- so the frame has to answer for its own bytes until the last
     /// one reaches the peer.
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn codec_counts_an_encoded_frame_until_the_write_that_finishes_it() {
         let baseline = payload_baseline();
@@ -1086,6 +1089,7 @@ mod tests {
     /// A body split across reads lives in the codec, which no owner walk reaches.
     /// It has to keep counting while it fills, and stop counting the moment the
     /// bytes leave with the message.
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn codec_counts_a_partial_body_while_it_fills_and_releases_it_to_the_message() {
         let baseline = payload_baseline();
@@ -1122,6 +1126,7 @@ mod tests {
 
     /// Storage the decoder reserved for a body it never received is still a real
     /// allocation, and a codec dropped mid-frame is where it goes.
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn codec_releases_a_partial_body_abandoned_with_the_codec() {
         let imbalances = live_counts().imbalances;
@@ -1140,6 +1145,7 @@ mod tests {
         assert_eq!(live_counts().imbalances, imbalances);
     }
 
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn codec_counts_surplus_and_decoded_descriptors_until_each_is_really_closed() {
         let marked = wire_header(7, WIRE_HEADER_LEN as u32 | IMSG_FD_MARK, 8, 9);

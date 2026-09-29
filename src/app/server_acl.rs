@@ -1,195 +1,195 @@
-use crate::app::server::clients as server_clients;
-pub use crate::app::server_client::client;
+use crate::app::core::CoreState;
+use crate::app::server::{server_clients, server_proc};
+pub use crate::app::server_client::Client;
+use crate::app::server_client::ClientFlags;
 use crate::app::tmux::c_bytes;
-pub use crate::command::cmd_queue::cmdq_item;
-use crate::command::cmd_queue::cmdq_print_fmt;
-pub use crate::platform::libc_bindings::{__uid_t, group, id_t, passwd};
-use crate::platform::libc_bindings::{getgrgid, getpwuid, getuid};
-use crate::platform::xmalloc::xstrdup;
+use crate::command::cmd_queue::QueueItemId;
+use crate::platform::libc_bindings::{getgrgid, getpwuid};
 use crate::process::proc::{proc_get_peer_gid, proc_get_peer_uid};
+use bstr::BString;
+use nix::unistd::{Gid, Uid};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::ptr;
-use std::sync::{Arc, Mutex, MutexGuard};
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct server_acl_entry {
-    pub id: id_t,
-    pub flags: ::core::ffi::c_int,
-}
-pub const CLIENT_EXIT: i32 = 0x4 as i32;
-pub const CLIENT_READONLY: i32 = 0x800 as i32;
-pub const SERVER_ACL_READONLY: i32 = 0x1 as i32;
-pub const SERVER_ACL_IS_GROUP: i32 = 0x2 as i32;
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct ServerAclKey {
-    is_group: bool,
-    id: id_t,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServerAclPrincipal {
+    User(Uid),
+    Group(Gid),
 }
 
-fn server_acl_key(id: id_t, flags: i32) -> ServerAclKey {
-    ServerAclKey {
-        is_group: flags & SERVER_ACL_IS_GROUP != 0,
-        id,
+impl ServerAclPrincipal {
+    fn order_key(self) -> (bool, u32) {
+        match self {
+            Self::User(uid) => (false, uid.as_raw()),
+            Self::Group(gid) => (true, gid.as_raw()),
+        }
     }
 }
 
-type ServerAclMap = BTreeMap<ServerAclKey, Arc<Mutex<server_acl_entry>>>;
-
-static SERVER_ACL_ENTRIES: Mutex<ServerAclMap> = Mutex::new(BTreeMap::new());
-
-fn server_acl_map() -> MutexGuard<'static, ServerAclMap> {
-    SERVER_ACL_ENTRIES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+impl Ord for ServerAclPrincipal {
+    fn cmp(&self, other: &Self) -> Ordering {
+        Ord::cmp(&self.order_key(), &other.order_key())
+    }
 }
 
-fn server_acl_lock_entry(entry: &Mutex<server_acl_entry>) -> MutexGuard<'_, server_acl_entry> {
-    entry
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+impl PartialOrd for ServerAclPrincipal {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
-fn server_acl_entry_find(id: id_t, flags: i32) -> Option<Arc<Mutex<server_acl_entry>>> {
-    server_acl_map()
-        .get(&server_acl_key(id, flags))
-        .cloned()
+pub(crate) type ServerAclMap = BTreeMap<ServerAclPrincipal, bool>;
+
+fn with_acl_entries<R>(use_entries: impl FnOnce(&mut ServerAclMap) -> R) -> R {
+    let core = crate::app::core::current_core();
+    // SAFETY: the current role root owns the ACL map for this server thread.
+    unsafe {
+        core.state()
+            .with_server_state(|state| state.with_acl_entries(use_entries))
+    }
 }
-unsafe fn server_acl_check(c: *mut client) -> Option<Arc<Mutex<server_acl_entry>>> {
-    let uid = proc_get_peer_uid((*c).peer);
-    if uid == -1 as i32 as u32 {
+
+fn server_acl_entry_find(principal: ServerAclPrincipal) -> Option<bool> {
+    with_acl_entries(|entries| {
+        entries
+            .get(&principal)
+            .copied()
+    })
+}
+
+fn server_acl_check(client: &Client) -> Option<bool> {
+    let peer_id = client.peer_id()?;
+    // SAFETY: the server process remains live while active clients are checked.
+    let process = unsafe { &*server_proc() };
+    let uid = proc_get_peer_uid(process, peer_id);
+    if uid == u32::MAX {
         return None;
     }
-    if let Some(entry) = server_acl_entry_find(uid, 0 as i32) {
+    if let Some(entry) = server_acl_entry_find(ServerAclPrincipal::User(Uid::from_raw(uid))) {
         return Some(entry);
     }
-    let gid = proc_get_peer_gid((*c).peer);
-    if gid == -1 as i32 as u32 {
+    let gid = proc_get_peer_gid(process, peer_id);
+    if gid == u32::MAX {
         return None;
     }
-    server_acl_entry_find(gid, SERVER_ACL_IS_GROUP)
+    server_acl_entry_find(ServerAclPrincipal::Group(Gid::from_raw(gid)))
 }
-unsafe fn server_acl_update() {
-    let mut c = server_clients.tqh_first;
-    while !c.is_null() {
-        match server_acl_check(c) {
+
+fn server_acl_update() {
+    // SAFETY: the current server root remains bound for this synchronous update.
+    for client_pointer in unsafe { server_clients!(snapshot) } {
+        // SAFETY: the client snapshot rechecks that each pointer is still active.
+        let client = unsafe { &mut *client_pointer };
+        match server_acl_check(client) {
             None => {
-                (*c).exit_message = xstrdup(b"access not allowed\0".as_ptr() as *const ::core::ffi::c_char);
-                (*c).flags |= CLIENT_EXIT as u64;
+                client.exit_message = Some(BString::from(b"access not allowed"));
+                client.flags |= ClientFlags::EXIT;
             }
-            Some(entry) => {
-                if server_acl_lock_entry(&entry).flags & SERVER_ACL_READONLY != 0 {
-                    (*c).flags |= CLIENT_READONLY as u64;
-                } else {
-                    (*c).flags &= !CLIENT_READONLY as u64;
-                }
-            }
+            Some(true) => client.flags |= ClientFlags::READ_ONLY,
+            Some(false) => client.flags &= !ClientFlags::READ_ONLY,
         }
-        c = (*c)
-            .entry
-            .tqe_next;
     }
 }
 pub fn server_acl_init() {
-    // SAFETY: `getuid` has no pointer arguments or caller-side safety preconditions.
-    let uid = unsafe { getuid() };
-    if uid != 0 as __uid_t {
-        server_acl_allow(0 as id_t, 0 as i32);
+    with_acl_entries(BTreeMap::clear);
+    let uid = Uid::current();
+    if !uid.is_root() {
+        server_acl_allow(ServerAclPrincipal::User(Uid::from_raw(0)));
     }
-    server_acl_allow(uid, 0 as i32);
+    server_acl_allow(ServerAclPrincipal::User(uid));
 }
-pub fn server_acl_find(mut id: id_t, mut flags: i32) -> i32 {
-    return server_acl_entry_find(id, flags).is_some() as i32;
+
+pub fn server_acl_find(principal: ServerAclPrincipal) -> bool {
+    server_acl_entry_find(principal).is_some()
 }
-pub unsafe fn server_acl_display(mut item: *mut cmdq_item) {
-    let mut pw: *mut passwd = ptr::null_mut();
-    let mut gr: *mut group = ptr::null_mut();
-    let mut name: *const ::core::ffi::c_char = ptr::null();
-    let mut r#type: ::core::ffi::c_char = 0;
-    let entries: Vec<Arc<Mutex<server_acl_entry>>> = server_acl_map()
-        .values()
-        .cloned()
-        .collect();
-    for entry in entries {
-        let r#loop = server_acl_lock_entry(&entry);
-        's_14: {
-            if !r#loop.flags & SERVER_ACL_IS_GROUP != 0 {
-                if r#loop.id == 0 as id_t {
-                    break 's_14;
-                } else {
-                    pw = getpwuid(r#loop.id);
-                    if !pw.is_null() {
-                        name = (*pw).pw_name;
-                    } else {
-                        name = b"unknown\0".as_ptr() as *const ::core::ffi::c_char;
+
+unsafe fn server_acl_principal_name(principal: ServerAclPrincipal) -> BString {
+    let name = match principal {
+        ServerAclPrincipal::User(uid) => getpwuid(uid.as_raw())
+            .as_ref()
+            .map(|user| user.pw_name),
+        ServerAclPrincipal::Group(gid) => getgrgid(gid.as_raw())
+            .as_ref()
+            .map(|group| group.gr_name),
+    };
+    match name {
+        Some(name) => BString::from(c_bytes!(name)),
+        None => BString::from(b"unknown"),
+    }
+}
+
+impl CoreState {
+    pub(crate) unsafe fn display_acl(&self, item: QueueItemId) {
+        let entries = with_acl_entries(|entries| entries.clone());
+        for (principal, read_only) in entries {
+            let kind = match principal {
+                ServerAclPrincipal::User(uid) => {
+                    if uid.is_root() {
+                        continue;
                     }
-                    r#type = 'U' as ::core::ffi::c_char;
+                    b'U'
                 }
-            } else {
-                gr = getgrgid(r#loop.id);
-                if !gr.is_null() {
-                    name = (*gr).gr_name;
-                } else {
-                    name = b"unknown\0".as_ptr() as *const ::core::ffi::c_char;
-                }
-                r#type = 'G' as ::core::ffi::c_char;
-            }
-            let access = if r#loop.flags & SERVER_ACL_READONLY != 0 {
-                b"R"
-            } else {
-                b"W"
+                ServerAclPrincipal::Group(_) => b'G',
             };
-            cmdq_print_fmt(item, |message| {
-                message.bytes(c_bytes!(name));
-                message.bytes(b" (");
-                message.narrow_char(r#type as i32);
-                message.bytes(b",");
-                message.bytes(access);
-                message.bytes(b")");
-            });
+            let name = server_acl_principal_name(principal);
+            let access = if read_only { b"R" } else { b"W" };
+            self.queue_item(item)
+                .print_fmt(|message| {
+                    message.bytes(&name);
+                    message.bytes(b" (");
+                    message.narrow_char(i32::from(kind));
+                    message.bytes(b",");
+                    message.bytes(access);
+                    message.bytes(b")");
+                });
         }
     }
 }
-pub fn server_acl_allow(mut id: id_t, mut flags: i32) {
-    let key = server_acl_key(id, flags);
-    let _ = server_acl_map()
-        .entry(key)
-        .or_insert_with(|| {
-            Arc::new(Mutex::new(server_acl_entry {
-                id,
-                flags: flags & SERVER_ACL_IS_GROUP,
-            }))
-        });
+
+pub fn server_acl_allow(principal: ServerAclPrincipal) {
+    with_acl_entries(|entries| {
+        entries
+            .entry(principal)
+            .or_insert(false);
+    });
 }
-pub unsafe fn server_acl_deny(mut id: id_t, mut flags: i32) {
-    if server_acl_map()
-        .remove(&server_acl_key(id, flags))
-        .is_some()
-    {
+
+pub fn server_acl_deny(principal: ServerAclPrincipal) {
+    if with_acl_entries(|entries| {
+        entries
+            .remove(&principal)
+            .is_some()
+    }) {
         server_acl_update();
     }
 }
-pub unsafe fn server_acl_allow_write(mut id: id_t, mut flags: i32) {
-    let Some(entry) = server_acl_entry_find(id, flags) else {
-        return;
-    };
-    server_acl_lock_entry(&entry).flags &= !SERVER_ACL_READONLY;
-    server_acl_update();
-}
-pub unsafe fn server_acl_deny_write(mut id: id_t, mut flags: i32) {
-    let Some(entry) = server_acl_entry_find(id, flags) else {
-        return;
-    };
-    server_acl_lock_entry(&entry).flags |= SERVER_ACL_READONLY;
-    server_acl_update();
-}
-pub unsafe fn server_acl_join(mut c: *mut client) -> i32 {
-    let Some(entry) = server_acl_check(c) else {
-        return 0 as i32;
-    };
-    if server_acl_lock_entry(&entry).flags & SERVER_ACL_READONLY != 0 {
-        (*c).flags |= CLIENT_READONLY as u64;
+
+fn server_acl_set_read_only(principal: ServerAclPrincipal, read_only: bool) {
+    let found = with_acl_entries(|entries| {
+        let Some(current) = entries.get_mut(&principal) else {
+            return false;
+        };
+        *current = read_only;
+        true
+    });
+    if found {
+        server_acl_update();
     }
-    return 1 as i32;
+}
+
+pub fn server_acl_allow_write(principal: ServerAclPrincipal) {
+    server_acl_set_read_only(principal, false);
+}
+pub fn server_acl_deny_write(principal: ServerAclPrincipal) {
+    server_acl_set_read_only(principal, true);
+}
+
+pub fn server_acl_join(client: &mut Client) -> bool {
+    let Some(read_only) = server_acl_check(client) else {
+        return false;
+    };
+    if read_only {
+        client.flags |= ClientFlags::READ_ONLY;
+    }
+    true
 }

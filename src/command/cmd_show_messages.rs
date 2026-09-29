@@ -1,78 +1,80 @@
 use crate::app::server::server_messages_newest_first;
-pub use crate::app::server_client::client;
-use crate::command::cmd_queue::{cmdq_get_target_client, cmdq_print_data, cmdq_print_fmt};
-use crate::format::{format_create_from_target, format_free};
-use std::ptr;
+pub use crate::app::server_client::Client;
+use crate::command::cmd_queue::CmdCtx;
+use std::ptr::NonNull;
 
 use crate::command::arguments::Args;
 use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
-pub use crate::command::cmd_queue::cmdq_item;
-pub use crate::format::format_tree;
+pub use crate::format::FormatTree;
 use crate::process::job::job_print_summary;
-use crate::terminal::tty_term::{TERM_CAPABILITY_COUNT, terms_newest_first, tty_code_code, tty_term_describe};
+use crate::terminal::tty_term::{TERM_CAPABILITY_COUNT, TtyCode, tty_term_describe};
 
-pub use crate::command::arguments::args_parse;
-pub use crate::command::cmd::cmd_entry;
-pub use crate::command::cmd::cmd_entry_flag;
+pub use crate::command::arguments::ArgumentParseSpec;
+pub use crate::command::cmd::CommandEntry;
+pub use crate::command::cmd::CommandTargetSpec;
 
 use crate::command::cmd::CmdEntryFlags;
 pub const SHOW_MESSAGES_TEMPLATE: &[u8] = b"#{t/p:message_time}: #{message_text}";
-pub static cmd_show_messages_entry: cmd_entry = cmd_entry {
+pub static cmd_show_messages_entry: CommandEntry = CommandEntry {
     name: c"show-messages",
     alias: Some(c"showmsgs"),
-    args: args_parse {
+    args: ArgumentParseSpec {
         template: c"JTt:",
         lower: 0,
         upper: 0,
         cb: None,
     },
     usage: c"[-JT] [-t target-client]",
-    source: cmd_entry_flag::NONE,
-    target: cmd_entry_flag::NONE,
+    source: CommandTargetSpec::NONE,
+    target: CommandTargetSpec::NONE,
     flags: CmdEntryFlags::AFTER_HOOK
         .union(CmdEntryFlags::CLIENT_T_FLAG)
         .union(CmdEntryFlags::CLIENT_CAN_FAIL),
     exec: cmd_show_messages_exec,
 };
-unsafe fn cmd_show_messages_terminals(arguments: &Args, item: *mut cmdq_item, mut blank: i32) -> i32 {
-    let mut tc: *mut client = cmdq_get_target_client(item);
+unsafe fn cmd_show_messages_terminals(arguments: &Args, ctx: &CmdCtx<'_, '_>, mut blank: i32) -> i32 {
+    let mut tc: *mut Client = ctx.target_client();
     let mut n: u32 = 0;
+    let target_term = if tc.is_null() {
+        None
+    } else {
+        (*tc)
+            .tty
+            .term
+            .as_deref()
+            .map(NonNull::from)
+    };
     n = 0 as u32;
-    for term in terms_newest_first() {
-        if !(arguments.flag_count(b't') != 0
-            && !tc.is_null()
-            && term
-                != (*tc)
-                    .tty
-                    .term)
-        {
+    for term in ctx
+        .core()
+        .terms_newest_first()
+    {
+        if !(arguments.flag_count(b't') != 0 && !tc.is_null() && Some(term) != target_term) {
+            let term = term.as_ref();
             if blank != 0 {
-                cmdq_print_data(item, b"");
+                ctx.print_data(b"");
                 blank = 0 as i32;
             }
-            cmdq_print_fmt(item, |message| {
+            let client_name = (&*term.tty).client_name();
+            ctx.print_fmt(|message| {
                 write!(message, "Terminal {n}: ");
-                message.c_str(
-                    (*term)
-                        .name
-                        .as_ptr(),
+                message.bytes(
+                    term.name
+                        .as_slice(),
                 );
                 message.bytes(b" for ");
-                let tty = &*(*term).tty;
-                let client = &*tty.client;
-                message.c_str(client.name);
+                message.bytes(&client_name);
                 write!(
                     message,
                     ", flags=0x{:x}:",
-                    (*term)
-                        .flags
+                    term.flags
                         .bits()
                 );
             });
             n += 1;
             for code in 0..TERM_CAPABILITY_COUNT as u32 {
-                cmdq_print_data(item, &tty_term_describe(&*term, tty_code_code(code)));
+                ctx.print_data(&tty_term_describe(term, TtyCode(code)));
             }
         }
     }
@@ -80,37 +82,34 @@ unsafe fn cmd_show_messages_terminals(arguments: &Args, item: *mut cmdq_item, mu
 }
 unsafe fn cmd_show_messages_exec(
     command: &Command,
-    item: *mut cmdq_item,
-    io: &mut crate::app::driver::IoContext<'_>,
+    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
     // SAFETY: command arguments remain live for the command execution.
     let arguments = &*cmd_get_args((command as *const Command).cast_mut());
     let mut done: i32 = 0;
     let mut blank: i32 = 0;
-    let mut ft: *mut format_tree = ptr::null_mut();
     blank = 0 as i32;
     done = blank;
     if arguments.flag_count(b'T') != 0 {
-        blank = cmd_show_messages_terminals(arguments, item, blank);
+        blank = cmd_show_messages_terminals(arguments, ctx, blank);
         done = 1 as i32;
     }
     if arguments.flag_count(b'J') != 0 {
-        job_print_summary(io, item, blank);
+        let item = ctx.item_id();
+        job_print_summary(ctx.io(), item, blank);
         done = 1 as i32;
     }
     if done != 0 {
         return Ok(CmdFlow::Normal);
     }
-    ft = format_create_from_target(io.core_handle(), item);
-    // SAFETY: the format tree is live and uniquely used until it is freed below.
-    let tree = &mut *ft;
-    // Formatting only reads the log, so borrowing it for the whole loop is safe.
+    let mut tree = FormatTree::from_target(ctx.core_handle(), ctx.item_id());
+    // Formatting may run callbacks, so iterate an owned snapshot without borrowing server state.
     for message in server_messages_newest_first() {
         tree.add(b"message_text", |value| {
             value.bytes(
                 message
                     .text
-                    .as_bytes(),
+                    .as_slice(),
             )
         });
         tree.add(b"message_number", |value| write!(value, "{}", message.number));
@@ -121,8 +120,7 @@ unsafe fn cmd_show_messages_exec(
                 .tv_sec,
         );
         let expanded = tree.expand(SHOW_MESSAGES_TEMPLATE);
-        cmdq_print_data(item, &expanded);
+        ctx.print_data(&expanded);
     }
-    format_free(ft);
     Ok(CmdFlow::Normal)
 }
