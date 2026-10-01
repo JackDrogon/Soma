@@ -5,7 +5,6 @@
 
 #![allow(non_camel_case_types)]
 
-use ::c2rust_bitfields;
 use std::ptr;
 
 unsafe extern "C" {
@@ -926,7 +925,7 @@ pub struct sigaction {
     pub sa_restorer: Option<unsafe extern "C" fn() -> ()>,
 }
 
-#[derive(Copy, Clone, ::c2rust_bitfields::BitfieldStruct)]
+#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct _IO_FILE {
     pub _flags: ::core::ffi::c_int,
@@ -944,7 +943,7 @@ pub struct _IO_FILE {
     pub _markers: *mut _IO_marker,
     pub _chain: *mut _IO_FILE,
     pub _fileno: ::core::ffi::c_int,
-    #[bitfield(name = "_flags2", ty = "::core::ffi::c_int", bits = "0..=23")]
+    // Packs the C _flags2 bitfield (24 bits).
     pub _flags2: [u8; 3],
     pub _short_backupbuf: [::core::ffi::c_char; 1],
     pub _old_offset: __off_t,
@@ -970,7 +969,7 @@ pub type __re_long_size_t = ::core::ffi::c_ulong;
 pub type reg_syntax_t = ::core::ffi::c_ulong;
 pub type regoff_t = ::core::ffi::c_int;
 
-#[derive(Copy, Clone, ::c2rust_bitfields::BitfieldStruct)]
+#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct re_pattern_buffer {
     pub buffer: *mut re_dfa_t,
@@ -980,15 +979,9 @@ pub struct re_pattern_buffer {
     pub fastmap: *mut ::core::ffi::c_char,
     pub translate: *mut ::core::ffi::c_uchar,
     pub re_nsub: size_t,
-    #[bitfield(name = "can_be_null", ty = "::core::ffi::c_uint", bits = "0..=0")]
-    #[bitfield(name = "regs_allocated", ty = "::core::ffi::c_uint", bits = "1..=2")]
-    #[bitfield(name = "fastmap_accurate", ty = "::core::ffi::c_uint", bits = "3..=3")]
-    #[bitfield(name = "no_sub", ty = "::core::ffi::c_uint", bits = "4..=4")]
-    #[bitfield(name = "not_bol", ty = "::core::ffi::c_uint", bits = "5..=5")]
-    #[bitfield(name = "not_eol", ty = "::core::ffi::c_uint", bits = "6..=6")]
-    #[bitfield(name = "newline_anchor", ty = "::core::ffi::c_uint", bits = "7..=7")]
+    // Packs can_be_null, regs_allocated, fastmap_accurate, no_sub, not_bol, not_eol, and newline_anchor.
     pub can_be_null_regs_allocated_fastmap_accurate_no_sub_not_bol_not_eol_newline_anchor: [u8; 1],
-    #[bitfield(padding)]
+    // Preserves the trailing C padding after the packed regex bitfields.
     pub c2rust_padding: [u8; 7],
 }
 pub type regex_t = re_pattern_buffer;
@@ -1884,6 +1877,44 @@ mod tests {
         writeln!(&mut output, "runtime_descriptor_extensions {S_IFCHR} {S_IFREG}",).unwrap();
 
         output
+    }
+
+    mod packed_fields {
+        use super::*;
+
+        /// Given the fixed glibc FILE layout, when its packed flags are located, then they occupy
+        /// three bytes immediately before the one-byte backup buffer without shifting the offset.
+        #[test]
+        fn file_flags_leave_the_backup_buffer_and_offset_in_place() {
+            // Given
+            let mut layout = String::new();
+
+            // When
+            abi_line!(layout, "FILE", FILE, _flags2, _short_backupbuf, _old_offset);
+
+            // Then
+            assert_eq!(layout, "FILE 216 8 116 119 120\n", "FILE packed layout: {layout}");
+        }
+
+        /// Given the fixed glibc regex_t layout, when its packed flags are located, then the flag
+        /// byte and seven padding bytes remain after the subexpression count at the end of the struct.
+        #[test]
+        fn regex_flags_and_padding_keep_their_trailing_bytes() {
+            // Given
+            let mut layout = String::new();
+
+            // When
+            abi_line!(
+                layout,
+                "regex_t",
+                regex_t,
+                can_be_null_regs_allocated_fastmap_accurate_no_sub_not_bol_not_eol_newline_anchor,
+                c2rust_padding,
+            );
+
+            // Then
+            assert_eq!(layout, "regex_t 64 8 56 57\n", "regex_t packed layout: {layout}");
+        }
     }
 
     #[test]

@@ -8,8 +8,6 @@
 #![feature(extern_types)]
 #![feature(allocator_ext)]
 
-extern crate c2rust_bitfields;
-
 mod runtime;
 
 // Preserve C2Rust's discarded C expressions without weakening handwritten runtime.

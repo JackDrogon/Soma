@@ -40,7 +40,7 @@ Soma 自身的整体许可证尚未选定。
 
 原生库仅保留系统 libc：原先的 libm（`fabs`/`fmod`/`round`）与 libresolv（base64）调用已改为 Rust 实现，`build.rs` 不再添加任何原生链接，也不添加 ncurses 或 libevent 的链接、搜索路径或 RUNPATH。产品不需要 ncurses 开发头文件或运行库，也不调用外部 `tput`/`infocmp` 代替库；固定 C 参考工具仍可使用原 ncurses `6.6` 与 libevent。链接与运行无需临时 `RUSTFLAGS` 或 `LD_LIBRARY_PATH`，不会编译或链接原 tmux C core。
 
-Cargo 直接依赖为 `c2rust-bitfields`、`nix`（仅 `fs`、`ioctl`、`term`）、
+Cargo 直接依赖为 `nix`（仅 `fs`、`ioctl`、`term`）、
 `signal-hook-registry`、`terminfokit`、Rust 惯用化迁移使用的 `bitflags`、`bstr`（仅 `std`）、
 `smallvec` 与 `tokio`（仅 `rt`、`net`、`time`、`sync`、`macros`；角色信号由
 `signal-hook-registry` 计数并经一个共享 socket 唤醒，不使用 Tokio 的信号驱动），
