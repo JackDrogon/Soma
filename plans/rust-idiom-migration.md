@@ -200,7 +200,8 @@ v1 的验证分层（V0–V6）、验证纪律、证据路径约定和提交策�
 
 - **第一遍（本地清理）**：文件依赖的值类型与容器已转换时执行。本遍完成文件私有的一切 Rust 化，
   但参数仍可能是 `*mut client`、`*mut session`、`*mut cmdq_item` 等尚未转换的对象指针。
-  unsafe 随做随清（用户要求，不等 B12）：任何切片不得使所触及文件的 `unsafe` 计数上升；函数体已不含
+  unsafe 随做随清（用户要求，不等 B12）：任何切片不得使所触及文件的 `unsafe` 计数上升（纯搬移的逐文件转移
+  仅限同组内、组合计不升，切片结束时拥有范围合计必须下降；用户 2026-09-30 "你记住最重要清理掉就行，按照你的规划来"）；函数体已不含
   unsafe 操作的函数去掉 `unsafe`（仅 Rust 调用的同时去掉 `extern "C"`/`no_mangle`）；访问器方法在函数体允许时为
   safe `fn`，单次 registry 查询用带 `// SAFETY:` 的 `unsafe` 块。签名收口也随做随收（用户要求）：所改函数在
   借用期间无别名读写时参数改 `&T`/`&mut T`，裸指针只在来源处转换一次；第二遍只处理此前未触及的代码。
@@ -440,8 +441,10 @@ B1–B3（`Cell`、`Grid`、`InputParser`、tty 输出）和 B9 的 pane 数据�
   `mux/window.rs`、`terminal/screen_write.rs`、`app/server_client.rs`、`config/options_table.rs`、
   `ui/window_customize.rs`、`terminal/tty.rs`、`terminal/colour.rs`、`command/cmd_parse.rs`、
   `terminal/tty_keys.rs`、`terminal/grid.rs`）的文件切片按函数组拆段，同一时间只允许一个段在修改。
-- 委派给子代理时，一个子代理负责一个切片，约 10–20 分钟工作量；提示中给出文件范围、手法序列和验收命令。
-  全量门禁（V5/V6）由主线程统一执行。
+- 委派给子代理时，一个子代理负责一个切片；B12 起切片按"入口家族"纵向划分（定义与全仓调用点归同一切片，家族在片内
+  闭合：加新版本 → 改全部调用方 → 删旧版本），工作时限 soft 90 分钟（之后不开新组）、hard 120 分钟（用户 2026-10-01
+  放宽）。提示中给出家族清单、调用点分布、手法序列和一项定向验收；跨片前置（访问器、fn 指针类型签名、机械的参数传播）
+  由主线程在派发前完成。全量门禁（V5/V6）与运行时对照（冒烟、生命周期、control e2e、上游子集）由主线程在合并时统一执行。
 - 批次之间按依赖推进；依赖满足的后续批次可以与当前批次的文件切片重叠。
 
 ## 7. 批次计划
@@ -986,6 +989,10 @@ control-notify-events control-notify-guard pipe-pane run-shell-output if-shell-e
   在无并发编辑的窗口按类型族批量做 M13 类型改名（模型对象、队列/查找状态、mode 与 tree 数据、终端值类型等），
   映射表先审后改，旧名不留 `type` 别名。出口：应用代码无 `non_camel_case_types` 豁免（B13 删除的 libc 绑定除外），
   无以类型名为前缀、首参为该类型的自由函数。
+  （2026-10-01 用户规则）函数存在门槛：私有方法在本类型内 ≥ 2 处调用；pub 方法在类型外 ≥ 2 处生产调用，或是私有字段
+  所必需的访问器；否则内联，除非承担可读性/结构作用（命名主流程阶段、隔离噪音、表达领域规则）。单模块的算法规则留作
+  调用方旁的私有函数，不挂到他人类型上；跨模块重复的字段/标志判断提成类型谓词。判定表、改法与示例见
+  `_ref/progress/rust-idiom-migration/agent/topics/methods.md`（E13）。
 
 重入规则：调用可能回到 `Server` 的函数前后不持有对象引用，只持有 ID，调用后重新查找；销毁统一延迟到安全点。
 
@@ -1041,14 +1048,15 @@ Cargo 直接依赖只包含有真实用途的 typed crate。
 | D1 | 新增基础依赖 | **已决定（2026-09-26）**：引入 `bitflags =2.13.2`、`bstr =1.13.1`（仅 `std` feature）、`smallvec =1.16.2`（仅热路径）；错误类型手写 enum，不引入 `thiserror`；registry 复用 `ModelRegistry`，不引入 `slotmap` | R0.4 |
 | D2 | 字节串表示 | **已决定（2026-09-26）**：内存中 `Vec<u8>`/`BString`，借用 `&[u8]`/`&BStr`；`CString`/`CStr` 仅在 OS 与 NUL 结尾边界；`BStr` 的有损 `Display` 仅用于日志。约定写入 `docs/devguide.md` | R0.4 |
 | D3 | `cmd_parse` 是否改递归下降 | 默认保留表驱动算法，只做类型化；B5 结束时再评估 | B5 出口 |
-| D4 | 字符宽度 | 从固定 glibc 版本生成静态宽度表，纯 Rust 查询，行为不变；备选 `unicode-width` 并登记 `DIFF.md` | B13.T6 前 |
-| D5 | POSIX 正则、strftime/localtime、locale | 短期保留 2–3 个窄 wrapper（需修订 devguide 对 `libc` crate 的禁止）；纯 Rust 替换另行立项 | B13.T7 前 |
-| D6 | fnmatch、getopt、glob | fnmatch 与 getopt 纯 Rust 移植并差分测试；glob 评估 `glob` crate 与语义差异 | B0.F2 / B13.T4 |
-| D7 | `allocator_api` 与可失败分配契约 | 保留 `DIFF.md` 已登记的 OOM 契约及所需 nightly 特性，最小化使用点 | B14.T2 |
-| D8 | `malloc_trim` | 删除，不影响用户可见行为 | B13.T1 |
+| D4 | 字符宽度 | **已决定（2026-09-30 用户：“还是选择B吧，我感觉其实是B更加符合unicode的规范吧”）**：`unicode-width` 0.2（Unicode 17）取代 glibc `wcwidth`，tmux 覆盖表与 `codepoint-widths` 仍先查，crate 返回 `None` 时沿用 tmux 规则（C1 为 0、其余 1）；`mbtowc`/`wctomb` 改纯 Rust UTF-8 编解码，去掉 `setlocale`。实测（`_ref/tmp/wcwidth-diff/`，glibc 2.43 对比 0.2.2）差 60,030 个码点，其中已分配字符 95 个，其余为未分配码点（宽区块默认 2、默认可忽略默认 0）；B13.T6 实施时逐类登记 `DIFF.md` 并补测试 | B13.T6 前 |
+| D5 | POSIX 正则、strftime/localtime、locale | **正则已决定（2026-09-30 用户选推荐项）**：`regex::bytes` 取代 `regcomp`/`regexec`（format `m/r`、`s///`、copy mode、pane 搜索）；按 POSIX 无 `REG_NEWLINE` 配置（`.` 匹配换行），`REG_NOTBOL` 用 `find_at`，设编译大小上限；编译失败保持 C 结果（`s///` 返回原文、`m` 为 0）；分支优先级（leftmost-first）、模式内反向引用等差异经固定 glibc 差分后逐条登记 `DIFF.md`。ripgrep（`_ref/code/ripgrep`，2026-08-04）同样不做 POSIX 兼容（FAQ：“never was, isn't and never will be POSIX compatible”），只用 Rust 语法、Unicode 常开且不看 locale、关闭八进制语法让 `\1` 报“不支持反向引用”、加大小上限，可选 PCRE2（C 库）兜底；Soma 不引入 PCRE2。**时间已决定（2026-09-30 用户：“那选择T2吧”）**：`jiff` 负责本地时间与时区（`TZ`、系统 zoneinfo、`%Z` 缩写），`pure-rust-locales`（glibc localedata）按 `LC_ALL`/`LC_TIME`/`LANG` 提供 `LC_TIME` 名称与 `%c/%x/%X/%r` 模板，Soma 自写 glibc 语义的 strftime 格式化器（flags `-_0^#`、宽度、E/O、未知转换原样输出），去掉 `tzset`/`setlocale`/`localtime_r`/`strftime`；以固定 glibc 差分测试验收（C、en_US、zh_CN、de_DE 等 locale 与多个 `TZ`） | B13.T7 前 |
+| D6 | fnmatch、getopt、glob | fnmatch 与 getopt 纯 Rust 移植并差分测试；**glob 已决定（2026-09-30 用户选推荐项）**：复用 `platform/fnmatch.rs` 自实现 `source-file` glob（逐段 `read_dir`、前导 `.` 需显式、按字节排序、不做 `~`/花括号展开、无匹配走 NOMATCH，支持非 UTF-8 路径）；`getdtablecount` 改为计数 `/proc/self/fd` 目录项 | B0.F2 / B13.T4 |
+| D7 | `allocator_api` 与可失败分配契约 | **已决定（2026-09-30 用户：放弃可失败分配）**：OOM 走 Rust 默认分配失败处理（abort），删除 `allocator_api` 特性与可失败分配路径及其故障注入测试；B14.T2 实施时同步修改 `DIFF.md` 的 OOM 契约 | B14.T2 |
+| D8 | `malloc_trim` | **已决定（2026-09-30 用户：“选择M1，感觉没必要了”）**：删除 `server_handle_tidy_due` 中的 `malloc_trim(0)` 及其声明；std 无 trim API，不为此换分配器；无用户可见行为变化（仅长时运行 server 的 RSS 回落不同），登记 `DIFF.md` 一行说明 | B13.T1 |
 | D9 | 进程环境修改（setenv） | 改为显式环境传给子进程，不再修改自身进程环境 | B10.T4 |
 | D10 | crate 拆分 | 默认不拆 | B14.T4 |
 | D11 | 根状态与 ctx 的所有权 | **已决定（2026-09-29 用户：“我需要使用Arc，因为之后会改成多线程支持”）**：根 `CoreState` 由 `Arc` 拥有；每次调用仍借 `&CoreState` 或借用型领域 ctx（`CmdCtx<'a>` 等），不按值传 `Arc`，只在需要长期持有处克隆；registry 内对象不持根（至多 `Weak`，强引用会成环）；裸指针 `CoreHandle` 在 S16 删除。`RefCell`/`Cell`/`Rc` 换成线程安全原语属于之后的多线程改造，需先定并发模型（按 store 加锁或按线程拥有 + 消息） | B12 S16 |
+| D12 | 根与 registry 上领域方法的归属、文件与内容对应 | **已决定（2026-09-30 用户：“不只是这个CopyModeState，很多文件内容和文件配不上啊”，选“领域视图类型”）**：`CoreState`/`ModelRegistry` 不再在各领域文件里写 `impl`；各领域在自己的目录定义借用视图类型（`core.sessions() -> Sessions<'_>`、`core.panes()`、`core.clients()`、`core.client_files()`；`registry.winlinks()` 等），领域方法写在视图类型上；`CoreState` 只持有各领域 store 与少量根操作（`app/core*`），`ModelRegistry` 的通用存取留在 `mux/model*`。文件只放其名字所指的内容：大状态拆成以文件命名的子类型再组合（copy mode：`CopyCursor`/`CopySelection`/`CopySearch`…），模式专用编排用包装上下文（`CopyCtx<'a>`）而非给共享 `ModeCtx`/`Grid` 加方法。审计 `_ref/progress/rust-idiom-migration/layout/layout-audit.md` | B12 布局波次 |
 
 未决定前，相关切片不得开始；决策结果写入进度记录，影响用户可见行为的写入 `DIFF.md`。
 
