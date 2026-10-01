@@ -106,6 +106,62 @@ agent-target slice:
     fi
     echo "$dir"
 
+# Census counts (unsafe, raw-pointer fields, C scalars, libc string calls, LOC …) for the given files or
+# directories, from one fresh census, so every slice reports numbers measured the same way
+[group('agent')]
+slice-stats +paths:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    root="{{ justfile_directory() }}"
+    out=$(mktemp "$root/_ref/tmp/slice-stats.XXXXXX")
+    trap 'rm -f "$out"' EXIT
+    if ! bash "$root/_ref/script/c-trace-census.sh" census --out "$out" >/dev/null 2>&1; then
+        echo "slice-stats: census failed" >&2
+        exit 1
+    fi
+    wanted=$(for path in {{ paths }}; do path=${path%/}; path=${path#src/}; if [ -d "$root/src/$path" ]; then echo "D $path/"; else echo "F $path"; fi; done)
+    awk -F'\t' -v wanted="$wanted" '
+        BEGIN { n = split(wanted, lines, "\n"); for (i = 1; i <= n; i++) { split(lines[i], part, " "); kind[i] = part[1]; path[i] = part[2] } }
+        $1 == "file" { print; next }
+        { for (i = 1; i <= n; i++) if ((kind[i] == "F" && $1 == path[i]) || (kind[i] == "D" && index($1, path[i]) == 1)) { print; break } }
+    ' "$out"
+
+# Private copy of a green snapshot for running pinning tests while other agents break the shared tree:
+# `pin-tree <slice> <snapshot>` builds _ref/tmp/pin/<slice> from HEAD + snapshot patch + snapshot files (once),
+# then copies the given owned paths (if any) from the shared tree over it and prints the copy's path
+[group('agent')]
+pin-tree slice snapshot *paths:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{ slice }}" in ""|*/*|.*) echo "invalid slice name: {{ slice }}" >&2; exit 2;; esac
+    root="{{ justfile_directory() }}"
+    snap="$root/_ref/tmp/snapshots/{{ snapshot }}"
+    tree="$root/_ref/tmp/pin/{{ slice }}"
+    if [ ! -f "$tree/Cargo.toml" ]; then
+        echo "TRACE pin-tree build tree=$tree snapshot=$snap" >&2
+        mkdir -p "$tree"
+        git -C "$root" archive HEAD | tar -x -C "$tree"
+        (cd "$tree" && patch -p1 -s --no-backup-if-mismatch < "$snap.patch")
+        cp -a "$snap-files/." "$tree/"
+        cp -a "$root/.cargo" "$tree/" 2>/dev/null || true
+    fi
+    for path in {{ paths }}; do
+        path=${path%/}
+        if [ -d "$root/$path" ]; then mkdir -p "$tree/$path" && cp -a "$root/$path/." "$tree/$path/"; else cp -a "$root/$path" "$tree/$path"; fi
+    done
+    echo "$tree"
+
+# Remove a sub-agent's pin tree; run once when its task ends
+[group('agent')]
+pin-tree-clean slice:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{ slice }}" in ""|*/*|.*) echo "invalid slice name: {{ slice }}" >&2; exit 2;; esac
+    tree="{{ justfile_directory() }}/_ref/tmp/pin/{{ slice }}"
+    # e2e runs inside a pin tree leave read-only sandbox copies behind
+    [ -d "$tree" ] && chmod -R u+w "$tree"
+    rm -rf "$tree"
+
 # Remove a sub-agent's private target directory; run once when its task ends
 [group('agent')]
 agent-target-clean slice:
@@ -128,6 +184,29 @@ fmt-repo:
 [group('quality')]
 lint:
     cargo clippy --all-targets --all-features -- -D warnings
+
+# Clippy diagnostics for the given files or directory prefixes only (the rest of the crate is not
+# clean yet); exits 1 while any remain there
+[group('quality')]
+lint-files +paths:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    log=$(mktemp "{{ justfile_directory() }}/_ref/tmp/lint-files.XXXXXX")
+    trap 'rm -f "$log"' EXIT
+    # deny-by-default lints elsewhere in the crate must not abort the run before the filter
+    cargo clippy --workspace --locked --all-targets --message-format short -- --cap-lints warn >"$log" 2>&1
+    status=$?
+    if [ "$status" -ne 0 ]; then cat "$log"; exit "$status"; fi
+    # A directory matches only files under it ("dir/"), a file only itself ("file:"), so
+    # `src/terminal/tty` does not pick up `src/terminal/tty_draw.rs`.
+    patterns=$(for path in {{ paths }}; do path=${path%/}; if [ -d "$path" ]; then echo "$path/"; else echo "$path:"; fi; done)
+    hits=$(printf '%s\n' "$patterns" | grep -F -f - "$log" | sort -u)
+    if [ -n "$hits" ]; then
+        printf '%s\n' "$hits"
+        echo "lint-files: $(printf '%s\n' "$hits" | wc -l) diagnostics in the given paths" >&2
+        exit 1
+    fi
+    echo "lint-files: clean"
 
 # Run spelling checks across the repository
 [group('quality')]
