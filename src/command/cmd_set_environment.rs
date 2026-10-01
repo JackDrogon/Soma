@@ -1,4 +1,3 @@
-use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::environment::Environment;
 use crate::format::format_single_from_target;
@@ -28,11 +27,11 @@ pub static cmd_set_environment_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_set_environment_exec,
 };
-unsafe fn cmd_set_environment_exec(
+fn cmd_set_environment_exec(
     command: &Command,
     ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
-    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
+    let arguments = command.args();
     let target = ctx.target();
     let name = arguments
         .string(0)
@@ -47,10 +46,7 @@ unsafe fn cmd_set_environment_exec(
     }
     let mut value = arguments.string(1);
     let expanded = if arguments.flag_count(b'F') != 0 {
-        match value {
-            Some(value) => Some(format_single_from_target(ctx.core_handle(), ctx.item_id(), value)),
-            None => None,
-        }
+        value.map(|value| format_single_from_target(ctx.core(), ctx.item_id(), value))
     } else {
         None
     };
@@ -83,9 +79,7 @@ unsafe fn cmd_set_environment_exec(
         }
     };
     if arguments.flag_count(b'g') != 0 {
-        let state = ctx
-            .core_handle()
-            .state();
+        let state = ctx.core();
         apply(
             &mut state
                 .global_environment()
@@ -93,10 +87,19 @@ unsafe fn cmd_set_environment_exec(
         );
         return Ok(CmdFlow::Normal);
     }
-    if target
-        .session()
-        .is_null()
-    {
+    let updated = target
+        .session_key()
+        .is_some_and(|session_key| {
+            ctx.core()
+                .with_registry_mut(|registry| {
+                    let Some(session) = registry.session_mut(session_key) else {
+                        return false;
+                    };
+                    apply(&mut session.environ);
+                    true
+                })
+        });
+    if !updated {
         if let Some(target_name) = arguments.get(b't') {
             ctx.error_fmt(|message| {
                 message.bytes(b"no such session: ");
@@ -107,6 +110,5 @@ unsafe fn cmd_set_environment_exec(
         }
         return Err(CmdError);
     }
-    apply(&mut (*target.session()).environ);
     Ok(CmdFlow::Normal)
 }

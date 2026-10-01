@@ -1,12 +1,12 @@
+use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::app::tmux::getversion;
 use crate::config::options::{OptionOwner, string as option_string};
-use crate::mux::session::Session;
+use crate::mux::model::SessionKey;
 use crate::platform::bytes::{c_string_bytes, try_build_bytes};
 use crate::platform::fnmatch;
 use bstr::{BStr, BString};
 use std::collections::BTreeMap;
-use std::ffi::CString;
 
 /// Environment variables kept by the server, a session, a client or a child being spawned.
 ///
@@ -143,27 +143,6 @@ impl Environment {
         }
     }
 
-    /// Converts exported entries to the NUL-terminated strings required by exec `envp`.
-    pub(crate) fn to_child_envp(&self) -> Vec<CString> {
-        let mut envp = Vec::new();
-        for (name, entry) in &self.entries {
-            let Some(value) = &entry.value else {
-                continue;
-            };
-            let name = name.as_slice();
-            if entry.hidden || name.is_empty() || name.contains(&b'=') {
-                continue;
-            }
-
-            let mut variable = Vec::with_capacity(name.len() + value.len() + 1);
-            variable.extend_from_slice(name);
-            variable.push(b'=');
-            variable.extend_from_slice(value);
-            envp.push(CString::new(variable).expect("stored environment bytes do not contain NULs"));
-        }
-        envp
-    }
-
     /// Debug-logs every named variable that has a value as `<prefix>NAME=value`,
     /// hidden ones included; the log escapes the raw bytes.
     pub(crate) fn log_variables(&self, prefix: &str) {
@@ -180,89 +159,130 @@ impl Environment {
     }
 }
 
-pub unsafe fn environ_update(
-    session_options: crate::config::options::OptionView<'_>,
-    source: &Environment,
-    destination: &mut Environment,
-) {
-    let patterns = session_options.with_entry(b"update-environment", |entry| {
-        entry.map(|entry| {
-            entry
-                .array_items()
-                .map(|item| item.string())
-                .collect::<Vec<_>>()
-        })
-    });
-    let Some(patterns) = patterns else {
-        return;
-    };
-    for pattern in patterns {
-        let mut found = false;
-        for variable in source.entries() {
-            let name = variable.name();
-            if fnmatch::matches(&pattern, name, false) {
-                let value = variable.value();
-                match value {
-                    Some(value) => destination.set(name, value, false),
-                    // Fixed C formatted a cleared source with `%s`; Linux prints this.
-                    None => destination.set(name, b"(null)", false),
+impl Environment {
+    /// Updates selected variables from a client, clearing patterns that have no match.
+    pub fn update_from(
+        &mut self,
+        session_options: crate::config::options::OptionView<'_>,
+        source: &Environment,
+    ) {
+        let patterns = session_options.with_entry(b"update-environment", |entry| {
+            entry.map(|entry| {
+                entry
+                    .array_items()
+                    .map(|item| item.string())
+                    .collect::<Vec<_>>()
+            })
+        });
+        let Some(patterns) = patterns else {
+            return;
+        };
+        for pattern in patterns {
+            let mut found = false;
+            for variable in source.entries() {
+                let name = variable.name();
+                if fnmatch::matches(&pattern, name, false) {
+                    let value = variable.value();
+                    match value {
+                        Some(value) => self.set(name, value, false),
+                        // Fixed C formatted a cleared source with `%s`; Linux prints this.
+                        None => self.set(name, b"(null)", false),
+                    }
+                    found = true;
                 }
-                found = true;
+            }
+            if !found {
+                self.clear(&pattern);
             }
         }
-        if !found {
-            destination.clear(&pattern);
-        }
     }
-}
-/// Builds the environment a child of session `s` starts with (`s` is null for a job
-/// outside any session): global variables, then the session's, then the terminal
-/// identity when `include_term` is set, and last `TMUX` pointing back at this server.
-pub unsafe fn environ_for_session(s: *mut Session, include_term: bool) -> Environment {
-    let core = crate::app::core::current_core();
-    let state = core.state();
-    let mut environment = state
-        .global_environment()
-        .borrow()
-        .clone();
-    if !s.is_null() {
-        environment.copy_from(&(*s).environ);
-    }
+    /// Builds the environment a child of `session` starts with (none for a job
+    /// outside any session): global variables, then the session's, then the terminal
+    /// identity when `include_term` is set, and last `TMUX` pointing back at this server.
+    pub fn for_session(core: &CoreState, session: Option<SessionKey>, include_term: bool) -> Self {
+        let mut environment = core
+            .global_environment()
+            .borrow()
+            .clone();
+        let session_id = core.with_registry(|registry| match session {
+            Some(key) => {
+                let session = registry
+                    .session(key)
+                    .expect("child environment session is registered");
+                environment.copy_from(&session.environ);
+                session
+                    .id
+                    .get() as i32
+            }
+            None => -1,
+        });
 
-    if include_term {
-        let default_terminal = option_string(state, OptionOwner::Global, b"default-terminal");
-        environment.set(b"TERM", default_terminal, false);
-        environment.set(b"TERM_PROGRAM", b"tmux", false);
-        let version = match try_build_bytes(|value| value.c_str(getversion())) {
-            Ok(version) => version,
+        if include_term {
+            let default_terminal = option_string(core, OptionOwner::Global, b"default-terminal");
+            environment.set(b"TERM", default_terminal, false);
+            environment.set(b"TERM_PROGRAM", b"tmux", false);
+            let version = match try_build_bytes(|value| value.bytes(getversion())) {
+                Ok(version) => version,
+                Err(_) => crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"),
+            };
+            environment.set(b"TERM_PROGRAM_VERSION", version, false);
+            environment.set(b"COLORTERM", b"truecolor", false);
+        }
+
+        // C printed the unsigned session id with `%d`; -1 stands for no session.
+        let socket_path = core.socket_path();
+        let value = match try_build_bytes(|formatted| {
+            formatted.bytes(&socket_path);
+            write!(formatted, ",{},{session_id}", std::process::id());
+        }) {
+            Ok(value) => value,
             Err(_) => crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"),
         };
-        environment.set(b"TERM_PROGRAM_VERSION", version, false);
-        environment.set(b"COLORTERM", b"truecolor", false);
+        environment.set(b"TMUX", value, false);
+        environment
     }
-
-    // C printed the unsigned session id with `%d`; -1 stands for no session.
-    let session_id = if s.is_null() {
-        -1
-    } else {
-        (*s).id
-            .get() as i32
-    };
-    let socket_path = state.socket_path();
-    let value = match try_build_bytes(|formatted| {
-        formatted.bytes(&socket_path);
-        write!(formatted, ",{},{session_id}", std::process::id());
-    }) {
-        Ok(value) => value,
-        Err(_) => crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"),
-    };
-    environment.set(b"TMUX", value, false);
-    environment
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod child_environment {
+        use super::*;
+
+        /// Given global raw and hidden values, when a sessionless child is built, then overlay bytes and TMUX survive.
+        #[test]
+        fn sessionless_children_keep_global_bytes_without_adding_terminal_identity() {
+            // Given
+            let core = crate::app::core::test_core();
+            core.set_socket_path(BString::from(b"/socket-\xff"));
+            core.global_environment()
+                .borrow_mut()
+                .set(b"RAW", b"value-\xfe", false);
+            core.global_environment()
+                .borrow_mut()
+                .set(b"SECRET", b"hidden", true);
+            core.global_environment()
+                .borrow_mut()
+                .set(b"TERM", b"existing", false);
+
+            // When
+            let child = Environment::for_session(&core, None, false);
+
+            // Then
+            assert_eq!(found(&child, b"RAW"), (value(b"value-\xfe"), false));
+            assert_eq!(found(&child, b"SECRET"), (value(b"hidden"), true));
+            assert_eq!(found(&child, b"TERM"), (value(b"existing"), false));
+            let mut tmux = b"/socket-\xff,".to_vec();
+            tmux.extend_from_slice(format!("{},-1", std::process::id()).as_bytes());
+            assert_eq!(found(&child, b"TMUX"), (Some(BString::from(tmux)), false));
+            assert!(
+                child
+                    .find(b"TERM_PROGRAM")
+                    .is_none()
+            );
+        }
+    }
 
     fn value(bytes: &[u8]) -> Option<BString> {
         Some(BString::from(bytes))
@@ -425,28 +445,6 @@ mod tests {
     }
 
     #[test]
-    fn child_envp_contains_only_exported_c_strings() {
-        let mut env = Environment::default();
-        env.set(b"VISIBLE", b"raw-\xfe", false);
-        env.set(b"EMPTY_VALUE", b"", false);
-        env.set(b"HIDDEN", b"secret", true);
-        env.set(b"", b"nameless", false);
-        env.set(b"INVALID=NAME", b"value", false);
-        env.clear(b"CLEARED");
-
-        let envp: Vec<Vec<u8>> = env
-            .to_child_envp()
-            .iter()
-            .map(|variable| {
-                variable
-                    .as_bytes()
-                    .to_vec()
-            })
-            .collect();
-        assert_eq!(envp, [b"EMPTY_VALUE=".to_vec(), b"VISIBLE=raw-\xfe".to_vec()]);
-    }
-
-    #[test]
     fn copy_overlays_values_and_keeps_destination_flags_for_cleared_entries() {
         let mut source = Environment::default();
         let mut destination = Environment::default();
@@ -476,50 +474,48 @@ mod tests {
         use crate::config::options::{OPTIONS_TABLE, OptionOwner};
 
         let _guard = global_options_guard();
-        unsafe {
-            let core = crate::app::core::test_core();
-            let table = OPTIONS_TABLE
+        let core = crate::app::core::test_core();
+        let table = OPTIONS_TABLE
+            .iter()
+            .find(|entry| entry.name == "update-environment")
+            .expect("update-environment is in the options table");
+        {
+            let mut options = core
+                .global_session_options()
+                .borrow_mut();
+            let update = options.insert_empty(table);
+            for (index, pattern) in [c"0", c"1", c"2"]
                 .iter()
-                .find(|entry| entry.name == "update-environment")
-                .expect("update-environment is in the options table");
+                .zip([c"DISPLAY", c"SSH_*", c"MISSING"])
             {
-                let mut options = core
-                    .global_session_options()
-                    .borrow_mut();
-                let update = options.insert_empty(table);
-                for (index, pattern) in [c"0", c"1", c"2"]
-                    .iter()
-                    .zip([c"DISPLAY", c"SSH_*", c"MISSING"])
-                {
-                    assert!(
-                        update
-                            .array_set(index.to_bytes(), pattern.to_bytes(), false)
-                            .is_ok()
-                    );
-                }
+                assert!(
+                    update
+                        .array_set(&core, index.to_bytes(), pattern.to_bytes(), false)
+                        .is_ok()
+                );
             }
-
-            let mut client = Environment::default();
-            client.set(b"DISPLAY", b":0", false);
-            client.set(b"SSH_AUTH_SOCK", b"/raw/\xfe", true);
-            client.clear(b"SSH_AGENT_PID");
-            client.set(b"OTHER", b"ignored", false);
-            let mut session = Environment::default();
-            session.set(b"DISPLAY", b"old", true);
-            session.set(b"MISSING", b"stale", true);
-
-            environ_update(core.options(OptionOwner::GlobalSession), &client, &mut session);
-
-            assert_eq!(
-                listed(&session),
-                [
-                    (b"DISPLAY".to_vec(), value(b":0"), false),
-                    (b"MISSING".to_vec(), None, true),
-                    // Fixed C formatted a cleared source with `%s`; Linux prints "(null)".
-                    (b"SSH_AGENT_PID".to_vec(), value(b"(null)"), false),
-                    (b"SSH_AUTH_SOCK".to_vec(), value(b"/raw/\xfe"), false),
-                ]
-            );
         }
+
+        let mut client = Environment::default();
+        client.set(b"DISPLAY", b":0", false);
+        client.set(b"SSH_AUTH_SOCK", b"/raw/\xfe", true);
+        client.clear(b"SSH_AGENT_PID");
+        client.set(b"OTHER", b"ignored", false);
+        let mut session = Environment::default();
+        session.set(b"DISPLAY", b"old", true);
+        session.set(b"MISSING", b"stale", true);
+
+        session.update_from(core.options(OptionOwner::GlobalSession), &client);
+
+        assert_eq!(
+            listed(&session),
+            [
+                (b"DISPLAY".to_vec(), value(b":0"), false),
+                (b"MISSING".to_vec(), None, true),
+                // Fixed C formatted a cleared source with `%s`; Linux prints "(null)".
+                (b"SSH_AGENT_PID".to_vec(), value(b"(null)"), false),
+                (b"SSH_AUTH_SOCK".to_vec(), value(b"/raw/\xfe"), false),
+            ]
+        );
     }
 }

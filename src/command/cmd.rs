@@ -1,19 +1,16 @@
-use std::ffi::{CStr, CString};
-use std::ptr;
+use std::ffi::CStr;
 
 use bstr::{BStr, BString};
 
-use crate::app::core::current_core;
+use crate::app::core::CoreState;
 use crate::command::arguments::Args;
 use crate::command::arguments::args_parse;
 pub use crate::command::arguments::{ArgValue, ArgumentParseSpec};
 pub use crate::command::cmd_find::{FindFlags, TargetKind};
 use crate::command::cmd_queue::CmdCtx;
-pub use crate::mux::session::Session;
-use crate::mux::session::session_find_by_id;
-pub use crate::mux::window::{Pane, WinLink};
-use crate::mux::window::{window_find_by_id, window_has_pane, window_pane_find_by_id, winlink_find_by_window};
-use crate::mux::{PaneId, SessionId, WindowId};
+use crate::command::target_finder::TargetFinder;
+use crate::mux::model::{PaneKey, SessionKey, WinLinkKey};
+pub use crate::mux::window::Pane;
 use crate::terminal::tty_keys::MouseEvent;
 
 use crate::app::log::LogBytes;
@@ -88,14 +85,12 @@ use crate::command::cmd_swap_window::cmd_swap_window_entry;
 use crate::command::cmd_switch_client::cmd_switch_client_entry;
 use crate::command::cmd_unbind_key::cmd_unbind_key_entry;
 use crate::command::cmd_wait_for::cmd_wait_for_entry;
-use crate::platform::libc_bindings::free;
-use crate::platform::xmalloc::{xcalloc, xmemdup, xreallocarray, xstrdup};
+use crate::platform::bytes::c_string_bytes;
 
 /// One parsed command: its table entry, its arguments and where it was read.
 ///
-/// Queue items and handlers still reach a command through a `*mut Command`
-/// pointer into its [`CmdList`]; the pointer stays valid because a list is not
-/// changed once it is shared (see [`CmdList`]), and nothing writes through it.
+/// Queue items retain its [`CmdList`] and lend immutable commands to handlers;
+/// a shared list is never changed (see [`CmdList`]).
 pub struct Command {
     entry: &'static CommandEntry,
     args: Box<Args>,
@@ -127,10 +122,10 @@ impl Command {
 
     /// A copy with `%1`, `%2`… in its arguments replaced by `words`. As in
     /// C, the copy keeps the source position but not the parse flags.
-    fn copy_with_template(&self, words: &[&CStr]) -> Self {
+    fn copy_with_template(&self, core: &CoreState, words: &[BString]) -> Self {
         let args = Box::new(
             self.args
-                .copy_with_template(words),
+                .copy_with_template(core, words),
         );
         Command::new(
             self.entry,
@@ -146,6 +141,18 @@ impl Command {
     #[must_use]
     pub fn entry(&self) -> &'static CommandEntry {
         self.entry
+    }
+
+    pub(crate) fn args(&self) -> &Args {
+        &self.args
+    }
+
+    pub(crate) fn parse_flags(&self) -> i32 {
+        self.parse_flags
+    }
+
+    pub(crate) fn group(&self) -> u32 {
+        self.group
     }
 
     /// The file the command was read from, as raw bytes.
@@ -164,15 +171,8 @@ impl Command {
         self.line
     }
 
-    /// The arguments as the pointer the C-shaped accessors take; they only
-    /// read through it.
-    #[inline]
-    fn args_ptr(&self) -> *mut Args {
-        (&raw const *self.args).cast_mut()
-    }
-
     /// The command as it is typed: the name, then the arguments if any.
-    fn print(&self) -> Vec<u8> {
+    pub(crate) fn print(&self) -> Vec<u8> {
         let mut printed = self
             .entry
             .name
@@ -200,21 +200,16 @@ pub struct CmdList {
     commands: Vec<Command>,
 }
 
-fn cmd_list_take_group() -> u32 {
-    // SAFETY: list construction stays on the thread owning the installed role root.
-    unsafe {
-        crate::app::core::current_core()
-            .state()
-            .with_command_state(crate::command::cmd_queue::CommandState::take_list_group)
-    }
+fn cmd_list_take_group(core: &CoreState) -> u32 {
+    core.with_command_state(crate::command::cmd_queue::CommandState::take_list_group)
 }
 
 impl CmdList {
     /// An empty list with a group of its own.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(core: &CoreState) -> Self {
         CmdList {
-            group: cmd_list_take_group(),
+            group: cmd_list_take_group(core),
             commands: Vec::new(),
         }
     }
@@ -243,24 +238,24 @@ impl CmdList {
 
     /// Moves every command of `from` to the end, keeping their groups; this
     /// list then starts a new group for whatever is appended next.
-    pub fn move_from(&mut self, from: &mut CmdList) {
+    pub fn move_from(&mut self, core: &CoreState, from: &mut CmdList) {
         self.commands
             .append(&mut from.commands);
-        self.group = cmd_list_take_group();
+        self.group = cmd_list_take_group(core);
     }
 
     /// A copy with `%1`, `%2`… replaced by `words`. The copy's groups are new
     /// but split the commands where the original's did.
-    pub(crate) fn copy_with_template(&self, words: &[&CStr]) -> CmdList {
+    pub(crate) fn copy_with_template(&self, core: &CoreState, words: &[BString]) -> CmdList {
         crate::log_debug!("cmd_list_copy: {}", LogBytes(&self.print(0)));
-        let mut copy = CmdList::new();
+        let mut copy = CmdList::new(core);
         let mut group = self.group;
         for command in &self.commands {
             if command.group != group {
-                copy.group = cmd_list_take_group();
+                copy.group = cmd_list_take_group(core);
                 group = command.group;
             }
-            copy.append(command.copy_with_template(words));
+            copy.append(command.copy_with_template(core, words));
         }
         crate::log_debug!("cmd_list_copy: {}", LogBytes(&copy.print(0)));
         copy
@@ -355,10 +350,7 @@ bitflags::bitflags! {
 }
 
 /// A command handler as the registry holds it.
-///
-/// Unsafe while handlers dereference the raw session, window and pane pointers
-/// resolved for the live command context.
-pub type CmdExec = unsafe fn(&Command, &mut CmdCtx<'_, '_>) -> CmdResult;
+pub type CmdExec = fn(&Command, &mut CmdCtx<'_, '_>) -> CmdResult;
 
 /// How a command or queue callback ended when it did not fail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -502,142 +494,86 @@ pub static CMD_TABLE: [&CommandEntry; 92] = [
     &cmd_unlink_window_entry,
     &cmd_wait_for_entry,
 ];
-/// The words of a C argument vector, borrowed while the caller keeps the
-/// vector alive; a count of zero or less is no words.
-pub(crate) unsafe fn argv_words<'a>(argc: i32, argv: *const *mut ::core::ffi::c_char) -> Vec<&'a CStr> {
-    if argc <= 0 {
-        return Vec::new();
-    }
-    ::core::slice::from_raw_parts(argv, argc as usize)
-        .iter()
-        .map(|&word| CStr::from_ptr(word))
-        .collect()
-}
-/// Logs each word as `<prefix>: argv[<i>]=<word>`.
-pub(crate) fn cmd_log_argv(words: &[&CStr], prefix: &CStr) {
+pub(crate) fn log_argv_bytes<'a>(words: impl IntoIterator<Item = &'a [u8]>, prefix: &CStr) {
     for (index, word) in words
-        .iter()
+        .into_iter()
         .enumerate()
     {
-        crate::log_debug!("{}: argv[{}]={}", LogBytes(prefix.to_bytes()), index, LogBytes(word.to_bytes()));
+        crate::log_debug!("{}: argv[{}]={}", LogBytes(prefix.to_bytes()), index, LogBytes(word));
     }
 }
-/// Appends a copy of `arg` to the C-heap argv in `*argc`/`*argv`.
-pub unsafe fn cmd_append_argv(
-    argc: *mut i32,
-    argv: *mut *mut *mut ::core::ffi::c_char,
-    arg: *const ::core::ffi::c_char,
-) {
-    let count = *argc as usize;
-    *argv = xreallocarray((*argv).cast(), count + 1, size_of::<*mut ::core::ffi::c_char>()).cast();
-    *(*argv).add(count) = xstrdup(arg);
-    *argc += 1;
+
+/// Logs each word as `<prefix>: argv[<i>]=<word>`.
+pub(crate) fn cmd_log_argv(words: &[&CStr], prefix: &CStr) {
+    log_argv_bytes(
+        words
+            .iter()
+            .map(|word| word.to_bytes()),
+        prefix,
+    );
 }
-/// Packs the words of `argv` into the `len` bytes at `buf`, each followed by
-/// its NUL, for the command message. Returns -1 when they do not fit.
-pub unsafe fn cmd_pack_argv(
-    argc: i32,
-    argv: *mut *mut ::core::ffi::c_char,
-    buf: *mut ::core::ffi::c_char,
-    len: usize,
-) -> i32 {
-    let words = argv_words(argc, argv);
-    if words.is_empty() {
-        return 0;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CommandArgvError;
+
+impl std::fmt::Display for CommandArgvError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("invalid command argument vector")
     }
-    cmd_log_argv(&words, c"cmd_pack_argv");
-    let mut rest = ::core::slice::from_raw_parts_mut(buf.cast::<u8>(), len);
+}
+
+impl std::error::Error for CommandArgvError {}
+
+/// Packs command words as adjacent NUL-terminated byte strings.
+pub(crate) fn cmd_pack_argv(words: &[BString]) -> Vec<u8> {
+    log_argv_bytes(
+        words
+            .iter()
+            .map(|word| word.as_slice()),
+        c"cmd_pack_argv",
+    );
+    let length = words
+        .iter()
+        .map(|word| word.len() + 1)
+        .sum();
+    let mut packed = Vec::with_capacity(length);
     for word in words {
-        let packed = word.to_bytes_with_nul();
-        // C wrote a truncated copy before failing; the caller discards the
-        // buffer then, so only the result matters.
-        if packed.len() > rest.len() {
-            return -1;
-        }
-        let (used, unused) = rest.split_at_mut(packed.len());
-        used.copy_from_slice(packed);
-        rest = unused;
+        packed.extend_from_slice(word);
+        packed.push(0);
     }
-    0
+    packed
 }
-/// Unpacks `argc` NUL-separated words from the `len` bytes at `buf` into a
-/// new C-heap argv in `*argv`. Returns -1, leaving `*argv` alone, for a
-/// count out of 0..=1000 or a buffer with too few words.
-///
-/// The last byte of the buffer is overwritten with NUL so no word runs past
-/// it, as in C.
-pub unsafe fn cmd_unpack_argv(
-    buf: *mut ::core::ffi::c_char,
-    len: usize,
-    argc: i32,
-    argv: *mut *mut *mut ::core::ffi::c_char,
-) -> i32 {
+
+/// Unpacks `argc` NUL-separated command words without manufacturing a C argv.
+/// A zero count ignores the buffer; other counts must be in 1..=1000 and have
+/// at least that many words. Bytes after the requested words are ignored.
+pub(crate) fn cmd_unpack_argv(buffer: &[u8], argc: i32) -> Result<Vec<BString>, CommandArgvError> {
     if argc == 0 {
-        return 0;
+        return Ok(Vec::new());
     }
     if !(0..=1000).contains(&argc) {
-        return -1;
-    }
-    let buffer: &mut [u8] = if len == 0 {
-        &mut []
-    } else {
-        ::core::slice::from_raw_parts_mut(buf.cast::<u8>(), len)
-    };
-    if let Some(last) = buffer.last_mut() {
-        *last = 0;
+        return Err(CommandArgvError);
     }
 
     let mut rest: &[u8] = buffer;
     let mut words = Vec::with_capacity(argc as usize);
     for _ in 0..argc {
         if rest.is_empty() {
-            return -1;
+            return Err(CommandArgvError);
         }
-        let word = CStr::from_bytes_until_nul(rest).expect("the buffer ends in NUL");
-        rest = &rest[word
-            .to_bytes_with_nul()
-            .len()..];
-        words.push(word);
+        let terminator = rest
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(rest.len() - 1);
+        words.push(BString::from(&rest[..terminator]));
+        rest = &rest[terminator + 1..];
     }
-
-    let copy: *mut *mut ::core::ffi::c_char = xcalloc(words.len(), size_of::<*mut ::core::ffi::c_char>()).cast();
-    for (index, word) in words
-        .iter()
-        .enumerate()
-    {
-        *copy.add(index) = xstrdup(word.as_ptr());
-    }
-    *argv = copy;
-    cmd_log_argv(&words, c"cmd_unpack_argv");
-    0
-}
-/// A C-heap copy of the argv with a null slot at the end (null for no
-/// words); null words stay null.
-pub unsafe fn cmd_copy_argv(argc: i32, argv: *mut *mut ::core::ffi::c_char) -> *mut *mut ::core::ffi::c_char {
-    if argc == 0 {
-        return ptr::null_mut();
-    }
-    let count = argc as usize;
-    let copy: *mut *mut ::core::ffi::c_char = xcalloc(count + 1, size_of::<*mut ::core::ffi::c_char>()).cast();
-    for (index, &word) in ::core::slice::from_raw_parts(argv, count)
-        .iter()
-        .enumerate()
-    {
-        if !word.is_null() {
-            *copy.add(index) = xstrdup(word);
-        }
-    }
-    copy
-}
-/// Frees a C-heap argv and its words.
-pub unsafe fn cmd_free_argv(argc: i32, argv: *mut *mut ::core::ffi::c_char) {
-    if argc == 0 {
-        return;
-    }
-    for &word in ::core::slice::from_raw_parts(argv, argc as usize) {
-        free(word.cast());
-    }
-    free(argv.cast());
+    log_argv_bytes(
+        words
+            .iter()
+            .map(|word| word.as_slice()),
+        c"cmd_unpack_argv",
+    );
+    Ok(words)
 }
 /// Joins argv bytes into the command line the parser reads back.
 pub(crate) fn cmd_stringify_words<'a>(words: impl IntoIterator<Item = &'a [u8]>) -> BString {
@@ -656,37 +592,10 @@ pub(crate) fn cmd_stringify_words<'a>(words: impl IntoIterator<Item = &'a [u8]>)
     BString::from(line)
 }
 
-/// The argv as one line the command parser reads back. The caller frees the C-heap result.
-pub unsafe fn cmd_stringify_argv(argc: i32, argv: *mut *mut ::core::ffi::c_char) -> *mut ::core::ffi::c_char {
-    let words = argv_words(argc, argv);
-    let line = cmd_stringify_words(
-        words
-            .iter()
-            .map(|word| word.to_bytes()),
-    );
-    xmemdup(
-        line.as_ptr()
-            .cast(),
-        line.len(),
-    )
-}
-pub unsafe fn cmd_get_entry(cmd: *mut Command) -> *const CommandEntry {
-    (*cmd).entry()
-}
-pub unsafe fn cmd_get_args(cmd: *mut Command) -> *mut Args {
-    (*cmd).args_ptr()
-}
-pub unsafe fn cmd_get_group(cmd: *mut Command) -> u32 {
-    (*cmd).group
-}
-pub unsafe fn cmd_get_parse_flags(cmd: *mut Command) -> i32 {
-    (*cmd).parse_flags
-}
 /// What `command-alias` maps `name` to: the text after `=` of the first
 /// `name=...` item.
-pub unsafe fn cmd_get_alias(name: &[u8]) -> Option<CString> {
-    let aliases = crate::app::core::current_core()
-        .state()
+pub fn cmd_get_alias(core: &crate::app::core::CoreState, name: &[u8]) -> Option<BString> {
+    let aliases = core
         .global_options()
         .borrow()
         .array_items(b"command-alias");
@@ -696,7 +605,7 @@ pub unsafe fn cmd_get_alias(name: &[u8]) -> Option<CString> {
             .position(|&byte| byte == b'=')
             && &text[..equals] == name
         {
-            return Some(CString::new(&text[equals + 1..]).expect("the rest of a C string"));
+            return Some(BString::from(&text[equals + 1..]));
         }
     }
     None
@@ -754,139 +663,77 @@ pub fn cmd_find(name: &[u8]) -> Result<&'static CommandEntry, Vec<u8>> {
     }
     found.ok_or_else(|| [b"unknown command: ", name].concat())
 }
-/// The command `values` spell; the error is the message tmux prints.
-pub unsafe fn cmd_parse(
-    values: &[ArgValue],
-    file: *const ::core::ffi::c_char,
-    line: u32,
-    parse_flags: i32,
-) -> Result<Command, Vec<u8>> {
-    let Some(ArgValue::String(name)) = values.first() else {
-        return Err(b"no command".to_vec());
-    };
-    let entry = cmd_find(name.as_slice())?;
-    let name = entry
-        .name
-        .to_bytes();
-    let args = args_parse(&entry.args, values).map_err(|error| match error {
-        ArgsError::Usage => [
-            b"usage: ",
-            name,
-            b" ",
-            entry
-                .usage
-                .to_bytes(),
-        ]
-        .concat(),
-        ArgsError::Cause(cause) => [b"command ", name, b": ", &cause].concat(),
-    })?;
-    let file = (!file.is_null()).then(|| BString::from(CStr::from_ptr(file).to_bytes()));
-    Ok(Command::new(entry, args, file, line, parse_flags))
+impl Command {
+    /// The command `values` spell; the error is the message tmux prints.
+    /// Source filenames stop at the first NUL, as the legacy C input did.
+    pub(crate) fn parse(
+        values: &[ArgValue],
+        file: Option<&[u8]>,
+        line: u32,
+        parse_flags: i32,
+    ) -> Result<Command, Vec<u8>> {
+        let Some(ArgValue::String(name)) = values.first() else {
+            return Err(b"no command".to_vec());
+        };
+        let entry = cmd_find(name.as_slice())?;
+        let name = entry
+            .name
+            .to_bytes();
+        let args = args_parse(&entry.args, values).map_err(|error| match error {
+            ArgsError::Usage => [
+                b"usage: ",
+                name,
+                b" ",
+                entry
+                    .usage
+                    .to_bytes(),
+            ]
+            .concat(),
+            ArgsError::Cause(cause) => [b"command ", name, b": ", &cause].concat(),
+        })?;
+        let file = file.map(|file| BString::from(c_string_bytes(file)));
+        Ok(Command::new(entry, args, file, line, parse_flags))
+    }
 }
-/// The command as it is typed, as a C-heap string the caller frees.
-pub unsafe fn cmd_print(cmd: *mut Command) -> *mut ::core::ffi::c_char {
-    let printed = (*cmd).print();
-    xmemdup(
-        printed
-            .as_ptr()
-            .cast(),
-        printed.len(),
-    )
+impl Pane {
+    /// Translates the current or previous mouse report into coordinates inside this pane.
+    pub(crate) fn mouse_position(&self, mouse: &MouseEvent, last: bool) -> Option<(u32, u32)> {
+        let (x, y) = if last {
+            (mouse.last_x, mouse.last_y)
+        } else {
+            (mouse.x, mouse.y)
+        };
+        // Terminal reports can use any unsigned position, including one whose viewport offset wraps.
+        let x = x.wrapping_add(mouse.offset_x);
+        let mut y = y.wrapping_add(mouse.offset_y);
+        crate::log_debug!("cmd_mouse_at: x={}, y={}{}", x, y, if last { " (last)" } else { "" });
+        if mouse.status_at == 0 && y >= mouse.status_lines {
+            y -= mouse.status_lines;
+        }
+
+        // C compared the positions as `int`; inside the pane they are at least
+        // its offset, so the differences below are the positions in the pane.
+        let (x, y) = (x as i32, y as i32);
+        if x < self.xoff || x >= self.xoff + self.sx as i32 {
+            return None;
+        }
+        if y < self.yoff || y >= self.yoff + self.sy as i32 {
+            return None;
+        }
+        Some(((x - self.xoff) as u32, (y - self.yoff) as u32))
+    }
+}
+/// The live winlink and session named by a mouse report.
+pub(crate) fn cmd_mouse_window(core: &CoreState, mouse: &MouseEvent) -> Option<(WinLinkKey, SessionKey)> {
+    let (session, winlink) = core.with_registry(|registry| TargetFinder::new(registry).mouse_window(mouse));
+    Some((winlink?, session?))
 }
 
-/// Where the mouse event is inside `wp`, in `*xp`/`*yp` (either may be
-/// null); -1 when it is outside the pane. `last` uses the previous report's
-/// position.
-pub unsafe fn cmd_mouse_at(wp: *mut Pane, m: *mut MouseEvent, xp: *mut u32, yp: *mut u32, last: i32) -> i32 {
-    let (x, y) = if last != 0 {
-        ((*m).last_x, (*m).last_y)
-    } else {
-        ((*m).x, (*m).y)
-    };
-    // Wraps like C: the terminal reports any unsigned position.
-    let x = x.wrapping_add((*m).offset_x);
-    let mut y = y.wrapping_add((*m).offset_y);
-    crate::log_debug!("cmd_mouse_at: x={}, y={}{}", x, y, if last != 0 { " (last)" } else { "" });
-    if (*m).status_at == 0 && y >= (*m).status_lines {
-        y -= (*m).status_lines;
-    }
-
-    // C compared the positions as `int`; inside the pane they are at least
-    // its offset, so the differences below are the positions in the pane.
-    let (x, y) = (x as i32, y as i32);
-    if x < (*wp).xoff || x >= (*wp).xoff + (*wp).sx as i32 {
-        return -1;
-    }
-    if y < (*wp).yoff || y >= (*wp).yoff + (*wp).sy as i32 {
-        return -1;
-    }
-    if !xp.is_null() {
-        *xp = (x - (*wp).xoff) as u32;
-    }
-    if !yp.is_null() {
-        *yp = (y - (*wp).yoff) as u32;
-    }
-    0
-}
-/// The winlink the mouse event is in, and its session in `*sp` (may be
-/// null); null when the event names no live session or window.
-pub unsafe fn cmd_mouse_window(m: *mut MouseEvent, sp: *mut *mut Session) -> *mut WinLink {
-    if !(*m).valid || (*m).session_id == -1 {
-        return ptr::null_mut();
-    }
-    let core = current_core().state();
-    let s = session_find_by_id(core, SessionId::new((*m).session_id as u32));
-    if s.is_null() {
-        return ptr::null_mut();
-    }
-    let wl = if (*m).window_id == -1 {
-        let session = &*s;
-        session.current()
-    } else {
-        let w = window_find_by_id(core, WindowId::new((*m).window_id as u32));
-        if w.is_null() {
-            return ptr::null_mut();
-        }
-        winlink_find_by_window(&raw mut (*s).windows, w)
-    };
-    if !sp.is_null() {
-        *sp = s;
-    }
-    wl
-}
-/// The pane the mouse event is in, with its session and winlink in
-/// `*sp`/`*wlp` (either may be null); null when there is none or another
-/// pane holds the window modally.
-pub unsafe fn cmd_mouse_pane(m: *mut MouseEvent, sp: *mut *mut Session, wlp: *mut *mut WinLink) -> *mut Pane {
-    let wl = cmd_mouse_window(m, sp);
-    if wl.is_null() {
-        return ptr::null_mut();
-    }
-    let winlink = &*wl;
-    let w = winlink.window();
-    let (active_pane, modal_pane) = {
-        let window = &*w;
-        (window.active(), window.modal())
-    };
-    let wp = if (*m).pane_id == -1 {
-        active_pane
-    } else {
-        let core = (*wl)
-            .model
-            .state();
-        let wp = window_pane_find_by_id(core, PaneId::new((*m).pane_id as u32));
-        if wp.is_null() || window_has_pane(w, wp) == 0 {
-            return ptr::null_mut();
-        }
-        wp
-    };
-    if !modal_pane.is_null() && wp != modal_pane {
-        return ptr::null_mut();
-    }
-    if !wlp.is_null() {
-        *wlp = wl;
-    }
-    wp
+/// The live mouse pane, session and winlink, respecting window membership and modal panes.
+pub(crate) fn cmd_mouse_pane(core: &CoreState, mouse: &MouseEvent) -> Option<(PaneKey, SessionKey, WinLinkKey)> {
+    let (session, target) = core.with_registry(|registry| TargetFinder::new(registry).mouse_pane(mouse));
+    let (winlink, pane) = target?;
+    Some((pane, session?, winlink))
 }
 
 /// How a `%` replacement is quoted, chosen by the `%` that follows it.
@@ -963,22 +810,6 @@ pub(crate) fn template_replace(template: &[u8], replacement: &[u8], index: i32) 
     replaced
 }
 
-/// [`template_replace`] on C strings, as a C-heap string the caller frees.
-pub unsafe fn cmd_template_replace(
-    template: *const ::core::ffi::c_char,
-    replacement: *const ::core::ffi::c_char,
-    index: i32,
-) -> *mut ::core::ffi::c_char {
-    let replaced =
-        template_replace(CStr::from_ptr(template).to_bytes(), CStr::from_ptr(replacement).to_bytes(), index);
-    xmemdup(
-        replaced
-            .as_ptr()
-            .cast(),
-        replaced.len(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     //! Captured `cmd_log_argv` lines: prefix, indices, and raw argv bytes.
@@ -991,7 +822,7 @@ mod tests {
     use std::process::Command as ProcessCommand;
 
     use crate::app::log::{log_add_level, log_open};
-    use crate::platform::compat::vis::strvisx;
+    use crate::platform::compat::vis::strvisx_into;
     use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
 
     use bstr::{BStr, BString};
@@ -1002,6 +833,57 @@ mod tests {
     const CHILD_ENV: &str = "SOMA_CMD_LOG_ARGV_CHILD";
     const CHILD_TEST: &str = "command::cmd::tests::capture_child";
     const LOG_PREFIX: &str = "tmux-cmd-log-argv-";
+
+    mod registered_commands {
+        use super::super::{CMD_TABLE, cmd_find};
+
+        /// Given the registered command table, when names and aliases are looked up,
+        /// then each resolves to its original entry rather than an ambiguous prefix.
+        #[test]
+        fn names_and_aliases_resolve_to_every_registered_entry() {
+            // Given
+            for entry in CMD_TABLE {
+                for name in [Some(entry.name), entry.alias]
+                    .into_iter()
+                    .flatten()
+                {
+                    // When
+                    let found = cmd_find(name.to_bytes()).expect("registered command resolves");
+                    // Then
+                    assert!(std::ptr::eq(found, entry), "wrong entry for {name:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mouse_positions_keep_status_viewport_offsets_previous_reports_and_pane_edges() {
+        let mut pane = crate::mux::window::Pane::empty();
+        pane.xoff = 10;
+        pane.yoff = 5;
+        pane.sx = 20;
+        pane.sy = 10;
+        let mut mouse = crate::terminal::tty_keys::MouseEvent {
+            x: 10,
+            y: 6,
+            last_x: 12,
+            last_y: 8,
+            status_at: 0,
+            status_lines: 1,
+            ..Default::default()
+        };
+        assert_eq!(pane.mouse_position(&mouse, false), Some((0, 0)));
+        assert_eq!(pane.mouse_position(&mouse, true), Some((2, 2)));
+        mouse.offset_x = 1;
+        mouse.offset_y = 2;
+        assert_eq!(pane.mouse_position(&mouse, false), Some((1, 2)));
+        mouse.x = 29;
+        assert_eq!(pane.mouse_position(&mouse, false), None);
+        mouse.x = 9;
+        assert_eq!(pane.mouse_position(&mouse, false), Some((0, 2)));
+        mouse.x = 8;
+        assert_eq!(pane.mouse_position(&mouse, false), None);
+    }
 
     #[test]
     fn source_accessors_borrow_empty_non_utf8_and_nul_cut_bytes() {
@@ -1018,6 +900,15 @@ mod tests {
         let unknown = Command::new(CMD_TABLE[0], Box::new(Args::default()), None, 9, 0);
         assert_eq!(unknown.file(), None);
         assert_eq!(unknown.line(), 9);
+    }
+
+    #[test]
+    fn parsing_keeps_raw_source_bytes_and_the_legacy_nul_cut() {
+        let values = [crate::command::arguments::ArgValue::String(BString::from(b"list-keys"))];
+        let command = Command::parse(&values, Some(b"file-\xff\0ignored"), 17, 0)
+            .unwrap_or_else(|cause| panic!("command was rejected: {}", cause.escape_ascii()));
+        assert_eq!(command.file(), Some(BStr::new(b"file-\xff")));
+        assert_eq!(command.line(), 17);
     }
 
     #[test]
@@ -1088,7 +979,9 @@ mod tests {
 
     fn vis_bytes(src: &[u8]) -> Vec<u8> {
         assert!(!src.contains(&0), "fixture bytes must not contain NUL");
-        strvisx(src, VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL)
+        let mut encoded = Vec::with_capacity(src.len());
+        strvisx_into(&mut encoded, src, VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL);
+        encoded
     }
 
     fn log_messages(log: &[u8]) -> Vec<Vec<u8>> {
@@ -1146,7 +1039,7 @@ mod tests {
     /// against the C-shaped `cmd_template_replace`, `cmd_find` and
     /// `cmd_pack_argv`/`cmd_unpack_argv`/`cmd_stringify_argv`.
     mod replaced_algorithms {
-        use std::ffi::{CStr, CString};
+        use std::ffi::CStr;
 
         use super::super::*;
 
@@ -1197,117 +1090,45 @@ mod tests {
             assert!(everything.starts_with(b"ambiguous command: , could be: attach-session, "));
             assert!(everything.ends_with(b", wait-for"));
         }
-        /// Packs `words`, unpacks them as `asked` words, and gives the
-        /// results with the unpacked words.
-        unsafe fn round_trip(words: &[&CStr], buffer_len: usize, asked: i32) -> (i32, i32, Vec<Vec<u8>>) {
-            let mut argv: Vec<*mut ::core::ffi::c_char> = words
+        fn round_trip(words: &[&CStr], asked: i32) -> Result<Vec<BString>, CommandArgvError> {
+            let words: Vec<BString> = words
                 .iter()
-                .map(|word| {
-                    word.as_ptr()
-                        .cast_mut()
-                })
+                .map(|word| BString::from(word.to_bytes()))
                 .collect();
-            let mut buffer = vec![0x55_u8; buffer_len.max(1)];
-            let packed = cmd_pack_argv(
-                argv.len() as i32,
-                argv.as_mut_ptr(),
-                buffer
-                    .as_mut_ptr()
-                    .cast(),
-                buffer_len,
-            );
-            let mut unpacked_argv = ptr::null_mut();
-            let unpacked = cmd_unpack_argv(
-                buffer
-                    .as_mut_ptr()
-                    .cast(),
-                buffer_len,
-                asked,
-                &raw mut unpacked_argv,
-            );
-            if unpacked != 0 || asked <= 0 {
-                return (packed, unpacked, Vec::new());
-            }
-            let unpacked_words = argv_words(asked, unpacked_argv)
-                .iter()
-                .map(|word| {
-                    word.to_bytes()
-                        .to_vec()
-                })
-                .collect();
-            cmd_free_argv(asked, unpacked_argv);
-            (packed, unpacked, unpacked_words)
+            let packed = cmd_pack_argv(&words);
+            cmd_unpack_argv(&packed, asked)
         }
 
         #[test]
         fn argv_packing_round_trip() {
             let words = [c"a", c"", c"b c", c"\xe9\xff"];
-            let exact: usize = words
+            let expected: Vec<BString> = words
                 .iter()
-                .map(|word| {
-                    word.to_bytes_with_nul()
-                        .len()
-                })
-                .sum();
-            let expected: Vec<Vec<u8>> = words
-                .iter()
-                .map(|word| {
-                    word.to_bytes()
-                        .to_vec()
-                })
+                .map(|word| BString::from(word.to_bytes()))
                 .collect();
-            unsafe {
-                assert_eq!(round_trip(&words, exact, 4), (0, 0, expected.clone()));
-                assert_eq!(round_trip(&words, exact + 3, 4), (0, 0, expected));
-                assert_eq!(round_trip(&words, exact - 1, 4).0, -1);
-                // More words asked for than the buffer holds, or a count out of range.
-                assert_eq!(round_trip(&words, exact, 5).1, -1);
-                assert_eq!(round_trip(&words, exact, -1).1, -1);
-                assert_eq!(round_trip(&words, exact, 1001).1, -1);
-                assert_eq!(round_trip(&words, exact, 0), (0, 0, Vec::new()));
-            }
+            assert_eq!(round_trip(&words, 4), Ok(expected));
+            // More words asked for than the buffer holds, or a count out of range.
+            assert_eq!(round_trip(&words, 5), Err(CommandArgvError));
+            assert_eq!(round_trip(&words, -1), Err(CommandArgvError));
+            assert_eq!(round_trip(&words, 1001), Err(CommandArgvError));
+            assert_eq!(round_trip(&words, 0), Ok(Vec::new()));
 
             // Unpacking ends the buffer with NUL itself, so the last word stops
             // there.
-            let mut buffer = *b"ab\0cd";
-            let mut unpacked = ptr::null_mut();
-            unsafe {
-                assert_eq!(
-                    cmd_unpack_argv(
-                        buffer
-                            .as_mut_ptr()
-                            .cast(),
-                        5,
-                        2,
-                        &raw mut unpacked
-                    ),
-                    0
-                );
-                let words: Vec<&CStr> = argv_words(2, unpacked);
-                assert_eq!(words, [c"ab", c"c"]);
-                cmd_free_argv(2, unpacked);
-            }
-            assert_eq!(&buffer, b"ab\0c\0");
+            let unpacked = cmd_unpack_argv(b"ab\0cd", 2).unwrap();
+            assert_eq!(unpacked, [BString::from(b"ab"), BString::from(b"c")]);
         }
 
         #[test]
         fn argv_stringifying() {
             let _guard = crate::terminal::utf8::tests::utf8_ctype();
-            let owned = [c"new-window", c"", c"echo hi", c"~", c"\xe9"].map(CString::from);
-            let mut argv: Vec<*mut ::core::ffi::c_char> = owned
-                .iter()
-                .map(|word| {
-                    word.as_ptr()
-                        .cast_mut()
-                })
-                .collect();
-            let mut line = |count: usize| unsafe {
-                let line = cmd_stringify_argv(count as i32, argv.as_mut_ptr());
-                let bytes = CStr::from_ptr(line)
-                    .to_bytes()
-                    .to_vec();
-                free(line.cast());
-                bytes
+            let words = [b"new-window".as_slice(), b"", b"echo hi", b"~", b"\xe9"];
+            let line = |count: usize| {
+                cmd_stringify_words(
+                    words[..count]
+                        .iter()
+                        .copied(),
+                )
             };
             assert_eq!(line(0), b"");
             assert_eq!(line(5), b"new-window '' \"echo hi\" \\~ \\351");
@@ -1409,29 +1230,6 @@ mod tests {
                 })
         }
 
-        /// A C-heap string handed over by the code under test, released here.
-        unsafe fn take(text: *mut ::core::ffi::c_char) -> String {
-            if text.is_null() {
-                return "(null)".to_owned();
-            }
-            let shown = CStr::from_ptr(text)
-                .to_bytes()
-                .escape_ascii()
-                .to_string();
-            free(text as *mut ::core::ffi::c_void);
-            shown
-        }
-
-        unsafe fn borrowed(text: *const ::core::ffi::c_char) -> String {
-            if text.is_null() {
-                return "(null)".to_owned();
-            }
-            CStr::from_ptr(text)
-                .to_bytes()
-                .escape_ascii()
-                .to_string()
-        }
-
         fn shown(text: &[u8]) -> String {
             text.escape_ascii()
                 .to_string()
@@ -1455,26 +1253,26 @@ mod tests {
 
         /// Server options holding the default `command-alias` plus one alias
         /// that expands to two commands.
-        unsafe fn alias_options(options: &mut OptionStore) {
+        fn alias_options(core: &CoreState, options: &mut OptionStore) {
             let table = OPTIONS_TABLE
                 .iter()
                 .find(|entry| entry.name == "command-alias")
                 .expect("command-alias is in the options table");
             options
-                .set_default(table)
-                .array_set(b"100", b"multi=display-message m1 ; display-message m2", false)
+                .set_default(core, table)
+                .array_set(core, b"100", b"multi=display-message m1 ; display-message m2", false)
                 .expect("the test alias is accepted");
         }
 
         // --- the representation-specific half of the harness ---
 
         /// A single parsed command, or the parse error.
-        unsafe fn parse_one(words: &[&CStr]) -> Result<Command, String> {
+        fn parse_one(words: &[&CStr]) -> Result<Command, String> {
             let values: Vec<ArgValue> = words
                 .iter()
                 .map(|word| ArgValue::from(*word))
                 .collect();
-            cmd_parse(&values, c"one.conf".as_ptr(), 11, 0).map_err(|cause| {
+            Command::parse(&values, Some(b"one.conf"), 11, 0).map_err(|cause| {
                 cause
                     .escape_ascii()
                     .to_string()
@@ -1483,7 +1281,7 @@ mod tests {
 
         // --- end of the representation-specific half ---
 
-        unsafe fn describe(out: &mut String, list: &CmdList, groups: &mut Groups) {
+        fn describe(out: &mut String, list: &CmdList, groups: &mut Groups) {
             for flags in [
                 0,
                 CMD_LIST_PRINT_ESCAPED,
@@ -1496,21 +1294,20 @@ mod tests {
                 let file = command
                     .file()
                     .map_or_else(|| "(null)".to_owned(), |file| shown(file));
-                let command_pointer = ptr::from_ref(command).cast_mut();
                 writeln!(
                     out,
                     "  command {} group {} source {}:{} flags {}: {}",
-                    borrowed(
+                    shown(
                         command
                             .entry()
                             .name
-                            .as_ptr()
+                            .to_bytes()
                     ),
-                    groups.name(cmd_get_group(command_pointer)),
+                    groups.name(command.group()),
                     file,
                     command.line(),
-                    cmd_get_parse_flags(command_pointer),
-                    take(cmd_print(command_pointer)),
+                    command.parse_flags(),
+                    shown(&command.print()),
                 )
                 .unwrap();
             }
@@ -1527,20 +1324,20 @@ mod tests {
 
         /// The list, then its template copy, then the list again to show the
         /// copy left it alone.
-        unsafe fn describe_with_copy(out: &mut String, list: &CmdList) {
+        fn describe_with_copy(core: &CoreState, out: &mut String, list: &CmdList) {
             let mut groups = Groups::default();
             describe(out, list, &mut groups);
-            let template = [c"X", c"Y'"];
-            let copy = list.copy_with_template(&template);
+            let template = [BString::from(b"X"), BString::from(b"Y'")];
+            let copy = list.copy_with_template(core, &template);
             writeln!(out, " copy:").unwrap();
             describe(out, &copy, &mut groups);
             writeln!(out, " after copy:").unwrap();
             describe(out, list, &mut groups);
         }
 
-        unsafe fn record_result(out: &mut String, result: Result<Rc<CmdList>, ParseError>) {
+        fn record_result(core: &CoreState, out: &mut String, result: Result<Rc<CmdList>, ParseError>) {
             match result {
-                Ok(list) => describe_with_copy(out, &list),
+                Ok(list) => describe_with_copy(core, out, &list),
                 Err(error) => writeln!(
                     out,
                     " error: {}",
@@ -1553,21 +1350,23 @@ mod tests {
             }
         }
 
-        unsafe fn record_sources(out: &mut String) {
+        fn record_sources(core: &CoreState, out: &mut String) {
             for &(flags, file, line) in INPUTS {
                 for source in SOURCES {
-                    let mut input: CommandParseInput = std::mem::zeroed();
-                    input.flags = flags;
-                    input.file = file.map_or(ptr::null(), CStr::as_ptr);
-                    input.line = line;
-                    let result = CmdList::parse(source.to_bytes(), Some(&mut input));
+                    let mut input = CommandParseInput {
+                        flags,
+                        file: file.map(|file| BString::from(file.to_bytes())),
+                        line,
+                        ..Default::default()
+                    };
+                    let result = CmdList::parse(core, source.to_bytes(), Some(&mut input));
                     writeln!(out, "source {flags} {:?}:", source).unwrap();
-                    record_result(out, result);
+                    record_result(core, out, result);
                 }
             }
         }
 
-        unsafe fn record_argvs(out: &mut String) {
+        fn record_argvs(core: &CoreState, out: &mut String) {
             for argv in ARGVS {
                 let mut shown = Vec::new();
                 let mut values = Vec::new();
@@ -1588,18 +1387,18 @@ mod tests {
                                     .to_str()
                                     .unwrap()
                             ));
-                            values.push(ArgValue::from(parsed(source)));
+                            values.push(ArgValue::from(parsed(core, source)));
                         }
                     }
                 }
                 writeln!(out, "argv {shown:?}:").unwrap();
-                let result = cmd_parse_from_arguments(&values, ptr::null_mut());
+                let result = cmd_parse_from_arguments(core, &values, None);
                 drop(values);
-                record_result(out, result);
+                record_result(core, out, result);
             }
         }
 
-        unsafe fn record_single_commands(out: &mut String) {
+        fn record_single_commands(core: &CoreState, out: &mut String) {
             let cases: &[&[&CStr]] = &[
                 &[],
                 &[c"s"],
@@ -1614,35 +1413,35 @@ mod tests {
                 match parse_one(words) {
                     Err(cause) => writeln!(out, "one {words:?}: error {cause}").unwrap(),
                     Ok(command) => {
-                        let mut list = CmdList::new();
+                        let mut list = CmdList::new(core);
                         list.append(command);
                         writeln!(out, "one {words:?}:").unwrap();
-                        describe_with_copy(out, &list);
+                        describe_with_copy(core, out, &list);
                     }
                 }
             }
         }
 
-        unsafe fn parsed(source: &CStr) -> Rc<CmdList> {
-            let Ok(list) = CmdList::parse(source.to_bytes(), None) else {
+        fn parsed(core: &CoreState, source: &CStr) -> Rc<CmdList> {
+            let Ok(list) = CmdList::parse(core, source.to_bytes(), None) else {
                 panic!("the test source parses");
             };
             list
         }
 
-        unsafe fn parsed_owned(source: &CStr) -> CmdList {
-            match Rc::try_unwrap(parsed(source)) {
+        fn parsed_owned(core: &CoreState, source: &CStr) -> CmdList {
+            match Rc::try_unwrap(parsed(core, source)) {
                 Ok(list) => list,
                 Err(_) => panic!("the parsed list has no other owner"),
             }
         }
 
-        unsafe fn record_list_operations(out: &mut String) {
+        fn record_list_operations(core: &CoreState, out: &mut String) {
             let mut groups = Groups::default();
 
             // append-all takes the commands into the target's group.
-            let mut target = parsed_owned(c"display-message t1\ndisplay-message t2");
-            let mut from = parsed_owned(c"list-keys\nkill-server ; lock-server");
+            let mut target = parsed_owned(core, c"display-message t1\ndisplay-message t2");
+            let mut from = parsed_owned(core, c"list-keys\nkill-server ; lock-server");
             target.append_all(&mut from);
             writeln!(out, "append-all target:").unwrap();
             describe(out, &target, &mut groups);
@@ -1650,8 +1449,8 @@ mod tests {
             describe(out, &from, &mut groups);
 
             // move keeps the moved groups, then gives the target a new one.
-            let mut moved = parsed_owned(c"display-message m1\ndisplay-message m2");
-            target.move_from(&mut moved);
+            let mut moved = parsed_owned(core, c"display-message m1\ndisplay-message m2");
+            target.move_from(core, &mut moved);
             target.append(parse_one(&[c"list-buffers"]).unwrap());
             writeln!(out, "move target:").unwrap();
             describe(out, &target, &mut groups);
@@ -1659,35 +1458,31 @@ mod tests {
             describe(out, &moved, &mut groups);
 
             // Appending to an emptied source uses the source's own group.
-            let mut emptied = parsed_owned(c"display-message e");
-            target.move_from(&mut emptied);
+            let mut emptied = parsed_owned(core, c"display-message e");
+            target.move_from(core, &mut emptied);
             emptied.append(parse_one(&[c"list-sessions"]).unwrap());
             emptied.append(parse_one(&[c"list-windows"]).unwrap());
             writeln!(out, "emptied source:").unwrap();
             describe(out, &emptied, &mut groups);
 
             writeln!(out, "final target:").unwrap();
-            describe_with_copy(out, &target);
+            describe_with_copy(core, out, &target);
         }
 
         fn transcript() -> String {
             let _guard = global_options_guard();
             let core = crate::app::core::test_core();
             let mut out = String::new();
-            unsafe {
-                {
-                    let mut options = core
-                        .handle()
-                        .state()
-                        .global_options()
-                        .borrow_mut();
-                    alias_options(&mut options);
-                }
-                record_sources(&mut out);
-                record_argvs(&mut out);
-                record_single_commands(&mut out);
-                record_list_operations(&mut out);
+            {
+                let mut options = core
+                    .global_options()
+                    .borrow_mut();
+                alias_options(&core, &mut options);
             }
+            record_sources(&core, &mut out);
+            record_argvs(&core, &mut out);
+            record_single_commands(&core, &mut out);
+            record_list_operations(&core, &mut out);
             out
         }
 

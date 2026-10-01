@@ -1,5 +1,3 @@
-#![deny(unsafe_code)]
-
 //! Which characters join the one before them into a single cell: zero width joiners,
 //! variation selectors, emoji modifiers, regional indicator pairs and Hangul Jamo.
 

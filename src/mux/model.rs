@@ -609,22 +609,17 @@ impl ModelRegistry {
             .copied()
     }
 
+    pub(crate) fn window_keys(&self) -> impl DoubleEndedIterator<Item = WindowKey> + '_ {
+        self.window_ids
+            .values()
+            .copied()
+    }
+
     pub(crate) fn next_window_key(&self, id: WindowId) -> Option<WindowKey> {
         self.window_ids
             .range((std::ops::Bound::Excluded(id), std::ops::Bound::Unbounded))
             .next()
             .map(|(_, key)| *key)
-    }
-
-    pub(crate) fn indexed_window_pointers(&self) -> Vec<*mut Window> {
-        self.window_ids
-            .values()
-            .filter_map(|key| {
-                self.windows
-                    .get(*key)
-            })
-            .map(|window| (window as *const Window).cast_mut())
-            .collect()
     }
 
     pub(crate) fn window(&self, key: WindowKey) -> Option<&Window> {
@@ -639,10 +634,36 @@ impl ModelRegistry {
             .filter(|window| !window.destroyed)
     }
 
+    pub(crate) fn session_records(&self) -> super::session::SessionRecords<'_> {
+        super::session::SessionRecords::new(self)
+    }
+
+    pub(crate) fn winlinks(&self) -> super::window::WinLinks<'_> {
+        super::window::WinLinks::new(self)
+    }
+
+    pub(crate) fn winlinks_mut(&mut self) -> super::window::WinLinksMut<'_> {
+        super::window::WinLinksMut::new(self)
+    }
+
+    pub(crate) fn window_registry(&self) -> super::window::WindowRegistry<'_> {
+        super::window::WindowRegistry::new(self)
+    }
+
+    pub(crate) fn window_registry_mut(&mut self) -> super::window::WindowRegistryMut<'_> {
+        super::window::WindowRegistryMut::new(self)
+    }
+
     /// Storage remains addressable to panes after public window identity is gone.
     pub(crate) fn window_storage(&self, key: WindowKey) -> Option<&Window> {
         self.windows
             .get(key)
+    }
+
+    /// Mutable storage of a window, including a destroyed one that is still retained.
+    pub(crate) fn window_storage_mut(&mut self, key: WindowKey) -> Option<&mut Window> {
+        self.windows
+            .get_mut(key)
     }
 
     pub(crate) fn retain_window_link(&mut self, key: WindowKey) -> Result<usize, WindowUseError> {
@@ -765,6 +786,13 @@ impl ModelRegistry {
             .copied()
     }
 
+    /// Iterates indexed panes in public pane-ID order, excluding detached storage.
+    pub(crate) fn pane_keys(&self) -> impl Iterator<Item = PaneKey> + '_ {
+        self.pane_ids
+            .values()
+            .copied()
+    }
+
     pub(crate) fn next_pane_key(&self, id: PaneId) -> Option<PaneKey> {
         self.pane_ids
             .range((std::ops::Bound::Excluded(id), std::ops::Bound::Unbounded))
@@ -844,18 +872,32 @@ impl ModelRegistry {
             .remove(key)
     }
 
-    /// Snapshot stable owner addresses; callers must revalidate keys after callbacks.
-    pub(crate) fn pane_pointers(&mut self) -> Vec<*mut Pane> {
-        self.panes
+    /// Includes detached panes whose endpoint close barrier still retains storage.
+    pub(crate) fn pane_storage_keys(&self) -> impl Iterator<Item = PaneKey> + '_ {
+        let entries = self
+            .panes
             .owners
             .entries
-            .values_mut()
-            .map(|entry| {
-                entry
-                    .value
-                    .as_mut() as *mut Pane
-            })
-            .collect()
+            .values();
+        entries.map(|entry| {
+            entry
+                .value
+                .model_key()
+        })
+    }
+
+    /// Includes detached panes whose endpoint close barrier still retains storage.
+    pub(crate) fn panes_mut(&mut self) -> impl Iterator<Item = &mut Pane> {
+        let entries = self
+            .panes
+            .owners
+            .entries
+            .values_mut();
+        entries.map(|entry| {
+            entry
+                .value
+                .as_mut()
+        })
     }
 
     pub(crate) fn try_insert_client(&mut self, value: Box<Client>) -> Result<ClientKey, Box<Client>> {
@@ -918,7 +960,23 @@ impl ModelRegistry {
             .get_mut(key)
     }
 
-    pub(crate) fn client_pointers(&self) -> Vec<*mut Client> {
+    /// Includes detached clients retained until their deferred cleanup completes.
+    pub(crate) fn clients(&self) -> impl Iterator<Item = &Client> {
+        let entries = self
+            .clients
+            .owners
+            .entries
+            .values();
+        entries.map(|entry| {
+            entry
+                .value
+                .as_ref()
+        })
+    }
+
+    /// Includes detached clients still retained by an endpoint or payload pin.
+    #[cfg(soma_internal_resource_probe)]
+    pub(crate) fn retained_clients(&self) -> impl Iterator<Item = &Client> {
         self.clients
             .owners
             .entries
@@ -926,14 +984,22 @@ impl ModelRegistry {
             .map(|entry| {
                 entry
                     .value
-                    .as_ref() as *const Client as *mut Client
+                    .as_ref()
             })
-            .collect()
     }
 
     pub(crate) fn client_keys(&self) -> Vec<ClientKey> {
         self.client_order
             .clone()
+    }
+
+    /// Includes detached clients retained by their endpoint close barrier.
+    pub(crate) fn client_storage_keys(&self) -> impl Iterator<Item = ClientKey> + '_ {
+        let entries = &self
+            .clients
+            .owners
+            .entries;
+        entries.keys()
     }
 
     pub(crate) fn active_client(&self, key: ClientKey) -> Option<&Client> {

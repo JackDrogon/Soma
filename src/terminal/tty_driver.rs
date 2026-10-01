@@ -1,3 +1,5 @@
+#![allow(unsafe_code)]
+
 /*****************************************************************************
  * Copyright (c) 2007 Nicholas Marriott <nicm@users.sourceforge.net>
  *
@@ -44,6 +46,20 @@ const TTY_RAW_ATTEMPTS: usize = 5;
 const TTY_RAW_RETRY_DELAY: Duration = Duration::from_micros(100);
 
 nix::ioctl_read_bad!(tty_get_winsize, TIOCGWINSZ, Winsize);
+
+/// Reads the live terminal's kernel dimensions without changing its modes.
+pub(crate) fn terminal_size(fd: BorrowedFd<'_>) -> Option<Winsize> {
+    let mut size = Winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: the borrowed descriptor is live and TIOCGWINSZ writes exactly one initialized Winsize.
+    unsafe { tty_get_winsize(fd.as_raw_fd(), &mut size) }
+        .ok()
+        .map(|_| size)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TtyTerminalCause {
@@ -374,7 +390,7 @@ impl TtyTransport {
 
     fn read_once(&self) -> io::Result<Option<Vec<u8>>> {
         let mut bytes = vec![0; TTY_READ_QUANTUM];
-        let mut readiness = self
+        let readiness = self
             .resource
             .registration
             .try_io(Interest::READABLE, |lease| read(lease, &mut bytes).map_err(errno_to_io))?;
@@ -495,19 +511,15 @@ impl TtyRestore {
 
     async fn restore(&self) {
         // These two early returns deliberately preserve the fixed tmux order.
-        let mut winsize = Winsize {
-            ws_row: 0,
-            ws_col: 0,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        if cfg!(test) && self.injects(RestoreFault::Winsize)
-            // SAFETY: TIOCGWINSZ only writes one `Winsize` through the valid
-            // `&mut winsize`; the descriptor is borrowed from the live resource.
-            || unsafe { tty_get_winsize(self.resource.as_fd().as_raw_fd(), &mut winsize) }.is_err()
-        {
+        if cfg!(test) && self.injects(RestoreFault::Winsize) {
             return;
         }
+        let Some(winsize) = terminal_size(
+            self.resource
+                .as_fd(),
+        ) else {
+            return;
+        };
         if cfg!(test) && self.injects(RestoreFault::Tcsetattr)
             || tcsetattr(
                 self.resource
@@ -870,7 +882,8 @@ mod tests {
                 .expect("the TTY task did not join")
                 .expect("the TTY task panicked");
 
-            let (submitted, physical, discarded) = progress.totals();
+            let (submitted, physical, discarded) =
+                crate::runtime::flow::test_support::transport_totals(&progress);
             assert!(physical > 0, "the test never reached a partial write");
             assert_eq!(
                 progress.outstanding(),

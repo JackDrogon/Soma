@@ -153,42 +153,52 @@ pub fn tty_acs_rounded_borders(cell_type: i32) -> &'static Utf8Char {
     &ROUNDED_BORDERS[cell_type as usize]
 }
 
-/// Whether the terminal draws line characters from its own alternate
-/// character set rather than being sent UTF-8: always without a tty, and
-/// when the terminal says `U8#0` or the client is not UTF-8.
-pub unsafe fn tty_acs_needed(tty: *mut Tty) -> bool {
-    if tty.is_null() {
-        return false;
-    }
-    let terminal = &*tty;
+pub(crate) fn tty_acs_needed_for(terminal: &Tty, flags: crate::app::server_client::ClientFlags) -> bool {
     let term = terminal.term();
     if term.has(TtyCode::TTYC_U8) && term.number(TtyCode::TTYC_U8) == 0 {
         return true;
     }
-    !terminal
-        .client_flags()
-        .intersects(crate::app::server_client::ClientFlags::UTF8)
+    !flags.intersects(crate::app::server_client::ClientFlags::UTF8)
 }
 
 /// What to send for alternate character set character `character`: the
 /// terminal's own mapping when it needs one, else the UTF-8 drawing. `None`
 /// when there is no mapping and the byte is sent as it is.
-///
-/// # Safety
-/// `tty` must be null or a live tty with a description. The bytes borrow from
-/// that description or from a static table and must not outlive the
-/// description.
-pub unsafe fn tty_acs_get<'a>(tty: *mut Tty, character: u8) -> Option<&'a [u8]> {
-    if tty_acs_needed(tty) {
-        let terminal = &*tty;
-        let term = terminal.term();
-        let mapped = &term.acs[character as usize];
-        return (*mapped != 0).then(|| slice::from_ref(mapped));
-    }
+pub(crate) fn tty_acs_get(character: u8) -> Option<AcsDrawing> {
     ACS_UTF8
         .binary_search_by_key(&character, |&(key, _)| key)
         .ok()
-        .map(|index| ACS_UTF8[index].1)
+        .map(|index| AcsDrawing::Utf8(ACS_UTF8[index].1))
+}
+
+pub(crate) fn tty_acs_get_for(
+    terminal: &Tty,
+    flags: crate::app::server_client::ClientFlags,
+    character: u8,
+) -> Option<AcsDrawing> {
+    if tty_acs_needed_for(terminal, flags) {
+        let mapped = terminal
+            .term()
+            .acs[character as usize];
+        return (mapped != 0).then_some(AcsDrawing::Terminal(mapped));
+    }
+    tty_acs_get(character)
+}
+
+/// Copies a terminal mapping so output need not retain a borrow of its terminal description.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum AcsDrawing {
+    Terminal(u8),
+    Utf8(&'static [u8]),
+}
+
+impl AsRef<[u8]> for AcsDrawing {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::Terminal(byte) => slice::from_ref(byte),
+            Self::Utf8(bytes) => bytes,
+        }
+    }
 }
 
 /// The alternate character set character that draws `character`, for a
@@ -203,8 +213,7 @@ pub fn tty_acs_reverse_get(character: &Utf8Char) -> Option<u8> {
         3 => &ACS_REVERSE_THREE_BYTES,
         _ => return None,
     };
-    // SAFETY: `as_ptr` is valid for `Utf8Char::CAPACITY` bytes.
-    let storage = unsafe { ::core::slice::from_raw_parts(character.as_ptr(), Utf8Char::CAPACITY) };
+    let storage = character.stored_bytes();
     let key = match storage
         .iter()
         .position(|&byte| byte == 0)
@@ -223,7 +232,63 @@ pub fn tty_acs_reverse_get(character: &Utf8Char) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ptr;
+
+    mod stored_reverse_lookup {
+        use super::*;
+
+        /// Given a shortened character with a stored NUL, when looked up, then bytes after that NUL are ignored.
+        #[test]
+        fn nul_ends_the_stored_comparison() {
+            // Given
+            let mut character = Utf8Char::from_parts(b"\xe2\x94\x80\0\xff", 1);
+            character.set_bytes(b"\xe2\x94\x80");
+            // When / Then
+            assert_eq!(tty_acs_reverse_get(&character), Some(b'q'), "stored NUL ends the ACS key");
+        }
+    }
+
+    mod terminal_mapping {
+        use super::*;
+        use crate::terminal::tty_term::{TermCaps, tty_term_apply};
+
+        /// A terminal whose U8 capability selects its own alternate character set.
+        fn terminal() -> Tty {
+            let mut tty = Tty::new();
+            let mut term = TermCaps::unregistered_for_test();
+            tty_term_apply(&mut term, b"U8=0", false);
+            term.acs[b'q' as usize] = b'x';
+            tty.term = Some(term);
+            tty
+        }
+
+        /// Given a terminal mapping, when selected, then its byte survives the description's retirement.
+        #[test]
+        fn selected_mapping_owns_the_terminal_byte() {
+            // Given
+            let mut tty = terminal();
+            // When
+            let drawing = tty_acs_get_for(&tty, crate::app::server_client::ClientFlags::empty(), b'q')
+                .expect("q is mapped by the terminal");
+            drop(
+                tty.term
+                    .take(),
+            );
+            // Then
+            assert_eq!(drawing.as_ref(), b"x", "the selected byte does not borrow the retired description");
+        }
+
+        /// Given an unmapped terminal character, when selected, then output falls back to the original byte.
+        #[test]
+        fn missing_terminal_mapping_stays_absent() {
+            // Given
+            let tty = terminal();
+            // When / Then
+            assert!(
+                tty_acs_get_for(&tty, crate::app::server_client::ClientFlags::empty(), b'a').is_none(),
+                "an absent terminal mapping is not UTF-8 fallback"
+            );
+        }
+    }
 
     #[test]
     fn tables_are_sorted_for_binary_search() {
@@ -248,11 +313,18 @@ mod tests {
                 .iter()
                 .find(|(key, _)| *key == character)
                 .map(|(_, bytes)| *bytes);
-            // A null tty never needs the terminal's own mapping.
-            let actual = unsafe { tty_acs_get(ptr::null_mut(), character) };
-            assert_eq!(actual, expected, "{character:#x}");
+            // Without a terminal, only the static UTF-8 table is used.
+            let actual = tty_acs_get(character);
+            assert_eq!(
+                actual
+                    .as_ref()
+                    .map(AsRef::as_ref),
+                expected,
+                "{character:#x}"
+            );
         }
-        assert_eq!(unsafe { tty_acs_get(ptr::null_mut(), b'q') }, Some(&b"\xE2\x94\x80"[..]));
+        let horizontal = tty_acs_get(b'q').expect("horizontal line has a UTF-8 drawing");
+        assert_eq!(horizontal.as_ref(), b"\xE2\x94\x80");
     }
 
     #[test]

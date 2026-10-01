@@ -1,29 +1,21 @@
-pub use crate::app::server_client::Client;
+use crate::app::core::CoreState;
+use crate::app::server_actions::ServerActions;
 use crate::app::server_client::server_client_remove_pane;
-use crate::app::server_fn::{server_redraw_session, server_redraw_window, server_redraw_window_borders};
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_find::{cmd_find_from_pane, cmd_find_from_winlink_pane};
-use crate::platform::libc_bindings::free;
 use crate::terminal::tty_keys::MouseEvent;
 use std::ffi::CStr;
 use std::ptr;
 
-use crate::command::arguments::Args;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_get_args};
-use crate::config::options::OptionDef;
-use crate::format::{format_single, format_single_from_target};
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::config::options::{OptionDef, OptionOwner};
+use crate::format::{FormatTree, format_single_from_target};
 use crate::mux::PaneId;
 use crate::mux::layout::{layout_close_pane, layout_fix_panes, layout_get_floating_cell, layout_get_tiled_cell};
-pub use crate::mux::session::Session;
 use crate::mux::spawn::{SpawnContext, spawn_pane};
-use crate::mux::window::window_pane_find_by_id;
-pub use crate::mux::window::{
-    Pane, PaneBorderLines, WinLink, Window, window_active_pane_is_over_zoom, window_get_pane_lines,
-    window_pane_get_pane_lines, window_pane_is_floating, window_pane_is_visible, window_pane_start_input,
-    window_pop_zoom, window_remove_pane, window_unzoom,
-};
+use crate::mux::window::PaneInputRequest;
+use crate::mux::window::{PaneBorderLines, window_pop_zoom, window_remove_pane, window_unzoom};
 
-use crate::events::{Notification, NotificationData, events_fire};
+use crate::events::{Events, Notification, NotificationData};
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -81,74 +73,83 @@ pub static cmd_split_window_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_split_window_exec,
 };
-unsafe fn cmd_split_window_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    let args: *mut Args = cmd_get_args((&raw const *command).cast_mut());
-    // SAFETY: command arguments outlive this handler and are only read here.
-    let arguments = &*args;
-    let mut current: *mut FindState = ctx.current();
+fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
+    let mut current = ctx.current_target();
     let target = ctx.target();
-    let mut sc = SpawnContext::default();
-    let mut tc: *mut Client = ctx.target_client();
-    let mut s: *mut Session = target.session();
-    let mut wl: *mut WinLink = target.winlink();
-    let mut w: *mut Window = {
-        let winlink = &*wl;
-        winlink.window()
-    };
-    let mut wp: *mut Pane = target.pane();
-    let mut new_wp: *mut Pane = ptr::null_mut();
-    let mut layout_cell = None;
+    let mut spawn = SpawnContext::default();
+    let target_window_key = target
+        .window_key()
+        .expect("split window key");
+    let target_pane_key = target
+        .pane_key()
+        .expect("split pane key");
+    let (is_visible, mut is_floating, mut modal, mut window_flags, mut restore_zoom) = ctx
+        .core()
+        .with_registry(|registry| {
+            let window = target
+                .window_in(registry)
+                .expect("split window is live");
+            let pane = target
+                .pane_in(registry)
+                .expect("split pane is live");
+            (
+                pane.is_visible(window),
+                pane.is_floating(&window.layout),
+                window.modal_key(),
+                window.flags,
+                window.active_pane_is_over_zoom(registry),
+            )
+        });
+    let mut new_pane_key = None;
     let mut new_target = FindState::default();
-    let event = &mut *ctx.event();
-    let mut input: i32 = 0;
-    let mut empty: i32 = 0;
-    let mut is_floating: i32 = 0;
-    let mut flags: i32 = 0 as i32;
-    let mut restore_zoom: i32 = 0 as i32;
-    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut lines: PaneBorderLines = PaneBorderLines::PANE_LINES_SINGLE;
+    let event = ctx.key_event();
+    let mut flags = 0;
     let count = arguments.count();
-    if window_active_pane_is_over_zoom(w) != 0 {
-        restore_zoom = 1 as i32;
-    }
     if ptr::eq(command.entry(), &cmd_new_pane_entry) {
-        is_floating = (arguments.flag_count(b'L') == 0) as i32;
+        is_floating = arguments.flag_count(b'L') == 0;
     } else {
-        if window_pane_is_visible(wp) == 0 {
-            restore_zoom = 0 as i32;
+        if !is_visible {
+            restore_zoom = false;
         }
-        if restore_zoom == 0 {
-            window_unzoom(w, 1 as i32);
+        if !restore_zoom && window_unzoom(ctx.core(), target_window_key, true) {
+            // Unzoom restores pane cells, so placement must read the restored layout.
+            (is_floating, modal, window_flags) = ctx
+                .core()
+                .with_registry(|registry| {
+                    let window = target
+                        .window_in(registry)
+                        .expect("split window is live");
+                    let pane = target
+                        .pane_in(registry)
+                        .expect("split pane is live");
+                    (pane.is_floating(&window.layout), window.modal_key(), window.flags)
+                });
         }
-        is_floating = window_pane_is_floating(wp);
         flags |= SPAWN_SPLIT;
     }
     if arguments.flag_count(b'O') != 0 {
-        if is_floating == 0 {
+        if !is_floating {
             ctx.error_fmt(|message| message.bytes(b"modal pane must be floating"));
             return Err(CmdError);
         }
-        if !(*w)
-            .modal()
-            .is_null()
-        {
+        if modal.is_some() {
             ctx.error_fmt(|message| message.bytes(b"window already has a modal pane"));
             return Err(CmdError);
         }
     }
-    if arguments.flag_count(b'M') != 0 && is_floating != 0 {
-        if !event
+    if arguments.flag_count(b'M') != 0
+        && is_floating
+        && (!event
             .m
             .valid
-            || tc.is_null()
-        {
-            return Ok(CmdFlow::Normal);
-        }
+            || ctx
+                .target_client_key()
+                .is_none())
+    {
+        return Ok(CmdFlow::Normal);
     }
-    if is_floating != 0 {
+    if is_floating {
         flags |= SPAWN_FLOATING;
     }
     if arguments.flag_count(b'h') != 0 {
@@ -169,33 +170,26 @@ unsafe fn cmd_split_window_exec(
     if arguments.flag_count(b'O') != 0 {
         flags |= SPAWN_MODAL | SPAWN_FLOATOVERZOOM;
     }
-    if is_floating != 0 && arguments.flag_count(b'A') != 0 {
+    if is_floating && arguments.flag_count(b'A') != 0 {
         flags |= SPAWN_FLOATOVERZOOM;
     }
-    if (*w).flags & WINDOW_ZOOMED != 0 && flags & SPAWN_FLOATOVERZOOM != 0 {
-        restore_zoom = 1 as i32;
+    if window_flags & WINDOW_ZOOMED != 0 && flags & SPAWN_FLOATOVERZOOM != 0 {
+        restore_zoom = true;
     }
-    input = arguments.flag_count(b'I') as i32;
+    let mut input = arguments.flag_count(b'I') != 0;
     let has_empty_command = matches!(arguments.string(0), Some(value) if value.is_empty());
-    if input != 0 || count == 1 && has_empty_command {
-        empty = 1 as i32;
-    } else {
-        empty = arguments.flag_count(b'E') as i32;
-    }
-    if empty != 0 && count != 0 && (count != 1 || !has_empty_command) {
+    let empty = input || count == 1 && has_empty_command || arguments.flag_count(b'E') != 0;
+    if empty && count != 0 && (count != 1 || !has_empty_command) {
         ctx.error_fmt(|message| message.bytes(b"command cannot be given for empty pane"));
         return Err(CmdError);
     }
-    if empty != 0 {
+    if empty {
         flags |= SPAWN_EMPTY;
     }
-    let border_lines = arguments.get(b'B');
-    if border_lines.is_none() {
-        lines = window_get_pane_lines(w);
-    } else {
+    let lines = if let Some(border_lines) = arguments.get(b'B') {
         let definition = OptionDef::find(b"pane-border-lines").expect("pane-border-lines is in the schema");
-        match definition.choice_index(border_lines.expect("checked border lines")) {
-            Ok(choice) => lines = PaneBorderLines(choice as u32),
+        match definition.choice_index(border_lines) {
+            Ok(choice) => PaneBorderLines(choice as u32),
             Err(error) => {
                 ctx.error_fmt(|message| {
                     message.bytes(b"pane-border-lines ");
@@ -208,26 +202,45 @@ unsafe fn cmd_split_window_exec(
                 return Err(CmdError);
             }
         }
-    }
-    if flags & SPAWN_FLOATING != 0 {
-        layout_cell = layout_get_floating_cell(ctx.item_id(), args, lines, w, wp, flags, &raw mut cause);
     } else {
-        layout_cell = layout_get_tiled_cell(ctx.item_id(), args, w, wp, flags, &raw mut cause);
-    }
-    if !cause.is_null() {
-        ctx.error_fmt(|message| message.c_str(cause));
-        free(cause as *mut ::core::ffi::c_void);
-        if restore_zoom != 0 {
-            window_pop_zoom(w);
+        PaneBorderLines(
+            ctx.core()
+                .options(OptionOwner::Window(target_window_key))
+                .number(b"pane-border-lines") as u32,
+        )
+    };
+    let selected_cell = if flags & SPAWN_FLOATING != 0 {
+        layout_get_floating_cell(
+            ctx.core(),
+            ctx.item_id(),
+            arguments,
+            lines,
+            target_window_key,
+            target_pane_key,
+            flags,
+        )
+    } else {
+        layout_get_tiled_cell(ctx.core(), ctx.item_id(), arguments, target_window_key, target_pane_key, flags)
+    };
+    let layout_cell = match selected_cell {
+        Ok(cell) => Some(cell),
+        Err(error) => {
+            ctx.error_fmt(|message| message.bytes(&error));
+            if restore_zoom {
+                window_pop_zoom(ctx.core(), target_window_key);
+            }
+            return Err(CmdError);
         }
-        return Err(CmdError);
-    }
-    sc.set_session(s.as_ref());
-    sc.set_winlink(wl.as_ref());
-    sc.set_pane(wp.as_ref());
-    sc.layout_cell = layout_cell;
-    sc.set_arguments(arguments);
-    let environment = &mut sc.environment;
+    };
+    ctx.core()
+        .with_registry(|registry| {
+            spawn.set_session(target.session_in(registry));
+            spawn.set_winlink(target.winlink_in(registry));
+            spawn.set_pane(target.pane_in(registry));
+        });
+    spawn.layout_cell = layout_cell;
+    spawn.set_arguments(arguments);
+    let environment = &mut spawn.environment;
     for value in arguments.flag_values(b'e') {
         environment.put(
             value
@@ -236,266 +249,427 @@ unsafe fn cmd_split_window_exec(
             false,
         );
     }
-    sc.index = -1 as i32;
-    sc.cwd = arguments
+    spawn.index = -1;
+    spawn.cwd = arguments
         .get(b'c')
         .map(|cwd| cwd.to_owned());
-    sc.flags = flags;
+    spawn.flags = flags;
     '_fail: {
-        new_wp = spawn_pane(&raw mut sc, &raw mut cause, Some(ctx.item_id()), tc);
-        if new_wp.is_null() {
-            ctx.error_fmt(|message| {
-                message.bytes(b"create pane failed: ");
-                message.c_str(cause);
-            });
-            free(cause as *mut ::core::ffi::c_void);
-        } else {
-            if arguments.flag_count(b'K') != 0 && arguments.flag_count(b'O') != 0 {
-                (*new_wp)
-                    .flags
-                    .insert(crate::mux::window::PaneFlags::CAPTUREALLKEYS);
-            }
-            if arguments.flag_count(b'C') != 0 && arguments.flag_count(b'O') != 0 {
-                (*new_wp)
-                    .flags
-                    .insert(crate::mux::window::PaneFlags::CLOSEONCLICK);
-            }
-            if arguments.flag_count(b'D') != 0 && arguments.flag_count(b'O') != 0 {
-                (*new_wp)
-                    .flags
-                    .insert(crate::mux::window::PaneFlags::CLOSEONCANCEL);
-            }
-            if let Some(style) = arguments.get(b's') {
-                // SAFETY: the new pane owns this live option store and no other reference is held here.
-                let options = &mut *(*new_wp).options();
-                options.set_string(b"window-style", style, false);
-                options.set_string(b"window-active-style", style, false);
-                (*new_wp)
-                    .flags
-                    .insert(
-                        crate::mux::window::PaneFlags::REDRAW
-                            | crate::mux::window::PaneFlags::STYLECHANGED
-                            | crate::mux::window::PaneFlags::THEMECHANGED,
-                    );
-            }
-            if let Some(style) = arguments.get(b'S') {
-                // SAFETY: the new pane owns this live option store and no other reference is held here.
-                let options = &mut *(*new_wp).options();
-                options.set_string(b"pane-active-border-style", style, false);
-            }
-            if let Some(style) = arguments.get(b'R') {
-                // SAFETY: the new pane owns this live option store and no other reference is held here.
-                let options = &mut *(*new_wp).options();
-                options.set_string(b"pane-border-style", style, false);
-            }
-            if arguments.flag_count(b'B') != 0 {
-                // SAFETY: the new pane owns this live option store and no other reference is held here.
-                let options = &mut *(*new_wp).options();
-                options.set_number(b"pane-border-lines", lines.0 as i64);
-            }
-            if arguments.flag_count(b'k') != 0 || arguments.flag_count(b'm') != 0 {
-                // SAFETY: the new pane owns this live option store and no other reference is held here.
-                let options = &mut *(*new_wp).options();
-                options.set_number(b"remain-on-exit", 3);
-                if let Some(format) = arguments.get(b'm') {
-                    options.set_string(b"remain-on-exit-format", format, false);
-                }
-            }
-            if let Some(title_format) = arguments.get(b'T') {
-                let title = format_single_from_target(ctx.core_handle(), ctx.item_id(), title_format);
-                (*new_wp)
-                    .base
-                    .set_title(&title, false);
-                let mut event = NotificationData::new();
-                cmd_find_from_pane(&mut new_target, new_wp, FindFlags::empty());
-                event.set_target(&new_target);
-                // SAFETY: the payload remains live through `events_fire` and is uniquely updated here.
-                let payload = &mut *event;
-                payload.set_pane(b"pane", &mut *new_wp);
-                payload.set_window(b"window", {
-                    let new_pane = &*new_wp;
-                    &*new_pane.window()
+        match spawn_pane(ctx.core(), &mut spawn, Some(ctx.item_id()), ctx.target_client_key()) {
+            Err(cause) => {
+                ctx.error_fmt(|message| {
+                    message.bytes(b"create pane failed: ");
+                    message.bytes(&cause);
                 });
-                payload.set(b"new_title", &title);
-                events_fire(Notification::PaneTitleChanged(event));
             }
-            if input != 0 {
-                match window_pane_start_input(new_wp, ctx.item_id(), &raw mut cause) {
-                    -1 => {
-                        ctx.error_fmt(|message| message.c_str(cause));
-                        free(cause as *mut ::core::ffi::c_void);
-                        break '_fail;
-                    }
-                    1 => {
-                        input = 0 as i32;
-                    }
-                    _ => {}
+            Ok(pane_key) => {
+                new_pane_key = Some(pane_key);
+                ctx.core()
+                    .with_registry_mut(|registry| {
+                        let pane = registry
+                            .pane_mut(pane_key)
+                            .expect("new split pane is live");
+                        if arguments.flag_count(b'K') != 0 && arguments.flag_count(b'O') != 0 {
+                            pane.flags
+                                .insert(crate::mux::window::PaneFlags::CAPTUREALLKEYS);
+                        }
+                        if arguments.flag_count(b'C') != 0 && arguments.flag_count(b'O') != 0 {
+                            pane.flags
+                                .insert(crate::mux::window::PaneFlags::CLOSEONCLICK);
+                        }
+                        if arguments.flag_count(b'D') != 0 && arguments.flag_count(b'O') != 0 {
+                            pane.flags
+                                .insert(crate::mux::window::PaneFlags::CLOSEONCANCEL);
+                        }
+                        if let Some(style) = arguments.get(b's') {
+                            let options = &mut pane.options;
+                            options.set_string(b"window-style", style, false);
+                            options.set_string(b"window-active-style", style, false);
+                            pane.flags
+                                .insert(
+                                    crate::mux::window::PaneFlags::REDRAW
+                                        | crate::mux::window::PaneFlags::STYLECHANGED
+                                        | crate::mux::window::PaneFlags::THEMECHANGED,
+                                );
+                        }
+                        if let Some(style) = arguments.get(b'S') {
+                            let options = &mut pane.options;
+                            options.set_string(b"pane-active-border-style", style, false);
+                        }
+                        if let Some(style) = arguments.get(b'R') {
+                            let options = &mut pane.options;
+                            options.set_string(b"pane-border-style", style, false);
+                        }
+                        if arguments.flag_count(b'B') != 0 {
+                            let options = &mut pane.options;
+                            options.set_number(b"pane-border-lines", lines.0 as i64);
+                        }
+                        if arguments.flag_count(b'k') != 0 || arguments.flag_count(b'm') != 0 {
+                            let options = &mut pane.options;
+                            options.set_number(b"remain-on-exit", 3);
+                            if let Some(format) = arguments.get(b'm') {
+                                options.set_string(b"remain-on-exit-format", format, false);
+                            }
+                        }
+                    });
+                if let Some(title_format) = arguments.get(b'T') {
+                    let title = format_single_from_target(ctx.core(), ctx.item_id(), title_format);
+                    let window_key = ctx
+                        .core()
+                        .with_registry_mut(|registry| {
+                            let pane = registry
+                                .pane_mut(pane_key)
+                                .expect("new split pane is live");
+                            pane.base_mut()
+                                .set_title(&title, false);
+                            pane.window_key()
+                                .expect("event window key")
+                        });
+                    let mut event = NotificationData::new();
+                    new_target.fill_from_pane(ctx.core(), pane_key, FindFlags::empty());
+                    event.set_target_keys(ctx.core(), &new_target);
+                    event.set_pane_key(ctx.core(), b"pane", pane_key);
+                    event.set_window_key(ctx.core(), b"window", window_key);
+                    event.set(b"new_title", &title);
+                    Events::new(ctx.core()).fire(Notification::PaneTitleChanged(event));
                 }
+                if input {
+                    match PaneInputRequest::start(ctx.core(), pane_key, ctx.item_id()) {
+                        Err(cause) => {
+                            ctx.error_fmt(|message| message.bytes(cause.as_bytes()));
+                            break '_fail;
+                        }
+                        Ok(false) => input = false,
+                        Ok(true) => {}
+                    }
+                }
+                if flags & SPAWN_DETACHED == 0 {
+                    current.fill_from_winlink_pane(
+                        ctx.core(),
+                        target
+                            .winlink_key()
+                            .expect("split link key"),
+                        pane_key,
+                        FindFlags::empty(),
+                    );
+                    ctx.set_current_target(current);
+                }
+                if restore_zoom || flags & SPAWN_FLOATING == 0 && arguments.flag_count(b'O') == 0 {
+                    let pane_window_key = ctx
+                        .core()
+                        .with_registry(|registry| {
+                            let pane = target
+                                .pane_in(registry)
+                                .expect("split pane is live");
+                            pane.window_key()
+                                .expect("split window key")
+                        });
+                    window_pop_zoom(ctx.core(), pane_window_key);
+                    ServerActions::new(ctx.core()).redraw_window(target_window_key);
+                }
+                ServerActions::new(ctx.core()).redraw_session(
+                    target
+                        .session_key()
+                        .expect("target session key"),
+                );
+                if arguments.flag_count(b'M') != 0 && is_floating {
+                    ctx.core()
+                        .with_registry_mut(|registry| {
+                            let pane_id = registry
+                                .pane(pane_key)
+                                .expect("new split pane is live")
+                                .id
+                                .get();
+                            let client = registry
+                                .client_mut(
+                                    ctx.target_client_key()
+                                        .expect("drag client key"),
+                                )
+                                .expect("drag client is live");
+                            client
+                                .tty
+                                .mouse_last_pane = pane_id as i32;
+                            client
+                                .tty
+                                .mouse_drag_update = Some(cmd_split_window_mouse_resize);
+                        });
+                    cmd_split_window_mouse_resize(
+                        ctx.core(),
+                        ctx.target_client_key()
+                            .expect("drag client key"),
+                        &event.m,
+                    );
+                    ctx.set_mouse_event(event.m);
+                }
+                if arguments.flag_count(b'P') != 0 {
+                    let template = arguments
+                        .get(b'F')
+                        .map_or(SPLIT_WINDOW_TEMPLATE.to_bytes(), AsRef::as_ref);
+                    let expanded = FormatTree::expand_single(
+                        ctx.core(),
+                        ctx.item_id(),
+                        template,
+                        ctx.target_client_key(),
+                        target.session_key(),
+                        target.winlink_key(),
+                        Some(pane_key),
+                    );
+                    ctx.print_data(&expanded);
+                }
+                new_target.fill_from_winlink_pane(
+                    ctx.core(),
+                    target
+                        .winlink_key()
+                        .expect("split link key"),
+                    pane_key,
+                    FindFlags::empty(),
+                );
+                ctx.insert_hook(Some(&new_target), |name| name.bytes(b"after-split-window"));
+                if input {
+                    return Ok(CmdFlow::Wait);
+                }
+                if arguments.flag_count(b'W') != 0 {
+                    ctx.core()
+                        .with_registry_mut(|registry| {
+                            registry
+                                .pane_mut(pane_key)
+                                .expect("new split pane is live")
+                                .wait_item = Some(ctx.item_id());
+                        });
+                    return Ok(CmdFlow::Wait);
+                }
+                return Ok(CmdFlow::Normal);
             }
-            if !flags & SPAWN_DETACHED != 0 {
-                cmd_find_from_winlink_pane(&mut *current, wl, new_wp, FindFlags::empty());
-            }
-            let pane_window = {
-                let pane = &*wp;
-                pane.window()
-            };
-            if restore_zoom != 0 {
-                window_pop_zoom(pane_window);
-                server_redraw_window(pane_window);
-            } else if !flags & SPAWN_FLOATING != 0 && arguments.flag_count(b'O') == 0 {
-                window_pop_zoom(pane_window);
-                server_redraw_window(pane_window);
-            }
-            server_redraw_session(s);
-            if arguments.flag_count(b'M') != 0 && is_floating != 0 {
-                (*tc)
-                    .tty
-                    .mouse_last_pane = (*new_wp)
+        }
+    }
+    if let Some(pane_key) = new_pane_key {
+        let pane_id = ctx
+            .core()
+            .with_registry(|registry| {
+                registry
+                    .pane(pane_key)
+                    .expect("new split pane is live")
                     .id
-                    .get() as i32;
-                (*tc)
-                    .tty
-                    .mouse_drag_update = Some(cmd_split_window_mouse_resize);
-                cmd_split_window_mouse_resize(tc, &raw mut event.m);
-            }
-            if arguments.flag_count(b'P') != 0 {
-                let template = arguments
-                    .get(b'F')
-                    .map_or(SPLIT_WINDOW_TEMPLATE.to_bytes(), AsRef::as_ref);
-                let expanded = format_single(ctx.core_handle(), ctx.item_id(), template, tc, s, wl, new_wp);
-                ctx.print_data(&expanded);
-            }
-            cmd_find_from_winlink_pane(&mut new_target, wl, new_wp, FindFlags::empty());
-            ctx.insert_hook(Some(&new_target), |name| name.bytes(b"after-split-window"));
-            if input != 0 {
-                return Ok(CmdFlow::Wait);
-            }
-            if arguments.flag_count(b'W') != 0 {
-                (*new_wp).wait_item = Some(ctx.item_id());
-                return Ok(CmdFlow::Wait);
-            }
-            return Ok(CmdFlow::Normal);
+            });
+        server_client_remove_pane(ctx.core(), pane_id);
+        if !is_floating {
+            layout_close_pane(ctx.core(), pane_key);
         }
+        let pane_window_key = ctx
+            .core()
+            .with_registry(|registry| {
+                let pane = target
+                    .pane_in(registry)
+                    .expect("split pane is live");
+                pane.window_key()
+                    .expect("split window key")
+            });
+        window_remove_pane(ctx.core(), pane_window_key, pane_key);
     }
-    if !new_wp.is_null() {
-        server_client_remove_pane(new_wp);
-        if is_floating == 0 {
-            layout_close_pane(new_wp);
-        }
-        let pane = &*wp;
-        window_remove_pane(pane.window(), new_wp);
-    }
-    if restore_zoom != 0 || !flags & SPAWN_FLOATING != 0 {
-        let pane = &*wp;
-        window_pop_zoom(pane.window());
+    if restore_zoom || flags & SPAWN_FLOATING == 0 {
+        let pane_window_key = ctx
+            .core()
+            .with_registry(|registry| {
+                let pane = target
+                    .pane_in(registry)
+                    .expect("split pane is live");
+                pane.window_key()
+                    .expect("split window key")
+            });
+        window_pop_zoom(ctx.core(), pane_window_key);
     }
     Err(CmdError)
 }
-unsafe fn cmd_split_window_mouse_resize(mut c: *mut Client, mut m: *mut MouseEvent) {
-    let mut wp: *mut Pane = ptr::null_mut();
-    let mut w: *mut Window = ptr::null_mut();
-    let mut layout_cell = None;
-    let mut lines: PaneBorderLines = PaneBorderLines::PANE_LINES_SINGLE;
-    let mut sx: u32 = 0;
-    let mut sy: u32 = 0;
-    let mut x: i32 = 0;
-    let mut y: i32 = 0;
-    let mut xoff: i32 = 0;
-    let mut yoff: i32 = 0;
-    let mut border: i32 = 0;
-    if (*c)
-        .tty
-        .mouse_last_pane
-        == -1 as i32
-    {
+fn cmd_split_window_mouse_resize(core: &CoreState, client: crate::mux::model::ClientKey, mouse: &MouseEvent) {
+    let (last_pane, drag_x, drag_y) = core.with_registry(|registry| {
+        let tty = &registry
+            .client(client)
+            .expect("drag client is registered")
+            .tty;
+        (tty.mouse_last_pane, tty.mouse_drag_x, tty.mouse_drag_y)
+    });
+    if last_pane == -1 {
         return;
     }
-    let (core, _) = (*c).registry_identity();
-    wp = window_pane_find_by_id(
-        core.state(),
-        PaneId::new(
-            (*c).tty
-                .mouse_last_pane as u32,
-        ),
-    );
-    if wp.is_null() || window_pane_is_floating(wp) == 0 {
-        (*c).tty
-            .mouse_drag_update = None;
+    let target = core.with_registry(|registry| {
+        let pane_key = registry.pane_key_by_id(PaneId::new(last_pane as u32))?;
+        let pane = registry.pane(pane_key)?;
+        let window_key = pane
+            .window_key()
+            .expect("drag pane has a window");
+        let window = registry
+            .window(window_key)
+            .expect("drag window is registered");
+        pane.is_floating(&window.layout)
+            .then_some((pane_key, window_key, pane.layout_cell()))
+    });
+    let Some((pane_key, window_key, layout_cell)) = target else {
+        core.with_registry_mut(|registry| {
+            registry
+                .client_mut(client)
+                .expect("drag client is registered")
+                .tty
+                .mouse_drag_update = None;
+        });
         return;
-    }
-    let pane = &*wp;
-    w = pane.window();
-    layout_cell = pane.layout_cell();
+    };
+    let lines = core
+        .options(crate::config::options::OptionOwner::Pane(pane_key))
+        .number(b"pane-border-lines");
+    let border = u32::from(lines != i64::from(PaneBorderLines::PANE_LINES_NONE.0));
     // External mouse coordinates can wrap before the signed drag comparison.
-    x = (*m)
+    let x = mouse
         .x
-        .wrapping_add((*m).offset_x) as i32;
-    y = (*m)
+        .wrapping_add(mouse.offset_x) as i32;
+    let mut y = mouse
         .y
-        .wrapping_add((*m).offset_y) as i32;
-    if (*m).status_at == 0 as i32 && y >= (*m).status_lines as i32 {
-        y -= (*m).status_lines as i32;
-    } else if (*m).status_at > 0 as i32 && y >= (*m).status_at {
-        y = (*m).status_at - 1 as i32;
+        .wrapping_add(mouse.offset_y) as i32;
+    if mouse.status_at == 0 && y >= mouse.status_lines as i32 {
+        y -= mouse.status_lines as i32;
+    } else if mouse.status_at > 0 && y >= mouse.status_at {
+        y = mouse.status_at - 1;
     }
-    lines = window_pane_get_pane_lines(wp);
-    border = (lines.0 != PaneBorderLines::PANE_LINES_NONE.0) as i32;
-    let mouse_tty = &(*c).tty;
-    let drag_x = mouse_tty.mouse_drag_x;
-    let drag_y = mouse_tty.mouse_drag_y;
-    if x >= drag_x as i32 {
-        xoff = drag_x.wrapping_add(border as u32) as i32;
-        sx = (x as u32)
-            .wrapping_sub(drag_x)
-            .wrapping_add(1);
+    let (mut width, offset_x) = if x >= drag_x as i32 {
+        (
+            (x as u32)
+                .wrapping_sub(drag_x)
+                .wrapping_add(1),
+            drag_x.wrapping_add(border) as i32,
+        )
     } else {
-        sx = drag_x
+        let width = drag_x
             .wrapping_sub(x as u32)
             .wrapping_add(1);
-        xoff = drag_x
-            .wrapping_sub(sx)
+        let offset = drag_x
+            .wrapping_sub(width)
             .wrapping_add(1) as i32;
-        if border != 0 {
-            xoff += 1;
-        }
-    }
-    if y >= drag_y as i32 {
-        yoff = drag_y.wrapping_add(border as u32) as i32;
-        sy = (y as u32)
-            .wrapping_sub(drag_y)
-            .wrapping_add(1);
+        (width, offset + border as i32)
+    };
+    let (mut height, offset_y) = if y >= drag_y as i32 {
+        (
+            (y as u32)
+                .wrapping_sub(drag_y)
+                .wrapping_add(1),
+            drag_y.wrapping_add(border) as i32,
+        )
     } else {
-        sy = drag_y
+        let height = drag_y
             .wrapping_sub(y as u32)
             .wrapping_add(1);
-        yoff = drag_y
-            .wrapping_sub(sy)
+        let offset = drag_y
+            .wrapping_sub(height)
             .wrapping_add(1) as i32;
-        if border != 0 {
-            yoff += 1;
-        }
-    }
+        (height, offset + border as i32)
+    };
     if border != 0 {
-        if sx <= 2 as u32 {
-            sx = PANE_MINIMUM as u32;
-        } else {
-            sx -= 2;
+        width = if width <= 2 { PANE_MINIMUM as u32 } else { width - 2 };
+        height = if height <= 2 { PANE_MINIMUM as u32 } else { height - 2 };
+    }
+    core.with_registry_mut(|registry| {
+        registry
+            .window_mut(window_key)
+            .expect("drag window is registered")
+            .layout
+            .set_size(
+                layout_cell.expect("pane must have a layout cell"),
+                width.max(PANE_MINIMUM as u32),
+                height.max(PANE_MINIMUM as u32),
+                offset_x,
+                offset_y,
+            );
+    });
+    layout_fix_panes(core, window_key, None);
+    ServerActions::new(core).redraw_window(window_key);
+    ServerActions::new(core).redraw_window_borders(window_key);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::server_client::Client;
+
+    mod spawn_targets {
+        use super::*;
+
+        /// Given registered targets, when preparing a spawn, then their keys survive the borrow and empty targets clear them.
+        #[test]
+        fn registry_targets_preserve_and_clear_spawn_keys() {
+            // Given
+            let core = crate::app::core::test_core();
+            let (window, pane, _) = crate::mux::layout::test_support::split_window(&core, 81, 24);
+            let session = crate::app::server_client::test_support::session(&core, b"split");
+            let winlink = core.with_registry_mut(|registry| {
+                crate::mux::window::WinLinksMut::new(registry)
+                    .add_winlink(session, 0, core.handle())
+                    .unwrap()
+            });
+            let mut target = FindState::default();
+            let mut spawn = SpawnContext::default();
+
+            // When
+            core.with_registry(|registry| {
+                target.set_session(registry.session(session));
+                target.set_winlink(registry.winlink(winlink));
+                target.set_window(registry.window(window));
+                target.set_pane(registry.pane(pane));
+                spawn.set_session(target.session_in(registry));
+                spawn.set_winlink(target.winlink_in(registry));
+                spawn.set_pane(target.pane_in(registry));
+            });
+
+            // Then
+            assert_eq!(spawn.session_key(), Some(session), "spawn lost its session");
+            assert_eq!(spawn.winlink_key(), Some(winlink), "spawn lost its winlink");
+            assert_eq!(spawn.pane_key(), Some(pane), "spawn lost its placement pane");
+
+            // When
+            core.with_registry(|registry| {
+                spawn.set_session(FindState::EMPTY.session_in(registry));
+                spawn.set_winlink(FindState::EMPTY.winlink_in(registry));
+                spawn.set_pane(FindState::EMPTY.pane_in(registry));
+            });
+
+            // Then
+            assert_eq!(spawn.session_key(), None, "empty target kept a session");
+            assert_eq!(spawn.winlink_key(), None, "empty target kept a winlink");
+            assert_eq!(spawn.pane_key(), None, "empty target kept a pane");
         }
-        if sy <= 2 as u32 {
-            sy = PANE_MINIMUM as u32;
-        } else {
-            sy -= 2;
+    }
+
+    mod mouse_targets {
+        use super::*;
+
+        /// Given a deleted drag pane, when the drag continues, then the callback is cleared.
+        #[test]
+        fn missing_panes_stop_floating_drags() {
+            // Given
+            let core = crate::app::core::test_core();
+            let mut client = Client::empty();
+            client
+                .tty
+                .mouse_last_pane = 42;
+            client
+                .tty
+                .mouse_drag_update = Some(cmd_split_window_mouse_resize);
+            let client = core.with_registry_mut(|registry| {
+                registry
+                    .try_insert_client(Box::new(client))
+                    .ok()
+                    .unwrap()
+            });
+            let mouse = MouseEvent::default();
+            // When
+            cmd_split_window_mouse_resize(&core, client, &mouse);
+            // Then
+            assert!(
+                core.with_registry(|registry| registry
+                    .client(client)
+                    .unwrap()
+                    .tty
+                    .mouse_drag_update
+                    .is_none()),
+                "missing pane kept a drag callback"
+            );
         }
     }
-    if sx < PANE_MINIMUM as u32 {
-        sx = PANE_MINIMUM as u32;
-    }
-    if sy < PANE_MINIMUM as u32 {
-        sy = PANE_MINIMUM as u32;
-    }
-    (*w).layout
-        .set_size(layout_cell.expect("pane must have a layout cell"), sx, sy, xoff, yoff);
-    layout_fix_panes(&mut *w, None);
-    server_redraw_window(w);
-    server_redraw_window_borders(w);
 }

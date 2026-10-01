@@ -1,7 +1,7 @@
+use crate::app::core::CoreState;
+use crate::mux::model::PaneKey;
+use crate::mux::window::PaneBorderLines;
 pub use crate::mux::window::VisibleRange;
-pub use crate::mux::window::window_pane_get_pane_lines;
-pub use crate::mux::window::{Pane, PaneBorderLines};
-use crate::mux::window::{window_pane_is_floating, window_pane_is_visible, window_pane_scrollbar_reserve};
 pub const PANE_SCROLLBARS_LEFT: i32 = 1;
 
 /// Whether `position_x` lies in any nonempty visible range.
@@ -11,8 +11,8 @@ pub fn window_position_is_visible(ranges: &[VisibleRange], position_x: u32) -> b
         .any(|range| range.nx != 0 && position_x >= range.px && position_x < range.px + range.nx)
 }
 /// Returns the unobscured parts of a window span in window coordinates.
-pub unsafe fn window_visible_ranges(
-    base_pane_pointer: *mut Pane,
+pub fn window_visible_ranges(
+    target: Option<(&CoreState, PaneKey)>,
     mut position_x: i32,
     position_y: i32,
     mut width: u32,
@@ -29,80 +29,113 @@ pub unsafe fn window_visible_ranges(
         width -= clipped_width;
         position_x = 0;
     }
-    if base_pane_pointer.is_null() {
+    let Some((core, base_pane)) = target else {
         return vec![VisibleRange {
             px: position_x as u32,
             nx: width,
         }];
-    }
-
-    let base_pane = &*base_pane_pointer;
-    let window_pointer = base_pane.window();
-    let window = &*window_pointer;
-    if position_y as u32 >= window.sy || position_x as u32 >= window.sx {
+    };
+    let (window_key, window_width, window_height, mut z_index) = core.with_registry(|registry| {
+        let pane = registry
+            .pane(base_pane)
+            .expect("visible pane must be registered");
+        let key = pane
+            .window_key()
+            .expect("visible pane must have a window");
+        let window = registry
+            .window_storage(key)
+            .expect("visible window must be registered");
+        (
+            key,
+            window.sx,
+            window.sy,
+            window
+                .z_order_keys()
+                .count(),
+        )
+    });
+    if position_y as u32 >= window_height || position_x as u32 >= window_width {
         return Vec::new();
     }
     // `position_x` was clamped to `[0, sx)`.
-    if position_x as u32 + width > window.sx {
-        width = window.sx - position_x as u32;
+    if position_x as u32 + width > window_width {
+        width = window_width - position_x as u32;
     }
     let mut ranges = vec![VisibleRange {
         px: position_x as u32,
         nx: width,
     }];
     let mut found_base_pane = false;
-    let mut pane_pointer = crate::mux::window::window_pane_zlast(window_pointer);
-    while !pane_pointer.is_null() {
-        if pane_pointer == base_pane_pointer {
+    while z_index != 0 {
+        z_index -= 1;
+        let (pane_key, geometry, floating, visible, scrollbar_position, scrollbar_width) =
+            core.with_registry(|registry| {
+                let window = registry
+                    .window_storage(window_key)
+                    .expect("visible window must be registered");
+                let key = window.z_order[z_index];
+                let pane = registry
+                    .pane(key)
+                    .expect("visible pane must be registered");
+                let reserves_scrollbar = pane.reserves_scrollbar(window, registry);
+                let scrollbar_position = if reserves_scrollbar { window.sb_pos } else { 0 };
+                let scrollbar_width = if reserves_scrollbar {
+                    pane.scrollbar_style
+                        .scrollbar_width()
+                        + pane
+                            .scrollbar_style
+                            .scrollbar_pad()
+                } else {
+                    0
+                };
+                (
+                    key,
+                    (pane.xoff, pane.yoff, pane.sx, pane.sy),
+                    pane.is_floating(&window.layout),
+                    pane.is_visible(window),
+                    scrollbar_position,
+                    scrollbar_width,
+                )
+            });
+        if pane_key == base_pane {
             found_base_pane = true;
         } else {
-            let pane = &*pane_pointer;
-            let borderless = window_pane_is_floating(pane_pointer) != 0
-                && window_pane_get_pane_lines(pane_pointer).0 == PaneBorderLines::PANE_LINES_NONE.0;
+            let (pane_x, pane_y, pane_width, pane_height) = geometry;
+            let borderless = floating
+                && core
+                    .panes()
+                    .pane_border_lines(pane_key)
+                    == PaneBorderLines::PANE_LINES_NONE;
             let (top_border, bottom_border) = if borderless {
-                (pane.yoff, pane.yoff + pane.sy as i32 - 1)
+                (pane_y, pane_y + pane_height as i32 - 1)
             } else {
-                let top_border = if pane.yoff > 0 { pane.yoff - 1 } else { 0 };
-                (top_border, pane.yoff + pane.sy as i32)
+                let top_border = if pane_y > 0 { pane_y - 1 } else { 0 };
+                (top_border, pane_y + pane_height as i32)
             };
             if found_base_pane
-                && window_pane_is_visible(pane_pointer) != 0
+                && visible
                 && position_y >= top_border
                 && position_y <= bottom_border
-                && (window_pane_is_floating(pane_pointer) != 0
-                    || (position_y != top_border && position_y != bottom_border))
+                && (floating || (position_y != top_border && position_y != bottom_border))
             {
-                let mut scrollbar_width = pane
-                    .scrollbar_style
-                    .scrollbar_width()
-                    + pane
-                        .scrollbar_style
-                        .scrollbar_pad();
-                let scrollbar_position;
-                if window_pane_scrollbar_reserve(pane_pointer) != 0 {
-                    scrollbar_position = window.sb_pos;
-                } else {
-                    scrollbar_position = 0;
-                    scrollbar_width = 0;
-                }
                 let mut index = 0;
                 while index < ranges.len() {
                     let range = ranges[index];
                     if range.nx != 0 {
                         let (mut left_border, mut right_border) = if borderless {
-                            (pane.xoff, pane.xoff + pane.sx as i32 - 1)
+                            (pane_x, pane_x + pane_width as i32 - 1)
                         } else if scrollbar_position == PANE_SCROLLBARS_LEFT {
-                            ((pane.xoff - 1 - scrollbar_width).max(0), pane.xoff + pane.sx as i32)
+                            ((pane_x - 1 - scrollbar_width).max(0), pane_x + pane_width as i32)
                         } else {
-                            ((pane.xoff - 1).max(0), pane.xoff + pane.sx as i32 + scrollbar_width)
+                            ((pane_x - 1).max(0), pane_x + pane_width as i32 + scrollbar_width)
                         };
                         left_border = left_border.max(0);
                         if right_border >= 0 {
-                            if borderless && right_border >= window.sx as i32 {
+                            if borderless && right_border >= window_width as i32 {
                                 // Entering this block requires `position_x < sx`, so `sx >= 1`.
-                                right_border = (window.sx - 1) as i32;
-                            } else if !borderless && right_border > window.sx as i32 {
-                                right_border = (window.sx - 1) as i32;
+                                right_border = (window_width - 1) as i32;
+                            } else if !borderless && right_border > window_width as i32 {
+                                right_border = (window_width - 1) as i32;
                             }
                             if left_border <= right_border {
                                 let range_start = range.px as i32;
@@ -138,7 +171,6 @@ pub unsafe fn window_visible_ranges(
                 }
             }
         }
-        pane_pointer = crate::mux::window::window_pane_zprevious(window_pointer, pane_pointer);
     }
     ranges
 }
@@ -146,16 +178,15 @@ pub unsafe fn window_visible_ranges(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ptr;
 
     #[test]
     fn caller_owns_clipped_ranges_without_a_pane() {
-        let ranges = unsafe { window_visible_ranges(ptr::null_mut(), -2, 0, 5) };
+        let ranges = window_visible_ranges(None, -2, 0, 5);
         assert_eq!(ranges.len(), 1);
         assert_eq!((ranges[0].px, ranges[0].nx), (0, 3));
 
-        assert!(unsafe { window_visible_ranges(ptr::null_mut(), -5, 0, 5) }.is_empty());
-        assert!(unsafe { window_visible_ranges(ptr::null_mut(), 0, -1, 5) }.is_empty());
-        assert!(unsafe { window_visible_ranges(ptr::null_mut(), 0, 0, 0) }.is_empty());
+        assert!(window_visible_ranges(None, -5, 0, 5).is_empty());
+        assert!(window_visible_ranges(None, 0, -1, 5).is_empty());
+        assert!(window_visible_ranges(None, 0, 0, 0).is_empty());
     }
 }

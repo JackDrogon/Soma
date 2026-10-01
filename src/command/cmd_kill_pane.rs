@@ -1,14 +1,12 @@
+use crate::app::server_actions::ServerActions;
 use crate::app::server_client::server_client_remove_pane;
-use crate::app::server_fn::{server_kill_pane, server_redraw_window, server_unzoom_window};
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
 pub use crate::format::FormatTree;
-use crate::format::format_true;
+use crate::format::{FormatContext, format_true};
 use crate::mux::layout::layout_close_pane;
-pub use crate::mux::session::Session;
-pub use crate::mux::window::{Pane, WinLink};
-use crate::mux::window::{window_pane_first, window_pane_next, window_remove_pane};
-use std::ptr;
+use crate::mux::model::{PaneKey, SessionKey, WinLinkKey};
+use crate::mux::window::window_remove_pane;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -36,14 +34,10 @@ pub static cmd_kill_pane_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_kill_pane_exec,
 };
-unsafe fn cmd_kill_pane_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain alive and immutable for this synchronous handler.
-    let arguments = &*crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
+fn cmd_kill_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
     let target = ctx.target();
-    let mut wp: *mut Pane = target.pane();
+    let core = ctx.core();
     let filter = arguments.get(b'f');
     if filter.is_some() && arguments.flag_count(b'a') == 0 {
         ctx.error_fmt(|message| message.bytes(b"-f only valid with -a"));
@@ -52,53 +46,72 @@ unsafe fn cmd_kill_pane_exec(
     if arguments.flag_count(b'a') != 0 {
         return cmd_kill_pane_all(ctx, filter);
     }
-    if wp.is_null() {
+    let (missing_pane, pane) = core.with_registry(|registry| {
+        let pane = target.pane_in(registry);
+        (pane.is_none(), target.pane_key())
+    });
+    if missing_pane {
         ctx.error_fmt(|message| message.bytes(b"no active pane to kill"));
         return Err(CmdError);
     }
-    server_kill_pane(wp);
+    ServerActions::new(core).kill_pane(pane.expect("kill-pane target has no key"));
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_kill_pane_all(ctx: &CmdCtx<'_, '_>, filter: Option<&BStr>) -> CmdResult {
+fn cmd_kill_pane_all(ctx: &CmdCtx<'_, '_>, filter: Option<&BStr>) -> CmdResult {
     let target = ctx.target();
-    let mut s: *mut Session = target.session();
-    let mut wl: *mut WinLink = target.winlink();
-    let mut wp: *mut Pane = target.pane();
-    let mut loopwp: *mut Pane = ptr::null_mut();
-    let mut tmpwp: *mut Pane = ptr::null_mut();
-    let winlink = &*wl;
-    let window = winlink.window();
-    server_unzoom_window(window);
-    loopwp = window_pane_first(window);
-    while !loopwp.is_null() && {
-        tmpwp = window_pane_next(window, loopwp);
-        1 as i32 != 0
-    } {
-        if loopwp != wp {
-            if cmd_kill_pane_filter(ctx, s, wl, loopwp, filter) != 0 {
-                server_client_remove_pane(loopwp);
-                layout_close_pane(loopwp);
-                window_remove_pane(window, loopwp);
-            }
+    let session = target
+        .session_key()
+        .expect("kill-pane target has no session key");
+    let link = target
+        .winlink_key()
+        .expect("kill-pane target has no link key");
+    let window_key = target
+        .window_key()
+        .expect("kill-pane target has no window key");
+    let core = ctx.core();
+    ServerActions::new(core).unzoom_window(window_key);
+    let panes = core.with_registry(|registry| {
+        registry
+            .window_pane_keys(window_key)
+            .expect("target window disappeared")
+    });
+    for pane in panes {
+        if Some(pane) == target.pane_key() || !cmd_kill_pane_filter(ctx, session, link, pane, filter) {
+            continue;
         }
-        loopwp = tmpwp;
+        let Some(id) = core.with_registry(|registry| {
+            registry
+                .pane(pane)
+                .map(|pane| pane.id)
+        }) else {
+            continue;
+        };
+        server_client_remove_pane(core, id);
+        layout_close_pane(core, pane);
+        window_remove_pane(core, window_key, pane);
     }
-    server_redraw_window(window);
+    ServerActions::new(core).redraw_window(window_key);
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_kill_pane_filter(
+fn cmd_kill_pane_filter(
     ctx: &CmdCtx<'_, '_>,
-    mut s: *mut Session,
-    mut wl: *mut WinLink,
-    mut wp: *mut Pane,
+    session: SessionKey,
+    winlink: WinLinkKey,
+    pane: PaneKey,
     filter: Option<&BStr>,
-) -> i32 {
+) -> bool {
     let Some(filter) = filter else {
-        return 1 as i32;
+        return true;
     };
-    let mut tree = FormatTree::new(ctx.core_handle(), ctx.client(), ctx.item_id(), FORMAT_NONE, 0 as i32);
-    tree.defaults(ptr::null_mut(), s, wl, wp);
+    let mut tree = FormatTree::new_for_keys(
+        ctx.core(),
+        FormatContext::Jobs,
+        ctx.client_key(),
+        ctx.item_id(),
+        FORMAT_NONE,
+        0,
+    );
+    tree.defaults_by_key(None, Some(session), Some(winlink), Some(pane));
     let expanded = tree.expand(filter);
-    let flag = format_true(&expanded) as i32;
-    flag
+    format_true(&expanded)
 }

@@ -3,10 +3,6 @@ use crate::format::format_skip_bytes;
 use crate::platform::bytes::c_string_bytes;
 pub use crate::terminal::screen::Screen;
 pub use crate::terminal::screen_write::ScreenWriter;
-use crate::terminal::screen_write::{
-    screen_write_cell, screen_write_clearendofline, screen_write_cursormove, screen_write_fast_copy,
-    screen_write_putc,
-};
 use bstr::BString;
 
 use crate::terminal::colour::Colour;
@@ -15,8 +11,8 @@ use crate::terminal::grid::grid_default_cell;
 
 use crate::terminal::style::{Align, DefaultType, List, RangeString, RangeType, Style};
 
-use crate::terminal::utf8::Utf8Char;
 pub use crate::terminal::utf8::Utf8DecodeStatus;
+use crate::terminal::utf8::{Utf8Char, Utf8State};
 /// Cached text and mouse ranges for one rendered status line.
 #[derive(Default)]
 pub struct StyleLine {
@@ -83,7 +79,6 @@ impl DrawSegment {
     pub const LIST_LEFT: Self = Self(5);
     pub const LIST_RIGHT: Self = Self(6);
     pub const AFTER: Self = Self(7);
-    pub const TOTAL: Self = Self(8);
 }
 fn format_is_type(range: &FormatDrawRange, style: &Style) -> bool {
     if range.range_type != style.range_type {
@@ -137,7 +132,7 @@ fn format_cursor_column(origin: u32, offset: u32) -> Option<u32> {
     if column == u32::MAX { None } else { Some(column) }
 }
 
-unsafe fn format_draw_put(
+fn format_draw_put(
     output: &mut ScreenWriter,
     output_x: u32,
     output_y: u32,
@@ -148,11 +143,11 @@ unsafe fn format_draw_put(
     start: u32,
     width: u32,
 ) {
-    screen_write_cursormove(output, format_cursor_column(output_x, offset), Some(output_y), false);
-    screen_write_fast_copy(output, source, start, 0, width, 1);
+    output.cursor_move(format_cursor_column(output_x, offset), Some(output_y), false);
+    output.fast_copy(source, start, 0, width, 1);
     format_update_ranges(ranges, segment, offset, start, width);
 }
-unsafe fn format_draw_put_list(
+fn format_draw_put_list(
     output: &mut ScreenWriter,
     output_x: u32,
     output_y: u32,
@@ -180,8 +175,8 @@ unsafe fn format_draw_put_list(
         start = list.cursor_x - width;
     }
     if start != 0 && width > list_left.cursor_x {
-        screen_write_cursormove(output, format_cursor_column(output_x, offset), Some(output_y), false);
-        screen_write_fast_copy(output, list_left, 0, 0, list_left.cursor_x, 1);
+        output.cursor_move(format_cursor_column(output_x, offset), Some(output_y), false);
+        output.fast_copy(list_left, 0, 0, list_left.cursor_x, 1);
         offset += list_left.cursor_x;
         start += list_left.cursor_x;
         width -= list_left.cursor_x;
@@ -189,13 +184,13 @@ unsafe fn format_draw_put_list(
     if start + width < list.cursor_x && width > list_right.cursor_x {
         let right_part = width - list_right.cursor_x;
         let column_offset = offset + right_part;
-        screen_write_cursormove(output, format_cursor_column(output_x, column_offset), Some(output_y), false);
-        screen_write_fast_copy(output, list_right, 0, 0, list_right.cursor_x, 1);
+        output.cursor_move(format_cursor_column(output_x, column_offset), Some(output_y), false);
+        output.fast_copy(list_right, 0, 0, list_right.cursor_x, 1);
         width -= list_right.cursor_x;
     }
     format_draw_put(output, output_x, output_y, list, DrawSegment::LIST, ranges, offset, start, width);
 }
-unsafe fn format_draw_none(
+fn format_draw_none(
     output: &mut ScreenWriter,
     available: u32,
     output_x: u32,
@@ -212,11 +207,11 @@ unsafe fn format_draw_none(
     let mut width_absolute_centre = absolute_centre.cursor_x;
     while width_left + width_centre + width_right > available {
         if width_centre > 0 {
-            width_centre = width_centre - 1;
+            width_centre -= 1;
         } else if width_right > 0 {
-            width_right = width_right - 1;
+            width_right -= 1;
         } else {
-            width_left = width_left - 1;
+            width_left -= 1;
         }
     }
     format_draw_put(output, output_x, output_y, left, DrawSegment::LEFT, ranges, 0, 0, width_left);
@@ -257,7 +252,7 @@ unsafe fn format_draw_none(
         width_absolute_centre,
     );
 }
-unsafe fn format_draw_left(
+fn format_draw_left(
     output: &mut ScreenWriter,
     available: u32,
     output_x: u32,
@@ -282,20 +277,20 @@ unsafe fn format_draw_left(
     let mut width_after = after.cursor_x;
     while width_left + width_centre + width_right + width_list + width_after > available {
         if width_centre > 0 {
-            width_centre = width_centre - 1;
+            width_centre -= 1;
         } else if width_list > 0 {
-            width_list = width_list - 1;
+            width_list -= 1;
         } else if width_right > 0 {
-            width_right = width_right - 1;
+            width_right -= 1;
         } else if width_after > 0 {
-            width_after = width_after - 1;
+            width_after -= 1;
         } else {
-            width_left = width_left - 1;
+            width_left -= 1;
         }
     }
     if width_list == 0 {
-        let mut writer = ScreenWriter::start(left);
-        screen_write_fast_copy(&mut writer, after, 0, 0, width_after, 1);
+        let mut writer = ScreenWriter::start(output.core(), left);
+        writer.fast_copy(after, 0, 0, width_after, 1);
         writer.finish();
         format_draw_none(output, available, output_x, output_y, left, centre, right, absolute_centre, ranges);
         return;
@@ -367,7 +362,7 @@ unsafe fn format_draw_left(
         width_absolute_centre,
     );
 }
-unsafe fn format_draw_centre(
+fn format_draw_centre(
     output: &mut ScreenWriter,
     available: u32,
     output_x: u32,
@@ -392,20 +387,20 @@ unsafe fn format_draw_centre(
     let mut width_after = after.cursor_x;
     while width_left + width_centre + width_right + width_list + width_after > available {
         if width_list > 0 {
-            width_list = width_list - 1;
+            width_list -= 1;
         } else if width_after > 0 {
-            width_after = width_after - 1;
+            width_after -= 1;
         } else if width_centre > 0 {
-            width_centre = width_centre - 1;
+            width_centre -= 1;
         } else if width_right > 0 {
-            width_right = width_right - 1;
+            width_right -= 1;
         } else {
-            width_left = width_left - 1;
+            width_left -= 1;
         }
     }
     if width_list == 0 {
-        let mut writer = ScreenWriter::start(centre);
-        screen_write_fast_copy(&mut writer, after, 0, 0, width_after, 1);
+        let mut writer = ScreenWriter::start(output.core(), centre);
+        writer.fast_copy(after, 0, 0, width_after, 1);
         writer.finish();
         format_draw_none(output, available, output_x, output_y, left, centre, right, absolute_centre, ranges);
         return;
@@ -472,7 +467,7 @@ unsafe fn format_draw_centre(
         width_absolute_centre,
     );
 }
-unsafe fn format_draw_right(
+fn format_draw_right(
     output: &mut ScreenWriter,
     available: u32,
     output_x: u32,
@@ -497,20 +492,20 @@ unsafe fn format_draw_right(
     let mut width_after = after.cursor_x;
     while width_left + width_centre + width_right + width_list + width_after > available {
         if width_centre > 0 {
-            width_centre = width_centre - 1;
+            width_centre -= 1;
         } else if width_list > 0 {
-            width_list = width_list - 1;
+            width_list -= 1;
         } else if width_right > 0 {
-            width_right = width_right - 1;
+            width_right -= 1;
         } else if width_after > 0 {
-            width_after = width_after - 1;
+            width_after -= 1;
         } else {
-            width_left = width_left - 1;
+            width_left -= 1;
         }
     }
     if width_list == 0 {
-        let mut writer = ScreenWriter::start(right);
-        screen_write_fast_copy(&mut writer, after, 0, 0, width_after, 1);
+        let mut writer = ScreenWriter::start(output.core(), right);
+        writer.fast_copy(after, 0, 0, width_after, 1);
         writer.finish();
         format_draw_none(output, available, output_x, output_y, left, centre, right, absolute_centre, ranges);
         return;
@@ -582,7 +577,7 @@ unsafe fn format_draw_right(
         width_absolute_centre,
     );
 }
-unsafe fn format_draw_absolute_centre(
+fn format_draw_absolute_centre(
     output: &mut ScreenWriter,
     available: u32,
     output_x: u32,
@@ -607,20 +602,20 @@ unsafe fn format_draw_absolute_centre(
     let mut width_after = after.cursor_x;
     while width_left + width_centre + width_right > available {
         if width_centre > 0 {
-            width_centre = width_centre - 1;
+            width_centre -= 1;
         } else if width_right > 0 {
-            width_right = width_right - 1;
+            width_right -= 1;
         } else {
-            width_left = width_left - 1;
+            width_left -= 1;
         }
     }
     while width_list + width_after + width_absolute_centre > available {
         if width_list > 0 {
-            width_list = width_list - 1;
+            width_list -= 1;
         } else if width_after > 0 {
-            width_after = width_after - 1;
+            width_after -= 1;
         } else {
-            width_absolute_centre = width_absolute_centre - 1;
+            width_absolute_centre -= 1;
         }
     }
     format_draw_put(output, output_x, output_y, left, DrawSegment::LEFT, ranges, 0, 0, width_left);
@@ -701,15 +696,15 @@ fn format_leading_hashes(expanded: &[u8], start: usize) -> (usize, u32, u32) {
     }
     (start + count as usize - 1, count, count / 2)
 }
-unsafe fn format_draw_many(writer: &mut ScreenWriter, style: &mut Style, character: u8, count: u32) {
+fn format_draw_many(writer: &mut ScreenWriter, style: &mut Style, character: u8, count: u32) {
     style
         .cell
         .character = Utf8Char::from_byte(character);
     for _ in 0..count {
-        screen_write_cell(writer, &style.cell);
+        writer.write_cell(&style.cell);
     }
 }
-pub unsafe fn format_draw(
+pub fn format_draw(
     output: &mut ScreenWriter,
     base: &Cell,
     available: u32,
@@ -722,15 +717,18 @@ pub unsafe fn format_draw(
     let expanded = c_string_bytes(expanded);
     let mut current = DrawSegment::LEFT;
     let mut last = DrawSegment::LEFT;
-    let mut screens: [Screen; 8] = ::core::array::from_fn(|_| Screen::default());
-    let hyperlinks = (&*output.screen)
+    let mut screens: [Screen; 8] = std::array::from_fn(|_| Screen::default());
+    let hyperlinks = output
+        .screen
         .hyperlinks
         .clone();
-    // SAFETY: status lines are drawn on a role thread whose root is installed, and
-    // `core` does not outlive this call.
-    let core = crate::app::core::current_core().state();
-    let output_x = (*output.screen).cursor_x;
-    let output_y = (*output.screen).cursor_y;
+    let core = output.core();
+    let output_x = output
+        .screen
+        .cursor_x;
+    let output_y = output
+        .screen
+        .cursor_y;
     let mut width: [u32; 8] = [0; 8];
     let mut map = [
         DrawSegment::LEFT,
@@ -743,7 +741,6 @@ pub unsafe fn format_draw(
     let mut focus_end: i32 = -1;
     let mut list_state: i32 = -1;
     let mut fill: Option<Colour> = None;
-    let mut even = false;
     let mut list_align: Align = Align::Default;
     let mut current_default = *base;
     let mut base_default = *base;
@@ -753,14 +750,14 @@ pub unsafe fn format_draw(
     crate::log_debug!("format_draw: {}", LogBytes(expanded));
     for screen in &mut screens {
         // A C string larger than u32::MAX truncates its grid width in tmux.
-        screen.init(expanded.len() as u32, 1, 0);
+        screen.init(core, expanded.len() as u32, 1, 0);
     }
     let mut writers: Vec<_> = screens
         .iter_mut()
-        .map(|screen| unsafe { ScreenWriter::start(screen) })
+        .map(|screen| ScreenWriter::start(core, screen))
         .collect();
     for writer in &mut writers {
-        screen_write_clearendofline(writer, current_default.background);
+        writer.clear_end_of_line(current_default.background);
     }
     let mut index = 0;
     '_out: {
@@ -770,7 +767,7 @@ pub unsafe fn format_draw(
                 .copied();
             if expanded[index] == b'#' && next != Some(b'[') && next.is_some() {
                 let (_, hash_count, hash_width) = format_leading_hashes(expanded, index);
-                even = hash_count % 2 == 0;
+                let even = hash_count % 2 == 0;
                 if expanded.get(index + hash_count as usize) != Some(&b'[') {
                     index += hash_count as usize;
                     width[current.0 as usize] += hash_width;
@@ -790,7 +787,7 @@ pub unsafe fn format_draw(
                         style
                             .cell
                             .character = Utf8Char::from_byte(b'[');
-                        screen_write_cell(&mut writers[current.0 as usize], &style.cell);
+                        writers[current.0 as usize].write_cell(&style.cell);
                         width[current.0 as usize] += 1;
                     }
                 }
@@ -808,7 +805,7 @@ pub unsafe fn format_draw(
                         more = style
                             .cell
                             .character
-                            .append(expanded[index]);
+                            .append(core.utf8(), expanded[index]);
                     }
                     if more != Utf8DecodeStatus::UTF8_DONE {
                         index -= style
@@ -830,7 +827,7 @@ pub unsafe fn format_draw(
                         .character = Utf8Char::from_byte(byte);
                     index += 1;
                 }
-                screen_write_cell(&mut writers[current.0 as usize], &style.cell);
+                writers[current.0 as usize].write_cell(&style.cell);
                 width[current.0 as usize] += u32::from(
                     style
                         .cell
@@ -1029,7 +1026,7 @@ pub unsafe fn format_draw(
             let mut cell = grid_default_cell;
             cell.background = fill;
             for _ in 0..available {
-                screen_write_putc(output, &cell, b' ');
+                output.put_char(&cell, b' ');
             }
         }
         let [left, centre, right, absolute_centre, list, list_left, list_right, after] = &mut screens;
@@ -1189,9 +1186,9 @@ pub unsafe fn format_draw(
     for screen in &mut screens {
         screen.free();
     }
-    screen_write_cursormove(output, Some(output_x), Some(output_y), false);
+    output.cursor_move(Some(output_x), Some(output_y), false);
 }
-pub fn format_width(expanded: &[u8]) -> u32 {
+pub(crate) fn format_width(utf8: &Utf8State, expanded: &[u8]) -> u32 {
     let expanded = c_string_bytes(expanded);
     let mut index = 0;
     let mut width = 0;
@@ -1210,15 +1207,8 @@ pub fn format_width(expanded: &[u8]) -> u32 {
             continue;
         }
 
-        let mut state = character.open(expanded[index]);
-        if state == Utf8DecodeStatus::UTF8_MORE {
-            loop {
-                index += 1;
-                if index == expanded.len() || state != Utf8DecodeStatus::UTF8_MORE {
-                    break;
-                }
-                state = character.append(expanded[index]);
-            }
+        if let Some((state, consumed)) = decode_utf8(utf8, &expanded[index..], &mut character) {
+            index += consumed;
             if state == Utf8DecodeStatus::UTF8_DONE {
                 width += u32::from(character.width());
             }
@@ -1231,7 +1221,7 @@ pub fn format_width(expanded: &[u8]) -> u32 {
     }
     width
 }
-pub fn format_trim_left(expanded: &[u8], limit: u32) -> BString {
+pub(crate) fn format_trim_left(utf8: &Utf8State, expanded: &[u8], limit: u32) -> BString {
     let expanded = c_string_bytes(expanded);
     let mut output = Vec::with_capacity(expanded.len());
     let mut index = 0;
@@ -1258,15 +1248,8 @@ pub fn format_trim_left(expanded: &[u8], limit: u32) -> BString {
             continue;
         }
 
-        let mut state = character.open(expanded[index]);
-        if state == Utf8DecodeStatus::UTF8_MORE {
-            loop {
-                index += 1;
-                if index == expanded.len() || state != Utf8DecodeStatus::UTF8_MORE {
-                    break;
-                }
-                state = character.append(expanded[index]);
-            }
+        if let Some((state, consumed)) = decode_utf8(utf8, &expanded[index..], &mut character) {
+            index += consumed;
             if state == Utf8DecodeStatus::UTF8_DONE {
                 if width + u32::from(character.width()) <= limit {
                     output.extend_from_slice(character.as_bytes());
@@ -1278,9 +1261,7 @@ pub fn format_trim_left(expanded: &[u8], limit: u32) -> BString {
         } else {
             let byte = expanded[index];
             if byte.is_ascii_graphic() || byte == b' ' {
-                if width < limit {
-                    output.push(byte);
-                }
+                output.push(byte);
                 width += 1;
             }
             index += 1;
@@ -1288,9 +1269,9 @@ pub fn format_trim_left(expanded: &[u8], limit: u32) -> BString {
     }
     BString::from(output)
 }
-pub fn format_trim_right(expanded: &[u8], limit: u32) -> BString {
+pub(crate) fn format_trim_right(utf8: &Utf8State, expanded: &[u8], limit: u32) -> BString {
     let expanded = c_string_bytes(expanded);
-    let total_width = format_width(expanded);
+    let total_width = format_width(utf8, expanded);
     if total_width <= limit {
         return BString::from(expanded);
     }
@@ -1327,15 +1308,8 @@ pub fn format_trim_right(expanded: &[u8], limit: u32) -> BString {
             continue;
         }
 
-        let mut state = character.open(expanded[index]);
-        if state == Utf8DecodeStatus::UTF8_MORE {
-            loop {
-                index += 1;
-                if index == expanded.len() || state != Utf8DecodeStatus::UTF8_MORE {
-                    break;
-                }
-                state = character.append(expanded[index]);
-            }
+        if let Some((state, consumed)) = decode_utf8(utf8, &expanded[index..], &mut character) {
+            index += consumed;
             if state == Utf8DecodeStatus::UTF8_DONE {
                 if width >= skip {
                     output.extend_from_slice(character.as_bytes());
@@ -1356,6 +1330,20 @@ pub fn format_trim_right(expanded: &[u8], limit: u32) -> BString {
         }
     }
     BString::from(output)
+}
+
+// Keep multibyte consumption identical across width and both trimming directions.
+fn decode_utf8(utf8: &Utf8State, text: &[u8], character: &mut Utf8Char) -> Option<(Utf8DecodeStatus, usize)> {
+    let mut state = character.open(text[0]);
+    if state != Utf8DecodeStatus::UTF8_MORE {
+        return None;
+    }
+    let mut consumed = 1;
+    while consumed < text.len() && state == Utf8DecodeStatus::UTF8_MORE {
+        state = character.append(utf8, text[consumed]);
+        consumed += 1;
+    }
+    Some((state, consumed))
 }
 
 #[cfg(test)]
@@ -1456,11 +1444,21 @@ mod tests {
     }
 
     #[test]
+    fn wide_characters_count_and_trim_by_columns() {
+        let ctype = crate::terminal::utf8::tests::utf8_ctype();
+        let text = "a世😀".as_bytes();
+        assert_eq!(format_width(ctype.utf8(), text), 5);
+        assert_eq!(format_trim_left(ctype.utf8(), text, 3), "a世".as_bytes());
+        assert_eq!(format_trim_right(ctype.utf8(), text, 2), "😀".as_bytes());
+    }
+
+    #[test]
     fn width_and_trimming_preserve_style_markers() {
+        let utf8 = Utf8State::default();
         let text = b"#[bold]abcdef";
-        assert_eq!(format_width(text), 6);
-        assert_eq!(format_trim_left(text, 3), b"#[bold]abc");
-        assert_eq!(format_trim_right(text, 3), b"#[bold]def");
-        assert_eq!(format_width(b"##[x]"), 4);
+        assert_eq!(format_width(&utf8, text), 6);
+        assert_eq!(format_trim_left(&utf8, text, 3), b"#[bold]abc");
+        assert_eq!(format_trim_right(&utf8, text, 3), b"#[bold]def");
+        assert_eq!(format_width(&utf8, b"##[x]"), 4);
     }
 }

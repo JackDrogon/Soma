@@ -9,13 +9,13 @@
 //! straight into `ingress` -- the buffer the owner consumes -- and writing out
 //! of the endpoint's own output buffer.
 //!
-//! Model owners retain endpoint handles through close completion. Creation
+//! Model owners retain endpoints through close completion. Creation
 //! records the descriptor; owner lifecycle pumps open it with an `IoContext`.
+#![allow(unsafe_code)]
 
 use std::collections::VecDeque;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Wake, Waker, ready};
@@ -24,7 +24,8 @@ use tokio::io::unix::AsyncFd;
 
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 
-use crate::app::driver::{ContinuationRegistrationError, CoreStep, IoContext, RoleDriver};
+use crate::app::driver::{CoreStep, IoContext, RoleDriver};
+use crate::mux::model::{ClientKey, PaneKey};
 use crate::process::job_driver::{JOB_READ_QUANTUM, JobTerminalCause, terminal_from_error};
 use crate::runtime::flow::ResourceEpoch;
 use crate::runtime::identity::ResourceId;
@@ -49,6 +50,14 @@ pub(crate) enum EndpointEvent {
     Terminal {
         cause: JobTerminalCause,
     },
+}
+
+/// Registry identity of the owner whose endpoint was serviced.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EndpointOwner {
+    Pane(PaneKey),
+    Pipe(PaneKey),
+    Control(ClientKey),
 }
 
 /// Fused resources that asked to be serviced, oldest first. Each one is queued
@@ -196,9 +205,7 @@ enum EndpointState {
 
 #[derive(Debug)]
 pub(crate) enum EndpointCloseError {
-    NullEndpoint,
     InvalidState,
-    ContinuationRegistration(ContinuationRegistrationError),
     Resource(ResourceOperationError),
 }
 
@@ -266,28 +273,6 @@ pub(crate) struct NativeEndpoint {
     pub(crate) terminal: Option<JobTerminalCause>,
 }
 
-/// Typed handle stored in the transitional owners.
-#[repr(transparent)]
-#[derive(Clone, Copy)]
-pub struct EndpointHandle(*mut NativeEndpoint);
-
-impl EndpointHandle {
-    pub const NULL: Self = Self(ptr::null_mut());
-
-    pub(crate) fn new(endpoint: *mut NativeEndpoint) -> Self {
-        Self(endpoint)
-    }
-
-    pub(crate) fn get(self) -> *mut NativeEndpoint {
-        self.0
-    }
-
-    pub fn is_null(self) -> bool {
-        self.0
-            .is_null()
-    }
-}
-
 impl NativeEndpoint {
     /// Borrow the descriptor while this endpoint still owns or registers it.
     pub(crate) fn descriptor(&self) -> Option<BorrowedFd<'_>> {
@@ -310,12 +295,12 @@ impl NativeEndpoint {
 
     /// Take ownership of `fd`; the endpoint is opened by the next server loop
     /// turn. Writes before that are queued.
-    pub(crate) fn create(fd: OwnedFd, model: ModelLink, read_enabled: bool, write_enabled: bool) -> *mut Self {
+    pub(crate) fn create(fd: OwnedFd, model: ModelLink, read_enabled: bool, write_enabled: bool) -> Self {
         if let Ok(current) = fcntl(&fd, FcntlArg::F_GETFL) {
             let flags = OFlag::from_bits_retain(current) | OFlag::O_NONBLOCK;
             let _ = fcntl(&fd, FcntlArg::F_SETFL(flags));
         }
-        Box::into_raw(Box::new(Self::pending(Descriptor::owned(fd), model, read_enabled, write_enabled)))
+        Self::pending(Descriptor::owned(fd), model, read_enabled, write_enabled)
     }
 
     fn pending(fd: Descriptor<OwnedFd>, model: ModelLink, read_enabled: bool, write_enabled: bool) -> Self {
@@ -428,16 +413,6 @@ impl NativeEndpoint {
         }
     }
 
-    pub(crate) fn set_write_enabled(&mut self, enabled: bool) {
-        if !matches!(self.state, EndpointState::Pending { .. } | EndpointState::Open(_)) {
-            return;
-        }
-        self.write_enabled = enabled;
-        if self.wants_write() {
-            self.request_service();
-        }
-    }
-
     /// Report a `WriteProgress` once the descriptor is writable, as upstream
     /// enabling EV_WRITE earns a write callback. Queued output answers through
     /// its own write progress instead.
@@ -472,6 +447,7 @@ impl NativeEndpoint {
     /// Report what this endpoint owns: the output the descriptor has not taken,
     /// the ingress its owner has not consumed, and -- before it opens -- the
     /// descriptor it was created with, which carries its own witness.
+    #[cfg(soma_internal_resource_probe)]
     pub(crate) fn census(&self, census: &mut crate::runtime::census::ResourceCensus) {
         census.add_payload(
             self.outgoing
@@ -751,53 +727,31 @@ fn retire_root(
     }
 }
 
-fn unique_endpoint_pointers(
-    endpoints: &[*mut NativeEndpoint],
-) -> Result<Vec<*mut NativeEndpoint>, EndpointCloseError> {
-    let mut unique = Vec::new();
-    unique
-        .try_reserve_exact(endpoints.len())
-        .map_err(|_| {
-            EndpointCloseError::ContinuationRegistration(ContinuationRegistrationError::StorageUnavailable)
-        })?;
-    for &endpoint in endpoints {
-        if endpoint.is_null() {
-            return Err(EndpointCloseError::NullEndpoint);
-        }
-        if !unique.contains(&endpoint) {
-            unique.push(endpoint);
-        }
-    }
-    Ok(unique)
-}
-
-/// Close a set of endpoints together. `endpoints` may contain the same pointer
-/// more than once (the control `-CC` case); duplicates are removed before any
-/// mutable reference is formed, and every open endpoint is validated before
-/// any of them is touched.
+/// Close distinct, exclusively borrowed endpoints together. Owners deduplicate
+/// shared handles (control `-CC`) before borrowing; every open endpoint is
+/// validated before any of them is touched.
 ///
 /// Fused I/O has no task to join, so the close completes here: dropping an
 /// open endpoint's registration ends its reads and writes -- output the
 /// descriptor has not taken is dropped, as the task close dropped it -- and
 /// its root is retired. A root that cannot be retired yet leaves the endpoint
 /// `Closing` and the error is returned; `poll_close_set` retries it.
-pub(crate) unsafe fn begin_close_set(
+pub(crate) fn begin_close_set(
     io: &mut IoContext<'_>,
-    endpoints: &[*mut NativeEndpoint],
+    endpoints: &mut [&mut NativeEndpoint],
 ) -> Result<CoreStep, EndpointCloseError> {
-    let endpoints = unique_endpoint_pointers(endpoints)?;
-    for (index, &pointer) in endpoints
+    for (index, owner) in endpoints
         .iter()
         .enumerate()
     {
-        let EndpointState::Open(endpoint) = &(*pointer).state else {
+        let EndpointState::Open(endpoint) = &owner.state else {
             continue;
         };
         let lifecycle = io
             .resources()
             .lifecycle(endpoint.resource)?;
-        let shares_root = endpoints[..index].iter().any(|&other| {
-            matches!(&(*other).state, EndpointState::Open(other) if other.resource == endpoint.resource)
+        let shares_root = endpoints[..index].iter().any(|other| {
+            matches!(&other.state, EndpointState::Open(other) if other.resource == endpoint.resource)
         });
         if io
             .resources()
@@ -810,8 +764,8 @@ pub(crate) unsafe fn begin_close_set(
         }
     }
 
-    for &pointer in &endpoints {
-        let state = &mut (*pointer).state;
+    for endpoint in endpoints.iter_mut() {
+        let state = &mut endpoint.state;
         *state = match std::mem::replace(state, EndpointState::Closed) {
             EndpointState::Pending {
                 ..
@@ -823,25 +777,24 @@ pub(crate) unsafe fn begin_close_set(
             other => other,
         };
     }
-    poll_close_set(io, &endpoints)
+    poll_close_set(io, endpoints)
 }
 
 /// Finish a close started by `begin_close_set`: retire every root that is
 /// still pending. Callers retain every endpoint until this returns `Complete`.
-pub(crate) unsafe fn poll_close_set(
+pub(crate) fn poll_close_set(
     io: &mut IoContext<'_>,
-    endpoints: &[*mut NativeEndpoint],
+    endpoints: &mut [&mut NativeEndpoint],
 ) -> Result<CoreStep, EndpointCloseError> {
-    let endpoints = unique_endpoint_pointers(endpoints)?;
-    for &pointer in &endpoints {
-        (*pointer).try_close_open_failure(io)?;
-        match (*pointer).state {
+    for endpoint in endpoints.iter_mut() {
+        endpoint.try_close_open_failure(io)?;
+        match endpoint.state {
             EndpointState::Closing {
                 resource,
                 source,
             } => {
                 retire_root(io, resource, source)?;
-                (*pointer).state = EndpointState::Closed;
+                endpoint.state = EndpointState::Closed;
             }
             EndpointState::Closed => {}
             EndpointState::Pending {
@@ -858,66 +811,52 @@ pub(crate) unsafe fn poll_close_set(
     Ok(CoreStep::Complete)
 }
 
-/// Visit every endpoint a model owner holds: pane PTY and pipe endpoints, then
-/// control read and write endpoints. A `-CC` client's shared endpoint is
-/// visited once per handle. `visit` returns `true` to stop.
-pub(crate) unsafe fn visit_owned_endpoints(
-    io: &mut IoContext<'_>,
-    mut visit: impl FnMut(*mut NativeEndpoint) -> bool,
-) {
-    let (clients, panes) = io
-        .model_handle()
-        .with_registry(|registry| (registry.client_pointers(), registry.pane_pointers()));
-    for pane in panes {
-        for handle in [(*pane).endpoint, (*pane).pipe_endpoint] {
-            if !handle.is_null() && visit(handle.get()) {
-                return;
-            }
-        }
-    }
-    for client in clients {
-        let Some(control) = (*client).control_state() else {
-            continue;
-        };
-        for handle in control.endpoint_handles() {
-            if !handle.is_null() && visit(handle.get()) {
-                return;
-            }
-        }
-    }
-}
-
 /// Service the endpoints whose readiness queued them and route what each one
 /// reported to its owner (pane PTY, pipe-pane, control).
 pub(crate) fn endpoint_dispatch(driver: &mut RoleDriver) {
-    // SAFETY: registry owners retain their endpoints through close completion.
-    driver.dispatch_endpoint_turn(|io, source| unsafe {
+    driver.dispatch_endpoint_turn(|io, source| {
         let mut found = None;
-        visit_owned_endpoints(io, |endpoint| {
-            let matched = (*endpoint).is_source(source);
+        // Service is leaf descriptor I/O; routing may re-enter the owner registry.
+        io.visit_owned_endpoints(|owner, endpoint| {
+            let matched = endpoint.is_source(source);
             if matched {
-                found = Some(endpoint);
+                found = Some((owner, endpoint.service()));
             }
             matched
         });
         // An endpoint closed and freed after it was queued has no owner left.
-        let Some(endpoint) = found else {
+        let Some((owner, events)) = found else {
             return;
         };
-        for event in (*endpoint)
-            .service()
+        for event in events
             .into_iter()
             .flatten()
         {
-            if crate::mux::window::window_pane_endpoint_event(io, source, &event) {
-                continue;
+            match owner {
+                EndpointOwner::Pane(pane) => {
+                    crate::mux::window::window_pane_endpoint_event(io, pane, source, &event);
+                }
+                EndpointOwner::Pipe(pane) => {
+                    crate::command::cmd_pipe_pane::pipe_pane_endpoint_event(io, pane, source, &event);
+                }
+                EndpointOwner::Control(client) => {
+                    crate::control::control_endpoint_event(io, client, source, &event);
+                }
             }
-            if crate::command::cmd_pipe_pane::pipe_pane_endpoint_event(io, source, &event) {
-                continue;
-            }
-            crate::control::control_endpoint_event(io, source, &event);
         }
     });
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    /// A role-owned endpoint with the same nonblocking descriptor setup as production creation.
+    pub(crate) fn pending_endpoint(fd: OwnedFd, read_enabled: bool, write_enabled: bool) -> Box<NativeEndpoint> {
+        let flags = OFlag::from_bits_retain(fcntl(&fd, FcntlArg::F_GETFL).expect("descriptor flags"));
+        fcntl(&fd, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK)).expect("nonblocking test endpoint");
+        Box::new(NativeEndpoint::pending(Descriptor::owned(fd), ModelLink::Role, read_enabled, write_enabled))
+    }
 }
 
 #[cfg(test)]
@@ -1013,12 +952,12 @@ mod tests {
     }
 
     /// Run one endpoint dispatch turn and return what `endpoint` reported.
-    fn service_turn(driver: &mut RoleDriver, endpoint: *mut NativeEndpoint) -> Vec<EndpointEvent> {
+    fn service_turn(driver: &mut RoleDriver, endpoint: &mut NativeEndpoint) -> Vec<EndpointEvent> {
         let mut events = Vec::new();
-        driver.dispatch_endpoint_turn(|_, source| unsafe {
-            if (*endpoint).is_source(source) {
+        driver.dispatch_endpoint_turn(|_, source| {
+            if endpoint.is_source(source) {
                 events.extend(
-                    (*endpoint)
+                    endpoint
                         .service()
                         .into_iter()
                         .flatten(),
@@ -1039,7 +978,7 @@ mod tests {
     /// Wait for the role and serve turns until `endpoint` reports something.
     async fn next_events(
         driver: &mut RoleDriver,
-        endpoint: *mut NativeEndpoint,
+        endpoint: &mut NativeEndpoint,
     ) -> io::Result<Vec<EndpointEvent>> {
         for _ in 0..16 {
             timeout(Duration::from_millis(250), driver.wait_for_progress())
@@ -1056,23 +995,20 @@ mod tests {
     /// Read with the gate left open until `ingress` holds exactly `expected`.
     async fn read_until(
         driver: &mut RoleDriver,
-        endpoint: *mut NativeEndpoint,
+        endpoint: &mut NativeEndpoint,
         expected: &[u8],
     ) -> io::Result<()> {
-        while unsafe {
-            (*endpoint)
-                .ingress
-                .len()
-        } < expected.len()
+        while endpoint
+            .ingress
+            .len()
+            < expected.len()
         {
             assert_eq!(next_events(driver, endpoint).await?, [EndpointEvent::Output]);
         }
         assert_eq!(
-            unsafe {
-                (*endpoint)
-                    .ingress
-                    .as_slice()
-            },
+            endpoint
+                .ingress
+                .as_slice(),
             expected
         );
         Ok(())
@@ -1101,9 +1037,8 @@ mod tests {
             }
         ));
 
-        let pointer = endpoint as *mut NativeEndpoint;
         assert_eq!(
-            unsafe { begin_close_set(&mut driver.io_context(), &[pointer]) }
+            begin_close_set(&mut driver.io_context(), &mut [endpoint])
                 .expect("failed open was not closable through the normal close set"),
             CoreStep::Complete
         );
@@ -1129,9 +1064,8 @@ mod tests {
             // Pending close owns no runtime resource and closes synchronously.
             let (pending_stream, mut pending_peer) = UnixStream::pair()?;
             let mut pending = Box::new(pending_endpoint(pending_stream));
-            let pending_pointer = &mut *pending as *mut NativeEndpoint;
             assert_eq!(
-                unsafe { begin_close_set(&mut driver.io_context(), &[pending_pointer]) }
+                begin_close_set(&mut driver.io_context(), &mut [pending.as_mut()])
                     .expect("pending endpoint close failed"),
                 CoreStep::Complete
             );
@@ -1145,18 +1079,19 @@ mod tests {
             let mut open = open_endpoint(&mut driver, open_stream);
             let (sibling_stream, mut sibling_peer) = UnixStream::pair()?;
             let mut sibling = open_endpoint(&mut driver, sibling_stream);
-            let open_pointer = &mut *open as *mut NativeEndpoint;
-            let sibling_pointer = &mut *sibling as *mut NativeEndpoint;
             let open_root = open_resource(&open);
             let sibling_root = open_resource(&sibling);
             open.write(b"never serviced");
             let unwritten = open.pending_write_bytes();
             assert_eq!(unwritten, b"never serviced".len());
             assert_eq!(
-                unsafe {
-                    begin_close_set(&mut driver.io_context(), &[open_pointer, sibling_pointer, open_pointer])
-                }
-                .expect("open endpoint close failed"),
+                begin_close_set(&mut driver.io_context(), &mut [open.as_mut(), sibling.as_mut()])
+                    .expect("open endpoint close failed"),
+                CoreStep::Complete
+            );
+            assert_eq!(
+                begin_close_set(&mut driver.io_context(), &mut [open.as_mut()])
+                    .expect("repeated shared endpoint close failed"),
                 CoreStep::Complete
             );
             for (endpoint, root) in [(&open, open_root), (&sibling, sibling_root)] {
@@ -1179,9 +1114,9 @@ mod tests {
             assert_eq!(open_peer.read(&mut byte)?, 0, "close flushed or leaked");
             assert_eq!(sibling_peer.read(&mut byte)?, 0);
             // Both were still queued from `open`; a turn finds them closed.
-            assert!(service_turn(&mut driver, open_pointer).is_empty());
+            assert!(service_turn(&mut driver, &mut open).is_empty());
             assert_eq!(
-                unsafe { poll_close_set(&mut driver.io_context(), &[open_pointer]) }
+                poll_close_set(&mut driver.io_context(), &mut [open.as_mut()])
                     .expect("closed endpoint poll failed"),
                 CoreStep::Complete
             );
@@ -1214,15 +1149,14 @@ mod tests {
                 },
                 ..pending_endpoint(UnixStream::pair()?.0)
             });
-            let pinned_pointer = &mut *pinned as *mut NativeEndpoint;
             assert!(matches!(
-                unsafe { poll_close_set(&mut driver.io_context(), &[pinned_pointer]) },
+                poll_close_set(&mut driver.io_context(), &mut [pinned.as_mut()]),
                 Err(EndpointCloseError::Resource(ResourceOperationError::InvariantOutstandingLease))
             ));
             assert!(matches!(pinned.state, EndpointState::Closing { .. }));
             drop(pin);
             assert_eq!(
-                unsafe { poll_close_set(&mut driver.io_context(), &[pinned_pointer]) }
+                poll_close_set(&mut driver.io_context(), &mut [pinned.as_mut()])
                     .expect("pinned endpoint did not close after the pin was released"),
                 CoreStep::Complete
             );
@@ -1259,14 +1193,13 @@ mod tests {
                     retained: Some(_)
                 }
             ));
-            let failure_pointer = &mut *failure as *mut NativeEndpoint;
             assert!(matches!(
-                unsafe { begin_close_set(&mut driver.io_context(), &[failure_pointer]) },
+                begin_close_set(&mut driver.io_context(), &mut [failure.as_mut()]),
                 Err(EndpointCloseError::Resource(ResourceOperationError::InvariantOutstandingLease))
             ));
             drop(failure_lease);
             assert_eq!(
-                unsafe { begin_close_set(&mut driver.io_context(), &[failure_pointer]) }
+                begin_close_set(&mut driver.io_context(), &mut [failure.as_mut()])
                     .expect("caller-owned open failure did not become closable"),
                 CoreStep::Complete
             );
@@ -1332,7 +1265,6 @@ mod tests {
             // back through the ordinary close set.
             let (retry_stream, mut retry_peer) = UnixStream::pair()?;
             let mut retry = open_endpoint(&mut driver, retry_stream);
-            let retry_pointer = &mut *retry as *mut NativeEndpoint;
             assert_eq!(
                 driver
                     .io_context()
@@ -1341,9 +1273,9 @@ mod tests {
                 0
             );
             retry_peer.write_all(RETRY_PROBE)?;
-            read_until(&mut driver, retry_pointer, RETRY_PROBE).await?;
+            read_until(&mut driver, &mut retry, RETRY_PROBE).await?;
             assert_eq!(
-                unsafe { begin_close_set(&mut driver.io_context(), &[retry_pointer]) }
+                begin_close_set(&mut driver.io_context(), &mut [retry.as_mut()])
                     .expect("retried endpoint close failed"),
                 CoreStep::Complete
             );
@@ -1402,14 +1334,14 @@ mod tests {
     async fn a_read_waits_for_its_owner_and_eof_follows_the_tail(driver: &mut RoleDriver) -> io::Result<()> {
         let pty = nix::pty::openpty(None, None)?;
         let mut slave = File::from(pty.slave);
-        let endpoint = NativeEndpoint::create(pty.master, ModelLink::Role, true, true);
-        unsafe { (*endpoint).open(&mut driver.io_context()) };
+        let mut endpoint = test_support::pending_endpoint(pty.master, true, true);
+        endpoint.open(&mut driver.io_context());
         let registered = live_counts();
 
         slave.write_all(b"first")?;
-        read_until(driver, endpoint, b"first").await?;
+        read_until(driver, &mut endpoint, b"first").await?;
         // The owner consumed the read and shut the gate until maintenance.
-        unsafe { (*endpoint).set_read_enabled(false) };
+        endpoint.set_read_enabled(false);
 
         slave.write_all(b"second")?;
         for _ in 0..4 {
@@ -1417,41 +1349,35 @@ mod tests {
                 break;
             }
             assert!(
-                service_turn(driver, endpoint).is_empty(),
+                service_turn(driver, &mut endpoint).is_empty(),
                 "the endpoint read again before its owner re-enabled it"
             );
         }
         assert_eq!(
-            unsafe {
-                (*endpoint)
-                    .ingress
-                    .as_slice()
-            },
+            endpoint
+                .ingress
+                .as_slice(),
             b"first"
         );
 
         // Re-enabling queues the endpoint itself: its readiness is still set,
         // so no new edge would ever ask for the read.
-        unsafe {
-            (*endpoint)
-                .ingress
-                .clear();
-            (*endpoint).set_read_enabled(true);
-        }
-        read_until(driver, endpoint, b"second").await?;
+        endpoint
+            .ingress
+            .clear();
+        endpoint.set_read_enabled(true);
+        read_until(driver, &mut endpoint, b"second").await?;
 
         // Data written before the slave's last close arrives before its EOF,
         // which a PTY master reports as EIO.
-        unsafe {
-            (*endpoint)
-                .ingress
-                .clear()
-        };
+        endpoint
+            .ingress
+            .clear();
         slave.write_all(b"tail")?;
         drop(slave);
         let mut outputs = 0;
         loop {
-            let events = next_events(driver, endpoint).await?;
+            let events = next_events(driver, &mut endpoint).await?;
             match events.as_slice() {
                 [EndpointEvent::Output] => outputs += 1,
                 [
@@ -1464,25 +1390,23 @@ mod tests {
         }
         assert!(outputs >= 1, "EOF overtook the PTY tail");
         assert_eq!(
-            unsafe {
-                (*endpoint)
-                    .ingress
-                    .as_slice()
-            },
+            endpoint
+                .ingress
+                .as_slice(),
             b"tail"
         );
-        assert_eq!(unsafe { (*endpoint).terminal }, Some(JobTerminalCause::Eof));
+        assert_eq!(endpoint.terminal, Some(JobTerminalCause::Eof));
         assert!(stays_idle(driver).await, "a stopped endpoint kept polling");
-        assert!(service_turn(driver, endpoint).is_empty());
+        assert!(service_turn(driver, &mut endpoint).is_empty());
 
         assert_eq!(live_counts().registrations, registered.registrations);
         assert_eq!(live_counts().leases, registered.leases);
         assert_eq!(
-            unsafe { begin_close_set(&mut driver.io_context(), &[endpoint]) }
+            begin_close_set(&mut driver.io_context(), &mut [endpoint.as_mut()])
                 .expect("PTY endpoint close failed"),
             CoreStep::Complete
         );
-        drop(unsafe { Box::from_raw(endpoint) });
+        drop(endpoint);
         Ok(())
     }
 
@@ -1492,13 +1416,12 @@ mod tests {
     async fn a_turn_reads_at_most_one_quantum(driver: &mut RoleDriver) -> io::Result<()> {
         let (stream, mut peer) = UnixStream::pair()?;
         let mut endpoint = open_endpoint(driver, stream);
-        let pointer = &mut *endpoint as *mut NativeEndpoint;
         let total = 2 * JOB_READ_QUANTUM + 7;
         peer.write_all(&vec![b'q'; total])?;
 
         // The first read waits for the reactor to report the data; after that
         // the readiness stays set and each turn takes one more quantum.
-        assert_eq!(next_events(driver, pointer).await?, [EndpointEvent::Output]);
+        assert_eq!(next_events(driver, &mut endpoint).await?, [EndpointEvent::Output]);
         assert_eq!(
             endpoint
                 .ingress
@@ -1506,7 +1429,7 @@ mod tests {
             JOB_READ_QUANTUM
         );
         for expected in [2 * JOB_READ_QUANTUM, total] {
-            assert_eq!(service_turn(driver, pointer), [EndpointEvent::Output]);
+            assert_eq!(service_turn(driver, &mut endpoint), [EndpointEvent::Output]);
             assert_eq!(
                 endpoint
                     .ingress
@@ -1516,11 +1439,11 @@ mod tests {
         }
         // The next attempt finds nothing: its WouldBlock clears readiness and
         // the endpoint waits for the peer instead of being queued again.
-        assert!(service_turn(driver, pointer).is_empty());
+        assert!(service_turn(driver, &mut endpoint).is_empty());
         assert!(stays_idle(driver).await);
 
         assert_eq!(
-            unsafe { begin_close_set(&mut driver.io_context(), &[pointer]) }
+            begin_close_set(&mut driver.io_context(), &mut [endpoint.as_mut()])
                 .expect("socket endpoint close failed"),
             CoreStep::Complete
         );
@@ -1534,7 +1457,6 @@ mod tests {
         let (stream, mut peer) = UnixStream::pair()?;
         rustix::net::sockopt::set_socket_send_buffer_size(&stream, 4096)?;
         let mut endpoint = open_endpoint(driver, stream);
-        let pointer = &mut *endpoint as *mut NativeEndpoint;
         let payload: Vec<u8> = (0..64 * 1024)
             .map(|index| (index * 31 % 251) as u8)
             .collect();
@@ -1544,7 +1466,7 @@ mod tests {
         // The first write waits for the reactor to report the socket
         // writable; later turns write until the socket refuses more.
         let mut progressed = 0;
-        let mut events = next_events(driver, pointer).await?;
+        let mut events = next_events(driver, &mut endpoint).await?;
         for _ in 0..64 {
             match events.as_slice() {
                 [
@@ -1555,7 +1477,7 @@ mod tests {
                 [] => break,
                 other => panic!("unexpected write events: {other:?}"),
             }
-            events = service_turn(driver, pointer);
+            events = service_turn(driver, &mut endpoint);
         }
         assert!((1..payload.len()).contains(&progressed), "the socket did not push back: {progressed}");
         assert_eq!(endpoint.pending_write_bytes(), payload.len() - progressed);
@@ -1569,7 +1491,7 @@ mod tests {
                 received.extend_from_slice(&buffer[..read]);
                 continue;
             }
-            for event in next_events(driver, pointer).await? {
+            for event in next_events(driver, &mut endpoint).await? {
                 let EndpointEvent::WriteProgress {
                     bytes,
                 } = event
@@ -1592,7 +1514,7 @@ mod tests {
         );
 
         assert_eq!(
-            unsafe { begin_close_set(&mut driver.io_context(), &[pointer]) }
+            begin_close_set(&mut driver.io_context(), &mut [endpoint.as_mut()])
                 .expect("writing endpoint close failed"),
             CoreStep::Complete
         );
@@ -1611,22 +1533,20 @@ mod tests {
         while let Ok(written) = nix::unistd::write(&writer, &[b'f'; 512]) {
             filled += written;
         }
-        let endpoint = NativeEndpoint::create(writer, ModelLink::Role, false, true);
-        unsafe {
-            (*endpoint).open(&mut driver.io_context());
-            (*endpoint).request_writable();
-        }
+        let mut endpoint = test_support::pending_endpoint(writer, false, true);
+        endpoint.open(&mut driver.io_context());
+        endpoint.request_writable();
         for _ in 0..4 {
             if stays_idle(driver).await {
                 break;
             }
-            assert!(service_turn(driver, endpoint).is_empty(), "a full pipe answered the write callback");
+            assert!(service_turn(driver, &mut endpoint).is_empty(), "a full pipe answered the write callback");
         }
 
         let mut drained = vec![0; filled];
         assert_eq!(nix::unistd::read(&reader, &mut drained)?, filled);
         assert_eq!(
-            next_events(driver, endpoint).await?,
+            next_events(driver, &mut endpoint).await?,
             [EndpointEvent::WriteProgress {
                 bytes: 0
             }]
@@ -1635,11 +1555,11 @@ mod tests {
         assert!(stays_idle(driver).await);
 
         assert_eq!(
-            unsafe { begin_close_set(&mut driver.io_context(), &[endpoint]) }
+            begin_close_set(&mut driver.io_context(), &mut [endpoint.as_mut()])
                 .expect("pipe endpoint close failed"),
             CoreStep::Complete
         );
-        drop(unsafe { Box::from_raw(endpoint) });
+        drop(endpoint);
         drop(reader);
         Ok(())
     }
@@ -1652,13 +1572,11 @@ mod tests {
 
         let (reader, writer) = nix::unistd::pipe2(OFlag::O_NONBLOCK)?;
         fcntl(&writer, FcntlArg::F_SETPIPE_SZ(4096))?;
-        let endpoint = NativeEndpoint::create(writer, ModelLink::Role, false, true);
-        unsafe {
-            (*endpoint).open(&mut driver.io_context());
-            (*endpoint).write(&[b's'; 10_000]);
-        }
+        let mut endpoint = test_support::pending_endpoint(writer, false, true);
+        endpoint.open(&mut driver.io_context());
+        endpoint.write(&[b's'; 10_000]);
         assert_eq!(
-            next_events(driver, endpoint).await?,
+            next_events(driver, &mut endpoint).await?,
             [EndpointEvent::WriteProgress {
                 bytes: 4096
             }]
@@ -1668,19 +1586,19 @@ mod tests {
         let mut drained = vec![0; 4096];
         assert_eq!(nix::unistd::read(&reader, &mut drained)?, 4096);
         assert_eq!(
-            next_events(driver, endpoint).await?,
+            next_events(driver, &mut endpoint).await?,
             [EndpointEvent::WriteProgress {
                 bytes: 4096
             }]
         );
-        assert_eq!(unsafe { (*endpoint).pending_write_bytes() }, 10_000 - 2 * 4096);
+        assert_eq!(endpoint.pending_write_bytes(), 10_000 - 2 * 4096);
 
         assert_eq!(
-            unsafe { begin_close_set(&mut driver.io_context(), &[endpoint]) }
+            begin_close_set(&mut driver.io_context(), &mut [endpoint.as_mut()])
                 .expect("pipe endpoint close failed"),
             CoreStep::Complete
         );
-        drop(unsafe { Box::from_raw(endpoint) });
+        drop(endpoint);
         drop(reader);
         Ok(())
     }

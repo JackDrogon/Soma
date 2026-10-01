@@ -1,6 +1,8 @@
 use super::*;
+use crate::app::file::{ClientFiles, FileOutput};
+use crate::platform::bytes::try_build_bytes;
 
-pub(crate) unsafe fn server_client_print(client_pointer: *mut Client, parse: bool, bytes: &[u8]) {
+pub(crate) fn server_client_print(core: &CoreState, client: Option<ClientKey>, parse: bool, bytes: &[u8]) {
     let mut terminated = Vec::new();
     let escaped = if !parse {
         Some(strvis_bytes(bytes, VIS_OCTAL | VIS_CSTYLE | VIS_NOSLASH))
@@ -27,89 +29,73 @@ pub(crate) unsafe fn server_client_print(client_pointer: *mut Client, parse: boo
         None => c_string_bytes(&terminated),
     };
     crate::log_debug!("server_client_print: {}", LogBytes(msg_bytes));
-    if !client_pointer.is_null() {
-        if (*client_pointer)
-            .session()
-            .is_null()
-            || (*client_pointer)
-                .flags
-                .contains(ClientFlags::CONTROL)
-        {
-            if !(*client_pointer)
-                .flags
-                .contains(ClientFlags::UTF8)
-            {
-                let sanitized = utf8_sanitize(msg_bytes);
-                if (*client_pointer)
-                    .flags
-                    .contains(ClientFlags::CONTROL)
-                {
-                    let (core, client_key) = server_client_core(&*client_pointer);
-                    core.state()
-                        .control(client_key)
-                        .write_fmt(|line| line.bytes(&sanitized));
-                } else {
-                    file_print_fmt(client_pointer, |message| {
-                        message.bytes(&sanitized);
-                        message.bytes(b"\n");
-                    });
-                }
-            } else if (*client_pointer)
-                .flags
-                .contains(ClientFlags::CONTROL)
-            {
-                let (core, client_key) = server_client_core(&*client_pointer);
-                core.state()
-                    .control(client_key)
-                    .write_fmt(|line| line.bytes(msg_bytes));
-            } else {
-                file_print_fmt(client_pointer, |message| {
-                    message.bytes(msg_bytes);
-                    message.bytes(b"\n");
-                });
-            }
-        } else {
-            let client = &*client_pointer;
-            let session = &*client.session();
-            let current_winlink = &*session.current();
-            let window = &*current_winlink.window();
-            let pane_pointer = window.active();
-            let view_mode_active = match (*pane_pointer).current_mode_descriptor() {
-                Some(descriptor) => ptr::eq(descriptor, &window_view_mode),
-                None => false,
+    let Some(client) = client else { return };
+    let Some((flags, session)) = core.with_registry(|registry| {
+        let client = registry.client(client)?;
+        Some((client.flags, client.session_key()))
+    }) else {
+        return;
+    };
+    if session.is_none() || flags.contains(ClientFlags::CONTROL) {
+        let sanitized = (!flags.contains(ClientFlags::UTF8)).then(|| {
+            core.utf8()
+                .sanitize(msg_bytes)
+        });
+        let message = sanitized
+            .as_deref()
+            .unwrap_or(msg_bytes);
+        if flags.contains(ClientFlags::CONTROL) {
+            core.control_clients()
+                .context(client)
+                .write_fmt(|line| line.bytes(message));
+        } else if !flags.intersects(ClientFlags::ATTACHED | ClientFlags::DEAD) {
+            let line = match try_build_bytes(|line| {
+                line.bytes(message);
+                line.bytes(b"\n");
+            }) {
+                Ok(line) => line,
+                Err(_) => crate::fatal!(nix::errno::Errno::last(), "xvasprintf"),
             };
-            if !view_mode_active {
-                window_pane_set_mode(
-                    pane_pointer,
-                    ptr::null_mut(),
-                    &raw const window_view_mode,
-                    None,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                );
-            }
-            if parse {
-                let mut buffer = Buffer::new();
-                let printable = if bytes.is_empty() { bytes } else { terminated.as_slice() };
-                buffer
-                    .append(printable)
-                    .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::last(), "out of memory"));
-                loop {
-                    let Some(line) = buffer
-                        .take_line_bytes(crate::runtime::BufferLineEnding::EVBUFFER_EOL_LF)
-                        .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::last(), "out of memory"))
-                    else {
-                        break;
-                    };
-                    window_copy_add(pane_pointer, 1, |added| added.bytes(&line));
-                }
-                let remaining = buffer.as_bytes();
-                if !remaining.is_empty() {
-                    window_copy_add(pane_pointer, 1, |added| added.bytes(remaining));
-                }
-            } else {
-                window_copy_add(pane_pointer, 0, |added| added.bytes(msg_bytes));
-            }
+            ClientFiles::new(core).print_file_bytes(client, FileOutput::Stdout, c_string_bytes(&line));
         }
+        return;
+    }
+    let (pane, view_mode_active) = core.with_registry(|registry| {
+        let window = registry
+            .client_current_window(client)
+            .expect("output client has no current window");
+        let pane_key = window
+            .active_key()
+            .expect("output window has no active pane");
+        let pane = registry
+            .pane(pane_key)
+            .expect("output pane disappeared");
+        let view_mode_active = match pane.current_mode_descriptor() {
+            Some(descriptor) => ptr::eq(descriptor, &window_view_mode),
+            None => false,
+        };
+        (pane.model_key(), view_mode_active)
+    });
+    if !view_mode_active {
+        window_pane_set_mode(core, pane, None, &window_view_mode, None, None, None);
+    }
+    if !parse {
+        window_copy_add(core, pane, 0, |added| added.bytes(msg_bytes));
+        return;
+    }
+    let mut buffer = Buffer::new();
+    let printable = if bytes.is_empty() { bytes } else { terminated.as_slice() };
+    buffer
+        .append(printable)
+        .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::last(), "out of memory"));
+    while let Some(line) = buffer
+        .take_line_bytes(crate::runtime::BufferLineEnding::EVBUFFER_EOL_LF)
+        .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::last(), "out of memory"))
+    {
+        window_copy_add(core, pane, 1, |added| added.bytes(&line));
+    }
+    let remaining = buffer.as_bytes();
+    if !remaining.is_empty() {
+        window_copy_add(core, pane, 1, |added| added.bytes(remaining));
     }
 }

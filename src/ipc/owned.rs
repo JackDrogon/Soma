@@ -45,10 +45,6 @@ impl AcceptedConnection {
         }
     }
 
-    pub(crate) const fn credentials(&self) -> PeerCredentials {
-        self.credentials
-    }
-
     pub(crate) fn into_parts(self) -> (Descriptor<UnixStream>, PeerCredentials) {
         (self.stream, self.credentials)
     }
@@ -76,22 +72,12 @@ pub(crate) struct PeerMessage {
     descriptor: Option<Descriptor<OwnedFd>>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PeerMessageAllocationErrorKind {
-    StorageUnavailable,
-}
-
 #[derive(Debug)]
 pub(crate) struct PeerMessageAllocationError {
-    kind: PeerMessageAllocationErrorKind,
     descriptor: Option<Descriptor<OwnedFd>>,
 }
 
 impl PeerMessageAllocationError {
-    pub(crate) const fn kind(&self) -> PeerMessageAllocationErrorKind {
-        self.kind
-    }
-
     /// Hand the descriptor back still counted, so a caller that retries keeps
     /// the same witness rather than restarting the accounting.
     pub(crate) fn into_descriptor(self) -> Option<Descriptor<OwnedFd>> {
@@ -133,7 +119,6 @@ impl PeerMessage {
         let mut bytes = Vec::new();
         if reserve(&mut bytes, payload.len()).is_err() {
             return Err(PeerMessageAllocationError {
-                kind: PeerMessageAllocationErrorKind::StorageUnavailable,
                 descriptor,
             });
         }
@@ -159,11 +144,6 @@ impl PeerMessage {
     /// shared borrow back to a mutable pointer.
     pub(crate) fn payload_mut(&mut self) -> &mut [u8] {
         &mut self.payload
-    }
-
-    pub(crate) fn descriptor(&self) -> Option<&OwnedFd> {
-        self.descriptor
-            .as_deref()
     }
 
     /// Hand the carried descriptor, witness intact, to a consumer that keeps
@@ -206,7 +186,8 @@ mod tests {
         let connection =
             AcceptedConnection::new(UnixStream::from_std(stream).expect("failed to create Tokio stream"));
 
-        assert!(matches!(connection.credentials(), PeerCredentials::Known { .. }));
+        let (_, credentials) = connection.into_parts();
+        assert!(matches!(credentials, PeerCredentials::Known { .. }));
     }
 
     #[test]
@@ -229,10 +210,8 @@ mod tests {
         let (descriptor, _peer) = StdUnixStream::pair().expect("failed to create socket pair");
         let descriptor = Some(Descriptor::owned(OwnedFd::from(descriptor)));
         let error = PeerMessage::try_copy_with(header(), b"data", descriptor, |_, _| Err(()))
-            .err()
-            .expect("injected allocation failure was ignored");
+            .expect_err("injected allocation failure was ignored");
 
-        assert_eq!(error.kind(), PeerMessageAllocationErrorKind::StorageUnavailable);
         assert!(
             error
                 .into_descriptor()

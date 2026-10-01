@@ -1,5 +1,4 @@
-pub use crate::app::server_client::Client;
-use crate::app::server_fn::{server_lock, server_lock_client, server_lock_session};
+use crate::app::server_actions::ServerActions;
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::mux::resize::recalculate_sizes;
 use std::ptr;
@@ -58,19 +57,24 @@ pub static cmd_lock_client_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK.union(CmdEntryFlags::CLIENT_T_FLAG),
     exec: cmd_lock_server_exec,
 };
-unsafe fn cmd_lock_server_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
+fn cmd_lock_server_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
     let target = ctx.target();
-    let mut tc: *mut Client = ctx.target_client();
     if ptr::eq(command.entry(), &cmd_lock_server_entry) {
-        server_lock();
+        ServerActions::new(ctx.core()).lock();
     } else if ptr::eq(command.entry(), &cmd_lock_session_entry) {
-        server_lock_session(target.session());
+        ServerActions::new(ctx.core()).lock_session(
+            target
+                .session_key()
+                .expect("lock session key"),
+        );
     } else {
-        server_lock_client(tc);
+        let queue_item = ctx
+            .core()
+            .command_queues()
+            .item(ctx.item_id());
+        let (client, _) = queue_item.target_keys();
+        ServerActions::new(ctx.core()).lock_client(client.expect("lock client key"));
     }
-    recalculate_sizes();
+    recalculate_sizes(ctx.core());
     Ok(CmdFlow::Normal)
 }

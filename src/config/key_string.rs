@@ -1,6 +1,6 @@
 use crate::platform::bytes::c_string_bytes;
 use crate::terminal::grid::PackedUtf8Char;
-use crate::terminal::utf8::{Utf8Char, Utf8DecodeStatus, utf8_from_data, utf8_to_data};
+use crate::terminal::utf8::{Utf8Char, Utf8DecodeStatus, Utf8State};
 use bstr::BString;
 /// A key as tmux encodes it: the key itself in the low 40 bits (a value in bits
 /// 0-31 and its [`KeyType`] in bits 32-39), modifiers in bits 40-47 and
@@ -3832,18 +3832,33 @@ const FLAG_LETTERS: [(KeyModifiers, u8); 6] = [
 impl Key {
     /// Parses a key name, ending it at the first NUL as the old C lookup did.
     #[must_use]
-    pub fn from_name(name: &[u8]) -> Option<Key> {
-        parse_key(c_string_bytes(name))
+    pub(crate) fn from_name(utf8: &Utf8State, name: &[u8]) -> Option<Key> {
+        parse_key(utf8, c_string_bytes(name))
     }
 
     /// Prints this key as tmux shows it, with optional flag letters.
     #[must_use]
-    pub fn name(self, with_flags: bool) -> BString {
-        key_name(self, with_flags)
+    pub(crate) fn name(self, utf8: &Utf8State, with_flags: bool) -> BString {
+        let mut name = if self.has(KeyModifiers::LITERAL) {
+            // C printed the low byte as a C string, so a literal NUL printed nothing.
+            BString::from(c_string_bytes(&[self.bits() as u8]))
+        } else {
+            modified_key_name(utf8, self)
+        };
+        let flags = self.flags();
+        if with_flags && !flags.is_empty() {
+            name.push(b'[');
+            let letters = FLAG_LETTERS
+                .iter()
+                .filter(|(flag, _)| self.has(*flag));
+            name.extend(letters.map(|&(_, letter)| letter));
+            name.push(b']');
+        }
+        name
     }
 }
 
-fn parse_key(name: &[u8]) -> Option<Key> {
+fn parse_key(utf8: &Utf8State, name: &[u8]) -> Option<Key> {
     // Whole-name forms come before any modifier prefix.
     if name.eq_ignore_ascii_case(b"None") {
         return Some(Key::NONE);
@@ -3852,7 +3867,7 @@ fn parse_key(name: &[u8]) -> Option<Key> {
         return Some(Key::ANY);
     }
     if let Some(digits) = name.strip_prefix(b"0x") {
-        return parse_code_point(digits);
+        return parse_code_point(utf8, digits);
     }
 
     // `^x` is `C-x`; in a longer name the caret is one more Ctrl prefix.
@@ -3875,7 +3890,7 @@ fn parse_key(name: &[u8]) -> Option<Key> {
         return (first >= 32).then(|| Key::from(u64::from(first)) | modifiers);
     }
     if let Some(character) = open_character(first) {
-        let code = finish_character(character, base_name)?;
+        let code = finish_character(utf8, character, base_name)?;
         return Some(Key::from(u64::from(code)) | modifiers);
     }
     let mut key = find_named_key(base_name)?;
@@ -3913,7 +3928,7 @@ fn find_named_key(name: &[u8]) -> Option<Key> {
 }
 
 /// The `0x` form: a Unicode code point, or below 32 a control key as it is.
-fn parse_code_point(digits: &[u8]) -> Option<Key> {
+fn parse_code_point(utf8: &Utf8State, digits: &[u8]) -> Option<Key> {
     let code_point = scan_c_unsigned(digits, 16)?;
     if code_point < 32 {
         return Some(Key::from(u64::from(code_point)));
@@ -3922,8 +3937,8 @@ fn parse_code_point(digits: &[u8]) -> Option<Key> {
     let code = match *encoded {
         // Unlike a typed ASCII name, the numeric form packs ASCII as a
         // one-column character.
-        [byte] => pack_character(&Utf8Char::from_byte(byte))?,
-        _ => finish_character(open_character(encoded[0])?, &encoded)?,
+        [byte] => utf8.pack(&Utf8Char::from_byte(byte))?,
+        _ => finish_character(utf8, open_character(encoded[0])?, &encoded)?,
     };
     Some(Key::from(u64::from(code)))
 }
@@ -4002,53 +4017,22 @@ fn open_character(first: u8) -> Option<Utf8Char> {
 
 /// Completes `character`, opened on `bytes[0]`, with the rest of `bytes`, which
 /// must be exactly one character, and packs it.
-fn finish_character(mut character: Utf8Char, bytes: &[u8]) -> Option<PackedUtf8Char> {
+fn finish_character(utf8: &Utf8State, mut character: Utf8Char, bytes: &[u8]) -> Option<PackedUtf8Char> {
     if bytes.len() != character.len() {
         return None;
     }
     let mut state = Utf8DecodeStatus::UTF8_MORE;
     for &byte in &bytes[1..] {
-        state = character.append(byte);
+        state = character.append(utf8, byte);
     }
     if state != Utf8DecodeStatus::UTF8_DONE {
         return None;
     }
-    pack_character(&character)
-}
-
-/// The packed `PackedUtf8Char` a Unicode key holds.
-fn pack_character(character: &Utf8Char) -> Option<PackedUtf8Char> {
-    let (state, code) = utf8_from_data(character);
-    (state == Utf8DecodeStatus::UTF8_DONE).then_some(code)
-}
-
-fn key_name(key: Key, with_flags: bool) -> BString {
-    let mut name = if key.has(KeyModifiers::LITERAL) {
-        // A literal key is its low byte; C printed it into a C string, so NUL
-        // printed nothing.
-        BString::from(c_string_bytes(&[key
-            .bits()
-            .to_le_bytes()[0]]))
-    } else {
-        modified_key_name(key)
-    };
-    if with_flags
-        && !key
-            .flags()
-            .is_empty()
-    {
-        name.push(b'[');
-        let letters = FLAG_LETTERS
-            .iter()
-            .filter(|(flag, _)| key.has(*flag));
-        name.extend(letters.map(|&(_, letter)| letter));
-        name.push(b']');
-    }
-    name
+    utf8.pack(&character)
 }
 
 /// A non-literal key's modifier prefixes and name.
-fn modified_key_name(key: Key) -> BString {
+fn modified_key_name(utf8: &Utf8State, key: Key) -> BString {
     let mut name = BString::default();
     for (letter, modifier) in MODIFIER_PREFIXES {
         if key.has(modifier) {
@@ -4064,18 +4048,18 @@ fn modified_key_name(key: Key) -> BString {
         name.extend_from_slice(special);
     } else if base.is_user() {
         // C printed this into an 8-byte buffer: `User1000` shows as `User100`.
-        let user = format!("User{}", base.bits() - Key::USER.bits());
-        name.extend(
-            user.bytes()
-                .take(7),
-        );
+        let mut user = format!("User{}", base.bits() - Key::USER.bits());
+        user.truncate(7);
+        name.extend_from_slice(user.as_bytes());
     } else if let Some(&(table_name, _)) = KEY_NAMES
         .iter()
         .find(|(_, entry)| entry.base() == base)
     {
         name.extend_from_slice(table_name);
     } else if base.is_unicode() {
-        name.extend_from_slice(c_string_bytes(unicode_character(base).as_bytes()));
+        // A Unicode key's type bits are zero, so its value fits the packed form.
+        let character = utf8.unpack(base.bits() as PackedUtf8Char);
+        name.extend_from_slice(c_string_bytes(character.as_bytes()));
     } else if base.bits() > 255 {
         // An invalid key drops the prefixes and shows every bit, flags included.
         return BString::from(format!("Invalid#{:x}", key.bits()));
@@ -4091,50 +4075,36 @@ fn modified_key_name(key: Key) -> BString {
     name
 }
 
-/// The character a Unicode key packs.
-fn unicode_character(key: Key) -> Utf8Char {
-    // A Unicode key's type bits are zero, so its value fits the packed form.
-    let code = key.bits() as PackedUtf8Char;
-    utf8_to_data(code)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::core::CoreOwner;
-    use crate::app::server::tests::message::global_options_guard;
-    use crate::platform::libc_bindings::{LC_CTYPE, setlocale};
-    use std::sync::MutexGuard;
+    use crate::terminal::utf8::tests::{Utf8Ctype, utf8_ctype};
 
     struct KeyNameFixture {
-        _core: CoreOwner,
-        _guard: MutexGuard<'static, ()>,
+        _core: Utf8Ctype,
     }
 
     /// Installs the role-local UTF-8 stores, takes the process-wide locale lock,
     /// and selects a UTF-8 `LC_CTYPE` for Unicode key names.
     fn key_name_guard() -> KeyNameFixture {
-        let guard = global_options_guard();
-        let core = crate::app::core::test_core();
-        let chosen = unsafe { setlocale(LC_CTYPE, c"en_US.UTF-8".as_ptr()) };
-        if chosen.is_null() {
-            assert!(
-                !unsafe { setlocale(LC_CTYPE, c"C.UTF-8".as_ptr()) }.is_null(),
-                "no UTF-8 LC_CTYPE is available, so Unicode keys cannot be decoded",
-            );
-        }
         KeyNameFixture {
-            _core: core,
-            _guard: guard,
+            _core: utf8_ctype(),
         }
     }
 
-    fn parse(name: &str) -> Key {
-        Key::from_name(name.as_bytes()).unwrap_or(Key::UNKNOWN)
+    impl KeyNameFixture {
+        fn parse(&self, name: &str) -> Key {
+            Key::from_name(
+                self._core
+                    .utf8(),
+                name.as_bytes(),
+            )
+            .unwrap_or(Key::UNKNOWN)
+        }
     }
 
-    fn print(key: Key, with_flags: bool) -> String {
-        String::from_utf8(Vec::from(key.name(with_flags))).expect("key names are UTF-8")
+    fn print(utf8: &Utf8State, key: Key, with_flags: bool) -> String {
+        String::from_utf8(Vec::from(key.name(utf8, with_flags))).expect("key names are UTF-8")
     }
 
     #[test]
@@ -4215,7 +4185,7 @@ mod tests {
 
     #[test]
     fn names_round_trip_through_the_key_table() {
-        let _guard = key_name_guard();
+        let fixture = key_name_guard();
         let cases: &[(&str, Key, &str, &str)] = &[
             ("M-C-a", Key::from_char('a') | KeyModifiers::META | KeyModifiers::CTRL, "C-M-a", "C-M-a"),
             ("S-Up", Key::UP | KeyModifiers::SHIFT | KeyModifiers::CURSOR, "S-Up", "S-Up[C]"),
@@ -4228,28 +4198,106 @@ mod tests {
             ("^b", Key::from_char('b') | KeyModifiers::CTRL, "C-b", "C-b"),
         ];
         for &(name, key, printed, printed_with_flags) in cases {
-            assert_eq!(parse(name), key, "{name}");
-            assert_eq!(print(key, false), printed, "{name}");
-            assert_eq!(print(key, true), printed_with_flags, "{name}");
-            assert_eq!(parse(&print(key, false)).without_flags(), key.without_flags(), "{name}");
+            assert_eq!(fixture.parse(name), key, "{name}");
+            assert_eq!(
+                print(
+                    fixture
+                        ._core
+                        .utf8(),
+                    key,
+                    false
+                ),
+                printed,
+                "{name}"
+            );
+            assert_eq!(
+                print(
+                    fixture
+                        ._core
+                        .utf8(),
+                    key,
+                    true
+                ),
+                printed_with_flags,
+                "{name}"
+            );
+            assert_eq!(
+                fixture
+                    .parse(&print(
+                        fixture
+                            ._core
+                            .utf8(),
+                        key,
+                        false
+                    ))
+                    .without_flags(),
+                key.without_flags(),
+                "{name}"
+            );
         }
     }
 
     #[test]
     fn unicode_key_round_trips() {
-        let _guard = key_name_guard();
-        let key = parse("M-é");
+        let fixture = key_name_guard();
+        let key = fixture.parse("M-é");
         assert!(key.is_unicode());
         assert_eq!(key.modifiers(), KeyModifiers::META);
-        assert_eq!(print(key, false), "M-é");
-        assert_eq!(parse(&print(key, false)), key);
+        assert_eq!(
+            print(
+                fixture
+                    ._core
+                    .utf8(),
+                key,
+                false
+            ),
+            "M-é"
+        );
+        assert_eq!(
+            fixture.parse(&print(
+                fixture
+                    ._core
+                    .utf8(),
+                key,
+                false
+            )),
+            key
+        );
+    }
+
+    #[test]
+    fn four_byte_unicode_key_round_trips() {
+        let fixture = key_name_guard();
+        let key = fixture.parse("M-😀");
+        assert!(key.is_unicode());
+        assert_eq!(key.modifiers(), KeyModifiers::META);
+        assert_eq!(
+            print(
+                fixture
+                    ._core
+                    .utf8(),
+                key,
+                false
+            ),
+            "M-😀"
+        );
+        assert_eq!(
+            fixture.parse(&print(
+                fixture
+                    ._core
+                    .utf8(),
+                key,
+                false
+            )),
+            key
+        );
     }
 
     /// Parser cases pinned from the differential run against the C-shaped
     /// implementation, including its `sscanf` and `wctomb` quirks.
     #[test]
     fn parses_like_the_c_implementation() {
-        let _guard = key_name_guard();
+        let fixture = key_name_guard();
         let user = |n: u64| Some(Key::from(Key::USER.bits() + n));
         let cases: &[(&[u8], Option<Key>)] = &[
             (b"none", Some(Key::NONE)),
@@ -4303,31 +4351,56 @@ mod tests {
             (b"User", None),
         ];
         for &(name, expected) in cases {
-            assert_eq!(Key::from_name(name), expected, "{:?}", bstr::BStr::new(name));
+            assert_eq!(
+                Key::from_name(
+                    fixture
+                        ._core
+                        .utf8(),
+                    name
+                ),
+                expected,
+                "{:?}",
+                bstr::BStr::new(name)
+            );
         }
 
-        let beyond_unicode = Key::from_name(b"0x110000").expect("glibc encodes past U+10FFFF");
+        let beyond_unicode = Key::from_name(
+            fixture
+                ._core
+                .utf8(),
+            b"0x110000",
+        )
+        .expect("glibc encodes past U+10FFFF");
         assert!(beyond_unicode.is_unicode());
-        assert_eq!(beyond_unicode.name(false), b"\xf4\x90\x80\x80");
+        assert_eq!(
+            beyond_unicode.name(
+                fixture
+                    ._core
+                    .utf8(),
+                false
+            ),
+            b"\xf4\x90\x80\x80"
+        );
     }
 
     #[test]
     fn byte_name_methods_cover_c_string_boundaries() {
-        assert_eq!(Key::from_name(b""), None);
-        assert_eq!(Key::from_name(b"missing-key"), None);
-        assert_eq!(Key::from_name(b"F1\0ignored"), Some(Key::F1));
-        assert_eq!(Key::from_name(b"^\xff"), Some(Key::from(0xff) | KeyModifiers::CTRL));
+        let utf8 = Utf8State::default();
+        assert_eq!(Key::from_name(&utf8, b""), None);
+        assert_eq!(Key::from_name(&utf8, b"missing-key"), None);
+        assert_eq!(Key::from_name(&utf8, b"F1\0ignored"), Some(Key::F1));
+        assert_eq!(Key::from_name(&utf8, b"^\xff"), Some(Key::from(0xff) | KeyModifiers::CTRL));
 
         let literal = Key::from(0xff) | KeyModifiers::LITERAL;
-        assert_eq!(literal.name(false), BString::from(b"\xff"));
-        assert_eq!(Key::from(KeyModifiers::LITERAL.bits()).name(false), BString::default());
+        assert_eq!(literal.name(&utf8, false), BString::from(b"\xff"));
+        assert_eq!(Key::from(KeyModifiers::LITERAL.bits()).name(&utf8, false), BString::default());
     }
 
     /// Printer cases pinned from the differential run, including the C buffer
     /// quirks.
     #[test]
     fn prints_like_the_c_implementation() {
-        let _guard = key_name_guard();
+        let fixture = key_name_guard();
         let user = |n: u64| Key::from(Key::USER.bits() + n);
         let cases: &[(Key, &[u8], &[u8])] = &[
             (Key::from(0), b"[NUL]", b"[NUL]"),
@@ -4365,8 +4438,28 @@ mod tests {
             (Key::from(0x0200_0080), b"\x80", b"\x80"),
         ];
         for &(key, printed, printed_with_flags) in cases {
-            assert_eq!(bstr::BStr::new(&key.name(false)), bstr::BStr::new(printed));
-            assert_eq!(bstr::BStr::new(&key.name(true)), bstr::BStr::new(printed_with_flags));
+            assert_eq!(
+                bstr::BStr::new(
+                    &key.name(
+                        fixture
+                            ._core
+                            .utf8(),
+                        false
+                    )
+                ),
+                bstr::BStr::new(printed)
+            );
+            assert_eq!(
+                bstr::BStr::new(
+                    &key.name(
+                        fixture
+                            ._core
+                            .utf8(),
+                        true
+                    )
+                ),
+                bstr::BStr::new(printed_with_flags)
+            );
         }
     }
 
@@ -4388,7 +4481,7 @@ mod tests {
     /// back to a name of the same key, under each modifier prefix.
     #[test]
     fn every_table_name_round_trips() {
-        let _guard = key_name_guard();
+        let fixture = key_name_guard();
         for &(name, entry) in &KEY_NAMES {
             for (prefix, modifiers) in [
                 (&b""[..], KeyModifiers::empty()),
@@ -4402,8 +4495,31 @@ mod tests {
                 }
                 let full = [prefix, name].concat();
                 let shown = bstr::BStr::new(&full);
-                assert_eq!(Key::from_name(&full), Some(expected), "{shown:?}");
-                assert_eq!(Key::from_name(&expected.name(false)), Some(expected), "{shown:?}");
+                assert_eq!(
+                    Key::from_name(
+                        fixture
+                            ._core
+                            .utf8(),
+                        &full
+                    ),
+                    Some(expected),
+                    "{shown:?}"
+                );
+                assert_eq!(
+                    Key::from_name(
+                        fixture
+                            ._core
+                            .utf8(),
+                        &expected.name(
+                            fixture
+                                ._core
+                                .utf8(),
+                            false
+                        )
+                    ),
+                    Some(expected),
+                    "{shown:?}"
+                );
             }
         }
     }

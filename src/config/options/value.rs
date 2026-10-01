@@ -1,14 +1,9 @@
 use super::error::OptionError;
-use super::name::OptionName;
-use super::store::OptionStore;
 use crate::command::cmd::CmdList;
 use crate::command::cmd_parse::ParseError;
-use crate::config::key_string::Key;
 use crate::config::options::{OptionDef, OptionFlags, OptionKind};
 use crate::platform::bytes::{c_string_bytes, try_build_bytes};
-use crate::platform::compat::strtonum::strtonum;
-use crate::terminal::colour::Colour;
-use crate::terminal::style::StyleHyperlinkStore;
+use crate::terminal::utf8::Utf8State;
 use bstr::{BStr, BString};
 use nix::errno::Errno;
 use std::collections::{BTreeMap, TryReserveError};
@@ -30,6 +25,15 @@ pub(crate) enum OptionValue {
 }
 
 impl OptionValue {
+    /// Scalar defaults share one representation; command parsing happens before borrowing a store.
+    pub(super) fn scalar_default(definition: &OptionDef, command: Option<Rc<CmdList>>) -> Self {
+        match definition.kind {
+            OptionKind::String => Self::String(BString::from(definition.default_text())),
+            OptionKind::Command => Self::Command(command),
+            _ => Self::Number(definition.default_number),
+        }
+    }
+
     /// What an entry holds before its first assignment: C's zeroed union read as
     /// the kind its schema entry gives it. A string starts empty rather than
     /// null; every path assigns it before it is read.
@@ -84,7 +88,7 @@ impl OptionValue {
     }
 
     /// Renders this stored value as owned bytes.
-    pub(super) fn to_bytes(&self, definition: Option<&OptionDef>, numeric: bool) -> BString {
+    pub(super) fn to_bytes(&self, utf8: &Utf8State, definition: Option<&OptionDef>, numeric: bool) -> BString {
         let Some(definition) = definition else {
             return text_or_fatal(try_build_bytes(|message| message.bytes(self.string())), "xstrdup");
         };
@@ -101,7 +105,7 @@ impl OptionValue {
             OptionKind::Flag if numeric => {
                 text_or_fatal(try_build_bytes(|message| write!(message, "{}", self.number())), "xvasprintf")
             }
-            _ => definition.format_number(self.number()),
+            _ => definition.format_number(utf8, self.number()),
         }
     }
 }
@@ -232,143 +236,6 @@ pub(super) fn text_or_fatal(built: Result<Vec<u8>, TryReserveError>, diagnostic:
     BString::from(message)
 }
 
-impl OptionStore {
-    /// Parses and stores text according to an option definition; rejected strings are rolled back.
-    pub fn set_from_text(
-        &mut self,
-        links: &StyleHyperlinkStore,
-        definition: Option<&'static OptionDef>,
-        name: &[u8],
-        value: Option<&[u8]>,
-        append: bool,
-        inherited_number: Option<i64>,
-    ) -> Result<(), OptionError> {
-        let name = c_string_bytes(name);
-        let value = value.map(c_string_bytes);
-        let kind = match definition {
-            Some(definition) => definition.kind,
-            None if OptionName::is_user(name) => OptionKind::String,
-            None => return Err("bad option name".into()),
-        };
-        match (kind, definition) {
-            (OptionKind::Flag, _) => return self.set_flag_from_text(name, value, inherited_number),
-            (OptionKind::Choice, Some(definition)) => {
-                return self.set_choice_from_text(definition, name, value, inherited_number);
-            }
-            _ => {}
-        }
-        let Some(value) = value else {
-            return Err("empty value".into());
-        };
-        if matches!(kind, OptionKind::Command) {
-            let command = CmdList::parse(value, None).map_err(OptionError::from)?;
-            self.set_command(name, command);
-            return Ok(());
-        }
-        match kind {
-            OptionKind::String => {
-                let old = self
-                    .get_only(name)
-                    .map(|entry| entry.to_bytes(None, false));
-                let new = self
-                    .set_string(name, value, append)
-                    .to_bytes(None, false);
-                if let Some(definition) = definition
-                    && let Err(error) = definition.validate(links, new.as_ref())
-                {
-                    match old {
-                        Some(old) => {
-                            self.set_string(name, old, false);
-                        }
-                        None => self.remove(name),
-                    }
-                    return Err(error);
-                }
-            }
-            OptionKind::Number => {
-                let definition = definition.expect("only schema options are numbers");
-                let number = strtonum(value, i64::from(definition.minimum), i64::from(definition.maximum))
-                    .map_err(|error| {
-                        OptionError::new(|message| {
-                            message.bytes(b"value is ");
-                            message.bytes(error.as_bytes());
-                            message.bytes(b": ");
-                            message.bytes(value);
-                        })
-                    })?;
-                self.set_number(name, number);
-            }
-            OptionKind::Key => {
-                let key = match Key::from_name(value) {
-                    Some(key) if key != Key::UNKNOWN => key,
-                    _ => return Err(OptionError::quoting("bad key", value)),
-                };
-                // The parsed key's bits fit in i64; C stored them as a long long.
-                self.set_number(name, key.bits() as i64);
-            }
-            OptionKind::Colour => {
-                let colour =
-                    Colour::parse_option(value).map_err(|_| OptionError::quoting("bad colour", value))?;
-                self.set_number(name, colour);
-            }
-            OptionKind::Flag | OptionKind::Choice | OptionKind::Command => unreachable!("handled above"),
-        }
-        Ok(())
-    }
-
-    fn set_flag_from_text(
-        &mut self,
-        name: &[u8],
-        value: Option<&[u8]>,
-        inherited_number: Option<i64>,
-    ) -> Result<(), OptionError> {
-        let flag = match value {
-            None | Some(b"") => self.current_number(name, inherited_number) == 0,
-            Some(text)
-                if text == b"1" || text.eq_ignore_ascii_case(b"on") || text.eq_ignore_ascii_case(b"yes") =>
-            {
-                true
-            }
-            Some(text)
-                if text == b"0" || text.eq_ignore_ascii_case(b"off") || text.eq_ignore_ascii_case(b"no") =>
-            {
-                false
-            }
-            Some(text) => return Err(OptionError::quoting("bad value", text)),
-        };
-        self.set_number(name, flag as i64);
-        Ok(())
-    }
-
-    fn set_choice_from_text(
-        &mut self,
-        definition: &OptionDef,
-        name: &[u8],
-        value: Option<&[u8]>,
-        inherited_number: Option<i64>,
-    ) -> Result<(), OptionError> {
-        let choice = match value {
-            None => {
-                // C narrows the stored long long to int before toggling a choice.
-                let current = self.current_number(name, inherited_number) as i32;
-                if current < 2 { i32::from(current == 0) } else { current }
-            }
-            Some(value) => definition.choice_index(value)? as i32,
-        };
-        self.set_number(name, i64::from(choice));
-        Ok(())
-    }
-
-    fn current_number(&self, name: &[u8], inherited_number: Option<i64>) -> i64 {
-        inherited_number.unwrap_or_else(|| {
-            self.get_only(name)
-                .map(|entry| entry.required_number(name))
-                .or_else(|| OptionDef::find(name).map(|definition| definition.default_number))
-                .expect("number option has a current value")
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     mod options_string {
@@ -376,7 +243,8 @@ mod tests {
 
         use crate::app::log::{log_add_level, log_open};
         use crate::app::server::tests::message::global_options_guard;
-        use crate::config::options::OptionEntry;
+        use crate::config::key_string::Key;
+        use crate::config::options::{OptionEntry, OptionStore};
         use crate::platform::alloc_failure_harness::{
             arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
         };
@@ -408,8 +276,9 @@ mod tests {
             let definition = Box::leak(Box::new(table_entry("test-number", kind)));
             let option = options.insert_empty(definition);
             option.value = OptionValue::Number(number);
-            let plain = option.to_bytes(None, false);
-            let numeric = option.to_bytes(None, true);
+            let utf8 = Utf8State::default();
+            let plain = option.to_bytes(&utf8, None, false);
+            let numeric = option.to_bytes(&utf8, None, true);
             (plain, numeric)
         }
 
@@ -426,7 +295,7 @@ mod tests {
             let option = options.insert_empty(definition);
             option.value = OptionValue::String(stored);
             before_render();
-            option.to_bytes(None, false)
+            option.to_bytes(&Utf8State::default(), None, false)
         }
 
         /// A string array holding `elements` in the given key order, plus whatever the
@@ -439,7 +308,7 @@ mod tests {
             let definition = Box::leak(Box::new(table));
             let option = options.insert_empty(definition);
             for &(key, value) in elements {
-                if let Err(error) = option.array_set(key, value, false) {
+                if let Err(error) = option.array_set(&crate::app::core::CoreState::new(), key, value, false) {
                     panic!("options_array_set {key:?} failed: {:?}", error.message());
                 }
             }
@@ -489,13 +358,14 @@ mod tests {
         #[test]
         fn choices_and_keys_render_their_names() {
             let _guard = global_options_guard();
+            let utf8 = Utf8State::default();
             let mut options = Box::new(OptionStore::new(None));
             let mut definition = table_entry("test-choice", OptionKind::Choice);
             definition.choices = &["first", "second"];
             let definition = Box::leak(Box::new(definition));
             let option = options.insert_empty(definition);
             option.value = OptionValue::Number(1);
-            let text = option.to_bytes(None, false);
+            let text = option.to_bytes(&utf8, None, false);
             assert_eq!(text.as_slice(), b"second");
             drop(options);
 
@@ -503,10 +373,10 @@ mod tests {
             let definition = Box::leak(Box::new(table_entry("test-key", OptionKind::Key)));
             let option = options.insert_empty(definition);
             option.value = OptionValue::Number('a' as i64);
-            let text = option.to_bytes(None, false);
+            let text = option.to_bytes(&utf8, None, false);
             assert_eq!(
                 text.as_slice(),
-                &Key::from_char('a').name(false)[..],
+                &Key::from_char('a').name(&utf8, false)[..],
                 "a key renders through the same lookup C used"
             );
         }
@@ -527,13 +397,13 @@ mod tests {
             let mut definition = table_entry("test-command", OptionKind::Command);
             definition.default_string = Some("display-message hi");
             let definition = Box::leak(Box::new(definition));
-            let prepared = definition.default_command();
+            let prepared = definition.default_command(&core);
             let mut options = core
                 .global_options()
                 .borrow_mut();
-            let option = options.set_default_prepared(definition, prepared);
+            let option = options.set_default_prepared(&core, definition, prepared);
 
-            let text = option.to_bytes(None, false);
+            let text = option.to_bytes(core.utf8(), None, false);
             let printed = option
                 .value
                 .command()
@@ -545,7 +415,7 @@ mod tests {
         #[test]
         fn arrays_join_elements_with_one_space_in_key_order() {
             with_string_array(&[(b"0", b"zero"), (b"2", b"two"), (b"1", b"one")], |option| {
-                let joined = option.to_bytes(None, false);
+                let joined = option.to_bytes(&Utf8State::default(), None, false);
                 assert_eq!(joined.as_slice(), b"zero one two");
             });
         }
@@ -555,7 +425,7 @@ mod tests {
         #[test]
         fn empty_elements_keep_their_place_in_the_join() {
             with_string_array(&[(b"0", b""), (b"1", b"one"), (b"2", b"")], |option| {
-                let joined = option.to_bytes(None, false);
+                let joined = option.to_bytes(&Utf8State::default(), None, false);
                 assert_eq!(joined.as_slice(), b" one ");
             });
         }
@@ -565,21 +435,21 @@ mod tests {
             with_string_array(&[], |option| {
                 assert_eq!(
                     option
-                        .to_bytes(None, false)
+                        .to_bytes(&Utf8State::default(), None, false)
                         .as_slice(),
                     b"",
                     "an array with no elements has no text"
                 );
                 assert_eq!(
                     option
-                        .to_bytes(Some(b"0"), false)
+                        .to_bytes(&Utf8State::default(), Some(b"0"), false)
                         .as_slice(),
                     b"",
                     "a missing key has no text"
                 );
                 assert_eq!(
                     option
-                        .to_bytes(Some(b""), false)
+                        .to_bytes(&Utf8State::default(), Some(b""), false)
                         .as_slice(),
                     b"",
                     "an unusable key has no text"
@@ -589,7 +459,7 @@ mod tests {
             with_string_array(&[(b"0", b"zero")], |option| {
                 assert_eq!(
                     option
-                        .to_bytes(Some(b"0"), false)
+                        .to_bytes(&Utf8State::default(), Some(b"0"), false)
                         .as_slice(),
                     b"zero",
                     "a present key still renders its element"
@@ -755,7 +625,7 @@ mod tests {
             with_string_array(
                 &[(b"0", ARRAY_ELEMENT), (b"1", ARRAY_ELEMENT), (b"2", ARRAY_ELEMENT)],
                 |option| {
-                    let joined = option.to_bytes(None, false);
+                    let joined = option.to_bytes(&Utf8State::default(), None, false);
                     assert_eq!(
                         joined
                             .as_slice()

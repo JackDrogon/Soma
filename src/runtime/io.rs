@@ -8,8 +8,8 @@ use tokio::io::unix::AsyncFd;
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::ipc::owned::{AcceptedConnection, PeerCredentials};
+use crate::mux::PaneId;
 use crate::mux::model::ClientKey;
-use crate::mux::{PaneId, SessionId, WindowId};
 
 use super::fd::{FdClass, classify};
 use super::flow::{
@@ -25,9 +25,6 @@ pub(crate) type TaskId = tokio::task::Id;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum ModelLink {
     Role,
-    Client(ResourceId),
-    Session(SessionId),
-    Window(WindowId),
     Pane(PaneId),
     Job(JobId),
     File(i32),

@@ -4,8 +4,7 @@ pub use crate::command::cmd::CommandTargetSpec;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 
 use crate::command::cmd::CmdEntryFlags;
-use crate::command::cmd::cmd_get_args;
-use crate::config::key_bindings::{KeyTableRef, key_bindings_remove, key_bindings_remove_table};
+use crate::config::key_bindings::{KeyTableRef, key_bindings_remove_table};
 pub use crate::config::key_string::Key;
 pub static cmd_unbind_key_entry: CommandEntry = CommandEntry {
     name: c"unbind-key",
@@ -22,12 +21,8 @@ pub static cmd_unbind_key_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_unbind_key_exec,
 };
-unsafe fn cmd_unbind_key_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: the command owns its arguments for the duration of this synchronous handler.
-    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
+fn cmd_unbind_key_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
     let key_name = arguments.string(0);
     let quiet = arguments.flag_count(b'q') != 0;
     if arguments.flag_count(b'a') != 0 {
@@ -42,7 +37,7 @@ unsafe fn cmd_unbind_key_exec(
             None if arguments.flag_count(b'n') != 0 => b"root",
             None => b"prefix",
         };
-        if KeyTableRef::lookup(table_name, false).is_none() {
+        if KeyTableRef::lookup(ctx.core(), table_name, false).is_none() {
             if !quiet {
                 ctx.error_fmt(|message| {
                     message.bytes(b"table ");
@@ -52,7 +47,7 @@ unsafe fn cmd_unbind_key_exec(
             }
             return Err(CmdError);
         }
-        key_bindings_remove_table(table_name);
+        key_bindings_remove_table(ctx.core(), table_name);
         return Ok(CmdFlow::Normal);
     }
     let Some(key_name) = key_name else {
@@ -61,7 +56,12 @@ unsafe fn cmd_unbind_key_exec(
         }
         return Err(CmdError);
     };
-    let key = Key::from_name(key_name).unwrap_or(Key::UNKNOWN);
+    let key = Key::from_name(
+        ctx.core()
+            .utf8(),
+        key_name,
+    )
+    .unwrap_or(Key::UNKNOWN);
     if key == Key::NONE || key == Key::UNKNOWN {
         if !quiet {
             ctx.error_fmt(|message| {
@@ -72,7 +72,7 @@ unsafe fn cmd_unbind_key_exec(
         return Err(CmdError);
     }
     let table_name: &[u8] = if let Some(table_name) = arguments.get(b'T') {
-        if KeyTableRef::lookup(table_name, false).is_none() {
+        if KeyTableRef::lookup(ctx.core(), table_name, false).is_none() {
             if !quiet {
                 ctx.error_fmt(|message| {
                     message.bytes(b"table ");
@@ -88,6 +88,13 @@ unsafe fn cmd_unbind_key_exec(
     } else {
         b"prefix"
     };
-    key_bindings_remove(table_name, key);
+    ctx.core()
+        .key_bindings()
+        .remove_binding(
+            ctx.core()
+                .utf8(),
+            table_name,
+            key,
+        );
     Ok(CmdFlow::Normal)
 }

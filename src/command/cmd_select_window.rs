@@ -1,12 +1,6 @@
-pub use crate::app::server_client::Client;
-use crate::app::server_fn::server_redraw_session;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_get_args};
-pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_find::cmd_find_from_session;
+use crate::app::server_actions::ServerActions;
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::mux::resize::recalculate_sizes;
-pub use crate::mux::session::Session;
-use crate::mux::session::{session_last, session_next, session_previous, session_select};
-pub use crate::mux::window::WinLink;
 
 use std::ptr;
 
@@ -91,80 +85,95 @@ pub static cmd_last_window_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_select_window_exec,
 };
-unsafe fn cmd_select_window_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain live for the command execution.
-    let arguments = &*cmd_get_args((&raw const *command).cast_mut());
-    let mut c: *mut Client = ctx.client();
-    let mut current: *mut FindState = ctx.current();
+fn cmd_select_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
+    let core = ctx.core();
     let target = ctx.target();
-    let mut wl: *mut WinLink = target.winlink();
-    let mut s: *mut Session = target.session();
-    let mut next: i32 = 0;
-    let mut previous: i32 = 0;
-    let mut last: i32 = 0;
-    let mut activity: i32 = 0;
-    next = ptr::eq(command.entry(), &cmd_next_window_entry) as i32;
-    if arguments.flag_count(b'n') != 0 {
-        next = 1 as i32;
-    }
-    previous = ptr::eq(command.entry(), &cmd_previous_window_entry) as i32;
-    if arguments.flag_count(b'p') != 0 {
-        previous = 1 as i32;
-    }
-    last = ptr::eq(command.entry(), &cmd_last_window_entry) as i32;
-    if arguments.flag_count(b'l') != 0 {
-        last = 1 as i32;
-    }
-    if next != 0 || previous != 0 || last != 0 {
-        activity = i32::from(arguments.flag_count(b'a') != 0);
-        if next != 0 {
-            if session_next(s, activity) != 0 as i32 {
-                ctx.error_fmt(|message| message.bytes(b"no next window"));
-                return Err(CmdError);
-            }
-        } else if previous != 0 {
-            if session_previous(s, activity) != 0 as i32 {
-                ctx.error_fmt(|message| message.bytes(b"no previous window"));
-                return Err(CmdError);
-            }
-        } else if session_last(s) != 0 as i32 {
-            ctx.error_fmt(|message| message.bytes(b"no last window"));
+    let session = target
+        .session_key()
+        .expect("resolved target has a session");
+    let sessions = core.sessions();
+    let next = ptr::eq(command.entry(), &cmd_next_window_entry) || arguments.flag_count(b'n') != 0;
+    let previous = ptr::eq(command.entry(), &cmd_previous_window_entry) || arguments.flag_count(b'p') != 0;
+    let last = ptr::eq(command.entry(), &cmd_last_window_entry) || arguments.flag_count(b'l') != 0;
+    let activity = arguments.flag_count(b'a') != 0;
+    let mut update_current = true;
+    let redraw = if next || previous || last {
+        let (result, error) = if next {
+            (sessions.next(session, activity), b"no next window".as_slice())
+        } else if previous {
+            (sessions.previous(session, activity), b"no previous window".as_slice())
+        } else {
+            (sessions.last(session), b"no last window".as_slice())
+        };
+        if result != 0 {
+            ctx.error_fmt(|message| message.bytes(error));
             return Err(CmdError);
         }
-        cmd_find_from_session(&mut *current, s, FindFlags::empty());
-        server_redraw_session(s);
-        ctx.insert_hook(current.as_ref(), |name| name.bytes(b"after-select-window"));
+        true
     } else {
-        let session = &*s;
-        if arguments.flag_count(b'T') != 0 && wl == session.current() {
-            if session_last(s) != 0 as i32 {
+        let winlink = target
+            .winlink_key()
+            .expect("resolved target has a winlink");
+        let (is_current, index) = core.with_registry(|registry| {
+            let selected_session = registry
+                .session(session)
+                .expect("selected session is registered");
+            let selected_link = registry
+                .winlink(winlink)
+                .expect("selected winlink is registered");
+            (selected_session.current_key() == Some(winlink), selected_link.idx)
+        });
+        if arguments.flag_count(b'T') != 0 && is_current {
+            if sessions.last(session) != 0 {
                 ctx.error_fmt(|message| message.bytes(b"no last window"));
                 return Err(CmdError);
             }
-            let current_state = &*current;
-            if current_state.session() == s {
-                cmd_find_from_session(&mut *current, s, FindFlags::empty());
-            }
-            server_redraw_session(s);
-        } else if session_select(s, (*wl).idx) == 0 as i32 {
-            cmd_find_from_session(&mut *current, s, FindFlags::empty());
-            server_redraw_session(s);
+            update_current = ctx
+                .current_target()
+                .session_key()
+                == Some(session);
+            true
+        } else {
+            sessions.select(session, index) == 0
         }
-        ctx.insert_hook(current.as_ref(), |name| name.bytes(b"after-select-window"));
+    };
+    if redraw {
+        if update_current {
+            let mut current = ctx.current_target();
+            current.fill_from_session(core, session, FindFlags::empty());
+            ctx.set_current_target(current);
+        }
+        ServerActions::new(core).redraw_session(session);
     }
-    if !c.is_null()
-        && !(*c)
-            .session()
-            .is_null()
-    {
-        let session = &*s;
-        let current_winlink = &*session.current();
-        let window = &mut *current_winlink.window();
-        window.latest = (*c).model_key;
+    ctx.insert_hook(Some(&ctx.current_target()), |name| name.bytes(b"after-select-window"));
+    if let Some(client) = ctx.client_key() {
+        core.with_registry_mut(|registry| {
+            if registry
+                .client_session(client)
+                .is_none()
+            {
+                return;
+            }
+            let session = registry
+                .session(session)
+                .expect("selected session is registered");
+            let winlink = registry
+                .winlink(
+                    session
+                        .current_key()
+                        .expect("selected session has a current window"),
+                )
+                .expect("current winlink is registered");
+            let window = winlink
+                .window_key()
+                .expect("current winlink has a window");
+            registry
+                .window_mut(window)
+                .expect("current window is registered")
+                .latest = Some(client);
+        });
     }
-    recalculate_sizes();
+    recalculate_sizes(core);
     Ok(CmdFlow::Normal)
 }

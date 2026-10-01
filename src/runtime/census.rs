@@ -25,6 +25,8 @@
 //! a descriptor or retains a lease, so taking a census cannot extend any
 //! resource's lifetime.
 
+#[cfg(soma_internal_resource_probe)]
+#[cfg(soma_internal_resource_probe)]
 use crate::app::driver::IoContext;
 use crate::runtime::witness;
 
@@ -361,20 +363,13 @@ impl ResourceCensus {
 /// hold them.
 ///
 /// A `-CC` control client uses one endpoint for both directions, so the walk
-/// must visit each endpoint once rather than once per handle.
+/// visits each shared endpoint once.
+#[cfg(soma_internal_resource_probe)]
 fn census_endpoints(io: &mut IoContext<'_>, census: &mut ResourceCensus) {
-    let mut visited: Vec<*mut crate::app::endpoint::NativeEndpoint> = Vec::new();
-    // SAFETY: the role thread is the sole mutator during traversal; owners retain
-    // endpoints through close, and the callback only reads each deduplicated allocation.
-    unsafe {
-        crate::app::endpoint::visit_owned_endpoints(io, |endpoint| {
-            if !visited.contains(&endpoint) {
-                visited.push(endpoint);
-                (*endpoint).census(census);
-            }
-            false
-        });
-    }
+    io.visit_owned_endpoints(|_, endpoint| {
+        endpoint.census(census);
+        false
+    });
     census.cover(OwnerFamily::Endpoint);
 }
 
@@ -391,6 +386,7 @@ fn census_endpoints(io: &mut IoContext<'_>, census: &mut ResourceCensus) {
 /// that keeps one -- identification parking stdin or stdout on a client --
 /// moves it into a carrier of its own rather than storing a plain number, so
 /// that family only declares as well.
+#[cfg(soma_internal_resource_probe)]
 pub(crate) fn collect(io: &mut IoContext<'_>) -> NativeResourceSnapshot {
     let mut census = ResourceCensus::new();
 
@@ -399,11 +395,15 @@ pub(crate) fn collect(io: &mut IoContext<'_>) -> NativeResourceSnapshot {
     io.resources()
         .census(&mut census);
     census_endpoints(io, &mut census);
-    io.census_control_clients(&mut census);
+    io.core()
+        .control_clients()
+        .census(&mut census);
     io.jobs
         .census(&mut census);
-    io.census_client_files(&mut census);
-    crate::process::proc::census(&mut census);
+    io.core()
+        .client_files()
+        .census_client_files(&mut census);
+    crate::process::proc::census(io.core(), &mut census);
     io.census_ttys(&mut census);
     census.cover(OwnerFamily::Transit);
     census.cover(OwnerFamily::TransportLocals);
@@ -532,7 +532,6 @@ mod tests {
         use std::io::{ErrorKind, Read};
         use std::os::fd::OwnedFd;
         use std::os::unix::net::UnixStream as StdUnixStream;
-        use std::ptr;
         use std::time::Duration;
 
         use nix::fcntl::{FcntlArg, OFlag, fcntl};
@@ -1197,22 +1196,24 @@ mod tests {
             assert_eq!(released.payload_storage, start.payload_storage);
         }
 
+        /// Given an unopened endpoint, when output is queued, then it owns the descriptor and counts the backlog once.
         #[test]
         fn an_endpoint_owns_its_descriptor_and_backlog_before_it_opens() {
+            // Given
             let start = baseline();
             let (owned, _peer) = StdUnixStream::pair().expect("failed to create a socket pair");
             let descriptor = OwnedFd::from(owned);
 
             // No task or resource root observes this endpoint before it is freed.
-            let endpoint = NativeEndpoint::create(descriptor, ModelLink::Role, true, true);
-            let census_endpoint = |endpoint: *mut NativeEndpoint| {
+            let mut endpoint = NativeEndpoint::create(descriptor, ModelLink::Role, true, true);
+            let census_endpoint = |endpoint: &NativeEndpoint| {
                 let mut census = ResourceCensus::new();
-                // SAFETY: the endpoint stays owned by this test until its final reconstruction.
-                unsafe { (*endpoint).census(&mut census) };
+                endpoint.census(&mut census);
                 census.finish()
             };
 
-            let pending_state = census_endpoint(endpoint);
+            // Then
+            let pending_state = census_endpoint(&endpoint);
             assert_eq!(pending_state.owned_fds, start.owned_fds + 1, "a pending endpoint holds its FD");
             assert_eq!(pending_state.roots, start.roots, "no resource root exists yet");
             assert_eq!(
@@ -1221,9 +1222,10 @@ mod tests {
             );
             assert_eq!(pending_state.payload_bytes, start.payload_bytes);
 
-            // SAFETY: the test still exclusively owns the live endpoint.
-            unsafe { (*endpoint).write(b"queued-before-open") };
-            let backlogged = census_endpoint(endpoint);
+            // When
+            endpoint.write(b"queued-before-open");
+            let backlogged = census_endpoint(&endpoint);
+            // Then
             assert_eq!(backlogged.owned_fds, start.owned_fds + 1);
             assert_eq!(
                 backlogged.payload_bytes,
@@ -1232,8 +1234,7 @@ mod tests {
             );
             assert_eq!(backlogged.faults, 0);
 
-            // SAFETY: this is the one reconstruction of the pointer returned by create.
-            drop(unsafe { Box::from_raw(endpoint) });
+            drop(endpoint);
             assert_eq!(baseline().owned_fds, start.owned_fds);
         }
 
@@ -1253,27 +1254,27 @@ mod tests {
             let runtime = build_current_thread().expect("failed to build the census test runtime");
             let local = LocalSet::new();
             runtime.block_on(local.run_until(async {
+                // Given
                 let (_reader, writer) = pipe2(OFlag::O_NONBLOCK).expect("failed to create a pipe");
                 fcntl(&writer, FcntlArg::F_SETPIPE_SZ(4096)).expect("failed to size the census test pipe");
                 while nix::unistd::write(&writer, b"x").is_ok() {}
 
-                let start = write_path_report(None, ptr::null_mut());
+                let start = write_path_report(None);
                 let mut state = IoState::default();
                 // No reads: the endpoint under test is the writing end of a pipe.
-                let endpoint = NativeEndpoint::create(OwnedFd::from(writer), ModelLink::Role, false, true);
-                // SAFETY: the endpoint is live and exclusively driven by this test.
-                unsafe { (*endpoint).open(&mut state.context()) };
+                let mut endpoint = NativeEndpoint::create(OwnedFd::from(writer), ModelLink::Role, false, true);
+                endpoint.open(&mut state.context());
 
+                // When
                 let chunk = vec![b'e'; 1024];
-                // SAFETY: the endpoint remains live and exclusively owned here.
-                unsafe { (*endpoint).write(&chunk) };
+                endpoint.write(&chunk);
+                // Then
                 assert_eq!(
-                    // SAFETY: the endpoint remains live for this read-only observation.
-                    unsafe { (*endpoint).pending_write_bytes() },
+                    endpoint.pending_write_bytes(),
                     chunk.len(),
                     "the upstream buffer length must still span the whole chunk"
                 );
-                let queued = write_path_report(Some(&mut state), endpoint);
+                let queued = write_path_report(Some((&mut state, &endpoint)));
                 assert_eq!(
                     queued.payload_bytes - start.payload_bytes,
                     chunk.len(),
@@ -1285,12 +1286,11 @@ mod tests {
 
                 // Service the endpoint until a write attempt has really been refused.
                 for _ in 0..256 {
-                    // SAFETY: no other owner services this live endpoint.
-                    let serviced = unsafe { (*endpoint).service() };
+                    let serviced = endpoint.service();
                     assert_eq!(serviced, [None, None], "a full pipe took output");
                     tokio::task::yield_now().await;
                 }
-                let refused = write_path_report(Some(&mut state), endpoint);
+                let refused = write_path_report(Some((&mut state, &endpoint)));
                 assert_eq!(
                     refused.payload_bytes - start.payload_bytes,
                     chunk.len(),
@@ -1298,8 +1298,7 @@ mod tests {
                 );
                 assert_eq!(refused.faults, 0);
 
-                // SAFETY: this is the one reconstruction of the pointer returned by create.
-                drop(unsafe { Box::from_raw(endpoint) });
+                drop(endpoint);
                 drop(state);
                 assert_eq!(baseline().payload_bytes, start.payload_bytes);
                 assert_eq!(baseline().registrations, start.registrations);
@@ -1311,14 +1310,10 @@ mod tests {
         /// the endpoint's own output buffer, the owner channels, and -- through
         /// `finish` -- the witnesses. The resource table joins in so that any lease
         /// has its task to be checked against.
-        fn write_path_report(
-            state: Option<&mut IoState>,
-            endpoint: *mut NativeEndpoint,
-        ) -> NativeResourceSnapshot {
+        fn write_path_report(state: Option<(&mut IoState, &NativeEndpoint)>) -> NativeResourceSnapshot {
             let mut census = ResourceCensus::new();
-            if let Some(state) = state {
-                // SAFETY: the endpoint outlives every report taken of it below.
-                unsafe { (*endpoint).census(&mut census) };
+            if let Some((state, endpoint)) = state {
+                endpoint.census(&mut census);
                 state
                     .context()
                     .resources()

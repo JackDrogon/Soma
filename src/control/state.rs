@@ -3,20 +3,15 @@ use std::fs::File;
 use std::io::Write;
 use std::mem;
 
-use crate::app::endpoint::{EndpointCloseError, EndpointHandle, NativeEndpoint};
-use crate::app::server_client::Client;
+use crate::app::endpoint::{EndpointCloseError, NativeEndpoint};
 use crate::app::tmux::get_timer;
-use crate::mux::model::PaneKey;
-use crate::mux::window::{Pane, PaneBufferOffset};
+use crate::mux::window::PaneBufferOffset;
 use crate::mux::{PaneId, WindowId};
-use crate::runtime::probe::{self, ControlDecisionReason};
 use crate::runtime::witness::Descriptor;
 use nix::errno::Errno;
 
-use super::ControlCtx;
-use super::output::CONTROL_BUFFER_LOW;
 use super::reply::ControlLine;
-use super::transport::{ControlLifecycle, ControlOutput};
+use super::transport::{ControlEndpoint, ControlLifecycle, ControlOutput};
 
 /// Per-client state for control framing, pane output and endpoint flow.
 pub struct ControlState {
@@ -29,7 +24,7 @@ pub struct ControlState {
     // With CLIENT_CONTROLCONTROL both handles are the same endpoint. Encoding
     // of pending pane output is demand driven: it runs
     // when output is queued while nothing is in flight, and on write progress.
-    pub(super) read_endpoint: EndpointHandle,
+    pub(super) read_endpoint: Option<ControlEndpoint>,
     pub(super) output: ControlOutput,
     pub(super) encode_requested: bool,
     pub(super) read_ready: bool,
@@ -199,7 +194,7 @@ impl ControlState {
             blocks: ControlBlocks::new(),
             next_block_sequence: 0,
             queued_reply_bytes: 0,
-            read_endpoint: EndpointHandle::NULL,
+            read_endpoint: None,
             output: ControlOutput::Unavailable,
             encode_requested: false,
             read_ready: false,
@@ -212,13 +207,14 @@ impl ControlState {
         })
     }
 
-    /// Returns the read and write endpoint handles; immediate output has no write endpoint.
-    pub(crate) fn endpoint_handles(&self) -> [EndpointHandle; 2] {
-        [
-            self.read_endpoint,
-            self.output
-                .endpoint(),
-        ]
+    /// Visits each owned endpoint once; the callback may touch only that endpoint.
+    pub(crate) fn visit_endpoints(&self, mut visit: impl FnMut(&mut NativeEndpoint) -> bool) -> bool {
+        for endpoint in self.endpoints() {
+            if visit(&mut endpoint.borrow_mut()) {
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn append_block(&mut self, kind: ControlBlockKind) -> ControlBlockSequence {
@@ -409,12 +405,9 @@ impl ControlState {
         for pane in pane_ids {
             self.discard_pane_output(pane);
         }
-        let read = self
-            .read_endpoint
-            .get();
-        if !read.is_null() {
-            // SAFETY: the control state owns the read endpoint until the close barrier completes.
-            unsafe { (*read).set_read_enabled(false) };
+        if let Some(read) = &self.read_endpoint {
+            read.borrow_mut()
+                .set_read_enabled(false);
         }
     }
 
@@ -438,15 +431,14 @@ impl ControlState {
     }
 
     pub(super) fn write_queue_bytes(&self) -> usize {
-        let endpoint = self
+        match self
             .output
             .endpoint()
-            .get();
-        if endpoint.is_null() {
-            0
-        } else {
-            // SAFETY: the control state owns its output endpoint until the close barrier completes.
-            unsafe { (*endpoint).pending_write_bytes() }
+        {
+            Some(endpoint) => endpoint
+                .borrow()
+                .pending_write_bytes(),
+            None => 0,
         }
     }
 
@@ -454,8 +446,9 @@ impl ControlState {
         match &mut self.output {
             ControlOutput::Unavailable => {}
             ControlOutput::Endpoint(endpoint) => {
-                // SAFETY: the control state exclusively owns this endpoint output.
-                unsafe { (*endpoint.get()).write(bytes) };
+                endpoint
+                    .borrow_mut()
+                    .write(bytes);
             }
             ControlOutput::Immediate(output) => {
                 let mut sink: &File = &output.file;
@@ -469,18 +462,16 @@ impl ControlState {
         }
     }
 
-    pub(super) fn unique_endpoints(&self) -> Vec<*mut NativeEndpoint> {
-        let [read_handle, write_handle] = self.endpoint_handles();
-        let read = read_handle.get();
-        let write = write_handle.get();
-        let mut endpoints = Vec::with_capacity(2);
-        if !read.is_null() {
-            endpoints.push(read);
-        }
-        if !write.is_null() && write != read {
-            endpoints.push(write);
-        }
-        endpoints
+    pub(super) fn endpoints(&self) -> impl Iterator<Item = &ControlEndpoint> {
+        let read = self
+            .read_endpoint
+            .as_ref();
+        let write = self
+            .output
+            .endpoint()
+            .filter(|write| !read.is_some_and(|read| read.shares_owner(write)));
+        read.into_iter()
+            .chain(write)
     }
 
     pub(super) fn report_close_failure(&mut self, error: &EndpointCloseError) {
@@ -489,201 +480,6 @@ impl ControlState {
             self.close_failure_reported = true;
         }
     }
-}
-
-impl ControlCtx<'_> {
-    fn update_pane<R>(
-        &self,
-        pane: PaneKey,
-        update: impl FnOnce(&mut ControlState, PaneId, PaneBufferOffset) -> R,
-    ) -> Option<R> {
-        self.core
-            .with_registry_mut(|registry| {
-                let pane = registry.pane(pane)?;
-                let pane_id = pane.id;
-                let offset = pane.offset;
-                let state = registry
-                    .client_mut(self.client)?
-                    .control_state_mut()?;
-                Some(update(state, pane_id, offset))
-            })
-    }
-
-    /// Enables output for a pane already tracked by this control client.
-    pub(crate) fn set_pane_on(&self, pane: PaneKey) {
-        let _ = self.update_pane(pane, |state, pane_id, offset| {
-            let Some(control_pane) = state.pane_mut(pane_id) else {
-                return;
-            };
-            if control_pane
-                .flags
-                .contains(ControlPaneFlags::OFF)
-            {
-                control_pane
-                    .flags
-                    .remove(ControlPaneFlags::OFF);
-                control_pane.offset = offset;
-                control_pane.queued = offset;
-            }
-        });
-    }
-
-    /// Disables output for a pane and discards its queued output.
-    pub(crate) fn set_pane_off(&self, pane: PaneKey) {
-        let _ = self.update_pane(pane, |state, pane_id, offset| {
-            state.ensure_pane(pane_id, offset);
-            state.discard_pane_output(pane_id);
-            let control_pane = state
-                .pane_mut(pane_id)
-                .expect("the control pane was just ensured");
-            control_pane.offset = offset;
-            control_pane.queued = offset;
-            control_pane
-                .flags
-                .insert(ControlPaneFlags::OFF);
-        });
-    }
-
-    /// Resumes an explicitly paused pane and reports the transition.
-    pub(crate) fn continue_pane(&self, pane: PaneKey) {
-        let resumed = self
-            .update_pane(pane, |state, pane_id, offset| {
-                let control_pane = state.pane_mut(pane_id)?;
-                if !control_pane
-                    .flags
-                    .contains(ControlPaneFlags::PAUSED)
-                {
-                    return None;
-                }
-                control_pane
-                    .flags
-                    .remove(ControlPaneFlags::PAUSED);
-                control_pane.offset = offset;
-                control_pane.queued = offset;
-                Some(pane_id)
-            })
-            .flatten();
-        let Some(pane_id) = resumed else {
-            return;
-        };
-        self.notify_fmt(|line| write!(line, "%continue {pane_id}"));
-    }
-
-    /// Pauses a pane, discards its queued output and reports the transition.
-    pub(crate) fn pause_pane(&self, pane: PaneKey) {
-        let paused = self
-            .update_pane(pane, |state, pane_id, offset| {
-                let control_pane = state.ensure_pane(pane_id, offset);
-                if control_pane
-                    .flags
-                    .contains(ControlPaneFlags::PAUSED)
-                {
-                    return None;
-                }
-                control_pane
-                    .flags
-                    .insert(ControlPaneFlags::PAUSED);
-                state.discard_pane_output(pane_id);
-                Some(pane_id)
-            })
-            .flatten();
-        let Some(pane_id) = paused else {
-            return;
-        };
-        self.notify_fmt(|line| write!(line, "%pause {pane_id}"));
-    }
-}
-
-impl ControlCtx<'_> {
-    /// Snapshots one pane's control read cursor without exposing state-owned storage.
-    pub(crate) fn pane_offset(&self, pane: PaneId) -> PaneReadState {
-        let Some((no_output, has_state, queue_blocked, pane_state, client_pid, queue_bytes)) = self
-            .core
-            .with_registry(|registry| {
-                let client = registry.client(self.client)?;
-                let state = client.control_state();
-                let queue_bytes = state.map_or(0, ControlState::write_queue_bytes);
-                let pane_state = state
-                    .and_then(|state| state.pane(pane))
-                    .map(|pane| (pane.offset, pane.flags));
-                Some((
-                    client
-                        .flags
-                        .intersects(crate::app::server_client::ClientFlags::CONTROL_NO_OUTPUT),
-                    state.is_some(),
-                    queue_bytes >= CONTROL_BUFFER_LOW,
-                    pane_state,
-                    client
-                        .pid
-                        .as_raw(),
-                    queue_bytes,
-                ))
-            })
-        else {
-            return PaneReadState::default();
-        };
-
-        let observe =
-            |off, reason| probe::observe_control_decision(pane.get(), client_pid, queue_bytes, off, reason);
-        if no_output {
-            observe(false, ControlDecisionReason::NoOutput);
-            return PaneReadState::default();
-        }
-        if !has_state {
-            return PaneReadState::default();
-        }
-        let Some((offset, flags)) = pane_state else {
-            observe(false, ControlDecisionReason::MissingPane);
-            return PaneReadState::default();
-        };
-        if flags.contains(ControlPaneFlags::PAUSED) {
-            observe(false, ControlDecisionReason::Paused);
-            return PaneReadState::default();
-        }
-        if flags.contains(ControlPaneFlags::OFF) {
-            observe(true, ControlDecisionReason::PaneOff);
-            return PaneReadState {
-                offset: None,
-                blocked: true,
-            };
-        }
-
-        let reason = if queue_blocked {
-            ControlDecisionReason::QueueThreshold
-        } else {
-            ControlDecisionReason::QueueBelowThreshold
-        };
-        observe(queue_blocked, reason);
-        PaneReadState {
-            offset: Some(offset),
-            blocked: queue_blocked,
-        }
-    }
-}
-
-pub unsafe fn control_reset_pane(client: *mut Client, pane: *mut Pane) {
-    if (*client)
-        .control_state
-        .is_none()
-    {
-        return;
-    }
-    let pane = &*pane;
-    let state = (*client)
-        .control_state_mut()
-        .expect("control client missing state");
-    if state
-        .pane(pane.id)
-        .is_none()
-    {
-        return;
-    }
-    state.discard_pane_output(pane.id);
-    let control_pane = state
-        .pane_mut(pane.id)
-        .expect("the control pane was checked above");
-    control_pane.offset = pane.offset;
-    control_pane.queued = pane.offset;
 }
 
 /// Reports a refused allocation the way every control object used to report
@@ -703,12 +499,7 @@ fn control_alloc<T>(value: T) -> Box<T> {
     Box::try_new(value).unwrap_or_else(|_| control_out_of_memory(size_of::<T>()))
 }
 
-pub(super) unsafe fn control_core(client: *mut Client) -> crate::app::core::CoreHandle {
-    (*client)
-        .core_handle
-        .expect("control client missing core handle")
-}
-
+#[cfg(soma_internal_resource_probe)]
 impl ControlState {
     pub(super) fn owned_payload(&self) -> (usize, usize) {
         let mut bytes = 0;
@@ -732,29 +523,6 @@ impl ControlState {
     }
 }
 
-impl crate::app::driver::IoContext<'_> {
-    /// Report what the control clients hold themselves, as opposed to what
-    /// they have already handed to an endpoint.
-    pub(crate) fn census_control_clients(&mut self, census: &mut crate::runtime::census::ResourceCensus) {
-        // SAFETY: the registry outlives the role, and a registered client keeps its
-        // control state until control_finalize clears the pointer; the census runs
-        // between turns.
-        unsafe {
-            let clients = self
-                .model_handle()
-                .with_registry(|registry| registry.client_pointers());
-            for client in clients {
-                let Some(state) = (*client).control_state() else {
-                    continue;
-                };
-                let (bytes, storage) = state.owned_payload();
-                census.add_payload(bytes, storage);
-            }
-        }
-        census.cover(crate::runtime::census::OwnerFamily::Control);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -765,266 +533,261 @@ mod tests {
     use super::*;
     use crate::app::log::{log_add_level, log_open};
     use crate::control::reply::{ControlLine, control_notify_line};
-    use crate::control::tests::{OwnedControlState, control_client};
+    use crate::control::tests::control_client;
     use crate::mux::{PaneId, WindowId};
-    use crate::platform::libc_bindings::setenv;
 
     fn control_line(bytes: &[u8]) -> ControlLine {
         ControlLine::new(|line| line.bytes(bytes))
     }
 
+    impl ControlState {
+        fn push_reply(&mut self, bytes: Vec<u8>) -> u64 {
+            self.push_control_line(control_line(&bytes))
+        }
+
+        fn push_control_line(&mut self, line: ControlLine) -> u64 {
+            let charge = line.charge();
+            let sequence = self.append_block(ControlBlockKind::Reply(line));
+            self.queued_reply_bytes += charge;
+            sequence
+        }
+    }
+
     #[test]
     fn an_output_block_carries_no_line() {
-        let state = OwnedControlState::new();
-        unsafe {
-            let sequence = (&mut *state.0).append_block(ControlBlockKind::Output {
-                remaining: 12,
-            });
-            let block = (&*state.0).block(sequence);
-            assert!(matches!(
-                &block.kind,
-                ControlBlockKind::Output {
-                    remaining: 12
-                }
-            ));
-        }
+        let mut state = ControlState::new();
+        let sequence = state.append_block(ControlBlockKind::Output {
+            remaining: 12,
+        });
+        let block = state.block(sequence);
+        assert!(matches!(
+            &block.kind,
+            ControlBlockKind::Output {
+                remaining: 12
+            }
+        ));
     }
 
     #[test]
     fn a_block_gives_up_its_line_once_and_keeps_the_bytes_intact() {
-        let state = OwnedControlState::new();
-        unsafe {
-            let sequence = state.push_reply(b"%begin 1 2 3".to_vec());
-            let block = (&mut *state.0).remove_block(sequence);
-            let ControlBlockKind::Reply(line) = block.kind else {
-                panic!("reply was stored as output")
-            };
-            assert_eq!(line.as_bytes(), b"%begin 1 2 3");
-        }
+        let mut state = ControlState::new();
+        let sequence = state.push_reply(b"%begin 1 2 3".to_vec());
+        let block = state.remove_block(sequence);
+        let ControlBlockKind::Reply(line) = block.kind else {
+            panic!("reply was stored as output")
+        };
+        assert_eq!(line.as_bytes(), b"%begin 1 2 3");
     }
 
     #[test]
     fn freeing_a_block_that_still_holds_its_line_refunds_the_charge() {
-        let state = OwnedControlState::new();
-        unsafe {
-            let sequence = state.push_reply(b"%output %1 hi".to_vec());
-            assert_eq!((*state.0).queued_reply_bytes, b"%output %1 hi".len() + 1);
-            (&mut *state.0).remove_block(sequence);
-            assert_eq!((*state.0).queued_reply_bytes, 0);
-            assert!(
-                (*state.0)
-                    .blocks
-                    .is_empty()
-            );
-        }
+        let mut state = ControlState::new();
+        let sequence = state.push_reply(b"%output %1 hi".to_vec());
+        assert_eq!(state.queued_reply_bytes, b"%output %1 hi".len() + 1);
+        state.remove_block(sequence);
+        assert_eq!(state.queued_reply_bytes, 0);
+        assert!(
+            state
+                .blocks
+                .is_empty()
+        );
     }
 
     #[test]
     fn removing_a_middle_block_keeps_the_remaining_global_order() {
-        let state = OwnedControlState::new();
-        unsafe {
-            let first = (&mut *state.0).append_block(ControlBlockKind::Output {
-                remaining: 8,
-            });
-            let removed = (&mut *state.0).append_block(ControlBlockKind::Output {
-                remaining: 16,
-            });
-            let last = (&mut *state.0).append_block(ControlBlockKind::Output {
-                remaining: 32,
-            });
-            (&mut *state.0).remove_block(removed);
-            let sequences: Vec<u64> = (*state.0)
-                .blocks
-                .iter()
-                .map(|(sequence, _)| *sequence)
-                .collect();
-            assert_eq!(sequences, [first, last]);
-        }
+        let mut state = ControlState::new();
+        let first = state.append_block(ControlBlockKind::Output {
+            remaining: 8,
+        });
+        let removed = state.append_block(ControlBlockKind::Output {
+            remaining: 16,
+        });
+        let last = state.append_block(ControlBlockKind::Output {
+            remaining: 32,
+        });
+        state.remove_block(removed);
+        let sequences: Vec<u64> = state
+            .blocks
+            .iter()
+            .map(|(sequence, _)| *sequence)
+            .collect();
+        assert_eq!(sequences, [first, last]);
     }
 
     #[test]
     fn pending_pane_iteration_rechecks_the_index_after_removing_the_current_pane() {
-        let state = OwnedControlState::new();
-        unsafe {
-            for pane in [7, 9, 11] {
-                let pane_id = PaneId::new(pane);
-                (*state.0)
-                    .panes
-                    .register(
-                        pane_id,
-                        Box::new(ControlPane {
-                            offset: PaneBufferOffset {
-                                used: 0,
-                            },
-                            queued: PaneBufferOffset {
-                                used: 0,
-                            },
-                            flags: ControlPaneFlags::empty(),
-                            pending: false,
-                            blocks: VecDeque::new(),
-                        }),
-                    );
-            }
-            (&mut *state.0).queue_pending_pane(PaneId::new(7));
-            (&mut *state.0).queue_pending_pane(PaneId::new(9));
-            (&mut *state.0).queue_pending_pane(PaneId::new(11));
-            (&mut *state.0).queue_pending_pane(PaneId::new(7));
-            assert_eq!(
-                (*state.0)
-                    .pending_panes
-                    .iter()
-                    .copied()
-                    .collect::<Vec<_>>(),
-                [PaneId::new(7), PaneId::new(9), PaneId::new(11)]
-            );
-
-            let mut visited = Vec::new();
-            let mut index = 0;
-            while index
-                < (*state.0)
-                    .pending_panes
-                    .len()
-            {
-                let control_state = &*state.0;
-                let pane = control_state.pending_panes[index];
-                visited.push(pane);
-                if pane == PaneId::new(9) {
-                    index += 1;
-                } else {
-                    (&mut *state.0).remove_pending_pane(index);
-                }
-            }
-            assert_eq!(visited, [PaneId::new(7), PaneId::new(9), PaneId::new(11)]);
-            assert_eq!(
-                (*state.0)
-                    .pending_panes
-                    .iter()
-                    .copied()
-                    .collect::<Vec<_>>(),
-                [PaneId::new(9)]
-            );
-            assert!(
-                !(*state.0)
-                    .panes
-                    .get(PaneId::new(7))
-                    .unwrap()
-                    .pending
-            );
-            assert!(
-                (*state.0)
-                    .panes
-                    .get(PaneId::new(9))
-                    .unwrap()
-                    .pending
-            );
-            assert!(
-                !(*state.0)
-                    .panes
-                    .get(PaneId::new(11))
-                    .unwrap()
-                    .pending
-            );
-            (&mut *state.0).remove_pending_pane(0);
-            assert!(
-                (*state.0)
-                    .pending_panes
-                    .is_empty()
-            );
-            assert!(
-                !(*state.0)
-                    .panes
-                    .get(PaneId::new(9))
-                    .unwrap()
-                    .pending
-            );
+        let mut state = ControlState::new();
+        for pane in [7, 9, 11] {
+            let pane_id = PaneId::new(pane);
+            state
+                .panes
+                .register(
+                    pane_id,
+                    Box::new(ControlPane {
+                        offset: PaneBufferOffset {
+                            used: 0,
+                        },
+                        queued: PaneBufferOffset {
+                            used: 0,
+                        },
+                        flags: ControlPaneFlags::empty(),
+                        pending: false,
+                        blocks: VecDeque::new(),
+                    }),
+                );
         }
+        state.queue_pending_pane(PaneId::new(7));
+        state.queue_pending_pane(PaneId::new(9));
+        state.queue_pending_pane(PaneId::new(11));
+        state.queue_pending_pane(PaneId::new(7));
+        assert_eq!(
+            state
+                .pending_panes
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [PaneId::new(7), PaneId::new(9), PaneId::new(11)]
+        );
+
+        let mut visited = Vec::new();
+        let mut index = 0;
+        while index
+            < state
+                .pending_panes
+                .len()
+        {
+            let pane = state.pending_panes[index];
+            visited.push(pane);
+            if pane == PaneId::new(9) {
+                index += 1;
+            } else {
+                state.remove_pending_pane(index);
+            }
+        }
+        assert_eq!(visited, [PaneId::new(7), PaneId::new(9), PaneId::new(11)]);
+        assert_eq!(
+            state
+                .pending_panes
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [PaneId::new(9)]
+        );
+        assert!(
+            !state
+                .panes
+                .get(PaneId::new(7))
+                .unwrap()
+                .pending
+        );
+        assert!(
+            state
+                .panes
+                .get(PaneId::new(9))
+                .unwrap()
+                .pending
+        );
+        assert!(
+            !state
+                .panes
+                .get(PaneId::new(11))
+                .unwrap()
+                .pending
+        );
+        state.remove_pending_pane(0);
+        assert!(
+            state
+                .pending_panes
+                .is_empty()
+        );
+        assert!(
+            !state
+                .panes
+                .get(PaneId::new(9))
+                .unwrap()
+                .pending
+        );
     }
 
     #[test]
     fn deferred_notifications_are_released_with_the_state_that_owns_them() {
-        let state = OwnedControlState::new();
-        unsafe {
-            (*state.0)
+        let mut state = ControlState::new();
+        state
+            .deferred
+            .push_back(control_line(b"%window-add @1"));
+        state
+            .deferred
+            .push_back(control_line(b"%unlinked-window-add @2"));
+        let flushed: Vec<ControlLine> = mem::take(&mut state.deferred)
+            .into_iter()
+            .collect();
+        assert_eq!(flushed[0].as_bytes(), b"%window-add @1");
+        assert_eq!(flushed[1].as_bytes(), b"%unlinked-window-add @2");
+        assert!(
+            state
                 .deferred
-                .push_back(control_line(b"%window-add @1"));
-            (*state.0)
-                .deferred
-                .push_back(control_line(b"%unlinked-window-add @2"));
-            let flushed: Vec<ControlLine> = mem::take(&mut (*state.0).deferred)
-                .into_iter()
-                .collect();
-            assert_eq!(flushed[0].as_bytes(), b"%window-add @1");
-            assert_eq!(flushed[1].as_bytes(), b"%unlinked-window-add @2");
-            assert!(
-                (*state.0)
-                    .deferred
-                    .is_empty()
-            );
-        }
+                .is_empty()
+        );
     }
 
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn every_line_a_control_client_still_holds_is_counted_once_with_its_storage() {
-        let state = OwnedControlState::new();
-        unsafe {
-            assert_eq!((&*state.0).owned_payload(), (0, 0));
-            let deferred = control_line(b"%window-add @1");
-            let queued = b"%begin 1 2 3".to_vec();
-            let expected = (
-                deferred
-                    .as_bytes()
-                    .len()
-                    + queued.len(),
-                deferred.capacity() + queued.capacity(),
-            );
-            (*state.0)
-                .deferred
-                .push_back(deferred);
-            state.push_reply(queued);
-            assert_eq!((&*state.0).owned_payload(), expected);
-        }
+        let mut state = ControlState::new();
+        assert_eq!(state.owned_payload(), (0, 0));
+        let deferred = control_line(b"%window-add @1");
+        let queued = b"%begin 1 2 3".to_vec();
+        let expected = (
+            deferred
+                .as_bytes()
+                .len()
+                + queued.len(),
+            deferred.capacity() + queued.capacity(),
+        );
+        state
+            .deferred
+            .push_back(deferred);
+        state.push_reply(queued);
+        assert_eq!(state.owned_payload(), expected);
     }
 
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn a_deferred_line_handed_to_a_block_is_not_counted_on_both_sides() {
-        let state = OwnedControlState::new();
-        unsafe {
-            (*state.0)
-                .deferred
-                .push_back(control_line(b"%window-add @1"));
-            let held = (&*state.0).owned_payload();
-            let line = (*state.0)
-                .deferred
-                .pop_front()
-                .expect("line was deferred");
-            state.push_control_line(line);
-            assert_eq!((&*state.0).owned_payload(), held);
-        }
+        let mut state = ControlState::new();
+        state
+            .deferred
+            .push_back(control_line(b"%window-add @1"));
+        let held = state.owned_payload();
+        let line = state
+            .deferred
+            .pop_front()
+            .expect("line was deferred");
+        state.push_control_line(line);
+        assert_eq!(state.owned_payload(), held);
     }
 
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn an_output_block_leaves_its_bytes_to_the_pane_that_still_holds_them() {
-        let state = OwnedControlState::new();
-        unsafe {
-            (&mut *state.0).append_block(ControlBlockKind::Output {
-                remaining: 4096,
-            });
-            assert_eq!((&*state.0).owned_payload(), (0, 0));
-        }
+        let mut state = ControlState::new();
+        state.append_block(ControlBlockKind::Output {
+            remaining: 4096,
+        });
+        assert_eq!(state.owned_payload(), (0, 0));
     }
 
+    #[cfg(soma_internal_resource_probe)]
     #[test]
     fn flushing_and_finalising_release_every_line_the_client_held() {
-        let state = OwnedControlState::new();
-        unsafe {
-            (*state.0)
-                .deferred
-                .push_back(control_line(b"%window-add @1"));
-            let sequence = state.push_reply(b"%begin 1 2 3".to_vec());
-            (&mut *state.0).remove_block(sequence);
-            assert_eq!((*state.0).queued_reply_bytes, 0);
-            assert_eq!((&*state.0).owned_payload(), (14, 14));
-        }
+        let mut state = ControlState::new();
+        state
+            .deferred
+            .push_back(control_line(b"%window-add @1"));
+        let sequence = state.push_reply(b"%begin 1 2 3".to_vec());
+        state.remove_block(sequence);
+        assert_eq!(state.queued_reply_bytes, 0);
+        assert_eq!(state.owned_payload(), (14, 14));
     }
 
     const CHILD_ENV: &str = "SOMA_CONTROL_ALLOC_FAILURE_CHILD";
@@ -1299,17 +1062,7 @@ mod tests {
     }
 
     fn arm_interposer() {
-        unsafe {
-            setenv(
-                b"SOMA_CONTROL_ALLOC_ARMED\0"
-                    .as_ptr()
-                    .cast(),
-                b"1\0"
-                    .as_ptr()
-                    .cast(),
-                1,
-            );
-        }
+        crate::platform::alloc_failure_harness::arm_interposer();
     }
 
     fn deferred_reserve_malloc_size() -> usize {
@@ -1355,38 +1108,35 @@ mod tests {
                 mark_proceeded();
             }
             Site::Block => {
-                let state = Box::into_raw(ControlState::new());
+                let mut state = ControlState::new();
                 arm_interposer();
-                let sequence = unsafe {
-                    (&mut *state).append_block(ControlBlockKind::Output {
-                        remaining: 12,
-                    })
-                };
+                let sequence = state.append_block(ControlBlockKind::Output {
+                    remaining: 12,
+                });
                 assert_eq!(
-                    unsafe {
-                        (*state)
-                            .blocks
-                            .front()
-                            .map(|(sequence, _)| *sequence)
-                    },
+                    state
+                        .blocks
+                        .front()
+                        .map(|(sequence, _)| *sequence),
                     Some(sequence)
                 );
                 mark_proceeded();
             }
             Site::Reserve => {
-                let state = Box::into_raw(ControlState::new());
+                let mut state = ControlState::new();
+                state.guard_depth = 1;
                 let client = control_client(state);
-                unsafe {
-                    (*state).guard_depth = 1;
-                    let line = ControlLine::new(|line| line.bytes(MARKER.as_bytes()));
-                    control_notify_line(&mut *client, line);
-                    assert_eq!(
-                        (*state)
-                            .deferred
-                            .len(),
-                        1
-                    );
-                }
+                let mut client = client;
+                let line = ControlLine::new(|line| line.bytes(MARKER.as_bytes()));
+                control_notify_line(&mut client, line);
+                assert_eq!(
+                    client
+                        .control_state()
+                        .unwrap()
+                        .deferred
+                        .len(),
+                    1
+                );
                 mark_proceeded();
             }
             Site::Pane | Site::PaneRegistry => {

@@ -1,254 +1,471 @@
 use super::*;
+use crate::ui::prompt::{PromptInputCallback, PromptOptions};
+use bstr::BString;
+use std::cell::Cell as ValueCell;
 
-#[derive(Copy, Clone)]
-#[repr(C)]
+#[derive(Default)]
+pub(crate) struct PanePromptSpec<'a> {
+    pub(crate) target: Option<FindState>,
+    pub(crate) message: &'a [u8],
+    pub(crate) input: &'a [u8],
+    pub(crate) flags: i32,
+    pub(crate) kind: PromptKind,
+}
+
 pub struct PanePrompt {
-    pub wp_id: u32,
-    model: ModelHandle,
-    client: Option<ClientKey>,
-    pub r#type: PromptKind,
+    client: ValueCell<Option<ClientKey>>,
+    kind: PromptKind,
 }
 
-unsafe fn window_pane_prompt_free_callback(
-    prompt_data_pointer: *mut PanePrompt,
-    on_free: Option<Box<dyn FnOnce()>>,
-) {
-    let core = (*prompt_data_pointer)
-        .model
-        .state();
-    let pane_pointer = window_pane_find_by_id(core, PaneId::new((*prompt_data_pointer).wp_id));
-    if !pane_pointer.is_null() {
-        let owns_prompt_data = match (*pane_pointer)
-            .prompt_data
-            .as_deref()
-        {
-            Some(prompt_data) => ptr::eq(prompt_data, prompt_data_pointer),
-            None => false,
+/// Prompt operations keep pane ownership visible while callbacks re-enter the registry.
+pub(crate) struct PanePrompts<'a> {
+    core: &'a CoreState,
+}
+
+impl<'a> PanePrompts<'a> {
+    pub(crate) fn new(core: &'a CoreState) -> Self {
+        Self {
+            core,
+        }
+    }
+
+    fn input(&self, key: PaneKey) -> PromptInput<'a, impl FnMut(&mut dyn FnMut(&mut Prompt))> {
+        let core = self.core;
+        PromptInput::new(core, move |edit: &mut dyn FnMut(&mut Prompt)| {
+            core.with_registry_mut(|registry| {
+                if let Some(pane) = registry.pane_mut(key)
+                    && let Some(prompt) = pane
+                        .prompt
+                        .as_deref_mut()
+                {
+                    edit(prompt);
+                }
+            });
+        })
+    }
+
+    pub(crate) fn set(
+        &self,
+        pane_key: PaneKey,
+        client: Option<ClientKey>,
+        spec: PanePromptSpec<'_>,
+        mut input_callback: PromptInputCallback,
+        on_free: Option<Box<dyn FnOnce()>>,
+    ) {
+        let core = self.core;
+        let session = core.with_registry(|registry| {
+            client
+                .and_then(|key| registry.client(key))
+                .and_then(Client::session_key)
+        });
+        let owner = match session {
+            Some(session) => OptionOwner::Session(session),
+            None => OptionOwner::GlobalSession,
         };
-        if owns_prompt_data {
-            let prompt_data = (*pane_pointer)
-                .prompt_data
-                .take()
-                .expect("pane prompt data disappeared");
-            let _ = Box::into_raw(prompt_data);
-        }
+        window_pane_clear_prompt(core, pane_key);
+        let mut options = PromptOptions {
+            target: spec.target,
+            prompt: BString::from(spec.message),
+            input: BString::from(spec.input),
+            flags: spec.flags,
+            kind: spec.kind,
+            ..PromptOptions::from_options(core, owner)
+        };
+        let data = Rc::new(PanePrompt {
+            client: ValueCell::new(client),
+            kind: spec.kind,
+        });
+        let input_data = Rc::clone(&data);
+        let cleanup_data = Rc::clone(&data);
+        let cleanup = core.cleanup_token();
+        options.callbacks = Some(PromptCallbacks {
+            input: Some(Box::new(move |core, input, key| {
+                let client = input_data
+                    .client
+                    .get()
+                    .filter(|&key| {
+                        core.with_registry(|registry| {
+                            registry
+                                .client(key)
+                                .is_some()
+                        })
+                    });
+                input_callback(core, client, input, key)
+            })),
+            on_free: Some(Box::new(move || {
+                if let Some(core) = cleanup.upgrade() {
+                    core.with_registry_mut(|registry| {
+                        if let Some(pane) = registry.pane_mut(pane_key)
+                            && pane
+                                .prompt_data
+                                .as_ref()
+                                .is_some_and(|data| Rc::ptr_eq(data, &cleanup_data))
+                        {
+                            pane.prompt_data = None;
+                        }
+                    });
+                }
+                if let Some(on_free) = on_free {
+                    on_free();
+                }
+            })),
+        });
+        let kind = options.kind;
+        let prompt = prompt_create(core, options);
+        let replaced = core.with_registry_mut(|registry| {
+            let pane = registry
+                .pane_mut(pane_key)
+                .expect("prompt pane disappeared");
+            let replaced = pane
+                .prompt
+                .replace(prompt);
+            pane.prompt_data = Some(data);
+            pane.flags
+                .insert(PaneFlags::REDRAW);
+            replaced
+        });
+        // Cleanup may have installed another prompt; its destructor must not run under the commit borrow.
+        drop(replaced);
+        self.input(pane_key)
+            .incremental_start();
+        window_fire_pane_prompt(core, PanePromptNotification::Opened, pane_key, kind);
     }
-    if let Some(on_free) = on_free {
-        on_free();
-    }
-    drop(Box::from_raw(prompt_data_pointer));
-}
 
-pub unsafe fn window_pane_set_prompt(
-    pane_pointer: *mut Pane,
-    client_pointer: *mut Client,
-    target: *const FindState,
-    message: *const c_char,
-    input: *const c_char,
-    mut input_callback: StatusPromptInputCallback,
-    on_free: Option<Box<dyn FnOnce()>>,
-    flags: i32,
-    prompt_kind: PromptKind,
-) {
-    let session_pointer = if client_pointer.is_null() {
-        ptr::null_mut()
-    } else {
-        (*client_pointer).session()
-    };
-    let mut create_data = PromptCreateOptions {
-        core: (*pane_pointer).model(),
-        fs: ptr::null(),
-        prompt: ptr::null(),
-        input: ptr::null(),
-        r#type: PromptKind::PROMPT_TYPE_COMMAND,
-        flags: 0,
-        style: Cell::ZEROED,
-        command_style: Cell::ZEROED,
-        style_str: ptr::null(),
-        command_style_str: ptr::null(),
-        cstyle: CursorStyle::Default,
-        command_cstyle: CursorStyle::Default,
-        ccolour: Colour::Basic(AnsiColour::Black),
-        command_ccolour: Colour::Basic(AnsiColour::Black),
-        cmode: ScreenMode::empty(),
-        command_cmode: ScreenMode::empty(),
-        message_format: ptr::null(),
-        keys: 0,
-        word_separators: ptr::null(),
-        callbacks: None,
-    };
-    window_pane_clear_prompt(pane_pointer);
-    let model = (*pane_pointer).model();
-    let client = client_pointer
-        .as_ref()
-        .and_then(|client| client.model_key);
-    let mut data = Box::new(PanePrompt {
-        wp_id: (*pane_pointer)
-            .id
-            .get(),
-        model,
-        client,
-        r#type: prompt_kind,
-    });
-    let prompt_data_pointer = data.as_mut() as *mut PanePrompt;
-    prompt_set_options(&raw mut create_data, session_pointer);
-    create_data.fs = target;
-    create_data.prompt = message;
-    create_data.input = input;
-    create_data.r#type = prompt_kind;
-    create_data.flags = flags;
-    create_data.callbacks = Some(PromptCallbacks {
-        input: Some(Box::new(move |input, key| {
-            let prompt_data = &*prompt_data_pointer;
-            let client = match prompt_data.client {
-                Some(client_key) => prompt_data
-                    .model
-                    .with_registry(|registry| {
-                        registry
-                            .client(client_key)
-                            .map(|client| ptr::from_ref(client).cast_mut())
-                    })
-                    .unwrap_or(ptr::null_mut()),
-                None => ptr::null_mut(),
-            };
-            input_callback(client, input, key)
-        })),
-        on_free: Some(Box::new(move || window_pane_prompt_free_callback(prompt_data_pointer, on_free))),
-    });
-    (*pane_pointer).prompt = Some(Box::from_raw(prompt_create(&mut create_data)));
-    (*pane_pointer).prompt_data = Some(data);
-    (*pane_pointer)
-        .flags
-        .insert(PaneFlags::REDRAW);
-    prompt_incremental_start((*pane_pointer).prompt_ptr());
-    window_fire_pane_prompt(PanePromptNotification::Opened, pane_pointer, prompt_kind);
-}
+    pub(crate) fn update(&self, key: PaneKey, message: &[u8], input: &[u8]) {
+        let target = self
+            .core
+            .with_registry_mut(|registry| {
+                let prompt = registry
+                    .pane_mut(key)?
+                    .prompt
+                    .as_deref_mut()?;
+                let target = prompt.update_target();
+                prompt.set_message(message);
+                Some(target)
+            });
+        let Some((target, no_format)) = target else { return };
+        let input = crate::ui::prompt::prompt_update_input(self.core, &target, no_format, input);
+        self.core
+            .with_registry_mut(|registry| {
+                if let Some(pane) = registry.pane_mut(key)
+                    && let Some(prompt) = pane
+                        .prompt
+                        .as_deref_mut()
+                {
+                    prompt.update_input(
+                        self.core
+                            .utf8(),
+                        &input,
+                    );
+                    pane.flags
+                        .insert(PaneFlags::REDRAW);
+                }
+            });
+    }
 
-pub unsafe fn window_pane_clear_prompt(pane_pointer: *mut Pane) {
-    let Some(prompt) = (*pane_pointer)
-        .prompt
-        .take()
-    else {
-        return;
-    };
-    let prompt_kind = match (*pane_pointer)
-        .prompt_data
-        .as_ref()
-    {
-        Some(data) => data.r#type,
-        None => PromptKind::PROMPT_TYPE_INVALID,
-    };
-    if let Some(data) = (*pane_pointer)
-        .prompt_data
-        .take()
-    {
-        let _ = Box::into_raw(data);
-    }
-    drop(prompt);
-    (*pane_pointer)
-        .flags
-        .insert(PaneFlags::REDRAW);
-    if !(*pane_pointer)
-        .flags
-        .contains(PaneFlags::DESTROYED)
-    {
-        window_fire_pane_prompt(PanePromptNotification::Closed, pane_pointer, prompt_kind);
-    }
-}
-
-pub unsafe fn window_pane_has_prompt(pane_pointer: *mut Pane) -> i32 {
-    (*pane_pointer)
-        .prompt
-        .is_some() as i32
-}
-
-pub unsafe fn window_pane_update_prompt(pane_pointer: *mut Pane, message: *const c_char, input: *const c_char) {
-    if (*pane_pointer)
-        .prompt
-        .is_some()
-    {
-        prompt_update((*pane_pointer).prompt_ptr(), message, input);
-        (*pane_pointer)
-            .flags
-            .insert(PaneFlags::REDRAW);
-    }
-}
-
-pub unsafe fn window_pane_prompt_key(
-    mut pane_pointer: *mut Pane,
-    client_pointer: *mut Client,
-    key: Key,
-    mouse: *mut MouseEvent,
-) -> PromptKeyResult {
-    let prompt_pointer = (*pane_pointer).prompt_ptr();
-    let prompt_data_pointer = match (*pane_pointer)
-        .prompt_data
-        .as_deref_mut()
-    {
-        Some(prompt_data) => prompt_data,
-        None => ptr::null_mut(),
-    };
-    let pane_id = (*pane_pointer)
-        .id
-        .get();
-    let mut x = 0;
-    let mut y = 0;
-    let mut redraw = 0;
-    if prompt_pointer.is_null() {
-        return PromptKeyResult::PROMPT_KEY_NOT_HANDLED;
-    }
-    if !prompt_data_pointer.is_null() {
-        (*prompt_data_pointer).client = client_pointer
-            .as_ref()
-            .and_then(|client| client.model_key);
-    }
-    let result = if key.is_mouse() {
-        if mouse.is_null()
-            || (*mouse).button & MOUSE_MASK_BUTTONS as u32 != MOUSE_BUTTON_1 as u32
-            || (*mouse).button & MOUSE_MASK_DRAG as u32 != 0
-            || (*mouse).button & MOUSE_MASK_BUTTONS as u32 == 3
-            || cmd_mouse_at(pane_pointer, mouse, &raw mut x, &raw mut y, 0) != 0
-        {
-            PromptKeyResult::PROMPT_KEY_NOT_HANDLED
-        } else {
-            let prompt_y = if !client_pointer.is_null() && status_at_line(client_pointer) == 0 {
-                0
-            } else {
-                (*pane_pointer).sy - 1
-            };
-            if y == prompt_y {
-                prompt_mouse(prompt_pointer, x, 0, (*pane_pointer).sx, &raw mut redraw)
-            } else {
-                PromptKeyResult::PROMPT_KEY_NOT_HANDLED
+    pub(crate) fn key(
+        &self,
+        pane_key: PaneKey,
+        client: Option<ClientKey>,
+        key: Key,
+        mouse: Option<&MouseEvent>,
+    ) -> PromptKeyResult {
+        let mouse_valid = key.is_mouse()
+            && mouse.is_some_and(|mouse| {
+                mouse.button & MOUSE_MASK_BUTTONS as u32 == MOUSE_BUTTON_1 as u32
+                    && mouse.button & MOUSE_MASK_DRAG as u32 == 0
+            });
+        let snapshot = self
+            .core
+            .with_registry(|registry| {
+                let pane = registry.pane(pane_key)?;
+                let prompt = pane
+                    .prompt
+                    .as_deref()?;
+                if let Some(data) = pane
+                    .prompt_data
+                    .as_ref()
+                {
+                    data.client
+                        .set(client);
+                }
+                let position = if mouse_valid {
+                    mouse.and_then(|mouse| pane.mouse_position(mouse, false))
+                } else {
+                    None
+                };
+                let top = mouse_valid
+                    && client
+                        .and_then(|key| registry.client(key))
+                        .is_some_and(|client| {
+                            !client
+                                .flags
+                                .intersects(
+                                    crate::app::server_client::ClientFlags::STATUS_OFF
+                                        | crate::app::server_client::ClientFlags::CONTROL,
+                                )
+                                && client
+                                    .session_key()
+                                    .and_then(|key| registry.session(key))
+                                    .is_some_and(|session| session.statusat == 0)
+                        });
+                Some((prompt.identity(), position, pane.sx, pane.sy, top))
+            });
+        let Some((identity, position, width, height, top)) = snapshot else {
+            return PromptKeyResult::PROMPT_KEY_NOT_HANDLED;
+        };
+        let mut redraw = 0;
+        let result = if key.is_mouse() {
+            match (mouse, position) {
+                (Some(mouse), Some((x, y)))
+                    if mouse.button & MOUSE_MASK_BUTTONS as u32 == MOUSE_BUTTON_1 as u32
+                        && mouse.button & MOUSE_MASK_DRAG as u32 == 0
+                        && y == if top { 0 } else { height - 1 } =>
+                {
+                    self.input(pane_key)
+                        .mouse(x, 0, width, &mut redraw)
+                }
+                _ => PromptKeyResult::PROMPT_KEY_NOT_HANDLED,
             }
+        } else {
+            self.input(pane_key)
+                .handle_key(key, &mut redraw)
+        };
+        let close = self
+            .core
+            .with_registry_mut(|registry| {
+                let pane = registry.pane_mut(pane_key)?;
+                let same = pane
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|prompt| prompt.has_identity(&identity));
+                if same
+                    && let Some(data) = pane
+                        .prompt_data
+                        .as_ref()
+                {
+                    data.client
+                        .set(None);
+                }
+                if redraw != 0 || !same {
+                    pane.flags
+                        .insert(PaneFlags::REDRAW);
+                }
+                Some(
+                    same && (result == PromptKeyResult::PROMPT_KEY_CLOSE
+                        || pane
+                            .prompt
+                            .as_ref()
+                            .is_some_and(|prompt| prompt_closed(prompt))),
+                )
+            });
+        if close == Some(true) {
+            window_pane_clear_prompt(self.core, pane_key);
         }
-    } else {
-        prompt_key(prompt_pointer, key, &raw mut redraw)
-    };
-    let core = (*pane_pointer).model();
-    pane_pointer = window_pane_find_by_id(core.state(), PaneId::new(pane_id));
-    if pane_pointer.is_null() {
-        return result;
+        result
     }
-    let owns_prompt_data = match (*pane_pointer)
-        .prompt_data
-        .as_deref_mut()
-    {
-        Some(prompt_data) => ptr::eq(prompt_data, prompt_data_pointer),
-        None => false,
-    };
-    if !prompt_data_pointer.is_null() && owns_prompt_data {
-        (*prompt_data_pointer).client = None;
-    }
-    if ptr::addr_eq((*pane_pointer).prompt_ptr(), prompt_pointer)
-        && (result.0 == PromptKeyResult::PROMPT_KEY_CLOSE.0 || prompt_closed(prompt_pointer) != 0)
-    {
-        window_pane_clear_prompt(pane_pointer);
-    }
-    if redraw != 0 || !ptr::addr_eq((*pane_pointer).prompt_ptr(), prompt_pointer) {
-        (*pane_pointer)
-            .flags
+}
+
+pub fn window_pane_clear_prompt(core: &CoreState, key: PaneKey) {
+    let prompt = core.with_registry_mut(|registry| {
+        let pane = registry.pane_mut(key)?;
+        let prompt = pane
+            .prompt
+            .take()?;
+        let kind = match pane
+            .prompt_data
+            .as_ref()
+        {
+            Some(data) => data.kind,
+            None => PromptKind::PROMPT_TYPE_INVALID,
+        };
+        pane.prompt_data = None;
+        Some((prompt, kind))
+    });
+    let Some((prompt, kind)) = prompt else { return };
+    drop(prompt);
+    let notify = core.with_registry_mut(|registry| {
+        let pane = registry.pane_mut(key)?;
+        pane.flags
             .insert(PaneFlags::REDRAW);
+        Some(
+            !pane
+                .flags
+                .contains(PaneFlags::DESTROYED),
+        )
+    });
+    if notify == Some(true) {
+        window_fire_pane_prompt(core, PanePromptNotification::Closed, key, kind);
     }
-    result
+}
+
+pub fn window_pane_has_prompt(pane: &Pane) -> bool {
+    pane.prompt
+        .is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell as Flag;
+
+    mod admission {
+        use super::*;
+
+        /// Given a pane without a prompt, when input or an update arrives, then neither creates one.
+        #[test]
+        fn an_absent_prompt_ignores_keys_and_updates() {
+            // Given
+            let core = crate::app::core::test_core();
+            let pane = core.with_registry_mut(|registry| {
+                let mut pane = Box::new(Pane::empty());
+                pane.model = Some(core.handle());
+                PaneRecordsMut::new(registry).create_pane(pane)
+            });
+
+            // When
+            let prompts = PanePrompts::new(&core);
+            prompts.update(pane, b"new", b"");
+            let result = prompts.key(pane, None, Key::from_char('x'), None);
+
+            // Then
+            assert_eq!(result.0, PromptKeyResult::PROMPT_KEY_NOT_HANDLED.0);
+            core.with_registry(|registry| {
+                let pane = registry
+                    .pane(pane)
+                    .unwrap();
+                assert!(
+                    pane.prompt
+                        .is_none(),
+                    "an update must not install a missing prompt"
+                );
+                assert!(
+                    !pane
+                        .flags
+                        .contains(PaneFlags::REDRAW),
+                    "ignored input must not request redraw"
+                );
+            });
+        }
+
+        /// Given a prompt, when a mouse key lacks an event, then the prompt remains installed.
+        #[test]
+        fn a_mouse_key_without_an_event_is_not_handled() {
+            // Given
+            let core = crate::app::core::test_core();
+            let pane = core.with_registry_mut(|registry| {
+                let mut pane = Box::new(Pane::empty());
+                pane.model = Some(core.handle());
+                PaneRecordsMut::new(registry).create_pane(pane)
+            });
+            let prompt = prompt_create(
+                &core,
+                PromptOptions {
+                    callbacks: Some(PromptCallbacks {
+                        input: None,
+                        on_free: None,
+                    }),
+                    ..Default::default()
+                },
+            );
+            core.with_registry_mut(|registry| {
+                registry
+                    .pane_mut(pane)
+                    .unwrap()
+                    .prompt = Some(prompt)
+            });
+
+            // When
+            let result = PanePrompts::new(&core).key(pane, None, Key::MOUSE, None);
+
+            // Then
+            assert_eq!(result.0, PromptKeyResult::PROMPT_KEY_NOT_HANDLED.0);
+            assert!(
+                core.with_registry(|registry| registry
+                    .pane(pane)
+                    .unwrap()
+                    .prompt
+                    .is_some()),
+                "invalid mouse input must keep the prompt"
+            );
+        }
+    }
+
+    mod teardown {
+        use super::*;
+
+        /// Given a pane prompt, when cleared, then its owner is removed and freed before the close event.
+        #[test]
+        fn the_free_callback_precedes_the_reentrant_close_notification() {
+            // Given
+            let core = crate::app::core::test_core();
+            let pane = core.with_registry_mut(|registry| {
+                let mut window = Box::new(window_empty());
+                window.model = Some(core.handle());
+                window
+                    .layout
+                    .model = Some(core.handle());
+                let window = WindowRegistryMut::new(registry).create_window(window);
+                registry
+                    .pin_window(window)
+                    .unwrap();
+                let mut pane = Box::new(Pane::empty());
+                pane.model = Some(core.handle());
+                pane.window = Some(window);
+                let pane = PaneRecordsMut::new(registry).create_pane(pane);
+                registry
+                    .window_mut(window)
+                    .unwrap()
+                    .panes
+                    .push(pane);
+                pane
+            });
+            let freed = Rc::new(Flag::new(false));
+            let on_free = Rc::clone(&freed);
+            let prompt = prompt_create(
+                &core,
+                PromptOptions {
+                    callbacks: Some(PromptCallbacks {
+                        input: None,
+                        on_free: Some(Box::new(move || on_free.set(true))),
+                    }),
+                    ..Default::default()
+                },
+            );
+            core.with_registry_mut(|registry| {
+                registry
+                    .pane_mut(pane)
+                    .unwrap()
+                    .prompt = Some(prompt)
+            });
+            let seen = Rc::new(Flag::new(false));
+            let notified = Rc::clone(&seen);
+            let sink = core
+                .events()
+                .add_sink(b"pane-prompt-closed", move |context| {
+                    assert!(freed.get(), "the prompt must be freed before its close notification");
+                    context
+                        .core()
+                        .with_registry(|registry| {
+                            assert!(
+                                registry
+                                    .pane(pane)
+                                    .unwrap()
+                                    .prompt
+                                    .is_none(),
+                                "the prompt owner has been removed"
+                            );
+                        });
+                    notified.set(true);
+                });
+
+            // When
+            window_pane_clear_prompt(&core, pane);
+
+            // Then
+            assert!(seen.get(), "one close notification must reach the reentrant sink");
+            core.events()
+                .remove_sink(sink);
+        }
+    }
 }

@@ -1,88 +1,54 @@
-use std::ptr;
-
 use bstr::BString;
 
-use crate::app::server_client::{Client, ClientFlags};
 use crate::format::FormatTree;
 use crate::mux::model::ClientKey;
 use crate::mux::{PaneId, SessionId, WindowId};
 
+use super::ControlClients;
+use super::reply::ControlReplies;
 use crate::app::core::CoreState;
 use crate::control::notification::{ControlNotification, WindowScope};
+use crate::events::EventContext;
 use crate::events::payload::{Notification, NotificationData};
-use crate::events::{EventContext, events_add_sink};
 
-fn should_notify(client: &Client) -> bool {
-    client
-        .flags
-        .contains(ClientFlags::CONTROL)
-        && !client
-            .flags
-            .contains(ClientFlags::EXIT)
-        && client
-            .control_state
-            .is_some()
+fn notify_client(core: &CoreState, client: ClientKey, notification: ControlNotification<'_>) {
+    ControlReplies::new(core, client).notify_fmt(|line| notification.write_to(line));
 }
 
-fn control_clients(core: &CoreState) -> Vec<ClientKey> {
-    core.with_registry(|registry| registry.client_keys())
-}
-
-fn client_should_notify(core: &CoreState, client: ClientKey) -> bool {
+// The payload pins its objects, so the registry still holds them while an event is routed.
+fn pane_id(core: &CoreState, data: &NotificationData, name: &[u8]) -> Option<PaneId> {
+    let key = data.pane_key(name)?;
     core.with_registry(|registry| {
         registry
-            .active_client(client)
-            .is_some_and(should_notify)
+            .pane(key)
+            .map(|pane| pane.id)
     })
 }
 
-fn notify_client(core: &CoreState, client: ClientKey, notification: ControlNotification<'_>) {
-    core.control(client)
-        .notify_fmt(|line| notification.write_to(line));
-}
-
-fn public_value(data: &NotificationData, wanted: &[u8]) -> Option<BString> {
-    let mut value = None;
-    data.visit_public(|name, bytes| {
-        if name == wanted {
-            value = Some(BString::from(bytes));
-        }
-    });
-    value
-}
-
-fn public_number(data: &NotificationData, name: &[u8], prefix: u8) -> Option<u32> {
-    let value = public_value(data, name)?;
-    let digits = value.strip_prefix(&[prefix])?;
-    std::str::from_utf8(digits)
-        .ok()?
-        .parse()
-        .ok()
-}
-
-fn pane_id(data: &NotificationData, name: &[u8]) -> Option<PaneId> {
-    public_number(data, name, b'%').map(PaneId::new)
-}
-
-fn window_id(data: &NotificationData, name: &[u8]) -> Option<WindowId> {
-    public_number(data, name, b'@').map(WindowId::new)
-}
-
-fn session_id(data: &NotificationData, name: &[u8]) -> Option<SessionId> {
-    public_number(data, name, b'$').map(SessionId::new)
-}
-
-fn payload_client_key(core: &CoreState, data: &NotificationData, name: &[u8]) -> Option<ClientKey> {
-    let pointer = data.client(name)?;
+fn window_id(core: &CoreState, data: &NotificationData, name: &[u8]) -> Option<WindowId> {
+    let key = data.window_key(name)?;
     core.with_registry(|registry| {
         registry
-            .client_keys()
-            .into_iter()
-            .find(|key| {
-                registry
-                    .client(*key)
-                    .is_some_and(|client| ptr::eq(client, pointer))
-            })
+            .window(key)
+            .map(|window| window.id)
+    })
+}
+
+fn session_id(core: &CoreState, data: &NotificationData, name: &[u8]) -> Option<SessionId> {
+    let key = data.session_key(name)?;
+    core.with_registry(|registry| {
+        registry
+            .session(key)
+            .map(|session| session.id)
+    })
+}
+
+fn client_name(core: &CoreState, data: &NotificationData, name: &[u8]) -> Option<BString> {
+    let key = data.client_key(name)?;
+    core.with_registry(|registry| {
+        registry
+            .client(key)
+            .map(|client| BString::from(client.name()))
     })
 }
 
@@ -107,7 +73,7 @@ fn window_scope(core: &CoreState, client: ClientKey, window: WindowId) -> Option
 }
 
 fn expand_layout_change(core: &CoreState, client: ClientKey, window: WindowId) -> Option<BString> {
-    let objects = core.with_registry(|registry| {
+    let (session, winlink) = core.with_registry(|registry| {
         let client = registry.active_client(client)?;
         let session = registry.client_session(client.model_key?)?;
         let window = registry.window_key_by_id(window)?;
@@ -118,39 +84,33 @@ fn expand_layout_change(core: &CoreState, client: ClientKey, window: WindowId) -
                 let winlink = registry.winlink(*key)?;
                 (winlink.window_key() == Some(window)).then_some(winlink)
             })?;
-        Some((
-            ptr::from_ref(client).cast_mut(),
-            ptr::from_ref(session).cast_mut(),
-            ptr::from_ref(winlink).cast_mut(),
-        ))
+        Some((session.key, winlink.key))
     })?;
 
-    // SAFETY: registry owners keep these objects at stable addresses. The registry borrow ended
-    // before format expansion, and FormatTree pins its client for callback re-entry.
-    let mut tree = unsafe { FormatTree::new(core.handle(), objects.0, None, FORMAT_NONE, 0) };
-    // SAFETY: all defaults belong to the same revalidated client session and linked window.
-    unsafe { tree.defaults(objects.0, objects.1, objects.2, ptr::null_mut()) };
+    let mut tree =
+        FormatTree::new_for_keys(core, crate::format::FormatContext::Jobs, Some(client), None, FORMAT_NONE, 0);
+    tree.defaults_by_key(Some(client), session, winlink, None);
     Some(
         tree.expand(
             b"%layout-change #{window_id} #{window_layout} #{window_visible_layout} #{window_raw_flags}",
-        )
-        .into(),
+        ),
     )
 }
 
 pub const FORMAT_NONE: i32 = 0;
 fn control_pane_mode_changed(core: &CoreState, data: &NotificationData) {
-    let Some(pane) = pane_id(data, b"pane") else {
+    let Some(pane) = pane_id(core, data, b"pane") else {
         return;
     };
-    for client in control_clients(core) {
-        if client_should_notify(core, client) {
+    let clients = ControlClients::new(core);
+    for client in clients.active_keys() {
+        if clients.should_notify(client) {
             notify_client(core, client, ControlNotification::PaneModeChanged(pane));
         }
     }
 }
 fn control_window_layout_changed(core: &CoreState, data: &NotificationData) {
-    let Some(window) = window_id(data, b"window") else {
+    let Some(window) = window_id(core, data, b"window") else {
         return;
     };
     let ready = core.with_registry(|registry| {
@@ -170,8 +130,9 @@ fn control_window_layout_changed(core: &CoreState, data: &NotificationData) {
     if !ready {
         return;
     }
-    for client in control_clients(core) {
-        if !client_should_notify(core, client) {
+    let clients = ControlClients::new(core);
+    for client in clients.active_keys() {
+        if !clients.should_notify(client) {
             continue;
         }
         let Some(expanded) = expand_layout_change(core, client, window) else {
@@ -181,14 +142,15 @@ fn control_window_layout_changed(core: &CoreState, data: &NotificationData) {
     }
 }
 fn control_window_pane_changed(core: &CoreState, data: &NotificationData) {
-    let Some(window) = window_id(data, b"window") else {
+    let Some(window) = window_id(core, data, b"window") else {
         return;
     };
-    let Some(pane) = pane_id(data, b"pane") else {
+    let Some(pane) = pane_id(core, data, b"pane") else {
         return;
     };
-    for client in control_clients(core) {
-        if client_should_notify(core, client) {
+    let clients = ControlClients::new(core);
+    for client in clients.active_keys() {
+        if clients.should_notify(client) {
             notify_client(
                 core,
                 client,
@@ -201,11 +163,12 @@ fn control_window_pane_changed(core: &CoreState, data: &NotificationData) {
     }
 }
 fn control_window_unlinked(core: &CoreState, data: &NotificationData) {
-    let Some(window) = window_id(data, b"window") else {
+    let Some(window) = window_id(core, data, b"window") else {
         return;
     };
-    for client in control_clients(core) {
-        if !client_should_notify(core, client) {
+    let clients = ControlClients::new(core);
+    for client in clients.active_keys() {
+        if !clients.should_notify(client) {
             continue;
         }
         let Some(scope) = window_scope(core, client, window) else {
@@ -222,11 +185,12 @@ fn control_window_unlinked(core: &CoreState, data: &NotificationData) {
     }
 }
 fn control_window_linked(core: &CoreState, data: &NotificationData) {
-    let Some(window) = window_id(data, b"window") else {
+    let Some(window) = window_id(core, data, b"window") else {
         return;
     };
-    for client in control_clients(core) {
-        if !client_should_notify(core, client) {
+    let clients = ControlClients::new(core);
+    for client in clients.active_keys() {
+        if !clients.should_notify(client) {
             continue;
         }
         let Some(scope) = window_scope(core, client, window) else {
@@ -243,14 +207,18 @@ fn control_window_linked(core: &CoreState, data: &NotificationData) {
     }
 }
 fn control_window_renamed(core: &CoreState, data: &NotificationData) {
-    let Some(window) = window_id(data, b"window") else {
+    let Some(window) = window_id(core, data, b"window") else {
         return;
     };
-    let Some(window_name) = public_value(data, b"new_name") else {
+    let Some(window_name) = data
+        .get(b"new_name")
+        .map(BString::from)
+    else {
         return;
     };
-    for client in control_clients(core) {
-        if !client_should_notify(core, client) {
+    let clients = ControlClients::new(core);
+    for client in clients.active_keys() {
+        if !clients.should_notify(client) {
             continue;
         }
         let Some(scope) = window_scope(core, client, window) else {
@@ -268,10 +236,10 @@ fn control_window_renamed(core: &CoreState, data: &NotificationData) {
     }
 }
 fn control_client_session_changed(core: &CoreState, data: &NotificationData) {
-    let Some(changed_key) = payload_client_key(core, data, b"client") else {
+    let Some(changed_key) = data.client_key(b"client") else {
         return;
     };
-    let Some(changed_name) = public_value(data, b"client") else {
+    let Some(changed_name) = client_name(core, data, b"client") else {
         return;
     };
     let Some((session, session_name)) = core.with_registry(|registry| {
@@ -285,8 +253,9 @@ fn control_client_session_changed(core: &CoreState, data: &NotificationData) {
     }) else {
         return;
     };
-    for client in control_clients(core) {
-        if !client_should_notify(core, client)
+    let clients = ControlClients::new(core);
+    for client in clients.active_keys() {
+        if !clients.should_notify(client)
             || core.with_registry(|registry| {
                 registry
                     .client_session(client)
@@ -311,24 +280,29 @@ fn control_client_session_changed(core: &CoreState, data: &NotificationData) {
     }
 }
 fn control_client_detached(core: &CoreState, data: &NotificationData) {
-    let Some(name) = public_value(data, b"client") else {
+    let Some(name) = client_name(core, data, b"client") else {
         return;
     };
-    for client in control_clients(core) {
-        if client_should_notify(core, client) {
+    let clients = ControlClients::new(core);
+    for client in clients.active_keys() {
+        if clients.should_notify(client) {
             notify_client(core, client, ControlNotification::ClientDetached(&name));
         }
     }
 }
 fn control_session_renamed(core: &CoreState, data: &NotificationData) {
-    let Some(session) = session_id(data, b"session") else {
+    let Some(session) = session_id(core, data, b"session") else {
         return;
     };
-    let Some(session_name) = public_value(data, b"new_name") else {
+    let Some(session_name) = data
+        .get(b"new_name")
+        .map(BString::from)
+    else {
         return;
     };
-    for client in control_clients(core) {
-        if client_should_notify(core, client) {
+    let clients = ControlClients::new(core);
+    for client in clients.active_keys() {
+        if clients.should_notify(client) {
             notify_client(
                 core,
                 client,
@@ -341,8 +315,9 @@ fn control_session_renamed(core: &CoreState, data: &NotificationData) {
     }
 }
 fn control_session_created(core: &CoreState) {
-    for client in control_clients(core) {
-        if client_should_notify(core, client) {
+    let clients = ControlClients::new(core);
+    for client in clients.active_keys() {
+        if clients.should_notify(client) {
             notify_client(core, client, ControlNotification::SessionsChanged);
         }
     }
@@ -351,14 +326,15 @@ fn control_session_closed(core: &CoreState) {
     control_session_created(core);
 }
 fn control_session_window_changed(core: &CoreState, data: &NotificationData) {
-    let Some(session) = session_id(data, b"session") else {
+    let Some(session) = session_id(core, data, b"session") else {
         return;
     };
-    let Some(window) = window_id(data, b"window") else {
+    let Some(window) = window_id(core, data, b"window") else {
         return;
     };
-    for client in control_clients(core) {
-        if client_should_notify(core, client) {
+    let clients = ControlClients::new(core);
+    for client in clients.active_keys() {
+        if clients.should_notify(client) {
             notify_client(
                 core,
                 client,
@@ -375,8 +351,9 @@ fn control_paste_buffer_changed(core: &CoreState, data: &NotificationData) {
         return;
     };
     let buffer_name = BString::from(buffer_name);
-    for client in control_clients(core) {
-        if client_should_notify(core, client) {
+    let clients = ControlClients::new(core);
+    for client in clients.active_keys() {
+        if clients.should_notify(client) {
             notify_client(core, client, ControlNotification::PasteBufferChanged(&buffer_name));
         }
     }
@@ -386,13 +363,14 @@ fn control_paste_buffer_deleted(core: &CoreState, data: &NotificationData) {
         return;
     };
     let buffer_name = BString::from(buffer_name);
-    for client in control_clients(core) {
-        if client_should_notify(core, client) {
+    let clients = ControlClients::new(core);
+    for client in clients.active_keys() {
+        if clients.should_notify(client) {
             notify_client(core, client, ControlNotification::PasteBufferDeleted(&buffer_name));
         }
     }
 }
-fn control_notification(context: &EventContext<'_>) {
+pub(super) fn control_notification(context: &EventContext<'_>) {
     let core = context.core();
     match &**context {
         Notification::PaneModeChanged(data) => control_pane_mode_changed(core, data),
@@ -410,27 +388,5 @@ fn control_notification(context: &EventContext<'_>) {
         Notification::PasteBufferChanged(data) => control_paste_buffer_changed(core, data),
         Notification::PasteBufferDeleted(data) => control_paste_buffer_deleted(core, data),
         _ => {}
-    }
-}
-
-pub unsafe fn control_build_events() {
-    let names = [
-        c"pane-mode-changed",
-        c"window-layout-changed",
-        c"window-pane-changed",
-        c"window-unlinked",
-        c"window-linked",
-        c"window-renamed",
-        c"client-session-changed",
-        c"client-detached",
-        c"session-renamed",
-        c"session-created",
-        c"session-closed",
-        c"session-window-changed",
-        c"paste-buffer-changed",
-        c"paste-buffer-deleted",
-    ];
-    for name in names {
-        events_add_sink(name.as_ptr(), control_notification);
     }
 }

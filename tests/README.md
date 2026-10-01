@@ -14,7 +14,7 @@
 | `src/terminal/terminfo/mod.rs`、`tparm.rs` 的 `mod tests` | Rust terminfo 的搜索、别名、取消/缺失、raw bytes、32-bit numbers、损坏输入与参数展开测试；展开逐字节对照固定 ncurses fixture，正常 Cargo 测试不链接 ncurses。 |
 | `terminfo.rs`、`e2e/terminfo.sh`、`e2e/check-terminfo.py` | Cargo 自动发现的真实 PTY 回归：私有数据库优先级、双 client 能力快照、features/overrides、实际光标/sync 序列与精确错误；先复制只读 binary，使用预编译 fixture，不需要运行 tic。 |
 | `terminfo_linkage.rs` | 用 binutils `readelf`/`nm` 检查实际 Cargo binary 不含 ncurses/libtinfo 的 NEEDED、专用 RUNPATH 或七个原生 capability 符号。 |
-| `src/platform/libc_bindings.rs` 的 `mod tests`、`fixtures/libc_abi.c` | Cargo 库测试；在固定 Linux x86_64 GNU 基线上核对 37 项类型的大小、对齐及适用的关键字段偏移，涵盖新增的 `pollfd`、`ucred`、`tm`、socket 地址族、`regmatch_t`，以及 `intptr_t` 和冻结 `compat/bitstring.h` 的 `bitstr_t`；另核对 `intptr_t` signedness 与 `SIG_IGN` 表示。 |
+| `src/platform/libc_bindings.rs` 的 `mod tests`、`fixtures/libc_abi.c` | Cargo 库测试；在固定 Linux x86_64 GNU 基线上核对 21 项类型的大小、对齐及适用的关键字段偏移，涵盖 `pollfd`、`tm`、`regmatch_t` 及 `intptr_t`；另核对 `intptr_t` signedness 与 `SIG_IGN` 表示。 |
 | `process_spawn.rs`、`e2e/process-spawn.sh`、`e2e/check-process-spawn.py` | Cargo 自动发现的隔离进程回归；编译 test-only C exec probe，核对 pane 的 argc 分支、raw argv/env、cwd/PWD 与真实 PTY，以及 job 环境和异步退出。每次先保存只读 binary 快照和哈希，Rust 外层 45 秒上限，清理失败也令测试失败。 |
 | `process_bootstrap.rs`、`e2e/bootstrap.sh`、`e2e/check-bootstrap.py` | 默认只验证当前 binary 的 self-exec raw bytes、14 项 signal 状态、`-D`/autostart 与 test-only daemon/exec 故障注入；不依赖 `_ref` 旧 binary。显式 `--baseline PATH` 才运行基线到当前的双边对照，指定无效基线直接失败。 |
 | `control_disconnect.rs`、`e2e/control-disconnect.sh`、`e2e/check-control-disconnect.py` | 当前 Cargo binary 的隔离 control-client 断连回归；只杀本次 client，核对原 server/session/window/pane/进程身份、后续 pane 命令与精确 control 响应。先冻结只读 binary；另以 chmod 故障验证快照失败必须在运行时检查前退出。未读 startup 输出不等于填满管道，不据此宣称饱和背压。 |

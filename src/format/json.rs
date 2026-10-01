@@ -1,5 +1,3 @@
-#![deny(unsafe_code)]
-
 use std::collections::BTreeMap;
 
 use bstr::BString;

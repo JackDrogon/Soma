@@ -1,17 +1,14 @@
 use super::error::OptionError;
-use super::owner::OptionView;
-use super::store::OptionStore;
 use super::value::{ArrayKey, OptionArrayItem, OptionValue, text_or_fatal};
+use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
-use crate::app::server::current_time;
 use crate::command::cmd::CmdList;
 use crate::config::options::{OptionDef, OptionKind};
 use crate::events::hooks::HookMonitor;
-use crate::format::FormatTree;
 use crate::platform::bytes::{c_string_bytes, try_build_bytes};
 use crate::terminal::colour::Colour;
-use crate::terminal::grid::grid_default_cell;
-use crate::terminal::style::{Style, StyleHyperlinkStore};
+use crate::terminal::style::Style;
+use crate::terminal::utf8::Utf8State;
 use bstr::{BStr, BString};
 use std::collections::btree_map::Entry;
 use std::rc::Rc;
@@ -59,9 +56,11 @@ impl OptionEntry {
         self.monitor = Some(monitor);
     }
 
-    pub fn hook_fired(&mut self) {
+    pub fn hook_fired(&mut self, core: &crate::app::core::CoreState) {
         self.fire_count += 1;
-        self.fire_time = current_time();
+        self.fire_time = core
+            .server_state()
+            .current_time();
     }
 
     pub fn fire_count(&self) -> u32 {
@@ -72,14 +71,12 @@ impl OptionEntry {
         self.fire_time
     }
 
-    pub(super) fn required_string(&self, name: &[u8]) -> BString {
+    pub(super) fn required_string(&self, name: &[u8]) -> &BStr {
         if !self.is_string() {
             crate::fatalx!("option {} is not a string", LogBytes(name));
         }
-        BString::from(
-            self.value
-                .string(),
-        )
+        self.value
+            .string()
     }
 
     /// Returns the stored number, preserving the fatal contract for a wrong kind.
@@ -192,6 +189,7 @@ impl OptionEntry {
     /// Parses and stores one array item's text according to this entry's kind.
     pub(crate) fn set_item_text(
         &mut self,
+        core: &CoreState,
         key: ArrayKey,
         value: &[u8],
         append: bool,
@@ -201,7 +199,7 @@ impl OptionEntry {
             .map(|definition| definition.kind)
         {
             Some(OptionKind::Command) => {
-                OptionValue::Command(Some(CmdList::parse(value, None).map_err(OptionError::from)?))
+                OptionValue::Command(Some(CmdList::parse(core, value, None).map_err(OptionError::from)?))
             }
             None | Some(OptionKind::String) => {
                 let text = if let Some(existing) = self
@@ -255,13 +253,19 @@ impl OptionEntry {
     }
 
     /// Stores `value`, parsed as this entry's kind, under `key`.
-    pub fn array_set(&mut self, key: &[u8], value: &[u8], append: bool) -> Result<(), OptionError> {
+    pub fn array_set(
+        &mut self,
+        core: &CoreState,
+        key: &[u8],
+        value: &[u8],
+        append: bool,
+    ) -> Result<(), OptionError> {
         let key = self.array_key(key)?;
-        self.set_item_text(key, value, append)
+        self.set_item_text(core, key, value, append)
     }
 
     /// Splits `text` on this entry's separator and stores the nonempty pieces.
-    pub fn array_assign(&mut self, text: &[u8]) -> Result<(), OptionError> {
+    pub fn array_assign(&mut self, core: &CoreState, text: &[u8]) -> Result<(), OptionError> {
         if text.is_empty() {
             return Ok(());
         }
@@ -277,7 +281,7 @@ impl OptionEntry {
             .as_bytes();
         if separator.is_empty() {
             let index = self.free_index();
-            return self.set_item_text(ArrayKey::Index(index), text, false);
+            return self.set_item_text(core, ArrayKey::Index(index), text, false);
         }
         let pieces = text
             .split(|byte| separator.contains(byte))
@@ -288,18 +292,18 @@ impl OptionEntry {
             if index == u32::MAX {
                 break;
             }
-            self.set_item_text(ArrayKey::Index(index), piece, false)?;
+            self.set_item_text(core, ArrayKey::Index(index), piece, false)?;
         }
         Ok(())
     }
 
     /// Renders this entry as owned bytes. `None` joins a whole array in key order.
-    pub(crate) fn to_bytes(&self, key: Option<&[u8]>, numeric: bool) -> BString {
+    pub(crate) fn to_bytes(&self, utf8: &Utf8State, key: Option<&[u8]>, numeric: bool) -> BString {
         let definition = self.definition;
         if !self.is_array() {
             return self
                 .value
-                .to_bytes(definition, numeric);
+                .to_bytes(utf8, definition, numeric);
         }
         let Some(key) = key else {
             return text_or_fatal(
@@ -315,7 +319,7 @@ impl OptionEntry {
                         }
                         let text = item
                             .value
-                            .to_bytes(definition, numeric);
+                            .to_bytes(utf8, definition, numeric);
                         message.bytes(&text);
                     }
                 }),
@@ -333,7 +337,7 @@ impl OptionEntry {
             return BString::default();
         };
         item.value
-            .to_bytes(definition, numeric)
+            .to_bytes(utf8, definition, numeric)
     }
 
     /// Whether the value is an array of items.
@@ -376,109 +380,6 @@ impl OptionEntry {
     }
 }
 
-impl OptionStore {
-    /// Parses a resolved style option, caching values that contain no format expansion.
-    pub fn style(
-        &mut self,
-        links: &StyleHyperlinkStore,
-        name: &[u8],
-        tree: Option<&mut FormatTree>,
-    ) -> Option<Style> {
-        let name = crate::platform::bytes::c_string_bytes(name);
-        let option = self.get_only_mut(name)?;
-        if !option.is_string() {
-            return None;
-        }
-        if option.cached {
-            return Some(option.style);
-        }
-        let value = option
-            .value
-            .string();
-        crate::log_debug!("options_string_to_style: {} is '{}'", LogBytes(name), LogBytes(value));
-        option.style = Style::from(grid_default_cell);
-        option.cached = !crate::format::has_format(value);
-        let colour_only = option
-            .definition
-            .is_some_and(|definition| {
-                definition
-                    .flags
-                    .contains(crate::config::options::OptionFlags::COLOUR)
-            });
-        let parsed = match tree {
-            Some(tree) if !option.cached => {
-                let expanded = tree.expand(value);
-                option
-                    .style
-                    .parse_option(links, &expanded, colour_only)
-                    .is_ok()
-            }
-            _ => option
-                .style
-                .parse_option(links, value, colour_only)
-                .is_ok(),
-        };
-        parsed.then_some(option.style)
-    }
-}
-
-impl OptionView<'_> {
-    /// Parses the nearest inherited style without holding an option borrow across expansion.
-    pub(crate) fn style(self, name: &[u8], tree: Option<&mut FormatTree>) -> Option<Style> {
-        let name = crate::platform::bytes::c_string_bytes(name);
-        let source = self.with_entry(name, |option| {
-            let option = option?;
-            if !option.is_string() {
-                return None;
-            }
-            Some((
-                option
-                    .cached
-                    .then_some(option.style),
-                BString::from(
-                    option
-                        .value
-                        .string(),
-                ),
-                option
-                    .definition
-                    .is_some_and(|definition| {
-                        definition
-                            .flags
-                            .contains(crate::config::options::OptionFlags::COLOUR)
-                    }),
-            ))
-        })?;
-        let (cached, value, colour_only) = source;
-        if let Some(style) = cached {
-            return Some(style);
-        }
-
-        crate::log_debug!("options_string_to_style: {} is '{}'", LogBytes(name), LogBytes(&value));
-        let cacheable = !crate::format::has_format(&value);
-        let expanded = match tree {
-            Some(tree) if !cacheable => tree.expand(&value),
-            _ => value,
-        };
-        let mut style = Style::from(grid_default_cell);
-        if self
-            .core()
-            .with_style_hyperlinks(|links| style.parse_option(links, &expanded, colour_only))
-            .is_err()
-        {
-            return None;
-        }
-        if cacheable {
-            self.with_entry_mut(name, |option| {
-                let option = option.expect("the parsed option remains present");
-                option.style = style;
-                option.cached = true;
-            });
-        }
-        Some(style)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     mod option_array_lookup {
@@ -487,7 +388,7 @@ mod tests {
         use std::io::Write as _;
 
         use crate::app::server::tests::message::{global_options_guard, try_global_options_guard};
-        use crate::config::options::{OptionDef, OptionFlags, OptionScope};
+        use crate::config::options::{OptionDef, OptionFlags, OptionScope, OptionStore};
 
         use super::super::*;
 
@@ -519,9 +420,53 @@ mod tests {
         }
 
         fn set_at(option: &mut OptionEntry, key: &[u8], value: &[u8]) {
-            if let Err(error) = option.array_set(key, value, false) {
+            if let Err(error) = option.array_set(&CoreState::new(), key, value, false) {
                 panic!("options_array_set {key:?} failed: {:?}", error.message());
             }
+        }
+
+        /// Given sparse indexes and named keys, when assigned, then gaps fill first and iteration keeps key order.
+        #[test]
+        fn assignment_fills_gaps_before_appending_and_names_follow_indexes() {
+            with_string_array(|entry| {
+                // Given
+                set_at(entry, b"2", b"two");
+                set_at(entry, b"0", b"zero");
+                set_at(entry, b"z", b"named");
+                set_at(entry, b"\xff", b"\xfe");
+
+                // When
+                entry
+                    .array_assign(&CoreState::new(), b"one three")
+                    .unwrap();
+                let keys: Vec<_> = entry
+                    .array_items()
+                    .map(OptionArrayItem::key)
+                    .collect();
+
+                // Then
+                assert_eq!(
+                    keys,
+                    [
+                        BString::from("0"),
+                        BString::from("1"),
+                        BString::from("2"),
+                        BString::from("3"),
+                        BString::from("z"),
+                        BString::from(b"\xff".as_slice()),
+                    ],
+                    "array order {keys:?}"
+                );
+                assert_eq!(
+                    entry.to_bytes(&Utf8State::default(), None, false),
+                    b"zero one two three named \xfe",
+                    "array values"
+                );
+                let error = entry
+                    .array_set(&CoreState::new(), b"", b"value", false)
+                    .unwrap_err();
+                assert_eq!(error.message(), b"bad array key: ", "invalid key error");
+            });
         }
 
         fn string_at(item: Option<&OptionArrayItem>) -> BString {
@@ -538,7 +483,7 @@ mod tests {
         /// An index key reads back as C's `"%u"`: digits only, no leading zeros.
         #[test]
         fn index_key_spelling_matches_c_percent_u() {
-            for index in [0 as u32, 1, 10, MAX_INDEX] {
+            for index in [0u32, 1, 10, MAX_INDEX] {
                 let key = BString::from(&ArrayKey::Index(index));
                 let expected = c_percent_u(index);
                 assert_eq!(key.as_slice(), expected.as_slice(), "index {index}");
@@ -608,7 +553,7 @@ mod tests {
                 assert_eq!(string_at(via_get_zero), b"canonical-zero");
                 assert_eq!(string_at(via_get_one), b"canonical-one");
 
-                for index in [0 as u32, 1, MAX_INDEX] {
+                for index in [0u32, 1, MAX_INDEX] {
                     let key = c_percent_u(index);
                     let via_get = entry
                         .array_item(&key)
@@ -640,7 +585,7 @@ mod tests {
                 options
                     .get_only(b"pane-base-index")
                     .expect("window schema entry was created")
-                    .to_bytes(None, true),
+                    .to_bytes(_core.utf8(), None, true),
                 b"7"
             );
         }

@@ -1,4 +1,3 @@
-#![deny(unsafe_code)]
 //! Copy-mode cursor motions over a grid: by character, line, word, jump
 //! target and indentation, following wrapped lines where tmux does.
 
@@ -430,7 +429,7 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let mut fixture = Self(Grid::new(12, 3, 0));
+            let mut fixture = Self(Grid::standalone(12, 3, 0));
             fixture.text(0, 0, b"foo,,bar baz");
             fixture.text(0, 1, b"  ");
             let mut tab = grid_default_cell;

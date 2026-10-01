@@ -7,9 +7,7 @@ pub use crate::command::cmd::CommandTargetSpec;
 
 use crate::command::arguments::ArgValue;
 use crate::command::cmd::CmdEntryFlags;
-use crate::command::cmd::cmd_get_args;
 use crate::command::cmd_parse::cmd_parse_from_arguments;
-use crate::config::key_bindings::key_bindings_add;
 pub use crate::config::key_string::Key;
 pub static cmd_bind_key_entry: CommandEntry = CommandEntry {
     name: c"bind-key",
@@ -27,24 +25,24 @@ pub static cmd_bind_key_entry: CommandEntry = CommandEntry {
     exec: cmd_bind_key_exec,
 };
 fn cmd_bind_key_args_parse(
-    _args: *mut Args,
-    _idx: u32,
-    _cause: *mut *mut ::core::ffi::c_char,
-) -> ArgumentParseKind {
-    ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING
+    _args: &Args,
+    _index: usize,
+) -> Result<ArgumentParseKind, crate::command::arguments::ArgsError> {
+    Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)
 }
-unsafe fn cmd_bind_key_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: the command owns its arguments for the duration of this synchronous handler.
-    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
+fn cmd_bind_key_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
     let note = arguments.get(b'N');
     let count = arguments.count();
     let key_name = arguments
         .string(0)
         .expect("bind-key requires a key");
-    let key = Key::from_name(key_name).unwrap_or(Key::UNKNOWN);
+    let key = Key::from_name(
+        ctx.core()
+            .utf8(),
+        key_name,
+    )
+    .unwrap_or(Key::UNKNOWN);
     if key == Key::NONE || key == Key::UNKNOWN {
         ctx.error_fmt(|message| {
             message.bytes(b"unknown key: ");
@@ -75,9 +73,9 @@ unsafe fn cmd_bind_key_exec(
             let command = arguments
                 .string(1)
                 .expect("second argument exists");
-            CmdList::parse(command, None)
+            CmdList::parse(ctx.core(), command, None)
         } else {
-            cmd_parse_from_arguments(&arguments.values()[1..], std::ptr::null_mut())
+            cmd_parse_from_arguments(ctx.core(), &arguments.values()[1..], None)
         };
         match parsed {
             Ok(list) => Some(list),
@@ -88,6 +86,16 @@ unsafe fn cmd_bind_key_exec(
             }
         }
     };
-    key_bindings_add(table_name, key, note.map(AsRef::as_ref), repeat, command_list);
+    ctx.core()
+        .key_bindings()
+        .add(
+            ctx.core()
+                .utf8(),
+            table_name,
+            key,
+            note.map(AsRef::as_ref),
+            repeat,
+            command_list,
+        );
     Ok(CmdFlow::Normal)
 }

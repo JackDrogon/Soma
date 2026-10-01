@@ -1,48 +1,55 @@
 use super::*;
 
-pub(super) unsafe fn window_fire_renamed(window: *mut Window, old_name: &[u8]) {
+pub(super) fn pane_notification_data(
+    core: &CoreState,
+    pane: PaneKey,
+    window: WindowKey,
+) -> Box<NotificationData> {
     let mut target = FindState::default();
-    let mut payload_pointer = NotificationData::new();
-    cmd_find_from_window(&mut target, window, FindFlags::empty());
-    payload_pointer.set_target(&target);
-    let payload = &mut *payload_pointer;
-    payload.set_window(b"window", &*window);
-    payload.set(b"old_name", old_name);
-    payload.set(b"new_name", &(*window).name);
-    events_fire(Notification::WindowRenamed(payload_pointer));
+    target.fill_from_pane(core, pane, FindFlags::empty());
+    let mut payload = NotificationData::new();
+    payload.set_target_keys(core, &target);
+    payload.set_pane_key(core, b"pane", pane);
+    payload.set_window_key(core, b"window", window);
+    payload
 }
 
-pub(super) unsafe fn window_fire_pane_changed(window: *mut Window, pane: *mut Pane, last_pane: *mut Pane) {
+pub(super) fn window_fire_pane_changed(
+    core: &CoreState,
+    window: WindowKey,
+    pane: PaneKey,
+    last_pane: Option<PaneKey>,
+) {
     let mut target = FindState::default();
-    let mut payload_pointer = NotificationData::new();
-    cmd_find_from_pane(&mut target, pane, FindFlags::empty());
-    payload_pointer.set_target(&target);
-    let payload = &mut *payload_pointer;
-    payload.set_window(b"window", &*window);
-    payload.set_pane(b"pane", &mut *pane);
-    payload.set_pane(b"new_pane", &mut *pane);
-    if !last_pane.is_null() {
-        payload.set_pane(b"old_pane", &mut *last_pane);
+    target.fill_from_pane(core, pane, FindFlags::empty());
+    let mut payload = NotificationData::new();
+    payload.set_target_keys(core, &target);
+    payload.set_window_key(core, b"window", window);
+    payload.set_pane_key(core, b"pane", pane);
+    payload.set_pane_key(core, b"new_pane", pane);
+    if let Some(last_pane) = last_pane {
+        payload.set_pane_key(core, b"old_pane", last_pane);
     }
-    events_fire(Notification::WindowPaneChanged(payload_pointer));
+    core.events()
+        .fire(Notification::WindowPaneChanged(payload));
 }
 
-pub unsafe fn window_fire_pane_moved(
-    pane: *mut Pane,
-    old_window: *mut Window,
+pub fn window_fire_pane_moved(
+    core: &CoreState,
+    pane: PaneKey,
+    old_window: WindowKey,
     old_index: i32,
-    new_window: *mut Window,
+    new_window: WindowKey,
     new_index: i32,
 ) {
     let mut target = FindState::default();
-    let mut payload_pointer = NotificationData::new();
-    cmd_find_from_pane(&mut target, pane, FindFlags::empty());
-    payload_pointer.set_target(&target);
-    let payload = &mut *payload_pointer;
-    payload.set_pane(b"pane", &mut *pane);
-    payload.set_window(b"window", &*new_window);
-    payload.set_window(b"old_window", &*old_window);
-    payload.set_window(b"new_window", &*new_window);
+    let mut payload = NotificationData::new();
+    target.fill_from_pane(core, pane, FindFlags::empty());
+    payload.set_target_keys(core, &target);
+    payload.set_pane_key(core, b"pane", pane);
+    payload.set_window_key(core, b"window", new_window);
+    payload.set_window_key(core, b"old_window", old_window);
+    payload.set_window_key(core, b"new_window", new_window);
     if old_index != -1 {
         payload.set_int(b"old_window_index", old_index);
     }
@@ -50,7 +57,8 @@ pub unsafe fn window_fire_pane_moved(
         payload.set_int(b"window_index", new_index);
         payload.set_int(b"new_window_index", new_index);
     }
-    events_fire(Notification::PaneMoved(payload_pointer));
+    core.events()
+        .fire(Notification::PaneMoved(payload));
 }
 
 pub(super) enum PaneModeNotification {
@@ -59,33 +67,41 @@ pub(super) enum PaneModeNotification {
     Exited,
 }
 
-pub(super) unsafe fn window_fire_pane_mode_changed(
+pub(super) fn window_fire_pane_mode_changed(
+    core: &CoreState,
     kind: PaneModeNotification,
-    pane: *mut Pane,
-    previous: *const c_char,
-    current: *const c_char,
-    entered: i32,
+    pane: PaneKey,
+    previous: Option<&[u8]>,
+    current: Option<&[u8]>,
+    entered: bool,
 ) {
     let mut target = FindState::default();
-    let mut payload_pointer = NotificationData::new();
-    cmd_find_from_pane(&mut target, pane, FindFlags::empty());
-    payload_pointer.set_target(&target);
-    let payload = &mut *payload_pointer;
-    payload.set_pane(b"pane", &mut *pane);
-    payload.set_window(b"window", &*(&*pane).window());
-    if !current.is_null() {
-        payload.set(b"current_mode", c_string_slice!(current));
+    target.fill_from_pane(core, pane, FindFlags::empty());
+    let window = core.with_registry(|registry| {
+        registry
+            .pane(pane)
+            .expect("mode pane disappeared")
+            .window_key()
+            .expect("mode pane has no window")
+    });
+    let mut payload = NotificationData::new();
+    payload.set_target_keys(core, &target);
+    payload.set_pane_key(core, b"pane", pane);
+    payload.set_window_key(core, b"window", window);
+    if let Some(current) = current {
+        payload.set(b"current_mode", current);
     }
-    if !previous.is_null() {
-        payload.set(b"previous_mode", c_string_slice!(previous));
+    if let Some(previous) = previous {
+        payload.set(b"previous_mode", previous);
     }
-    payload.set_int(b"mode_entered", entered);
+    payload.set_int(b"mode_entered", i32::from(entered));
     let notification = match kind {
-        PaneModeNotification::Changed => Notification::PaneModeChanged(payload_pointer),
-        PaneModeNotification::Entered => Notification::PaneModeEntered(payload_pointer),
-        PaneModeNotification::Exited => Notification::PaneModeExited(payload_pointer),
+        PaneModeNotification::Changed => Notification::PaneModeChanged(payload),
+        PaneModeNotification::Entered => Notification::PaneModeEntered(payload),
+        PaneModeNotification::Exited => Notification::PaneModeExited(payload),
     };
-    events_fire(notification);
+    core.events()
+        .fire(notification);
 }
 
 pub(super) enum PanePromptNotification {
@@ -93,22 +109,29 @@ pub(super) enum PanePromptNotification {
     Closed,
 }
 
-pub(super) unsafe fn window_fire_pane_prompt(
+pub(super) fn window_fire_pane_prompt(
+    core: &CoreState,
     notification: PanePromptNotification,
-    pane: *mut Pane,
+    pane: PaneKey,
     kind: PromptKind,
 ) {
-    let mut target = FindState::default();
-    let mut payload_pointer = NotificationData::new();
-    cmd_find_from_pane(&mut target, pane, FindFlags::empty());
-    payload_pointer.set_target(&target);
-    let payload = &mut *payload_pointer;
-    payload.set_pane(b"pane", &mut *pane);
-    payload.set_window(b"window", &*(&*pane).window());
-    payload.set(b"prompt_type", c_string_slice!(prompt_type_string(kind)));
+    let window = core.with_registry(|registry| {
+        registry
+            .pane(pane)
+            .expect("prompt pane disappeared")
+            .window_key()
+            .expect("prompt pane has a window")
+    });
+    let mut payload = pane_notification_data(core, pane, window);
+    payload.set(
+        b"prompt_type",
+        kind.name()
+            .to_bytes(),
+    );
     let notification = match notification {
-        PanePromptNotification::Opened => Notification::PanePromptOpened(payload_pointer),
-        PanePromptNotification::Closed => Notification::PanePromptClosed(payload_pointer),
+        PanePromptNotification::Opened => Notification::PanePromptOpened(payload),
+        PanePromptNotification::Closed => Notification::PanePromptClosed(payload),
     };
-    events_fire(notification);
+    core.events()
+        .fire(notification);
 }

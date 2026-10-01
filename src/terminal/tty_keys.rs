@@ -1,32 +1,27 @@
 //! Decoding what a client terminal sends: keys, mouse reports and the replies
 //! to tmux's own queries.
 
-use core::ffi::{CStr, c_void};
+use core::ffi::CStr;
 use std::ffi::CString;
-use std::ptr;
 
 use bstr::BString;
 use nix::sys::termios::Termios;
 
+use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
-use crate::app::paste::paste_add;
 use crate::app::server_client::{
     KeyEvent, TtyClientUpdate, server_client_handle_key, server_client_update_from_tty,
 };
 use crate::config::key_string::{C0Control, KEYC_NUSER, Key, KeyModifiers};
+use crate::mux::model::ClientKey;
 use crate::platform::base64::b64_pton;
 use crate::platform::is_c_space;
-use crate::platform::libc_bindings::{_POSIX_VDISABLE, VERASE, cc_t, free, wchar_t};
-use crate::platform::xmalloc::xmalloc;
+use crate::platform::libc_bindings::{_POSIX_VDISABLE, VERASE, cc_t, wchar_t};
 use crate::runtime::deadline::DeadlineKind;
 use crate::terminal::colour::Colour;
-use crate::terminal::input::{InputClipboardReply, InputPaletteReply, InputRequestKind, input_request_reply};
-use crate::terminal::tty::{
-    Tty, TtyCode, TtyFlags, tty_arm_deadline, tty_cancel_deadline, tty_invalidate, tty_set_size,
-    tty_update_features,
-};
-use crate::terminal::tty_features::{tty_default_features, tty_parse_client_features};
-use crate::terminal::utf8::{Utf8Char, Utf8DecodeStatus, until_nul, utf8_from_data};
+use crate::terminal::input::{InputReply, input_request_reply};
+use crate::terminal::tty::{Tty, TtyClient, TtyClientHandle, TtyCode, TtyFlags, TtyOutputCommand};
+use crate::terminal::utf8::{Utf8Char, Utf8DecodeStatus, Utf8State, until_nul};
 
 /// One mouse report from the client terminal, and where the server resolved it.
 ///
@@ -56,7 +51,7 @@ pub struct MouseEvent {
     pub last_x: u32,
     pub last_y: u32,
     pub last_button: u32,
-    /// Top-left of the window area this client shows, from `tty_window_offset`.
+    /// Top-left of the window area this client shows, from `Tty::viewport`.
     pub offset_x: u32,
     pub offset_y: u32,
     // Object ids with -1 for "none". They stay signed rather than `Option`
@@ -152,7 +147,7 @@ impl KeyTrie {
     /// Stores `key` for `sequence`. Where a lookup of `sequence` stops at an
     /// existing node, that node's key is replaced instead -- including a leaf
     /// that `sequence` extends, as C did.
-    fn add(&mut self, sequence: &[u8], key: Key) {
+    fn add(&mut self, utf8: &Utf8State, sequence: &[u8], key: Key) {
         // C read past the terminator of an empty sequence; no lookup matches one.
         if sequence.is_empty() {
             return;
@@ -163,7 +158,7 @@ impl KeyTrie {
             "{action} key {}: {:#x} ({})",
             LogBytes(sequence),
             u64::from(key),
-            LogBytes(&key.name(true)),
+            LogBytes(&key.name(utf8, true)),
         );
     }
 
@@ -1413,47 +1408,50 @@ static TERMINFO_KEYS: [TerminfoKey; 136] = [
 /// Rebuilds the tty's key table: the xterm modifier variants, the raw
 /// sequences, the terminfo keys and then `user-keys`, each later sequence
 /// replacing an earlier key it collides with.
-pub unsafe fn tty_keys_build(tty: *mut Tty) {
-    let mut keys = KeyTrie::default();
-    for template in &XTERM_KEY_TEMPLATES {
-        for (parameter, modifiers) in XTERM_MODIFIERS
-            .iter()
-            .enumerate()
-            .skip(2)
-        {
-            let digit = b'0' + parameter as u8;
-            let sequence: Vec<u8> = template
-                .template
+pub fn tty_keys_build(core: &crate::app::core::CoreState, terminal: &mut Tty) {
+    *terminal.key_trie = KeyTrie::for_terminal(core, terminal.term());
+}
+
+impl KeyTrie {
+    /// Prepares the complete key table before the terminal is installed in its client.
+    pub(crate) fn for_terminal(core: &CoreState, term: &crate::terminal::tty_term::TermCaps) -> Self {
+        let mut keys = KeyTrie::default();
+        for template in &XTERM_KEY_TEMPLATES {
+            for (parameter, modifiers) in XTERM_MODIFIERS
                 .iter()
-                .map(|byte| if *byte == b'_' { digit } else { *byte })
-                .collect();
-            keys.add(&sequence, template.key | *modifiers);
+                .enumerate()
+                .skip(2)
+            {
+                let digit = b'0' + parameter as u8;
+                let sequence: Vec<u8> = template
+                    .template
+                    .iter()
+                    .map(|byte| if *byte == b'_' { digit } else { *byte })
+                    .collect();
+                keys.add(core.utf8(), &sequence, template.key | *modifiers);
+            }
         }
-    }
-    for raw in &RAW_KEYS {
-        keys.add(raw.sequence, raw.key);
-    }
-    for terminfo in &TERMINFO_KEYS {
-        let sequence = (*tty)
-            .term()
-            .string(terminfo.code);
-        keys.add(sequence.to_bytes(), terminfo.key);
-    }
-    let core = (&*tty).core();
-    let user_keys = core
-        .state()
-        .global_options()
-        .borrow()
-        .array_items(b"user-keys");
-    for (key, sequence) in user_keys {
-        let crate::config::options::ArrayKey::Index(index) = key else {
-            continue;
-        };
-        if index <= KEYC_NUSER {
-            keys.add(&sequence, Key::from(u64::from(Key::USER) + u64::from(index)));
+        for raw in &RAW_KEYS {
+            keys.add(core.utf8(), raw.sequence, raw.key);
         }
+        for terminfo in &TERMINFO_KEYS {
+            let sequence = term.string(terminfo.code);
+            keys.add(core.utf8(), sequence.to_bytes(), terminfo.key);
+        }
+        let user_keys = core
+            .global_options()
+            .borrow()
+            .array_items(b"user-keys");
+        for (key, sequence) in user_keys {
+            let crate::config::options::ArrayKey::Index(index) = key else {
+                continue;
+            };
+            if index <= KEYC_NUSER {
+                keys.add(core.utf8(), &sequence, Key::from(u64::from(Key::USER) + u64::from(index)));
+            }
+        }
+        keys
     }
-    *(*tty).key_trie = keys;
 }
 
 /// Why a parser took nothing from the start of the input.
@@ -1546,6 +1544,32 @@ fn scan_unsigned(input: &[u8]) -> Option<(u32, &[u8])> {
     Some((decimal_value(digits).unwrap_or(u64::MAX) as u32, rest))
 }
 
+/// The signed, whitespace-prefixed `%u` form used by external control flags.
+pub(crate) fn scan_unsigned_prefix(input: &[u8]) -> Option<u32> {
+    let start = input
+        .iter()
+        .position(|byte| !is_c_space(*byte))?;
+    let (negative, digits) = match &input[start..] {
+        [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] => (false, rest),
+        rest => (false, rest),
+    };
+    let length = digits
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if length == 0 {
+        return None;
+    }
+    let value = match decimal_value(&digits[..length]) {
+        None => u64::MAX,
+        // glibc negates representable external negative values before narrowing to unsigned int.
+        Some(value) if negative => value.wrapping_neg(),
+        Some(value) => value,
+    };
+    Some(value as u32)
+}
+
 /// The value of ASCII `digits`; `None` past `u64::MAX`.
 fn decimal_value(digits: &[u8]) -> Option<u64> {
     digits
@@ -1606,17 +1630,21 @@ fn erase_character(termios: Option<&Termios>) -> Option<cc_t> {
 
 /// A key from the tty's key table, or else a UTF-8 character. Without
 /// `expired`, a key that a longer sequence continues from waits for more.
-unsafe fn tty_keys_lookup(tty: *mut Tty, input: &[u8], expired: bool) -> ParseResult<Key> {
-    let terminal = &*tty;
-    let client_name = terminal.client_name();
-    let name = LogBytes(&client_name);
+fn tty_keys_lookup(
+    utf8: &Utf8State,
+    key_trie: &KeyTrie,
+    flags: &mut TtyFlags,
+    input: &[u8],
+    expired: bool,
+    client_name: &[u8],
+) -> ParseResult<Key> {
+    let name = LogBytes(client_name);
     crate::log_debug!(
         "{name}: next key is {} ({}) (expired={})",
         input.len(),
         LogBytes(until_nul(input)),
         i32::from(expired),
     );
-    let key_trie = &*terminal.key_trie;
     if let Some((node, matched)) = key_trie.find(input)
         && let Some(key) = node.key
     {
@@ -1637,9 +1665,9 @@ unsafe fn tty_keys_lookup(tty: *mut Tty, input: &[u8], expired: bool) -> ParseRe
             return Err(Unparsed::Partial);
         }
         if key.base() == Key::PASTE_START {
-            (*tty).flags |= TtyFlags::BRACKET_PASTE;
+            *flags |= TtyFlags::BRACKET_PASTE;
         } else if key.base() == Key::PASTE_END {
-            (*tty).flags &= !TtyFlags::BRACKET_PASTE;
+            *flags &= !TtyFlags::BRACKET_PASTE;
         }
         return Ok(Parsed {
             size: matched,
@@ -1656,13 +1684,13 @@ unsafe fn tty_keys_lookup(tty: *mut Tty, input: &[u8], expired: bool) -> ParseRe
     };
     let mut state = Utf8DecodeStatus::UTF8_MORE;
     for &byte in &bytes[1..] {
-        state = character.append(byte);
+        state = character.append(utf8, byte);
     }
     // Only a complete character may be packed: an invalid one has no usable width.
     if state != Utf8DecodeStatus::UTF8_DONE {
         return Err(Unparsed::NoMatch);
     }
-    let (packed_state, packed) = utf8_from_data(&character);
+    let (packed_state, packed) = utf8.pack_or_blank(&character);
     if packed_state != Utf8DecodeStatus::UTF8_DONE {
         return Err(Unparsed::NoMatch);
     }
@@ -1704,8 +1732,8 @@ fn parse_window_size(parameters: &[u8]) -> Option<WindowSizeReport> {
 
 /// Applies a window size report. Like C, a character size is taken as it is,
 /// even 0 or one tmux cannot draw.
-unsafe fn tty_keys_winsz(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
-    if !(*tty)
+fn tty_keys_winsz(terminal: &mut Tty, input: &[u8], client_name: &[u8]) -> ParseResult<bool> {
+    if !terminal
         .flags
         .contains(TtyFlags::WINSIZE_QUERY)
     {
@@ -1718,52 +1746,75 @@ unsafe fn tty_keys_winsz(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
     if final_byte != b't' {
         return Err(Unparsed::NoMatch);
     }
-    match parse_window_size(parameters) {
+    let invalidate = match parse_window_size(parameters) {
         Some(WindowSizeReport::Characters {
             columns,
             rows,
         }) => {
-            let (xpixel, ypixel) = ((*tty).xpixel, (*tty).ypixel);
-            tty_set_size(&mut *tty, columns, rows, xpixel, ypixel);
+            let (xpixel, ypixel) = (terminal.xpixel, terminal.ypixel);
+            terminal.set_size(
+                crate::geometry::Size {
+                    width: columns,
+                    height: rows,
+                },
+                crate::geometry::Size {
+                    width: xpixel,
+                    height: ypixel,
+                },
+            );
+            false
         }
         Some(WindowSizeReport::Pixels {
             width,
             height,
         }) => {
-            let cell_width = if width != 0 && (*tty).width != 0 {
-                width / (*tty).width
+            let cell_width = if width != 0 && terminal.width != 0 {
+                width / terminal.width
             } else {
                 0
             };
-            let cell_height = if height != 0 && (*tty).height != 0 {
-                height / (*tty).height
+            let cell_height = if height != 0 && terminal.height != 0 {
+                height / terminal.height
             } else {
                 0
             };
-            let (columns, rows) = ((*tty).width, (*tty).height);
-            tty_set_size(&mut *tty, columns, rows, cell_width, cell_height);
-            tty_invalidate(tty);
-            (*tty).flags &= !TtyFlags::WINSIZE_QUERY;
+            let (columns, rows) = (terminal.width, terminal.height);
+            terminal.set_size(
+                crate::geometry::Size {
+                    width: columns,
+                    height: rows,
+                },
+                crate::geometry::Size {
+                    width: cell_width,
+                    height: cell_height,
+                },
+            );
+            terminal.flags &= !TtyFlags::WINSIZE_QUERY;
+            true
         }
         None => {
-            let client_name = (&*tty).client_name();
             crate::log_debug!(
                 "{}: unrecognized window size sequence: {}",
-                LogBytes(&client_name),
+                LogBytes(client_name),
                 LogBytes(parameters),
             );
             return Err(Unparsed::NoMatch);
         }
-    }
+    };
     Ok(Parsed {
         size,
-        value: (),
+        value: invalidate,
     })
 }
 
 /// Extended key input: `CSI 27;modifiers;key ~` or `CSI key;modifiers u`,
 /// with the key as a number.
-unsafe fn tty_keys_extended_key(tty: *mut Tty, input: &[u8]) -> ParseResult<Key> {
+fn tty_keys_extended_key(
+    utf8: &Utf8State,
+    terminal: &Tty,
+    input: &[u8],
+    client_name: &[u8],
+) -> ParseResult<Key> {
     let Parsed {
         size,
         value: (parameters, final_byte),
@@ -1775,18 +1826,17 @@ unsafe fn tty_keys_extended_key(tty: *mut Tty, input: &[u8]) -> ParseResult<Key>
     };
     let (number, modifiers) = numbers.ok_or(Unparsed::NoMatch)?;
     let erase = erase_character(
-        (*tty)
+        terminal
             .tio
             .as_ref(),
     );
-    let key = extended_key(number, modifiers, erase).ok_or(Unparsed::NoMatch)?;
-    let client_name = (&*tty).client_name();
+    let key = extended_key(utf8, number, modifiers, erase).ok_or(Unparsed::NoMatch)?;
     crate::log_debug!(
         "{}: extended key {} is {:x} ({})",
-        LogBytes(&client_name),
+        LogBytes(client_name),
         LogBytes(until_nul(&input[..size])),
         u64::from(key),
-        LogBytes(&key.name(true)),
+        LogBytes(&key.name(utf8, true)),
     );
     Ok(Parsed {
         size,
@@ -1797,7 +1847,7 @@ unsafe fn tty_keys_extended_key(tty: *mut Tty, input: &[u8]) -> ParseResult<Key>
 /// The key an extended key report means. `number` is a code point, or the
 /// erase character for backspace; `modifiers` is one more than xterm's
 /// modifier bits. `None` for a code point that is no character.
-fn extended_key(number: u32, modifiers: u32, erase: Option<cc_t>) -> Option<Key> {
+fn extended_key(utf8: &Utf8State, number: u32, modifiers: u32, erase: Option<cc_t>) -> Option<Key> {
     let mut key = if erase.is_some_and(|erase| number == u32::from(erase)) {
         Key::BSPACE
     } else {
@@ -1805,8 +1855,8 @@ fn extended_key(number: u32, modifiers: u32, erase: Option<cc_t>) -> Option<Key>
     };
     // A code point past ASCII becomes the packed character Unicode keys hold.
     if key != Key::BSPACE && u64::from(key) & !0x7f != 0 {
-        let character = Utf8Char::from_wide(number as wchar_t)?;
-        let (state, packed) = utf8_from_data(&character);
+        let character = Utf8Char::from_wide(utf8, number as wchar_t)?;
+        let (state, packed) = utf8.pack_or_blank(&character);
         (state == Utf8DecodeStatus::UTF8_DONE).then_some(())?;
         key = Key::from(u64::from(packed));
     }
@@ -1933,16 +1983,22 @@ fn sgr_mouse_number(input: &[u8], position: &mut usize, terminators: &[u8]) -> R
 
 /// A mouse report as the event it becomes, `None` for one to drop. The tty
 /// remembers the event's position and button for the next report.
-unsafe fn tty_keys_mouse(tty: *mut Tty, input: &[u8]) -> ParseResult<Option<MouseEvent>> {
+fn tty_keys_mouse(
+    last_x: &mut u32,
+    last_y: &mut u32,
+    last_button: &mut u32,
+    input: &[u8],
+    client_name: &[u8],
+    report: Parsed<MouseReport>,
+) -> Parsed<Option<MouseEvent>> {
     let Parsed {
         size,
         value,
-    } = parse_mouse(input)?;
+    } = report;
     let encoding = if input[2] == b'<' { " (SGR)" } else { "" };
-    let client_name = (&*tty).client_name();
     crate::log_debug!(
         "{}: mouse input{encoding}: {}",
-        LogBytes(&client_name),
+        LogBytes(client_name),
         LogBytes(until_nul(&input[..size])),
     );
     let MouseReport::Event {
@@ -1953,29 +2009,29 @@ unsafe fn tty_keys_mouse(tty: *mut Tty, input: &[u8]) -> ParseResult<Option<Mous
         sgr_button,
     } = value
     else {
-        return Ok(Parsed {
+        return Parsed {
             size,
             value: None,
-        });
+        };
     };
     let event = MouseEvent {
         x,
         y,
         button,
-        last_x: (*tty).mouse_last_x,
-        last_y: (*tty).mouse_last_y,
-        last_button: (*tty).mouse_last_b,
+        last_x: *last_x,
+        last_y: *last_y,
+        last_button: *last_button,
         sgr_type: u32::from(sgr_type),
         sgr_button,
         ..MouseEvent::default()
     };
-    (*tty).mouse_last_x = x;
-    (*tty).mouse_last_y = y;
-    (*tty).mouse_last_b = button;
-    Ok(Parsed {
+    *last_x = x;
+    *last_y = y;
+    *last_button = button;
+    Parsed {
         size,
         value: Some(event),
-    })
+    }
 }
 
 /// The payload of an OSC 52 clipboard reply.
@@ -2019,19 +2075,17 @@ fn parse_clipboard(input: &[u8]) -> ParseResult<Option<ClipboardReply<'_>>> {
     })
 }
 
-/// A clipboard reply: answers the pane that asked, and becomes a paste buffer
-/// when tmux itself asked.
-unsafe fn tty_keys_clipboard(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
+/// Decodes an OSC 52 reply before any request callback can inspect terminal input.
+fn tty_keys_clipboard(input: &[u8]) -> ParseResult<ReplyAction> {
     let Parsed {
         size,
         value: reply,
     } = parse_clipboard(input)?;
-    let complete = Ok(Parsed {
-        size,
-        value: (),
-    });
     let Some(reply) = reply else {
-        return complete;
+        return Ok(Parsed {
+            size,
+            value: ReplyAction::None,
+        });
     };
     // C decoded the data as a C string, so up to a NUL, into room for all of it.
     let capacity = reply
@@ -2039,40 +2093,23 @@ unsafe fn tty_keys_clipboard(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
         .len()
         .div_ceil(4)
         * 3;
-    // The buffer is malloc'd because paste_add takes ownership of it; it is
-    // zeroed so it can be viewed as initialised bytes.
-    let decoded = xmalloc(capacity).cast::<u8>();
-    ptr::write_bytes(decoded, 0, capacity);
-    let target = core::slice::from_raw_parts_mut(decoded, capacity);
-    let Some(length) = b64_pton(until_nul(reply.data), target) else {
-        free(decoded.cast());
-        return complete;
+    // The shared decoder requires initialized output storage.
+    let mut decoded = vec![0; capacity];
+    let Some(length) = b64_pton(until_nul(reply.data), &mut decoded) else {
+        return Ok(Parsed {
+            size,
+            value: ReplyAction::None,
+        });
     };
-    crate::log_debug!("tty_keys_clipboard: {}", LogBytes(until_nul(&target[..length])));
-    let mut data = InputClipboardReply {
-        buf: decoded,
-        len: length,
-        clip: reply.selection,
-    };
-    let core = (&*tty).core();
-    let client = (&*tty).client_key();
-    input_request_reply(
-        core.state(),
-        client,
-        InputRequestKind::INPUT_REQUEST_CLIPBOARD,
-        (&raw mut data).cast::<c_void>(),
-    );
-    if (*tty)
-        .flags
-        .contains(TtyFlags::OSC52_QUERY)
-    {
-        paste_add(core.state(), ptr::null(), decoded.cast(), length);
-        tty_cancel_deadline(tty, DeadlineKind::TtyClipboard);
-        (*tty).flags &= !TtyFlags::OSC52_QUERY;
-    } else {
-        free(decoded.cast());
-    }
-    complete
+    decoded.truncate(length);
+    crate::log_debug!("tty_keys_clipboard: {}", LogBytes(until_nul(&decoded)));
+    Ok(Parsed {
+        size,
+        value: ReplyAction::Clipboard {
+            bytes: decoded,
+            selection: reply.selection,
+        },
+    })
 }
 
 /// The parameters of a device attributes reply: after `prefix`, up to the
@@ -2140,14 +2177,10 @@ fn strtoul_whole(field: &[u8]) -> Option<u64> {
 
 /// A primary device attributes reply `CSI ? … c`: the conformance level
 /// (61 to 65) and the features it lists.
-unsafe fn tty_keys_device_attributes(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
-    if (*tty)
-        .flags
-        .contains(TtyFlags::HAVE_DA)
-    {
+fn tty_keys_device_attributes(flags: TtyFlags, client: TtyClientHandle, input: &[u8]) -> ParseResult<TtyFlags> {
+    if flags.contains(TtyFlags::HAVE_DA) {
         return Err(Unparsed::NoMatch);
     }
-    let client = (&*tty).client_access();
     let client_name = client.read(|client| {
         client
             .name()
@@ -2162,36 +2195,28 @@ unsafe fn tty_keys_device_attributes(tty: *mut Tty, input: &[u8]) -> ParseResult
         for &number in &numbers[1..] {
             crate::log_debug!("{}: DA feature: {number}", LogBytes(&client_name));
             let feature = match number {
-                4 => c"sixel",
-                21 => c"margins",
-                28 => c"rectfill",
-                52 => c"clipboard",
+                4 => b"sixel".as_slice(),
+                21 => b"margins",
+                28 => b"rectfill",
+                52 => b"clipboard",
                 _ => continue,
             };
-            client.update(|client| {
-                tty_parse_client_features(ptr::from_mut(client), feature.as_ptr(), c",".as_ptr())
-            });
+            client.add_features(feature);
         }
     }
     crate::log_debug!("{}: received primary DA {}", LogBytes(&client_name), LogBytes(until_nul(&input[..size])),);
-    tty_update_features(tty);
-    (*tty).flags |= TtyFlags::HAVE_DA;
     Ok(Parsed {
         size,
-        value: (),
+        value: TtyFlags::HAVE_DA,
     })
 }
 
 /// A secondary device attributes reply `CSI > … c`, whose first number
 /// names a few terminals.
-unsafe fn tty_keys_device_attributes2(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
-    if (*tty)
-        .flags
-        .contains(TtyFlags::HAVE_DA2)
-    {
+fn tty_keys_device_attributes2(flags: TtyFlags, client: TtyClientHandle, input: &[u8]) -> ParseResult<TtyFlags> {
+    if flags.contains(TtyFlags::HAVE_DA2) {
         return Err(Unparsed::NoMatch);
     }
-    let client = (&*tty).client_access();
     let client_name = client.read(|client| {
         client
             .name()
@@ -2208,18 +2233,16 @@ unsafe fn tty_keys_device_attributes2(tty: *mut Tty, input: &[u8]) -> ParseResul
         _ => None,
     };
     if let Some(terminal) = terminal {
-        client.update(|client| tty_default_features(ptr::from_mut(client), terminal.as_ptr(), 0));
+        client.default_features(terminal.to_bytes(), 0);
     }
     crate::log_debug!(
         "{}: received secondary DA {}",
         LogBytes(&client_name),
         LogBytes(until_nul(&input[..size])),
     );
-    tty_update_features(tty);
-    (*tty).flags |= TtyFlags::HAVE_DA2;
     Ok(Parsed {
         size,
-        value: (),
+        value: TtyFlags::HAVE_DA2,
     })
 }
 
@@ -2239,14 +2262,14 @@ const EXTENDED_DEVICE_ATTRIBUTE_TERMINALS: [(&[u8], &CStr); 8] = [
 
 /// An extended device attributes reply `DCS > | version ST`: the terminal's
 /// name and version, which also becomes the client's terminal type.
-unsafe fn tty_keys_extended_device_attributes(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
-    if (*tty)
-        .flags
-        .contains(TtyFlags::HAVE_XDA)
-    {
+fn tty_keys_extended_device_attributes(
+    flags: TtyFlags,
+    client: TtyClientHandle,
+    input: &[u8],
+) -> ParseResult<TtyFlags> {
+    if flags.contains(TtyFlags::HAVE_XDA) {
         return Err(Unparsed::NoMatch);
     }
-    let client = (&*tty).client_access();
     let client_name = client.read(|client| {
         client
             .name()
@@ -2261,7 +2284,7 @@ unsafe fn tty_keys_extended_device_attributes(tty: *mut Tty, input: &[u8]) -> Pa
         .iter()
         .find(|(prefix, _)| version.starts_with(prefix));
     if let Some((_, terminal)) = terminal {
-        client.update(|client| tty_default_features(ptr::from_mut(client), terminal.as_ptr(), 0));
+        client.default_features(terminal.to_bytes(), 0);
     }
     crate::log_debug!(
         "{}: received extended DA {}",
@@ -2269,24 +2292,22 @@ unsafe fn tty_keys_extended_device_attributes(tty: *mut Tty, input: &[u8]) -> Pa
         LogBytes(until_nul(&input[..size])),
     );
     client.update(|client| client.term_type = Some(BString::from(version)));
-    tty_update_features(tty);
-    (*tty).flags |= TtyFlags::HAVE_XDA;
     Ok(Parsed {
         size,
-        value: (),
+        value: TtyFlags::HAVE_XDA,
     })
 }
 
 /// A reply to a foreground (OSC 10) or background (OSC 11) colour query,
-/// stored in `foreground` or `background`. refresh-client passes the
-/// colours of a pane; `tty` is the client's either way.
-pub(crate) unsafe fn tty_keys_colours(
-    tty: *mut Tty,
+/// stored in `foreground` or `background`. refresh-client passes the colours of a pane;
+/// `flags` always belong to the client's terminal, and `client_name` is only used for logging.
+pub(crate) fn tty_keys_colours(
+    flags: &mut TtyFlags,
     input: &[u8],
     foreground: &mut Option<Colour>,
     background: &mut Option<Colour>,
+    client_name: Option<&[u8]>,
 ) -> ParseResult<()> {
-    let client = (&*tty).client_handle();
     // refresh-client may pass an empty reply; C read its NUL, which matches nothing.
     if input.is_empty() {
         return Err(Unparsed::NoMatch);
@@ -2306,22 +2327,17 @@ pub(crate) unsafe fn tty_keys_colours(
     };
     let which = if is_foreground { "fg" } else { "bg" };
     let name = CString::from(colour);
-    if let Some(client) = client {
-        let client_name = client.read(|client| {
-            client
-                .name()
-                .to_vec()
-        });
-        crate::log_debug!("{} {which} is {}", LogBytes(&client_name), LogBytes(name.to_bytes()),);
+    if let Some(client_name) = client_name {
+        crate::log_debug!("{} {which} is {}", LogBytes(client_name), LogBytes(name.to_bytes()),);
     } else {
         crate::log_debug!("{which} is {}", LogBytes(name.to_bytes()));
     }
     if is_foreground {
         *foreground = Some(colour);
-        (*tty).flags &= !TtyFlags::WAIT_FOREGROUND;
+        *flags &= !TtyFlags::WAIT_FOREGROUND;
     } else {
         *background = Some(colour);
-        (*tty).flags &= !TtyFlags::WAIT_BACKGROUND;
+        *flags &= !TtyFlags::WAIT_BACKGROUND;
     }
     complete
 }
@@ -2370,14 +2386,14 @@ fn strtol_prefix(text: &[u8]) -> (i64, &[u8]) {
 
 /// A palette colour reply `OSC 4 ; index ; colour`, answering the pane that
 /// asked.
-unsafe fn tty_keys_palette(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
+fn tty_keys_palette(input: &[u8]) -> ParseResult<ReplyAction> {
     let Parsed {
         size,
         value: string,
     } = string_reply(input, b"\x1b]4;", REPLY_LIMIT, true)?;
     let complete = Ok(Parsed {
         size,
-        value: (),
+        value: ReplyAction::None,
     });
     // Unlike a lone ESC, which has no index, an empty reply is complete.
     if string.is_empty() {
@@ -2387,19 +2403,13 @@ unsafe fn tty_keys_palette(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
     let Ok(colour) = Colour::parse_x11(colour) else {
         return complete;
     };
-    let mut data = InputPaletteReply {
-        idx: index,
-        c: i32::from(colour),
-    };
-    let core = (&*tty).core();
-    let client = (&*tty).client_key();
-    input_request_reply(
-        core.state(),
-        client,
-        InputRequestKind::INPUT_REQUEST_PALETTE,
-        (&raw mut data).cast::<c_void>(),
-    );
-    complete
+    Ok(Parsed {
+        size,
+        value: ReplyAction::Palette {
+            index,
+            colour,
+        },
+    })
 }
 
 /// The status of a DECRPM reply for synchronized output (mode 2026):
@@ -2420,14 +2430,10 @@ fn parse_sync_mode(input: &[u8]) -> ParseResult<u8> {
 
 /// A synchronized output mode report: a set or reset mode (1 to 3) means the
 /// terminal has the feature.
-unsafe fn tty_keys_sync(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
-    if (*tty)
-        .flags
-        .contains(TtyFlags::HAVE_SYNC)
-    {
+fn tty_keys_sync(flags: TtyFlags, client: TtyClientHandle, input: &[u8]) -> ParseResult<bool> {
+    if flags.contains(TtyFlags::HAVE_SYNC) {
         return Err(Unparsed::NoMatch);
     }
-    let client = (&*tty).client_access();
     let client_name = client.read(|client| {
         client
             .name()
@@ -2437,16 +2443,14 @@ unsafe fn tty_keys_sync(tty: *mut Tty, input: &[u8]) -> ParseResult<()> {
         size,
         value: status,
     } = parse_sync_mode(input)?;
-    if (1..=3).contains(&status) {
-        client
-            .update(|client| tty_parse_client_features(ptr::from_mut(client), c"sync".as_ptr(), c",".as_ptr()));
-        tty_update_features(tty);
+    let supported = (1..=3).contains(&status);
+    if supported {
+        client.add_features(b"sync");
     }
     crate::log_debug!("{}: received DECRPM {}", LogBytes(&client_name), LogBytes(until_nul(&input[..size])),);
-    (*tty).flags |= TtyFlags::HAVE_SYNC;
     Ok(Parsed {
         size,
-        value: (),
+        value: supported,
     })
 }
 
@@ -2478,7 +2482,7 @@ impl NextKey {
     }
 
     /// A reply parser's outcome; `None` when the input is no such reply.
-    fn from_reply(result: ParseResult<()>) -> Option<Self> {
+    fn from_reply<T>(result: ParseResult<T>) -> Option<Self> {
         match result {
             Ok(Parsed {
                 size,
@@ -2490,73 +2494,224 @@ impl NextKey {
     }
 }
 
-/// The replies to tmux's queries and the sequences carrying values, tried in
-/// C's order; `None` when the input starts with none of them.
-unsafe fn tty_keys_special(tty: *mut Tty, input: &[u8]) -> Option<NextKey> {
-    let query_reply = NextKey::from_reply(tty_keys_clipboard(tty, input))
-        .or_else(|| NextKey::from_reply(tty_keys_sync(tty, input)))
-        .or_else(|| NextKey::from_reply(tty_keys_device_attributes(tty, input)))
-        .or_else(|| NextKey::from_reply(tty_keys_device_attributes2(tty, input)))
-        .or_else(|| NextKey::from_reply(tty_keys_extended_device_attributes(tty, input)));
-    if query_reply.is_some() {
-        return query_reply;
+#[derive(Clone, Copy)]
+enum ReplyKind {
+    Sync,
+    Primary,
+    Secondary,
+    Extended,
+    Size,
+}
+
+/// Bounded feature/size replies outlive the input borrow without a heap allocation.
+struct ReplyBytes {
+    bytes: [u8; REPLY_LIMIT + 8],
+    len: usize,
+}
+
+impl ReplyBytes {
+    fn capture(input: &[u8]) -> Self {
+        Self {
+            // Prefixes and terminators fit the eight bytes beyond the reply parser's payload limit.
+            bytes: std::array::from_fn(|index| {
+                input
+                    .get(index)
+                    .copied()
+                    .unwrap_or(0)
+            }),
+            len: input.len(),
+        }
     }
 
-    let previous_background = (*tty).bg;
-    let (mut foreground, mut background) = ((*tty).fg, (*tty).bg);
-    let colours = tty_keys_colours(tty, input, &mut foreground, &mut background);
-    ((*tty).fg, (*tty).bg) = (foreground, background);
+    fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+/// Effects leave the input borrow before request callbacks, feature output or notifications run.
+enum ReplyAction {
+    None,
+    Clipboard {
+        bytes: Vec<u8>,
+        selection: u8,
+    },
+    Sequence {
+        kind: ReplyKind,
+        flags: TtyFlags,
+        bytes: ReplyBytes,
+    },
+    Colours {
+        flags: TtyFlags,
+        foreground: Option<Colour>,
+        background: Option<Colour>,
+    },
+    Palette {
+        index: i32,
+        colour: Colour,
+    },
+    Mouse {
+        x: u32,
+        y: u32,
+        button: u32,
+    },
+}
+
+impl ReplyAction {
+    fn parsed(result: ParseResult<Self>) -> Option<(NextKey, Self)> {
+        match result {
+            Ok(Parsed {
+                size,
+                value,
+            }) => Some((NextKey::key(size, Key::UNKNOWN), value)),
+            Err(Unparsed::Partial) => Some((NextKey::Partial, Self::None)),
+            Err(Unparsed::NoMatch) => None,
+        }
+    }
+
+    fn sequence<T>(
+        kind: ReplyKind,
+        flags: TtyFlags,
+        input: &[u8],
+        result: ParseResult<T>,
+    ) -> Option<(NextKey, Self)> {
+        Self::parsed(result.map(|parsed| Parsed {
+            size: parsed.size,
+            value: Self::Sequence {
+                kind,
+                flags,
+                bytes: ReplyBytes::capture(&input[..parsed.size]),
+            },
+        }))
+    }
+}
+
+/// Tries replies and value-carrying sequences in C's order without re-entering the registry.
+fn tty_keys_special(
+    utf8: &Utf8State,
+    tty: &Tty,
+    input: &[u8],
+    client_name: &[u8],
+) -> Option<(NextKey, ReplyAction)> {
+    if let Some(next) = ReplyAction::parsed(tty_keys_clipboard(input)) {
+        return Some(next);
+    }
+    let flags = tty.flags;
+    if !flags.contains(TtyFlags::HAVE_SYNC)
+        && let Some(next) = ReplyAction::sequence(ReplyKind::Sync, flags, input, parse_sync_mode(input))
+    {
+        return Some(next);
+    }
+    for (received, kind, prefix) in [
+        (TtyFlags::HAVE_DA, ReplyKind::Primary, b"\x1b[?".as_slice()),
+        (TtyFlags::HAVE_DA2, ReplyKind::Secondary, b"\x1b[>"),
+    ] {
+        if !flags.contains(received)
+            && let Some(next) = ReplyAction::sequence(kind, flags, input, device_attributes_reply(input, prefix))
+        {
+            return Some(next);
+        }
+    }
+    if !flags.contains(TtyFlags::HAVE_XDA)
+        && let Some(next) = ReplyAction::sequence(
+            ReplyKind::Extended,
+            flags,
+            input,
+            string_reply(input, b"\x1bP>|", REPLY_LIMIT, false),
+        )
+    {
+        return Some(next);
+    }
+    let (mut flags, mut foreground, mut background) = (flags, tty.fg, tty.bg);
+    let colours = tty_keys_colours(&mut flags, input, &mut foreground, &mut background, Some(client_name));
     if let Some(next) = NextKey::from_reply(colours) {
-        // C did this for a partial reply too.
-        let core = (&*tty).core();
-        let client = (&*tty).client_key();
-        if (*tty).bg != previous_background {
-            server_client_update_from_tty(core.state(), client, TtyClientUpdate::ThemeColours);
-        }
-        server_client_update_from_tty(core.state(), client, TtyClientUpdate::SessionTheme);
+        // C updates the session theme for a partial colour reply too.
+        return Some((
+            next,
+            ReplyAction::Colours {
+                flags,
+                foreground,
+                background,
+            },
+        ));
+    }
+    if let Some(next) = ReplyAction::parsed(tty_keys_palette(input)) {
         return Some(next);
     }
-    if let Some(next) = NextKey::from_reply(tty_keys_palette(tty, input)) {
-        return Some(next);
-    }
-
-    match tty_keys_mouse(tty, input) {
+    let (mut x, mut y, mut button) = (tty.mouse_last_x, tty.mouse_last_y, tty.mouse_last_b);
+    let mouse =
+        parse_mouse(input).map(|report| tty_keys_mouse(&mut x, &mut y, &mut button, input, client_name, report));
+    match mouse {
         Ok(Parsed {
             size,
-            value: Some(mouse),
+            value,
         }) => {
-            return Some(NextKey::Complete {
-                size,
-                key: Key::MOUSE,
-                mouse,
-            });
+            let next = match value {
+                Some(mouse) => NextKey::Complete {
+                    size,
+                    key: Key::MOUSE,
+                    mouse,
+                },
+                None => NextKey::Discard {
+                    size,
+                },
+            };
+            return Some((
+                next,
+                ReplyAction::Mouse {
+                    x,
+                    y,
+                    button,
+                },
+            ));
         }
-        Ok(Parsed {
-            size,
-            value: None,
-        }) => {
-            return Some(NextKey::Discard {
-                size,
-            });
-        }
-        Err(Unparsed::Partial) => return Some(NextKey::Partial),
+        Err(Unparsed::Partial) => return Some((NextKey::Partial, ReplyAction::None)),
         Err(Unparsed::NoMatch) => {}
     }
-    match tty_keys_extended_key(tty, input) {
+    match tty_keys_extended_key(utf8, tty, input, client_name) {
         Ok(Parsed {
             size,
-            value: key,
-        }) => return Some(NextKey::key(size, key)),
-        Err(Unparsed::Partial) => return Some(NextKey::Partial),
+            value,
+        }) => return Some((NextKey::key(size, value), ReplyAction::None)),
+        Err(Unparsed::Partial) => return Some((NextKey::Partial, ReplyAction::None)),
         Err(Unparsed::NoMatch) => {}
     }
-    NextKey::from_reply(tty_keys_winsz(tty, input))
+    if !tty
+        .flags
+        .contains(TtyFlags::WINSIZE_QUERY)
+    {
+        return None;
+    }
+    let size = numeric_csi(input).and_then(|parsed| {
+        if parsed
+            .value
+            .1
+            != b't'
+            || parse_window_size(
+                parsed
+                    .value
+                    .0,
+            )
+            .is_none()
+        {
+            return Err(Unparsed::NoMatch);
+        }
+        Ok(parsed)
+    });
+    ReplyAction::sequence(ReplyKind::Size, flags, input, size)
 }
 
 /// The first key of `input` when it is no reply: a key from the table, such
 /// a key after an ESC (Meta), or else the first byte or two as they are.
-unsafe fn tty_keys_plain(tty: *mut Tty, input: &[u8], expired: bool) -> NextKey {
-    match tty_keys_lookup(tty, input, expired) {
+fn tty_keys_plain(
+    utf8: &Utf8State,
+    key_trie: &KeyTrie,
+    flags: &mut TtyFlags,
+    erase: Option<cc_t>,
+    input: &[u8],
+    expired: bool,
+    client_name: &[u8],
+) -> NextKey {
+    match tty_keys_lookup(utf8, key_trie, flags, input, expired, client_name) {
         Ok(Parsed {
             size,
             value: key,
@@ -2565,7 +2720,7 @@ unsafe fn tty_keys_plain(tty: *mut Tty, input: &[u8], expired: bool) -> NextKey 
         Err(Unparsed::NoMatch) => {}
     }
     if input[0] == ESC && input.len() > 1 {
-        match tty_keys_lookup(tty, &input[1..], expired) {
+        match tty_keys_lookup(utf8, key_trie, flags, &input[1..], expired, client_name) {
             // An xterm sequence that implies Meta has its own escape, so this
             // is Escape then that key: ESC ESC [1;3D is Escape and M-Left.
             Ok(Parsed {
@@ -2591,13 +2746,7 @@ unsafe fn tty_keys_plain(tty: *mut Tty, input: &[u8], expired: bool) -> NextKey 
     } else {
         (1, Key::from(u64::from(input[0])))
     };
-    let client_name = (&*tty).client_name();
-    let erase = erase_character(
-        (*tty)
-            .tio
-            .as_ref(),
-    );
-    NextKey::key(size, byte_key(key, erase, &client_name))
+    NextKey::key(size, byte_key(key, erase, client_name))
 }
 
 /// A byte key as tmux names it: NUL is C-Space, the `erase` character is
@@ -2638,38 +2787,29 @@ fn byte_key(key: Key, erase: Option<cc_t>, client_name: &[u8]) -> Key {
 /// Whether the key timer of a partial key has expired. A timer not yet
 /// running starts: `escape-time` (at least 1ms), or at least 500ms while a
 /// paste end may be arriving or a query is outstanding.
-unsafe fn tty_keys_timer_expired(tty: *mut Tty, input: &[u8]) -> bool {
-    if (*tty)
+fn tty_keys_timer_expired(
+    terminal: &mut Tty,
+    core: &crate::app::core::CoreState,
+    input: &[u8],
+    client_name: &[u8],
+    input_requests_pending: bool,
+    escape_time: i32,
+) -> bool {
+    if terminal
         .flags
         .contains(TtyFlags::KEY_TIMER)
     {
-        let terminal = &*tty;
         return terminal
             .native
             .key_expired;
     }
-    let client = (&*tty).client_access();
-    let (client_name, input_requests_pending) = client.read(|client| {
-        (
-            client
-                .name()
-                .to_vec(),
-            !client
-                .input_requests
-                .is_empty(),
-        )
-    });
-    let name = LogBytes(&client_name);
+    let name = LogBytes(client_name);
     // C keeps escape-time in an int: the low 32 bits of the option number.
-    let core = (&*tty).core();
-    let mut delay = core
-        .state()
-        .options(crate::config::options::OptionOwner::Global)
-        .number(b"escape-time") as i32;
+    let mut delay = escape_time;
     if delay == 0 {
         delay = 1;
     }
-    if (*tty)
+    if terminal
         .flags
         .contains(TtyFlags::BRACKET_PASTE)
         && is_partial_paste_end(input)
@@ -2677,13 +2817,13 @@ unsafe fn tty_keys_timer_expired(tty: *mut Tty, input: &[u8]) -> bool {
         crate::log_debug!("{name}: increasing delay (partial paste end)");
         delay = delay.max(500);
     }
-    let waiting = (*tty)
+    let waiting = terminal
         .flags
         .intersects(TtyFlags::WAIT_FOREGROUND | TtyFlags::WAIT_BACKGROUND)
-        || (*tty)
+        || terminal
             .flags
             .intersects(TtyFlags::OSC52_QUERY | TtyFlags::WINSIZE_QUERY)
-        || !(*tty)
+        || !terminal
             .flags
             .contains(TtyFlags::ALL_REQUESTS)
         || input_requests_pending;
@@ -2691,129 +2831,455 @@ unsafe fn tty_keys_timer_expired(tty: *mut Tty, input: &[u8]) -> bool {
         crate::log_debug!("{name}: increasing delay (active query)");
         delay = delay.max(500);
     }
-    tty_arm_deadline(tty, DeadlineKind::TtyKey, std::time::Duration::from_millis(delay as u64));
-    (*tty).flags |= TtyFlags::KEY_TIMER;
+    terminal.arm_deadline(core, DeadlineKind::TtyKey, std::time::Duration::from_millis(delay as u64));
+    terminal.flags |= TtyFlags::KEY_TIMER;
     false
 }
 
 /// Handles `key`, read from `sequence`: focus changes update the client, and
 /// any key but a handled reply goes to it.
-unsafe fn tty_keys_dispatch(tty: *mut Tty, sequence: &[u8], key: Key, mouse: MouseEvent) {
-    let client = (&*tty).client_access();
-    let client_name = client.read(|client| {
-        client
-            .name()
-            .to_vec()
-    });
-    crate::log_debug!(
-        "{}: complete key {} {:#x}",
-        LogBytes(&client_name),
-        LogBytes(until_nul(sequence)),
-        u64::from(key),
-    );
-    tty_cancel_deadline(tty, DeadlineKind::TtyKey);
-    (*tty).flags &= !TtyFlags::KEY_TIMER;
+fn tty_keys_dispatch(core: &CoreState, client: ClientKey, event: KeyEvent) {
+    let key = event.key;
     if key == Key::FOCUS_OUT {
-        let core = (&*tty).core();
-        server_client_update_from_tty(core.state(), (&*tty).client_key(), TtyClientUpdate::FocusOut);
+        server_client_update_from_tty(core, client, TtyClientUpdate::FocusOut);
     } else if key == Key::FOCUS_IN {
-        let core = (&*tty).core();
-        server_client_update_from_tty(core.state(), (&*tty).client_key(), TtyClientUpdate::FocusIn);
+        server_client_update_from_tty(core, client, TtyClientUpdate::FocusIn);
     }
     if key == Key::UNKNOWN {
         return;
     }
-    let event = KeyEvent {
-        key,
-        m: mouse,
-        bytes: sequence.into(),
-        ..KeyEvent::default()
-    };
-    let core = (&*tty).core();
-    let client_key = (&*tty).client_key();
-    let _ = server_client_handle_key(core.state(), client_key, event, None);
+    let _ = server_client_handle_key(core, client, event, None);
 }
 
-/// Appends `bytes` from the client terminal and handles every key they
-/// complete. A refused allocation leaves the input as it was.
-pub(crate) unsafe fn tty_keys_feed(
-    tty: *mut Tty,
-    bytes: &[u8],
-) -> Result<(), std::collections::TryReserveError> {
-    let terminal = &mut *tty;
-    terminal
-        .input
-        .try_reserve(bytes.len())?;
-    terminal
-        .input
-        .extend_from_slice(bytes);
-    while tty_keys_next(tty) {}
+/// Appends terminal bytes without holding an input borrow across key dispatch.
+/// A refused allocation leaves the input as it was; the caller then drains complete keys.
+pub(crate) fn tty_keys_feed(input: &mut Vec<u8>, bytes: &[u8]) -> Result<(), std::collections::TryReserveError> {
+    input.try_reserve(bytes.len())?;
+    input.extend_from_slice(bytes);
     Ok(())
 }
 
-/// Takes the first key or reply off the tty's input and handles it. Returns
-/// whether something was taken: `false` once the input is empty or must wait
-/// for more.
-pub unsafe fn tty_keys_next(tty: *mut Tty) -> bool {
-    // Nothing below touches the input buffer until its bytes are drained.
-    let client_name = (&*tty).client_name();
-    let terminal = &*tty;
-    let input_buffer = &*terminal.input;
-    let input = core::slice::from_raw_parts(input_buffer.as_ptr(), input_buffer.len());
-    if input.is_empty() {
-        return false;
-    }
-    let name = LogBytes(&client_name);
-    crate::log_debug!("{name}: keys are {} ({})", input.len(), LogBytes(until_nul(input)));
+/// Decodes one registered terminal without retaining its input borrow across dispatch.
+pub(crate) struct TtyKeys<'a> {
+    core: &'a CoreState,
+    client: ClientKey,
+}
 
-    // Step 1: replies and value-carrying sequences, else plain keys.
-    let mut next = match tty_keys_special(tty, input) {
-        Some(next) => next,
-        None => tty_keys_plain(tty, input, false),
-    };
-    // Step 2: a partial sequence waits for the key timer; once it has expired
-    // the input is read as plain keys, which no longer wait.
-    let size = loop {
-        match next {
-            NextKey::Complete {
-                size,
-                key,
-                mouse,
+impl<'a> TtyKeys<'a> {
+    pub(crate) fn new(core: &'a CoreState, client: ClientKey) -> Self {
+        Self {
+            core,
+            client,
+        }
+    }
+
+    fn reply(&self, action: ReplyAction) {
+        let core = self.core;
+        let key = self.client;
+        match action {
+            ReplyAction::None => {}
+            ReplyAction::Clipboard {
+                bytes,
+                selection,
             } => {
-                tty_keys_dispatch(tty, &input[..size], key, mouse);
-                break size;
-            }
-            NextKey::Discard {
-                size,
-            } => {
-                crate::log_debug!(
-                    "{name}: discard key {} {:#x}",
-                    LogBytes(until_nul(&input[..size])),
-                    u64::from(Key::MOUSE),
+                input_request_reply(
+                    core,
+                    key,
+                    InputReply::Clipboard {
+                        bytes: &bytes,
+                        selection,
+                    },
                 );
-                break size;
-            }
-            NextKey::Partial => {
-                crate::log_debug!("{name}: partial key {}", LogBytes(until_nul(input)));
-                if !tty_keys_timer_expired(tty, input) {
-                    return false;
+                let queried = core.with_registry(|registry| {
+                    let Some(client) = registry.client(key) else {
+                        return false;
+                    };
+                    let tty = &client.tty;
+                    tty.flags
+                        .contains(TtyFlags::OSC52_QUERY)
+                });
+                if queried {
+                    crate::app::paste::paste_add_bytes(core, None, bytes);
+                    core.with_registry_mut(|registry| {
+                        if let Some(client) = registry.client_mut(key) {
+                            let tty = &mut client.tty;
+                            tty.cancel_deadline(core, DeadlineKind::TtyClipboard);
+                            tty.flags
+                                .remove(TtyFlags::OSC52_QUERY);
+                        }
+                    });
                 }
-                next = tty_keys_plain(tty, input, true);
+            }
+            ReplyAction::Palette {
+                index,
+                colour,
+            } => {
+                input_request_reply(
+                    core,
+                    key,
+                    InputReply::Palette {
+                        index,
+                        colour,
+                    },
+                );
+            }
+            ReplyAction::Sequence {
+                kind,
+                flags,
+                bytes,
+            } => {
+                let bytes = bytes.as_bytes();
+                let client = TtyClientHandle::new(core, key);
+                let received = match kind {
+                    ReplyKind::Sync => {
+                        let reply = tty_keys_sync(flags, client, bytes).expect("prepared sync reply");
+                        if reply.value {
+                            TtyClient::new(core, key).update_features();
+                        }
+                        TtyFlags::HAVE_SYNC
+                    }
+                    ReplyKind::Primary | ReplyKind::Secondary | ReplyKind::Extended => {
+                        let reply = match kind {
+                            ReplyKind::Primary => tty_keys_device_attributes(flags, client, bytes),
+                            ReplyKind::Secondary => tty_keys_device_attributes2(flags, client, bytes),
+                            _ => tty_keys_extended_device_attributes(flags, client, bytes),
+                        }
+                        .expect("prepared device attributes reply");
+                        TtyClient::new(core, key).update_features();
+                        reply.value
+                    }
+                    ReplyKind::Size => {
+                        let name = client.read(|client| {
+                            client
+                                .name()
+                                .to_vec()
+                        });
+                        let invalidate = core.with_registry_mut(|registry| {
+                            let client = registry.client_mut(key)?;
+                            Some(
+                                tty_keys_winsz(&mut client.tty, bytes, &name)
+                                    .expect("prepared size reply")
+                                    .value,
+                            )
+                        });
+                        if invalidate == Some(true) {
+                            crate::app::server_client::dispatch_client_tty_output(
+                                core,
+                                key,
+                                TtyOutputCommand::Invalidate,
+                            );
+                        }
+                        return;
+                    }
+                };
+                core.with_registry_mut(|registry| {
+                    if let Some(client) = registry.client_mut(key) {
+                        let tty = &mut client.tty;
+                        tty.flags
+                            .insert(received);
+                    }
+                });
+            }
+            ReplyAction::Colours {
+                flags,
+                foreground,
+                background,
+            } => {
+                let changed = core.with_registry_mut(|registry| {
+                    let client = registry.client_mut(key)?;
+                    let tty = &mut client.tty;
+                    let changed = tty.bg != background;
+                    (tty.flags, tty.fg, tty.bg) = (flags, foreground, background);
+                    Some(changed)
+                });
+                if changed == Some(true) {
+                    server_client_update_from_tty(core, key, TtyClientUpdate::ThemeColours);
+                }
+                if changed.is_some() {
+                    server_client_update_from_tty(core, key, TtyClientUpdate::SessionTheme);
+                }
+            }
+            ReplyAction::Mouse {
+                x,
+                y,
+                button,
+            } => {
+                core.with_registry_mut(|registry| {
+                    if let Some(client) = registry.client_mut(key) {
+                        let tty = &mut client.tty;
+                        (tty.mouse_last_x, tty.mouse_last_y, tty.mouse_last_b) = (x, y, button);
+                    }
+                });
             }
         }
-    };
-    let terminal = &mut *tty;
-    terminal
-        .input
-        .drain(..size);
-    true
+    }
+
+    /// Takes one key or reply; false means empty input or a partial sequence waiting for its timer.
+    pub(crate) fn next(&self) -> bool {
+        let core = self.core;
+        let prepared = core.with_registry_mut(|registry| {
+            let client = registry.client_mut(self.client)?;
+            let name = client
+                .name()
+                .to_vec();
+            let tty = &mut client.tty;
+            let input = tty
+                .input
+                .as_slice();
+            if input.is_empty() {
+                return None;
+            }
+            crate::log_debug!("{}: keys are {} ({})", LogBytes(&name), input.len(), LogBytes(until_nul(input)));
+            let (next, action) = match tty_keys_special(core.utf8(), tty, input, &name) {
+                Some(next) => next,
+                None => (
+                    tty_keys_plain(
+                        core.utf8(),
+                        &tty.key_trie,
+                        &mut tty.flags,
+                        erase_character(
+                            tty.tio
+                                .as_ref(),
+                        ),
+                        input,
+                        false,
+                        &name,
+                    ),
+                    ReplyAction::None,
+                ),
+            };
+            Some((next, action, name))
+        });
+        let Some((mut next, action, name)) = prepared else {
+            return false;
+        };
+        self.reply(action);
+
+        if matches!(next, NextKey::Partial) {
+            // C narrows the configured escape time to an int before applying the query/paste minimum.
+            let escape_time = core
+                .options(crate::config::options::OptionOwner::Global)
+                .number(b"escape-time") as i32;
+            let plain = core.with_registry_mut(|registry| {
+                let client = registry.client_mut(self.client)?;
+                let pending = !client
+                    .input_requests
+                    .is_empty();
+                let tty = &mut client.tty;
+                let partial_paste = is_partial_paste_end(&tty.input);
+                crate::log_debug!("{}: partial key {}", LogBytes(&name), LogBytes(until_nul(&tty.input)));
+                // Only the paste-end prefix is needed by the timer; keep the input in place for re-entry.
+                let input: &[u8] = if partial_paste { b"\x1b[201" } else { b"" };
+                if !tty_keys_timer_expired(tty, core, input, &name, pending, escape_time) {
+                    return None;
+                }
+                Some(tty_keys_plain(
+                    core.utf8(),
+                    &tty.key_trie,
+                    &mut tty.flags,
+                    erase_character(
+                        tty.tio
+                            .as_ref(),
+                    ),
+                    &tty.input,
+                    true,
+                    &name,
+                ))
+            });
+            let Some(plain) = plain else { return false };
+            next = plain;
+        }
+        let taken = core.with_registry_mut(|registry| {
+            let client = registry.client_mut(self.client)?;
+            let tty = &mut client.tty;
+            match next {
+                NextKey::Complete {
+                    size,
+                    key,
+                    mouse,
+                } => {
+                    let sequence = &tty.input[..size];
+                    crate::log_debug!(
+                        "{}: complete key {} {:#x}",
+                        LogBytes(&name),
+                        LogBytes(until_nul(sequence)),
+                        u64::from(key)
+                    );
+                    let event = (key != Key::UNKNOWN).then(|| KeyEvent {
+                        key,
+                        m: mouse,
+                        bytes: sequence.into(),
+                        ..KeyEvent::default()
+                    });
+                    tty.cancel_deadline(core, DeadlineKind::TtyKey);
+                    tty.flags
+                        .remove(TtyFlags::KEY_TIMER);
+                    Some((size, event))
+                }
+                NextKey::Discard {
+                    size,
+                } => {
+                    crate::log_debug!(
+                        "{}: discard key {} {:#x}",
+                        LogBytes(&name),
+                        LogBytes(until_nul(&tty.input[..size])),
+                        u64::from(Key::MOUSE)
+                    );
+                    Some((size, None))
+                }
+                NextKey::Partial => unreachable!("expired plain key cannot be partial"),
+            }
+        });
+        let Some((size, event)) = taken else { return false };
+        if let Some(event) = event {
+            tty_keys_dispatch(core, self.client, event);
+        }
+        core.with_registry_mut(|registry| {
+            if let Some(client) = registry.client_mut(self.client) {
+                let tty = &mut client.tty;
+                tty.input
+                    .drain(..size);
+            }
+        });
+        true
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::server_client::Client;
-    use std::mem::MaybeUninit;
+
+    mod input_dispatch {
+        use super::*;
+        use crate::terminal::tty::tests::Fixture;
+
+        /// Given a queued clipboard query, when invalid base64 arrives, then the query remains outstanding.
+        #[test]
+        fn malformed_clipboard_keeps_the_query_pending() {
+            // Given
+            let fixture = Fixture::new();
+            fixture.with_registered_tty(|tty| {
+                tty.flags
+                    .insert(TtyFlags::OSC52_QUERY)
+            });
+            // When
+            let parsed = tty_keys_clipboard(b"\x1b]52;c;!\x07");
+            // Then
+            assert_eq!(
+                parsed.map(|reply| reply.size),
+                Ok(b"\x1b]52;c;!\x07".len()),
+                "complete malformed reply is consumed"
+            );
+            assert!(
+                fixture.with_registered_tty(|tty| tty
+                    .flags
+                    .contains(TtyFlags::OSC52_QUERY)),
+                "invalid base64 cannot finish the query"
+            );
+        }
+
+        /// Given two size replies, when one key is consumed, then the second reply and the input allocation survive.
+        #[test]
+        fn consuming_a_reply_preserves_the_remaining_input_and_capacity() {
+            // Given
+            let fixture = Fixture::new();
+            let capacity = fixture.with_registered_tty(|tty| {
+                tty.flags
+                    .insert(TtyFlags::WINSIZE_QUERY);
+                tty.input
+                    .extend_from_slice(b"\x1b[8;24;80t\x1b[4;480;640t");
+                tty.input
+                    .capacity()
+            });
+            // When
+            let consumed = TtyKeys::new(
+                fixture.core(),
+                fixture
+                    .tty()
+                    .client_key(),
+            )
+            .next();
+            // Then
+            assert!(consumed, "complete character size reply");
+            fixture.with_registered_tty(|tty| {
+                assert_eq!(
+                    tty.input
+                        .as_slice(),
+                    b"\x1b[4;480;640t",
+                    "only the first reply is drained"
+                );
+                assert_eq!(
+                    tty.input
+                        .capacity(),
+                    capacity,
+                    "input capacity is reused"
+                );
+                assert_eq!((tty.width, tty.height), (80, 24), "reported size committed");
+            });
+        }
+    }
+
+    mod reported_state {
+        use super::*;
+
+        /// Given a size query, when its character and pixel replies arrive, then only the pixel reply ends it.
+        #[test]
+        fn pixel_reply_finishes_the_size_query() {
+            // Given
+            let mut terminal = Tty::new();
+            terminal
+                .flags
+                .insert(TtyFlags::WINSIZE_QUERY);
+            // When
+            tty_keys_winsz(&mut terminal, b"\x1b[8;24;80t", b"size-test").unwrap();
+            // Then
+            assert_eq!((terminal.width, terminal.height), (80, 24));
+            assert!(
+                terminal
+                    .flags
+                    .contains(TtyFlags::WINSIZE_QUERY)
+            );
+            // When
+            tty_keys_winsz(&mut terminal, b"\x1b[4;600;800t", b"size-test").unwrap();
+            // Then
+            assert_eq!((terminal.xpixel, terminal.ypixel), (10, 25));
+            assert!(
+                !terminal
+                    .flags
+                    .contains(TtyFlags::WINSIZE_QUERY)
+            );
+        }
+
+        /// Given pending colour queries, when a report is partial or invalid, then the colours and waits survive.
+        #[test]
+        fn incomplete_colours_do_not_finish_queries() {
+            // Given
+            let mut terminal = Tty::new();
+            terminal.flags = TtyFlags::WAIT_FOREGROUND | TtyFlags::WAIT_BACKGROUND;
+            let (mut foreground, mut background) = (None, None);
+            // When / Then
+            for (input, expected) in [
+                (b"\x1b]10;rgb:ff/".as_slice(), Err(Unparsed::Partial)),
+                (b"".as_slice(), Err(Unparsed::NoMatch)),
+                (
+                    b"\x1b]10;invalid\x07".as_slice(),
+                    Ok(Parsed {
+                        size: 13,
+                        value: (),
+                    }),
+                ),
+            ] {
+                assert_eq!(
+                    tty_keys_colours(&mut terminal.flags, input, &mut foreground, &mut background, None),
+                    expected,
+                    "report {input:?}"
+                );
+                assert_eq!((foreground, background), (None, None), "report {input:?}");
+                assert_eq!(terminal.flags, TtyFlags::WAIT_FOREGROUND | TtyFlags::WAIT_BACKGROUND);
+            }
+        }
+    }
 
     #[test]
     fn key_event_keeps_its_own_terminal_bytes() {
@@ -2835,17 +3301,126 @@ mod tests {
         );
     }
 
+    mod feature_replies {
+        use super::*;
+        use crate::terminal::tty::test_support::Fixture;
+        use crate::terminal::tty_features::tty_get_features;
+
+        /// Given a primary report, when client features are committed, then terminal output is left to dispatch.
+        #[test]
+        fn primary_features_commit_without_a_terminal_borrow() {
+            // Given
+            let fixture = Fixture::new();
+            let client = fixture
+                .tty()
+                .client_access(fixture.core());
+            // When
+            let reply = tty_keys_device_attributes(TtyFlags::empty(), client, b"\x1b[?64;21;28;52c");
+            // Then
+            assert_eq!(reply.map(|reply| reply.size), Ok(15), "primary report {reply:?}");
+            let features = client.read(|client| tty_get_features(client.term_features));
+            for name in [b"margins".as_slice(), b"rectfill", b"clipboard"] {
+                assert!(
+                    features
+                        .to_bytes()
+                        .split(|byte| *byte == b',')
+                        .any(|feature| feature == name),
+                    "missing {name:?} in {features:?}"
+                );
+            }
+            assert!(
+                !fixture
+                    .tty()
+                    .flags
+                    .contains(TtyFlags::HAVE_DA),
+                "dispatch owns the received flag"
+            );
+        }
+
+        /// Given a fragmented sync report, when parsed, then no feature is committed before its final byte.
+        #[test]
+        fn partial_sync_reports_do_not_enable_the_feature() {
+            // Given
+            let fixture = Fixture::new();
+            let client = fixture
+                .tty()
+                .client_access(fixture.core());
+            // When
+            let partial = tty_keys_sync(TtyFlags::empty(), client, b"\x1b[?2026;2$");
+            // Then
+            assert_eq!(partial, Err(Unparsed::Partial), "partial report {partial:?}");
+            assert!(
+                client.read(|client| client
+                    .term_features
+                    .is_empty()),
+                "partial sync must not add features"
+            );
+            let supported = tty_keys_sync(TtyFlags::empty(), client, b"\x1b[?2026;2$y").unwrap();
+            assert!(supported.value, "status 2 requires feature output");
+            assert_eq!(
+                client
+                    .read(|client| tty_get_features(client.term_features))
+                    .to_bytes(),
+                b"sync"
+            );
+        }
+
+        /// Given an unsupported or already received sync report, when parsed, then feature output is not requested.
+        #[test]
+        fn unsupported_and_duplicate_sync_reports_do_not_reapply_features() {
+            // Given
+            let fixture = Fixture::new();
+            let client = fixture
+                .tty()
+                .client_access(fixture.core());
+            // When
+            let unsupported = tty_keys_sync(TtyFlags::empty(), client, b"\x1b[?2026;0$y").unwrap();
+            let duplicate = tty_keys_sync(TtyFlags::HAVE_SYNC, client, b"\x1b[?2026;2$y");
+            // Then
+            assert!(!unsupported.value, "status 0 must not request feature output");
+            assert_eq!(duplicate, Err(Unparsed::NoMatch), "duplicate report {duplicate:?}");
+            assert!(
+                client.read(|client| client
+                    .term_features
+                    .is_empty()),
+                "neither report enables sync"
+            );
+        }
+
+        /// Given a terminal version containing non-UTF-8 bytes, when its reply is committed, then every byte survives.
+        #[test]
+        fn extended_versions_keep_non_utf8_bytes() {
+            // Given
+            let fixture = Fixture::new();
+            let client = fixture
+                .tty()
+                .client_access(fixture.core());
+            // When
+            let reply =
+                tty_keys_extended_device_attributes(TtyFlags::empty(), client, b"\x1bP>|tmux \xff\x1b\\");
+            // Then
+            assert!(reply.is_ok(), "extended report {reply:?}");
+            assert_eq!(
+                client.read(|client| client
+                    .term_type
+                    .clone()),
+                Some(BString::from(b"tmux \xff"))
+            );
+        }
+    }
+
     /// DIFF.md: an empty `user-keys` entry adds nothing, where C read past its
     /// terminator.
     #[test]
     fn an_empty_key_sequence_is_not_stored() {
+        let utf8 = Utf8State::default();
         let mut keys = KeyTrie::default();
-        keys.add(b"", Key::USER);
+        keys.add(&utf8, b"", Key::USER);
         assert!(
             keys.roots
                 .is_empty()
         );
-        keys.add(b"zz", Key::USER);
+        keys.add(&utf8, b"zz", Key::USER);
         assert_eq!(
             keys.roots
                 .len(),
@@ -2856,45 +3431,54 @@ mod tests {
     /// Run `tty_keys_mouse` on `bytes` for a terminal whose previous report was
     /// button 1 pressed at (4,7).
     fn parse_mouse_event(bytes: &[u8]) -> ParseResult<Option<MouseEvent>> {
-        // The parser only reads the client's name, for its log line.
-        let core = crate::app::core::test_core();
-        let mut client = Box::new(Client::empty());
-        client.name = Some(BString::from(b"mouse-test"));
-        let mut terminal = Tty::new();
-        unsafe {
-            register_test_client(&mut terminal, core.handle(), client);
-            terminal.mouse_last_x = 4;
-            terminal.mouse_last_y = 7;
-            terminal.mouse_last_b = 0;
-            let result = tty_keys_mouse(&raw mut terminal, bytes);
-            if let Ok(Parsed {
-                value: Some(event),
-                ..
-            }) = result
-            {
-                assert_eq!(
-                    (terminal.mouse_last_x, terminal.mouse_last_y),
-                    (event.x, event.y),
-                    "the report becomes the terminal's last position"
-                );
-            }
-            result
+        let (mut last_x, mut last_y, mut last_button) = (4, 7, 0);
+        let report = parse_mouse(bytes)?;
+        let result =
+            Ok(tty_keys_mouse(&mut last_x, &mut last_y, &mut last_button, bytes, b"mouse-test", report));
+        if let Ok(Parsed {
+            value: Some(event),
+            ..
+        }) = result
+        {
+            assert_eq!((last_x, last_y), (event.x, event.y), "the report becomes the terminal's last position");
         }
+        result
     }
 
     /// Registers `client` in `core` and makes it the one `terminal` belongs to.
-    unsafe fn register_test_client(terminal: &mut Tty, core: crate::app::core::CoreHandle, client: Box<Client>) {
-        let key = unsafe { core.with_registry(|registry| registry.try_insert_client(client)) }
+    fn register_test_client(terminal: &mut Tty, core: &CoreState, client: Box<Client>) {
+        let key = core
+            .with_registry_mut(|registry| registry.try_insert_client(client))
             .unwrap_or_else(|_| panic!("test client registry is full"));
-        terminal.set_client_identity(core, key);
+        terminal.set_client_identity(core.handle(), key);
     }
 
     #[test]
     fn default_event_is_the_zeroed_c_event() {
-        // Containers holding an event are still zero-filled by xcalloc, so the
-        // two must agree.
-        let zeroed = unsafe { MaybeUninit::<MouseEvent>::zeroed().assume_init() };
-        assert_eq!(MouseEvent::default(), zeroed);
+        let zeroed = MouseEvent::default();
+        assert_eq!(
+            zeroed,
+            MouseEvent {
+                valid: false,
+                ignore: false,
+                key: Key::from(0),
+                status_at: 0,
+                status_lines: 0,
+                x: 0,
+                y: 0,
+                button: 0,
+                last_x: 0,
+                last_y: 0,
+                last_button: 0,
+                offset_x: 0,
+                offset_y: 0,
+                pane_id: 0,
+                session_id: 0,
+                window_id: 0,
+                sgr_type: 0,
+                sgr_button: 0,
+            }
+        );
         assert!(!zeroed.valid);
         assert_eq!(zeroed.pane_id, 0);
     }
@@ -3029,27 +3613,42 @@ mod tests {
             assert_eq!(numeric_csi(&digits(62)), Err(Unparsed::Partial));
         }
 
+        /// Given a four-byte character, when reported as an extended key, then it matches its Unicode name.
+        #[test]
+        fn extended_unicode_key_matches_its_name() {
+            // Given
+            let ctype = crate::terminal::utf8::tests::utf8_ctype();
+
+            // When
+            let key = extended_key(ctype.utf8(), 0x1f600, 1, None);
+
+            // Then
+            assert_eq!(key, Key::from_name(ctype.utf8(), "😀".as_bytes()));
+            assert!(key.is_some_and(Key::is_unicode), "{key:?}");
+        }
+
         #[test]
         fn extended_keys_keep_the_c_rules() {
-            let control_a = Key::from_char('a') | KeyModifiers::CTRL;
-            assert_eq!(extended_key(97, 5, None), Some(control_a));
-            assert_eq!(extended_key(9, 2, None), Some(Key::BTAB));
-            assert_eq!(extended_key(65, 2, None), Some(Key::from_char('A')));
-            assert_eq!(extended_key(0x7f, 1, Some(0x7f)), Some(Key::BSPACE));
-            assert_eq!(extended_key(0x11_0000, 1, None), None);
             let core = crate::app::core::test_core();
+            let control_a = Key::from_char('a') | KeyModifiers::CTRL;
+            assert_eq!(extended_key(core.utf8(), 97, 5, None), Some(control_a));
+            assert_eq!(extended_key(core.utf8(), 9, 2, None), Some(Key::BTAB));
+            assert_eq!(extended_key(core.utf8(), 65, 2, None), Some(Key::from_char('A')));
+            assert_eq!(extended_key(core.utf8(), 0x7f, 1, Some(0x7f)), Some(Key::BSPACE));
+            assert_eq!(extended_key(core.utf8(), 0x11_0000, 1, None), None);
             let mut client = Box::new(Client::empty());
             client.name = Some(BString::from(b"extended"));
             let mut terminal = Tty::new();
-            unsafe {
-                super::register_test_client(&mut terminal, core.handle(), client);
-                // The key number keeps its low 32 bits: 2^32 + 97 is `a`.
-                assert_eq!(
-                    tty_keys_extended_key(&raw mut terminal, b"\x1b[27;5;4294967393~"),
-                    complete(18, control_a)
-                );
-                assert_eq!(tty_keys_extended_key(&raw mut terminal, b"\x1b[97;5x"), Err(Unparsed::NoMatch));
-            }
+            super::register_test_client(&mut terminal, &core, client);
+            // The key number keeps its low 32 bits: 2^32 + 97 is `a`.
+            assert_eq!(
+                tty_keys_extended_key(core.utf8(), &terminal, b"\x1b[27;5;4294967393~", b"extended"),
+                complete(18, control_a)
+            );
+            assert_eq!(
+                tty_keys_extended_key(core.utf8(), &terminal, b"\x1b[97;5x", b"extended"),
+                Err(Unparsed::NoMatch)
+            );
         }
 
         #[test]
@@ -3322,7 +3921,7 @@ mod tests {
 
         impl Terminal {
             /// A client terminal with the description `name` has, and its keys built.
-            unsafe fn open(core: &crate::app::core::CoreState, name: &CStr, keys: &[&[u8]]) -> Self {
+            fn open(core: &crate::app::core::CoreState, name: &CStr, keys: &[&[u8]]) -> Self {
                 let core_handle = core.handle();
                 let mut client = Box::new(Client::empty());
                 client.name = Some(BString::from(b"keys"));
@@ -3333,20 +3932,18 @@ mod tests {
                     .chain(keys)
                     .map(|value| BString::from(*value))
                     .collect();
-                unsafe {
-                    super::register_test_client(&mut tty, core_handle, client);
-                    let term = tty_term_create(core, &raw mut *tty, name.to_bytes(), &capabilities)
-                        .expect("the corpus terminal supports clear and cup");
-                    tty.term = Some(term);
-                    tty_keys_build(&raw mut *tty);
-                    Self {
-                        tty,
-                    }
+                super::register_test_client(&mut tty, core, client);
+                let term = tty_term_create(core, tty.client_key(), name.to_bytes(), &capabilities)
+                    .expect("the corpus terminal supports clear and cup");
+                tty.term = Some(term);
+                tty_keys_build(core, &mut tty);
+                Self {
+                    tty,
                 }
             }
 
-            fn tty(&mut self) -> *mut Tty {
-                &raw mut *self.tty
+            fn tty(&mut self) -> &mut Tty {
+                &mut self.tty
             }
         }
 
@@ -3361,7 +3958,7 @@ mod tests {
         }
 
         /// Every sequence the table stores a key for, in byte order.
-        unsafe fn stored_keys(tty: *mut Tty) -> Vec<(Vec<u8>, Key)> {
+        fn stored_keys(terminal: &Tty) -> Vec<(Vec<u8>, Key)> {
             fn walk(nodes: &[KeyTrieNode], prefix: &mut Vec<u8>, out: &mut Vec<(Vec<u8>, Key)>) {
                 for node in nodes {
                     prefix.push(node.byte);
@@ -3373,8 +3970,6 @@ mod tests {
                 }
             }
             let mut out = Vec::new();
-            // SAFETY: callers keep the terminal and its key trie alive for this traversal.
-            let terminal = unsafe { &*tty };
             walk(
                 &terminal
                     .key_trie
@@ -3392,9 +3987,7 @@ mod tests {
         /// The table lookup `tty_keys_lookup` starts from: the bytes matched,
         /// whether longer sequences continue, and the keys its "keys in list"
         /// log line walks.
-        unsafe fn describe_find(tty: *mut Tty, bytes: &[u8]) -> String {
-            // SAFETY: callers keep the terminal and its key trie alive for this lookup.
-            let terminal = unsafe { &*tty };
+        fn describe_find(terminal: &Tty, bytes: &[u8]) -> String {
             let Some((node, size)) = terminal
                 .key_trie
                 .find(bytes)
@@ -3425,34 +4018,32 @@ mod tests {
         }
 
         /// One `tty_keys_lookup` call, starting with bracketed paste `pasting`.
-        unsafe fn describe_next(tty: *mut Tty, bytes: &[u8], expired: bool, pasting: bool) -> String {
-            unsafe {
-                if pasting {
-                    (*tty).flags |= TtyFlags::BRACKET_PASTE;
-                } else {
-                    (*tty).flags &= !TtyFlags::BRACKET_PASTE;
+        fn describe_next(utf8: &Utf8State, tty: &mut Tty, bytes: &[u8], expired: bool, pasting: bool) -> String {
+            if pasting {
+                tty.flags |= TtyFlags::BRACKET_PASTE;
+            } else {
+                tty.flags &= !TtyFlags::BRACKET_PASTE;
+            }
+            let result = tty_keys_lookup(utf8, &tty.key_trie, &mut tty.flags, bytes, expired, b"keys");
+            let pasting = tty
+                .flags
+                .contains(TtyFlags::BRACKET_PASTE);
+            // The transcript keeps C's result codes: 0, 1 and -1.
+            match result {
+                Ok(Parsed {
+                    size,
+                    value: key,
+                }) => {
+                    format!("key={:#x} size={size} paste={pasting}", u64::from(key))
                 }
-                let result = tty_keys_lookup(tty, bytes, expired);
-                let pasting = (*tty)
-                    .flags
-                    .contains(TtyFlags::BRACKET_PASTE);
-                // The transcript keeps C's result codes: 0, 1 and -1.
-                match result {
-                    Ok(Parsed {
-                        size,
-                        value: key,
-                    }) => {
-                        format!("key={:#x} size={size} paste={pasting}", u64::from(key))
-                    }
-                    Err(Unparsed::Partial) => format!("partial paste={pasting}"),
-                    Err(Unparsed::NoMatch) => format!("-1 paste={pasting}"),
-                }
+                Err(Unparsed::Partial) => format!("partial paste={pasting}"),
+                Err(Unparsed::NoMatch) => format!("-1 paste={pasting}"),
             }
         }
 
-        unsafe fn render(out: &mut String, label: &str, terminal: &mut Terminal, extra: &[&[u8]]) {
+        fn render(utf8: &Utf8State, out: &mut String, label: &str, terminal: &mut Terminal, extra: &[&[u8]]) {
             let tty = terminal.tty();
-            let stored = unsafe { stored_keys(tty) };
+            let stored = stored_keys(tty);
             let _ = writeln!(out, "== {label}: {} keys ==", stored.len());
             let mut probes = BTreeSet::new();
             for (sequence, key) in &stored {
@@ -3472,16 +4063,14 @@ mod tests {
                     .map(|probe| probe.to_vec()),
             );
             for probe in &probes {
-                unsafe {
-                    let _ = writeln!(
-                        out,
-                        "{}: find {} | live {} | expired {}",
-                        escaped(probe),
-                        describe_find(tty, probe),
-                        describe_next(tty, probe, false, false),
-                        describe_next(tty, probe, true, true),
-                    );
-                }
+                let _ = writeln!(
+                    out,
+                    "{}: find {} | live {} | expired {}",
+                    escaped(probe),
+                    describe_find(tty, probe),
+                    describe_next(utf8, tty, probe, false, false),
+                    describe_next(utf8, tty, probe, true, true),
+                );
             }
         }
 
@@ -3499,67 +4088,61 @@ mod tests {
             let _guard = global_options_guard();
             let core = crate::app::core::test_core();
             let mut transcript = String::new();
-            unsafe {
-                {
-                    let mut global_options = core
-                        .handle()
-                        .state()
-                        .global_options()
-                        .borrow_mut();
-                    for name in [c"terminal-overrides", c"terminal-features"] {
-                        let definition =
-                            OptionDef::find(name.to_bytes()).expect("terminal option is in the schema");
-                        global_options.set_default(definition);
-                    }
+            {
+                let mut global_options = core
+                    .global_options()
+                    .borrow_mut();
+                for name in [c"terminal-overrides", c"terminal-features"] {
+                    let definition = OptionDef::find(name.to_bytes()).expect("terminal option is in the schema");
+                    global_options.set_default(&core, definition);
                 }
-
-                let cases: [(&CStr, &[&[u8]]); 3] = [
-                    (c"xterm-256color", XTERM_KEYS),
-                    (c"rxvt-unicode-256color", RXVT_KEYS),
-                    (c"snap-colliding", COLLIDING_KEYS),
-                ];
-                let mut terminals = Vec::new();
-                for (name, keys) in cases {
-                    let mut terminal = Terminal::open(&core, name, keys);
-                    render(
-                        &mut transcript,
-                        name.to_str()
-                            .unwrap(),
-                        &mut terminal,
-                        &[],
-                    );
-                    terminals.push(terminal);
-                }
-
-                // `user-keys` changes rebuild the table of an open terminal.
-                {
-                    let mut global_options = core
-                        .handle()
-                        .state()
-                        .global_options()
-                        .borrow_mut();
-                    let definition = OptionDef::find(b"user-keys").expect("user-keys is in the schema");
-                    let user_keys = global_options.set_default(definition);
-                    for (index, value) in USER_KEYS
-                        .iter()
-                        .enumerate()
-                    {
-                        let index = CString::new(index.to_string()).unwrap();
-                        user_keys
-                            .array_set(index.as_bytes(), value.to_bytes(), false)
-                            .unwrap();
-                    }
-                }
-                let user_probes: Vec<&[u8]> = USER_KEYS
-                    .iter()
-                    .map(|value| value.to_bytes())
-                    .collect();
-                let terminal = &mut terminals[0];
-                tty_keys_build(terminal.tty());
-                render(&mut transcript, "xterm-256color with user-keys", terminal, &user_probes);
-
-                drop(terminals);
             }
+
+            let cases: [(&CStr, &[&[u8]]); 3] = [
+                (c"xterm-256color", XTERM_KEYS),
+                (c"rxvt-unicode-256color", RXVT_KEYS),
+                (c"snap-colliding", COLLIDING_KEYS),
+            ];
+            let mut terminals = Vec::new();
+            for (name, keys) in cases {
+                let mut terminal = Terminal::open(&core, name, keys);
+                render(
+                    core.utf8(),
+                    &mut transcript,
+                    name.to_str()
+                        .unwrap(),
+                    &mut terminal,
+                    &[],
+                );
+                terminals.push(terminal);
+            }
+
+            // `user-keys` changes rebuild the table of an open terminal.
+            {
+                let mut global_options = core
+                    .global_options()
+                    .borrow_mut();
+                let definition = OptionDef::find(b"user-keys").expect("user-keys is in the schema");
+                let user_keys = global_options.set_default(&core, definition);
+                for (index, value) in USER_KEYS
+                    .iter()
+                    .enumerate()
+                {
+                    let index = CString::new(index.to_string()).unwrap();
+                    user_keys
+                        .array_set(&core, index.as_bytes(), value.to_bytes(), false)
+                        .unwrap();
+                }
+            }
+            let user_probes: Vec<&[u8]> = USER_KEYS
+                .iter()
+                .map(|value| value.to_bytes())
+                .collect();
+            let terminal = &mut terminals[0];
+            tty_keys_build(&core, &mut terminal.tty);
+            render(core.utf8(), &mut transcript, "xterm-256color with user-keys", terminal, &user_probes);
+
+            drop(terminals);
 
             if let Some(path) = std::env::var_os(TRANSCRIPT_ENV) {
                 std::fs::write(path, &transcript).expect("failed to write the transcript");

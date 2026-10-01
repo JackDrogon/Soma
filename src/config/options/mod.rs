@@ -1,5 +1,4 @@
 //! Option storage, values, names, ownership, and errors.
-#![deny(unsafe_code)]
 
 mod entry;
 mod error;

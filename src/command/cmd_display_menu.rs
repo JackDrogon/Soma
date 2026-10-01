@@ -1,38 +1,32 @@
-use crate::app::core::CoreHandle;
 use crate::app::log::LogBytes;
-pub use crate::app::server_client::Client;
 use crate::app::server_client::{server_client_clear_overlay, server_client_get_cwd};
 use crate::app::tmux::checkshell;
 use crate::config::key_string::Key;
 use crate::environment::Environment;
 
-pub use crate::terminal::tty::Tty;
-use crate::terminal::tty::tty_window_offset;
 use bstr::BString;
-use std::ptr;
 
 use crate::command::arguments::Args;
-use crate::command::arguments::args_to_vector;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::command::cmd::{cmd_append_argv, cmd_free_argv, cmd_get_args};
 use crate::command::cmd_queue::CmdCtx;
 use crate::config::options::{OptionOwner, number as option_number, string as option_string};
 use crate::format::{FormatTree, format_single_from_target};
+use crate::geometry::{Point, Rect, Size};
+use crate::mux::model::ClientKey;
+use crate::process::job::JobCommand;
 use crate::terminal::style::RangeType;
-pub use crate::ui::menu::{BoxLines, Menu, MenuItem};
-use crate::ui::menu::{menu_add_item, menu_create, menu_display, menu_free};
-use crate::ui::popup::{popup_display, popup_modify, popup_present};
-use crate::ui::status::{status_at_line, status_line_size};
+pub use crate::ui::menu::{BoxLines, Menu};
+use crate::ui::menu::{MenuItemSpec, menu_display};
+use crate::ui::popup::{PopupState, popup_display};
 
 pub use crate::command::arguments::{ArgumentParseKind, ArgumentParseSpec};
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-use crate::platform::bytes::build_c_string_or_fatal;
-pub use crate::platform::libc_bindings::NULL;
+use crate::platform::compat::strtonum::{StrtonumError, strtonum};
+use crate::platform::is_c_space;
 pub use crate::platform::libc_bindings::UINT_MAX;
-use crate::platform::libc_bindings::strtol;
 
 pub const MENU_NOMOUSE: i32 = 0x1 as i32;
 pub const MENU_STAYOPEN: i32 = 0x4 as i32;
@@ -77,22 +71,19 @@ pub static cmd_display_popup_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK.union(CmdEntryFlags::CLIENT_C_FLAG),
     exec: cmd_display_popup_exec,
 };
-unsafe fn cmd_display_menu_args_parse(
-    args: *mut Args,
-    index: u32,
-    _cause: *mut *mut ::core::ffi::c_char,
-) -> ArgumentParseKind {
-    // SAFETY: the parser owns `args` for the duration of this callback.
-    let arguments = &*args;
-    let mut argument_index: u32 = 0;
-    let mut r#type: ArgumentParseKind = ArgumentParseKind::ARGS_PARSE_STRING;
+fn cmd_display_menu_args_parse(
+    arguments: &Args,
+    index: usize,
+) -> Result<ArgumentParseKind, crate::command::arguments::ArgsError> {
+    let mut argument_index = 0;
+    let mut r#type;
     loop {
         r#type = ArgumentParseKind::ARGS_PARSE_STRING;
         if argument_index == index {
             break;
         }
         let value = arguments
-            .string(argument_index as usize)
+            .string(argument_index)
             .expect("argument index is in range");
         argument_index += 1;
         if value.is_empty() {
@@ -111,744 +102,674 @@ unsafe fn cmd_display_menu_args_parse(
             break;
         }
     }
-    r#type
+    Ok(r#type)
 }
 fn popup_clamp_position(position: i64, size: u32, client_size: u32) -> u32 {
-    position.clamp(0, i64::from(client_size - size)) as u32
+    let last = client_size.saturating_sub(size);
+    position.clamp(0, i64::from(last)) as u32
 }
 
-unsafe fn cmd_display_menu_get_popup_pos(
-    core: CoreHandle,
-    mut tc: *mut Client,
-    ctx: &CmdCtx<'_, '_>,
+fn position_number(text: &[u8]) -> i64 {
+    let start = text
+        .iter()
+        .position(|byte| !is_c_space(*byte))
+        .unwrap_or(text.len());
+    let number = match &text[start..] {
+        [b'-' | b'+', rest @ ..] => rest,
+        rest => rest,
+    };
+    let digits = number
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    let end = text.len() - number.len() + digits;
+    match strtonum(&text[..end], i64::MIN, i64::MAX) {
+        Ok(value) => value,
+        Err(StrtonumError::TooSmall) => i64::MIN,
+        Err(StrtonumError::TooLarge) => i64::MAX,
+        Err(StrtonumError::Invalid) => 0,
+    }
+}
+
+fn add_position_numbers(tree: &mut FormatTree, numbers: &[(&[u8], i64)]) {
+    for &(name, number) in numbers {
+        tree.add(name, |message| write!(message, "{number}"));
+    }
+}
+
+/// Both coordinate spaces use the same aliases, decimal prefixes and bottom-relative y position.
+fn expanded_position(
+    tree: &mut FormatTree,
     arguments: &Args,
-    mut px: *mut u32,
-    mut py: *mut u32,
-    mut w: u32,
-    mut h: u32,
-) -> i32 {
-    let mut tty: *mut Tty = &raw mut (*tc).tty;
-    let target = ctx.target();
-    let event = &mut *ctx.event();
-    let winlink = &*target.winlink();
-    let pane = &*target.pane();
-    let mut status_range_start = None;
-    let mut top: i32 = 0;
-    let mut line: u32 = 0;
-    let mut ox: u32 = 0;
-    let mut oy: u32 = 0;
-    let mut sx: u32 = 0;
-    let mut sy: u32 = 0;
-    let mut lines: u32 = 0;
-    let mut position: u32 = 0;
-    let mut n: i64 = 0;
-    if w > (*tty).width || h > (*tty).height {
-        return 0 as i32;
+    size: Size,
+    bounds: Size,
+    log_name: &str,
+) -> Point {
+    let x_format: &[u8] = match arguments.get(b'x') {
+        None => b"#{popup_centre_x}",
+        Some(value) if value == b"C" => b"#{popup_centre_x}",
+        Some(value) if value == b"R" => b"#{popup_pane_right}",
+        Some(value) if value == b"P" => b"#{popup_pane_left}",
+        Some(value) if value == b"M" => b"#{popup_mouse_centre_x}",
+        Some(value) if value == b"L" => b"#{popup_last_x}",
+        Some(value) if value == b"W" => b"#{popup_window_status_line_x}",
+        Some(value) => value,
+    };
+    let expanded_x = tree.expand(x_format);
+    let x = popup_clamp_position(position_number(&expanded_x), size.width, bounds.width);
+    crate::log_debug!(
+        "{}: -x: {} = {} = {} (-w {})",
+        log_name,
+        LogBytes::new(x_format),
+        LogBytes::new(&expanded_x),
+        x,
+        size.width
+    );
+    let y_format: &[u8] = match arguments.get(b'y') {
+        None => b"#{popup_centre_y}",
+        Some(value) if value == b"C" => b"#{popup_centre_y}",
+        Some(value) if value == b"P" => b"#{popup_pane_bottom}",
+        Some(value) if value == b"M" => b"#{popup_mouse_top}",
+        Some(value) if value == b"L" => b"#{popup_last_y}",
+        Some(value) if value == b"S" => b"#{popup_status_line_y}",
+        Some(value) if value == b"W" => b"#{popup_window_status_line_y}",
+        Some(value) => value,
+    };
+    let expanded_y = tree.expand(y_format);
+    let number = position_number(&expanded_y);
+    let number = if number < i64::from(size.height) {
+        0
+    } else {
+        number - i64::from(size.height)
+    };
+    let y = popup_clamp_position(number, size.height, bounds.height);
+    crate::log_debug!(
+        "{}: -y: {} = {} = {} (-h {})",
+        log_name,
+        LogBytes::new(y_format),
+        LogBytes::new(&expanded_y),
+        y,
+        size.height
+    );
+    Point {
+        x,
+        y,
     }
-    let mut format_tree = FormatTree::from_target(core, ctx.item_id());
-    let tree = &mut *format_tree;
-    if event
-        .m
-        .valid
-    {
-        tree.add(b"popup_mouse_x", |message| {
-            write!(
-                message,
-                "{}",
-                event
-                    .m
-                    .x
-            )
-        });
-        tree.add(b"popup_mouse_y", |message| {
-            write!(
-                message,
-                "{}",
-                event
-                    .m
-                    .y
-            )
-        });
-    }
-    // SAFETY: the resolved target's window is alive for this command.
-    let window = &*target.window();
-    tree.add(b"popup_last_x", |message| write!(message, "{}", window.menu_last_px));
-    tree.add(b"popup_last_y", |message| {
-        write!(
-            message,
-            "{}",
-            window
-                .menu_last_py
-                .wrapping_add(h)
-        )
-    });
-    top = status_at_line(tc);
-    if top != -1 as i32 {
-        lines = status_line_size(tc);
-        if top == 0 as i32 {
-            top = lines as i32;
-        } else {
-            top = 0 as i32;
-        }
-        let client = &*tc;
-        let session_owner = OptionOwner::Session(
-            target
-                .session_key()
-                .expect("popup target has a session"),
-        );
-        position = option_number(ctx.core(), session_owner, b"status-position") as u32;
-        line = 0 as u32;
-        while line < lines {
-            let status_entry = &client
-                .status
-                .entries[line as usize];
-            status_range_start = status_entry
-                .ranges
-                .iter()
-                .find(|range| {
-                    range.range_type == RangeType::Window && range.range_argument == winlink.idx as u32
-                })
-                .map(|range| range.start);
-            if status_range_start.is_some() {
-                break;
-            }
-            line += 1;
-        }
-        if let Some(range_start) = status_range_start {
-            tree.add(b"popup_window_status_line_x", |message| write!(message, "{range_start}"));
-            if position == 0 as u32 {
-                tree.add(b"popup_window_status_line_y", |message| {
-                    write!(
-                        message,
-                        "{}",
-                        line.wrapping_add(1)
-                            .wrapping_add(h)
+}
+
+/// Copies positioning inputs before format expansion can re-enter the command or redraw a status line.
+struct DisplayPosition {
+    client: Size,
+    viewport: Rect,
+    window: Size,
+    pane: Rect<i32>,
+    last: Point,
+    status_at: i32,
+    status_lines: u32,
+    status_position: u32,
+    window_status: Option<Point>,
+}
+
+impl DisplayPosition {
+    fn from_client(ctx: &CmdCtx<'_, '_>, client: ClientKey) -> Self {
+        let target = ctx.target();
+        let status_at = ctx
+            .core()
+            .status_line()
+            .at_line(client);
+        let status_lines = ctx
+            .core()
+            .status_line()
+            .line_size(client);
+        let (window, pane, last, client_size, viewport, window_status) = ctx
+            .core()
+            .with_registry(|registry| {
+                let window = registry
+                    .window(
+                        target
+                            .window_key()
+                            .expect("display target window key"),
                     )
-                });
-            } else {
-                tree.add(b"popup_window_status_line_y", |message| {
-                    write!(message, "{}", ((*tty).height - lines).wrapping_add(line))
-                });
+                    .expect("display window is live");
+                let pane = registry
+                    .pane(
+                        target
+                            .pane_key()
+                            .expect("display target pane key"),
+                    )
+                    .expect("display pane is live");
+                let winlink = registry
+                    .winlink(
+                        target
+                            .winlink_key()
+                            .expect("display target link key"),
+                    )
+                    .expect("display link is live");
+                let client = registry
+                    .client(client)
+                    .expect("display client is live");
+                let window_status = client
+                    .status
+                    .entries[..status_lines as usize]
+                    .iter()
+                    .enumerate()
+                    .find_map(|(row, entry)| {
+                        let range = entry
+                            .ranges
+                            .iter()
+                            .find(|range| {
+                                range.range_type == RangeType::Window
+                                    && range.range_argument == winlink.idx as u32
+                            })?;
+                        Some(Point {
+                            x: range.start,
+                            y: row as u32,
+                        })
+                    });
+                (
+                    Size {
+                        width: window.sx,
+                        height: window.sy,
+                    },
+                    Rect {
+                        origin: Point {
+                            x: pane.xoff,
+                            y: pane.yoff,
+                        },
+                        size: Size {
+                            width: pane.sx,
+                            height: pane.sy,
+                        },
+                    },
+                    Point {
+                        x: window.menu_last_px,
+                        y: window.menu_last_py,
+                    },
+                    Size {
+                        width: client
+                            .tty
+                            .width,
+                        height: client
+                            .tty
+                            .height,
+                    },
+                    client
+                        .tty
+                        .viewport()
+                        .area,
+                    window_status,
+                )
+            });
+        let session = target
+            .session_key()
+            .expect("display target session key");
+        Self {
+            client: client_size,
+            viewport,
+            window,
+            pane,
+            last,
+            status_at,
+            status_lines,
+            status_position: option_number(ctx.core(), OptionOwner::Session(session), b"status-position") as u32,
+            window_status,
+        }
+    }
+
+    fn popup(&self, ctx: &CmdCtx<'_, '_>, arguments: &Args, size: Size) -> Option<Point> {
+        let Size {
+            width,
+            height,
+        } = size;
+        let client = self.client;
+        if width > client.width || height > client.height {
+            return None;
+        }
+        let mut format_tree = FormatTree::from_target(ctx.core(), ctx.item_id());
+        let tree = &mut *format_tree;
+        let lines = self.status_lines;
+        let top = if self.status_at == 0 { lines } else { 0 };
+        if self.status_at != -1 {
+            if let Some(range) = self.window_status {
+                let row = if self.status_position == 0 {
+                    range
+                        .y
+                        .wrapping_add(1)
+                        .wrapping_add(height)
+                } else {
+                    (client.height - lines).wrapping_add(range.y)
+                };
+                add_position_numbers(
+                    tree,
+                    &[
+                        (b"popup_window_status_line_x", i64::from(range.x)),
+                        (b"popup_window_status_line_y", i64::from(row)),
+                    ],
+                );
             }
+            let row = if self.status_position == 0 {
+                lines.wrapping_add(height)
+            } else {
+                client.height - lines
+            };
+            add_position_numbers(tree, &[(b"popup_status_line_y", i64::from(row))]);
         }
-        if position == 0 as u32 {
-            tree.add(b"popup_status_line_y", |message| write!(message, "{}", lines.wrapping_add(h)));
-        } else {
-            tree.add(b"popup_status_line_y", |message| write!(message, "{}", (*tty).height - lines));
-        }
-    } else {
-        top = 0 as i32;
-    }
-    tree.add(b"popup_width", |message| write!(message, "{w}"));
-    tree.add(b"popup_height", |message| write!(message, "{h}"));
-    // Wraps like C: an external zero-column tty reports UINT_MAX for sx - 1.
-    n = i64::from(
-        (*tty)
-            .width
-            .wrapping_sub(1),
-    ) / 2
-        - i64::from(w / 2);
-    if n < 0 as i64 {
-        tree.add(b"popup_centre_x", |message| write!(message, "{}", 0 as u32));
-    } else {
-        tree.add(b"popup_centre_x", |message| write!(message, "{n}"));
-    }
-    // Wraps like C: tty height may be zero and the numerator is unsigned.
-    n = i64::from(
-        (*tty)
+
+        // A zero-sized external tty and a pane outside its viewport retain C's unsigned coordinate arithmetic.
+        let centre_x = (i64::from(
+            client
+                .width
+                .wrapping_sub(1),
+        ) / 2
+            - i64::from(width / 2))
+        .max(0);
+        let centre_y = client
             .height
             .wrapping_sub(1)
             / 2
-            + h / 2,
-    );
-    if n >= (*tty).height as i64 {
-        tree.add(b"popup_centre_y", |message| write!(message, "{}", (*tty).height - h));
-    } else {
-        tree.add(b"popup_centre_y", |message| write!(message, "{n}"));
-    }
-    if event
-        .m
-        .valid
-    {
-        n = event
-            .m
-            .x as i64
-            - (w / 2) as i64;
-        if n < 0 as i64 {
-            tree.add(b"popup_mouse_centre_x", |message| write!(message, "{}", 0 as u32));
+            + height / 2;
+        let centre_y = if centre_y >= client.height {
+            client.height - height
         } else {
-            tree.add(b"popup_mouse_centre_x", |message| write!(message, "{n}"));
-        }
-        // Wraps like C: mouse coordinates are terminal input, and y - h/2 is unsigned.
-        n = i64::from(
-            event
-                .m
-                .y
-                .wrapping_sub(h / 2),
-        );
-        if n + h as i64 >= (*tty).height as i64 {
-            tree.add(b"popup_mouse_centre_y", |message| write!(message, "{}", (*tty).height - h));
-        } else {
-            tree.add(b"popup_mouse_centre_y", |message| write!(message, "{n}"));
-        }
-        n = event
-            .m
-            .y as i64
-            + h as i64;
-        if n >= (*tty).height as i64 {
-            tree.add(b"popup_mouse_top", |message| {
-                write!(
-                    message,
-                    "{}",
-                    (*tty)
-                        .height
-                        .wrapping_sub(1)
-                )
-            });
-        } else {
-            tree.add(b"popup_mouse_top", |message| write!(message, "{n}"));
-        }
-        // Wraps like C: mouse y minus popup height is unsigned before the signed comparison.
-        n = i64::from(
-            event
-                .m
-                .y
-                .wrapping_sub(h),
-        );
-        if n < 0 as i64 {
-            tree.add(b"popup_mouse_bottom", |message| write!(message, "{}", 0 as u32));
-        } else {
-            tree.add(b"popup_mouse_bottom", |message| write!(message, "{n}"));
-        }
-    }
-    tty_window_offset(&raw mut (*tc).tty, &raw mut ox, &raw mut oy, &raw mut sx, &raw mut sy);
-    // Wraps like C: subtracting the external tty viewport offset promotes pane y to unsigned.
-    n = i64::from(
-        (top as u32)
-            .wrapping_add(pane.yoff as u32)
-            .wrapping_sub(oy)
-            .wrapping_add(h),
-    );
-    if n >= (*tty).height as i64 {
-        tree.add(b"popup_pane_top", |message| write!(message, "{}", (*tty).height - h));
-    } else {
-        tree.add(b"popup_pane_top", |message| write!(message, "{n}"));
-    }
-    tree.add(b"popup_pane_bottom", |message| {
-        write!(
-            message,
-            "{}",
-            (top as u32)
-                .wrapping_add(pane.yoff as u32)
-                .wrapping_add(pane.sy)
-                .wrapping_sub(oy)
-        )
-    });
-    tree.add(b"popup_pane_left", |message| {
-        // Wraps like C: a pane can start left of the visible client viewport.
-        write!(message, "{}", (pane.xoff as u32).wrapping_sub(ox))
-    });
-    n = pane.xoff as i64 + pane.sx as i64 - ox as i64 - w as i64;
-    if n < 0 as i64 {
-        tree.add(b"popup_pane_right", |message| write!(message, "{}", 0 as u32));
-    } else {
-        tree.add(b"popup_pane_right", |message| write!(message, "{n}"));
-    }
-    let x_position_format: &[u8] = match arguments.get(b'x') {
-        None => b"#{popup_centre_x}",
-        Some(value) if value == b"C" => b"#{popup_centre_x}",
-        Some(value) if value == b"R" => b"#{popup_pane_right}",
-        Some(value) if value == b"P" => b"#{popup_pane_left}",
-        Some(value) if value == b"M" => b"#{popup_mouse_centre_x}",
-        Some(value) if value == b"L" => b"#{popup_last_x}",
-        Some(value) if value == b"W" => b"#{popup_window_status_line_x}",
-        Some(value) => value,
-    };
-    let expanded_x = tree.expand(x_position_format);
-    n = strtol(build_c_string_or_fatal(|output| output.bytes(&expanded_x)).as_ptr(), ptr::null_mut(), 10);
-    *px = popup_clamp_position(n, w, (*tty).width);
-    crate::log_debug!(
-        "cmd_display_menu_get_popup_pos: -x: {} = {} = {} (-w {})",
-        LogBytes::new(x_position_format),
-        LogBytes::new(&expanded_x),
-        *px,
-        w,
-    );
-    let y_position_format: &[u8] = match arguments.get(b'y') {
-        None => b"#{popup_centre_y}",
-        Some(value) if value == b"C" => b"#{popup_centre_y}",
-        Some(value) if value == b"P" => b"#{popup_pane_bottom}",
-        Some(value) if value == b"M" => b"#{popup_mouse_top}",
-        Some(value) if value == b"L" => b"#{popup_last_y}",
-        Some(value) if value == b"S" => b"#{popup_status_line_y}",
-        Some(value) if value == b"W" => b"#{popup_window_status_line_y}",
-        Some(value) => value,
-    };
-    let expanded_y = tree.expand(y_position_format);
-    n = strtol(build_c_string_or_fatal(|output| output.bytes(&expanded_y)).as_ptr(), ptr::null_mut(), 10);
-    if n < h as i64 {
-        n = 0 as i64;
-    } else {
-        n -= h as i64;
-    }
-    *py = popup_clamp_position(n, h, (*tty).height);
-    crate::log_debug!(
-        "cmd_display_menu_get_popup_pos: -y: {} = {} = {} (-h {})",
-        LogBytes::new(y_position_format),
-        LogBytes::new(&expanded_y),
-        *py,
-        h,
-    );
-    drop(format_tree);
-    1
-}
-unsafe fn cmd_display_menu_get_menu_pos(
-    core: CoreHandle,
-    mut tc: *mut Client,
-    ctx: &CmdCtx<'_, '_>,
-    arguments: &Args,
-    mut px: *mut u32,
-    mut py: *mut u32,
-    mut w: u32,
-    mut h: u32,
-) -> i32 {
-    let target = ctx.target();
-    let event = &mut *ctx.event();
-    let winlink = &*target.winlink();
-    let window = &*target.window();
-    let pane = &*target.pane();
-    let mut status_range_start = None;
-    let mut line: u32 = 0;
-    let mut ox: u32 = 0;
-    let mut oy: u32 = 0;
-    let mut sx: u32 = 0;
-    let mut sy: u32 = 0;
-    let mut lines: u32 = 0;
-    let mut position: u32 = 0;
-    let mut n: i64 = 0;
-    let mut max_x: i64 = 0;
-    let mut max_y: i64 = 0;
-    let mut mouse_x: i64 = 0 as i64;
-    let mut mouse_y: i64 = 0 as i64;
-    max_x = if window.sx > w { i64::from(window.sx - w) } else { 0 };
-    max_y = if window.sy > h { i64::from(window.sy - h) } else { 0 };
-    tty_window_offset(&raw mut (*tc).tty, &raw mut ox, &raw mut oy, &raw mut sx, &raw mut sy);
-    let mut format_tree = FormatTree::from_target(core, ctx.item_id());
-    let tree = &mut *format_tree;
-    if event
-        .m
-        .valid
-    {
-        // Wraps like C: terminal mouse coordinates plus the viewport offset are u32.
-        mouse_x = i64::from(
-            event
-                .m
-                .x
-                .wrapping_add(ox),
-        );
-        if event
-            .m
-            .status_at
-            == 0 as i32
-        {
-            if event
-                .m
-                .y
-                >= event
-                    .m
-                    .status_lines
-            {
-                mouse_y = (i64::from(
-                    event
-                        .m
-                        .y,
-                ) - i64::from(
-                    event
-                        .m
-                        .status_lines,
-                ) + i64::from(oy)) as i64;
-            } else {
-                mouse_y = oy as i64;
-            }
-        } else if event
-            .m
-            .status_at
-            > 0 as i32
-            && event
-                .m
-                .y
-                >= event
-                    .m
-                    .status_at as u32
-        {
-            // Wraps like C: a zero-height terminal has no last visible row.
-            mouse_y = i64::from(
-                oy.wrapping_add(sy)
-                    .wrapping_sub(1),
-            );
-        } else {
-            // Wraps like C: terminal mouse coordinates plus the viewport offset are u32.
-            mouse_y = i64::from(
-                event
-                    .m
-                    .y
-                    .wrapping_add(oy),
-            );
-        }
-        tree.add(b"popup_mouse_x", |message| write!(message, "{mouse_x}"));
-        tree.add(b"popup_mouse_y", |message| write!(message, "{mouse_y}"));
-    }
-    tree.add(b"popup_last_x", |message| write!(message, "{}", window.menu_last_px));
-    tree.add(b"popup_last_y", |message| write!(message, "{}", window.menu_last_py + h));
-    lines = status_line_size(tc);
-    let client = &*tc;
-    let session_owner = OptionOwner::Session(
-        target
-            .session_key()
-            .expect("menu target has a session"),
-    );
-    position = option_number(ctx.core(), session_owner, b"status-position") as u32;
-    if status_at_line(tc) != -1 as i32 && lines != 0 as u32 {
-        line = 0 as u32;
-        while line < lines {
-            let status_entry = &client
-                .status
-                .entries[line as usize];
-            status_range_start = status_entry
-                .ranges
-                .iter()
-                .find(|range| {
-                    range.range_type == RangeType::Window && range.range_argument == winlink.idx as u32
-                })
-                .map(|range| range.start);
-            if status_range_start.is_some() {
-                break;
-            }
-            line += 1;
-        }
-        if let Some(range_start) = status_range_start {
-            tree.add(b"popup_window_status_line_x", |message| write!(message, "{}", range_start + ox));
-            if position == 0 as u32 {
-                tree.add(b"popup_window_status_line_y", |message| write!(message, "{h}"));
-            } else {
-                tree.add(b"popup_window_status_line_y", |message| write!(message, "{}", window.sy));
-            }
-        }
-        if position == 0 as u32 {
-            tree.add(b"popup_status_line_y", |message| write!(message, "{h}"));
-        } else {
-            tree.add(b"popup_status_line_y", |message| write!(message, "{}", window.sy));
-        }
-    }
-    tree.add(b"popup_width", |message| write!(message, "{w}"));
-    tree.add(b"popup_height", |message| write!(message, "{h}"));
-    n = (window.sx as i64 - 1 as i64) / 2 as i64 - (w / 2) as i64;
-    if n < 0 as i64 {
-        tree.add(b"popup_centre_x", |message| write!(message, "{}", 0 as u32));
-    } else {
-        tree.add(b"popup_centre_x", |message| write!(message, "{n}"));
-    }
-    n = (window.sy as i64 - 1 as i64) / 2 as i64 + (h / 2) as i64;
-    if n >= window.sy as i64 {
-        tree.add(b"popup_centre_y", |message| write!(message, "{max_y}"));
-    } else {
-        tree.add(b"popup_centre_y", |message| write!(message, "{n}"));
-    }
-    if event
-        .m
-        .valid
-    {
-        n = mouse_x - (w / 2) as i64;
-        if n < 0 as i64 {
-            tree.add(b"popup_mouse_centre_x", |message| write!(message, "{}", 0 as u32));
-        } else {
-            tree.add(b"popup_mouse_centre_x", |message| write!(message, "{n}"));
-        }
-        n = mouse_y - (h / 2) as i64;
-        if n + h as i64 >= window.sy as i64 {
-            tree.add(b"popup_mouse_centre_y", |message| write!(message, "{max_y}"));
-        } else {
-            tree.add(b"popup_mouse_centre_y", |message| write!(message, "{n}"));
-        }
-        n = mouse_y + h as i64;
-        if n >= window.sy as i64 {
-            tree.add(b"popup_mouse_top", |message| write!(message, "{}", window.sy - 1));
-        } else {
-            tree.add(b"popup_mouse_top", |message| write!(message, "{n}"));
-        }
-        n = mouse_y - h as i64;
-        if n < 0 as i64 {
-            tree.add(b"popup_mouse_bottom", |message| write!(message, "{}", 0 as u32));
-        } else {
-            tree.add(b"popup_mouse_bottom", |message| write!(message, "{n}"));
-        }
-    }
-    // Wraps like C: floating pane offsets may be negative relative to the window.
-    n = i64::from((pane.yoff as u32).wrapping_add(h));
-    if n >= window.sy as i64 {
-        tree.add(b"popup_pane_top", |message| write!(message, "{max_y}"));
-    } else {
-        tree.add(b"popup_pane_top", |message| write!(message, "{n}"));
-    }
-    tree.add(b"popup_pane_bottom", |message| write!(message, "{}", (pane.yoff as u32).wrapping_add(pane.sy)));
-    tree.add(b"popup_pane_left", |message| write!(message, "{}", pane.xoff as u32));
-    n = pane.xoff as i64 + pane.sx as i64 - w as i64;
-    if n < 0 as i64 {
-        tree.add(b"popup_pane_right", |message| write!(message, "{}", 0 as u32));
-    } else {
-        tree.add(b"popup_pane_right", |message| write!(message, "{n}"));
-    }
-    let x_position_format: &[u8] = match arguments.get(b'x') {
-        None => b"#{popup_centre_x}",
-        Some(value) if value == b"C" => b"#{popup_centre_x}",
-        Some(value) if value == b"R" => b"#{popup_pane_right}",
-        Some(value) if value == b"P" => b"#{popup_pane_left}",
-        Some(value) if value == b"M" => b"#{popup_mouse_centre_x}",
-        Some(value) if value == b"L" => b"#{popup_last_x}",
-        Some(value) if value == b"W" => b"#{popup_window_status_line_x}",
-        Some(value) => value,
-    };
-    let expanded_x = tree.expand(x_position_format);
-    n = strtol(build_c_string_or_fatal(|output| output.bytes(&expanded_x)).as_ptr(), ptr::null_mut(), 10);
-    if n < 0 as i64 {
-        n = 0 as i64;
-    }
-    if n > max_x {
-        n = max_x;
-    }
-    *px = n as u32;
-    crate::log_debug!(
-        "cmd_display_menu_get_menu_pos: -x: {} = {} = {} (-w {})",
-        LogBytes::new(x_position_format),
-        LogBytes::new(&expanded_x),
-        *px,
-        w,
-    );
-    let y_position_format: &[u8] = match arguments.get(b'y') {
-        None => b"#{popup_centre_y}",
-        Some(value) if value == b"C" => b"#{popup_centre_y}",
-        Some(value) if value == b"P" => b"#{popup_pane_bottom}",
-        Some(value) if value == b"M" => b"#{popup_mouse_top}",
-        Some(value) if value == b"L" => b"#{popup_last_y}",
-        Some(value) if value == b"S" => b"#{popup_status_line_y}",
-        Some(value) if value == b"W" => b"#{popup_window_status_line_y}",
-        Some(value) => value,
-    };
-    let expanded_y = tree.expand(y_position_format);
-    n = strtol(build_c_string_or_fatal(|output| output.bytes(&expanded_y)).as_ptr(), ptr::null_mut(), 10);
-    if n < h as i64 {
-        n = 0 as i64;
-    } else {
-        n -= h as i64;
-    }
-    if n > max_y {
-        n = max_y;
-    }
-    *py = n as u32;
-    crate::log_debug!(
-        "cmd_display_menu_get_menu_pos: -y: {} = {} = {} (-h {})",
-        LogBytes::new(y_position_format),
-        LogBytes::new(&expanded_y),
-        *py,
-        h,
-    );
-    drop(format_tree);
-    1
-}
-unsafe fn cmd_display_menu_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    let args = cmd_get_args((command as *const Command).cast_mut());
-    // SAFETY: command arguments outlive command execution and are not mutated here.
-    let arguments = &*args;
-    let target = ctx.target();
-    let event = &mut *ctx.event();
-    let mut tc: *mut Client = ctx.target_client();
-    let mut menu: *mut Menu = ptr::null_mut();
-    let mut lines: BoxLines = BoxLines::BOX_LINES_DEFAULT;
-    let mut flags: i32 = 0 as i32;
-    let mut starting_choice: i32 = 0 as i32;
-    let mut px: u32 = 0;
-    let mut py: u32 = 0;
-    let count = arguments.count();
-    // SAFETY: the resolved target's session has a current window.
-    let session = &*target.session();
-    let current_winlink = &*session.current();
-    let current_window = &*current_winlink.window();
-    '_fail: {
-        if arguments.flag_count(b'C') != 0 {
-            let choice = arguments
-                .get(b'C')
-                .expect("-C has a value");
-            if choice == b"-" {
-                starting_choice = -1 as i32;
-            } else {
-                match arguments.number(b'C', 0, UINT_MAX as i64) {
-                    Ok(choice) => starting_choice = choice as i32,
-                    Err(cause) => {
-                        ctx.error_fmt(|message| {
-                            message.bytes(b"starting choice ");
-                            message.bytes(cause);
-                        });
-                        break '_fail;
-                    }
-                }
-            }
-        }
-        let title = match arguments.get(b'T') {
-            Some(format) => format_single_from_target(ctx.core_handle(), ctx.item_id(), format),
-            None => BString::default(),
+            centre_y
         };
-        menu = menu_create(build_c_string_or_fatal(|output| output.bytes(&title)).as_ptr());
-
-        let mut argument_index = 0;
-        while argument_index != count {
-            let name = arguments
-                .string(argument_index)
-                .expect("argument index is in range");
-            argument_index += 1;
-            if name.is_empty() {
-                menu_add_item(menu, ptr::null(), Some(ctx.item_id()), tc, target);
-            } else if count - argument_index < 2 {
-                ctx.error_fmt(|message| message.bytes(b"not enough arguments"));
-                break '_fail;
-            } else {
-                let key_name = arguments
-                    .string(argument_index)
-                    .expect("argument index is in range");
-                argument_index += 1;
-                let key = match Key::from_name(key_name) {
-                    Some(key) => key,
-                    None => Key::UNKNOWN,
-                };
-                let command = arguments
-                    .string(argument_index)
-                    .expect("argument index is in range");
-                argument_index += 1;
-
-                let name = build_c_string_or_fatal(|output| output.bytes(name));
-                let command = build_c_string_or_fatal(|output| output.bytes(command));
-                let mut menu_item = MenuItem {
-                    name: name.as_ptr(),
-                    key,
-                    command: command.as_ptr(),
-                };
-                menu_add_item(menu, &raw mut menu_item, Some(ctx.item_id()), tc, target);
-            }
-        }
-        if menu.is_null() {
-            ctx.error_fmt(|message| message.bytes(b"invalid menu arguments"));
+        let origin = self
+            .pane
+            .origin;
+        let pane_size = self
+            .pane
+            .size;
+        let offset = self
+            .viewport
+            .origin;
+        let pane_top = top
+            .wrapping_add(origin.y as u32)
+            .wrapping_sub(offset.y)
+            .wrapping_add(height);
+        let pane_top = if pane_top >= client.height {
+            client.height - height
         } else {
-            if (*menu).count != 0 as u32 {
-                if cmd_display_menu_get_menu_pos(
-                    ctx.core_handle(),
-                    tc,
-                    ctx,
-                    arguments,
-                    &raw mut px,
-                    &raw mut py,
-                    (*menu).width + 4,
-                    (*menu).count + 2,
-                ) != 0
-                {
-                    if let Some(value) = arguments.get(b'b') {
-                        let definition = ctx
-                            .core()
-                            .options(current_window.option_owner())
-                            .with_entry(b"menu-border-lines", |entry| {
-                                entry
-                                    .and_then(|entry| entry.definition())
-                                    .expect("menu-border-lines has a schema entry")
-                            });
-                        match definition.choice_index(value) {
-                            Ok(choice) => lines = BoxLines(choice as i32),
-                            Err(error) => {
-                                ctx.error_fmt(|message| {
-                                    message.bytes(b"menu-border-lines ");
-                                    message.bytes(
-                                        error
-                                            .message()
-                                            .as_ref(),
-                                    );
-                                });
-                                break '_fail;
-                            }
-                        }
-                    }
-                    if arguments.flag_count(b'O') != 0 {
-                        flags |= MENU_STAYOPEN;
-                    }
-                    if !event
-                        .m
-                        .valid
-                        && arguments.flag_count(b'M') == 0
-                    {
-                        flags |= MENU_NOMOUSE;
-                    }
-                    let style = arguments
-                        .get(b's')
-                        .map(|value| build_c_string_or_fatal(|output| output.bytes(value)));
-                    let selected_style = arguments
-                        .get(b'H')
-                        .map(|value| build_c_string_or_fatal(|output| output.bytes(value)));
-                    let border_style = arguments
-                        .get(b'S')
-                        .map(|value| build_c_string_or_fatal(|output| output.bytes(value)));
-                    let style = match &style {
-                        Some(value) => value.as_ptr(),
-                        None => ptr::null(),
-                    };
-                    let selected_style = match &selected_style {
-                        Some(value) => value.as_ptr(),
-                        None => ptr::null(),
-                    };
-                    let border_style = match &border_style {
-                        Some(value) => value.as_ptr(),
-                        None => ptr::null(),
-                    };
-                    let display_result = menu_display(
-                        menu,
-                        flags,
-                        starting_choice,
-                        Some(ctx.item_id()),
-                        px,
-                        py,
-                        tc,
-                        lines,
-                        style,
-                        selected_style,
-                        border_style,
-                        target,
-                        None,
-                    );
-                    if display_result == 0 {
-                        return Ok(CmdFlow::Normal);
-                    }
-                }
-            }
-            menu_free(menu);
-            return Ok(CmdFlow::Normal);
+            pane_top
+        };
+        let pane_bottom = top
+            .wrapping_add(origin.y as u32)
+            .wrapping_add(pane_size.height)
+            .wrapping_sub(offset.y);
+        let pane_left = (origin.x as u32).wrapping_sub(offset.x);
+        let pane_right =
+            (i64::from(origin.x) + i64::from(pane_size.width) - i64::from(offset.x) - i64::from(width)).max(0);
+        add_position_numbers(
+            tree,
+            &[
+                (
+                    b"popup_last_x",
+                    i64::from(
+                        self.last
+                            .x,
+                    ),
+                ),
+                (
+                    b"popup_last_y",
+                    i64::from(
+                        self.last
+                            .y
+                            .wrapping_add(height),
+                    ),
+                ),
+                (b"popup_width", i64::from(width)),
+                (b"popup_height", i64::from(height)),
+                (b"popup_centre_x", centre_x),
+                (b"popup_centre_y", i64::from(centre_y)),
+                (b"popup_pane_top", i64::from(pane_top)),
+                (b"popup_pane_bottom", i64::from(pane_bottom)),
+                (b"popup_pane_left", i64::from(pane_left)),
+                (b"popup_pane_right", pane_right),
+            ],
+        );
+        let mouse = ctx
+            .key_event()
+            .m;
+        if mouse.valid {
+            // Mouse rows below the popup's half-height wrap before the signed clipping comparison.
+            let centre_y = i64::from(
+                mouse
+                    .y
+                    .wrapping_sub(height / 2),
+            );
+            let centre_y = if centre_y + i64::from(height) >= i64::from(client.height) {
+                i64::from(client.height - height)
+            } else {
+                centre_y
+            };
+            let mouse_top = i64::from(mouse.y) + i64::from(height);
+            let mouse_top = if mouse_top >= i64::from(client.height) {
+                i64::from(
+                    client
+                        .height
+                        .wrapping_sub(1),
+                )
+            } else {
+                mouse_top
+            };
+            add_position_numbers(
+                tree,
+                &[
+                    (b"popup_mouse_x", i64::from(mouse.x)),
+                    (b"popup_mouse_y", i64::from(mouse.y)),
+                    (b"popup_mouse_centre_x", (i64::from(mouse.x) - i64::from(width / 2)).max(0)),
+                    (b"popup_mouse_centre_y", centre_y),
+                    (b"popup_mouse_top", mouse_top),
+                    (
+                        b"popup_mouse_bottom",
+                        i64::from(
+                            mouse
+                                .y
+                                .wrapping_sub(height),
+                        ),
+                    ),
+                ],
+            );
         }
+        Some(expanded_position(tree, arguments, size, client, "cmd_display_menu_get_popup_pos"))
     }
-    menu_free(menu);
-    Err(CmdError)
+    fn menu(&self, ctx: &CmdCtx<'_, '_>, arguments: &Args, size: Size) -> Point {
+        let Size {
+            width,
+            height,
+        } = size;
+        let window = self.window;
+        let last = self.last;
+        let max_y = if window.height > height {
+            i64::from(window.height - height)
+        } else {
+            0
+        };
+        let offset = self
+            .viewport
+            .origin;
+        let visible_height = self
+            .viewport
+            .size
+            .height;
+        let mut format_tree = FormatTree::from_target(ctx.core(), ctx.item_id());
+        let tree = &mut *format_tree;
+        if self.status_at != -1 && self.status_lines != 0 {
+            let row = if self.status_position == 0 {
+                height
+            } else {
+                window.height
+            };
+            if let Some(range) = self.window_status {
+                add_position_numbers(
+                    tree,
+                    &[
+                        (b"popup_window_status_line_x", i64::from(range.x + offset.x)),
+                        (b"popup_window_status_line_y", i64::from(row)),
+                    ],
+                );
+            }
+            add_position_numbers(tree, &[(b"popup_status_line_y", i64::from(row))]);
+        }
+
+        let centre_x = ((i64::from(window.width) - 1) / 2 - i64::from(width / 2)).max(0);
+        let centre_y = (i64::from(window.height) - 1) / 2 + i64::from(height / 2);
+        let centre_y = if centre_y >= i64::from(window.height) {
+            max_y
+        } else {
+            centre_y
+        };
+        let origin = self
+            .pane
+            .origin;
+        let pane_size = self
+            .pane
+            .size;
+        // Wraps like C: floating pane offsets may be negative relative to the window.
+        let pane_top = i64::from((origin.y as u32).wrapping_add(height));
+        let pane_top = if pane_top >= i64::from(window.height) {
+            max_y
+        } else {
+            pane_top
+        };
+        add_position_numbers(
+            tree,
+            &[
+                (b"popup_last_x", i64::from(last.x)),
+                (b"popup_last_y", i64::from(last.y + height)),
+                (b"popup_width", i64::from(width)),
+                (b"popup_height", i64::from(height)),
+                (b"popup_centre_x", centre_x),
+                (b"popup_centre_y", centre_y),
+                (b"popup_pane_top", pane_top),
+                (b"popup_pane_bottom", i64::from((origin.y as u32).wrapping_add(pane_size.height))),
+                (b"popup_pane_left", i64::from(origin.x as u32)),
+                (
+                    b"popup_pane_right",
+                    (i64::from(origin.x) + i64::from(pane_size.width) - i64::from(width)).max(0),
+                ),
+            ],
+        );
+        let mouse = ctx
+            .key_event()
+            .m;
+        if mouse.valid {
+            // Mouse input plus the viewport remains unsigned; status rows are removed before placing a menu.
+            let mouse_x = i64::from(
+                mouse
+                    .x
+                    .wrapping_add(offset.x),
+            );
+            let mouse_y = if mouse.status_at == 0 {
+                if mouse.y >= mouse.status_lines {
+                    i64::from(mouse.y) - i64::from(mouse.status_lines) + i64::from(offset.y)
+                } else {
+                    i64::from(offset.y)
+                }
+            } else if mouse.status_at > 0 && mouse.y >= mouse.status_at as u32 {
+                i64::from(
+                    offset
+                        .y
+                        .wrapping_add(visible_height)
+                        .wrapping_sub(1),
+                )
+            } else {
+                i64::from(
+                    mouse
+                        .y
+                        .wrapping_add(offset.y),
+                )
+            };
+            let centre_y = mouse_y - i64::from(height / 2);
+            let centre_y = if centre_y + i64::from(height) >= i64::from(window.height) {
+                max_y
+            } else {
+                centre_y
+            };
+            let mouse_top = mouse_y + i64::from(height);
+            let mouse_top = if mouse_top >= i64::from(window.height) {
+                i64::from(window.height - 1)
+            } else {
+                mouse_top
+            };
+            add_position_numbers(
+                tree,
+                &[
+                    (b"popup_mouse_x", mouse_x),
+                    (b"popup_mouse_y", mouse_y),
+                    (b"popup_mouse_centre_x", (mouse_x - i64::from(width / 2)).max(0)),
+                    (b"popup_mouse_centre_y", centre_y),
+                    (b"popup_mouse_top", mouse_top),
+                    (b"popup_mouse_bottom", (mouse_y - i64::from(height)).max(0)),
+                ],
+            );
+        }
+        expanded_position(tree, arguments, size, window, "cmd_display_menu_get_menu_pos")
+    }
 }
-unsafe fn cmd_display_popup_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    let args = cmd_get_args((command as *const Command).cast_mut());
-    // SAFETY: command arguments outlive command execution and are not mutated here.
-    let arguments = &*args;
+fn cmd_display_menu_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
     let target = ctx.target();
-    let session_pointer = target.session();
-    let mut tc: *mut Client = ctx.target_client();
-    let mut tty: *mut Tty = &raw mut (*tc).tty;
-    let mut argv: *mut *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut modify: i32 = popup_present(tc);
-    let mut flags: i32 = -1 as i32;
-    let mut argc: i32 = 0 as i32;
+    let event = ctx.key_event();
+    let client = ctx
+        .target_client_key()
+        .expect("menu client key");
+    let starting_choice = match arguments.get(b'C') {
+        None => 0,
+        Some(choice) if choice == b"-" => -1,
+        Some(_) => arguments
+            .number(b'C', 0, UINT_MAX as i64)
+            .map_err(|cause| {
+                ctx.error_fmt(|message| {
+                    message.bytes(b"starting choice ");
+                    message.bytes(cause);
+                });
+                CmdError
+            })? as i32,
+    };
+    let title = match arguments.get(b'T') {
+        Some(format) => format_single_from_target(ctx.core(), ctx.item_id(), format),
+        None => BString::default(),
+    };
+    let core = ctx.core();
+    let mut menu = Menu::new(core.utf8(), &title);
+    let count = arguments.count();
+    let mut index = 0;
+    while index != count {
+        let name = arguments
+            .string(index)
+            .expect("menu name index is in range");
+        index += 1;
+        let spec = if name.is_empty() {
+            MenuItemSpec {
+                name: b"",
+                key: Key::NONE,
+                command: None,
+            }
+        } else {
+            if count - index < 2 {
+                ctx.error_fmt(|message| message.bytes(b"not enough arguments"));
+                return Err(CmdError);
+            }
+            let key_name = arguments
+                .string(index)
+                .expect("menu key index is in range");
+            let key = Key::from_name(
+                ctx.core()
+                    .utf8(),
+                key_name,
+            )
+            .unwrap_or(Key::UNKNOWN);
+            let command = arguments
+                .string(index + 1)
+                .expect("menu command index is in range");
+            index += 2;
+            MenuItemSpec {
+                name,
+                key,
+                command: Some(command),
+            }
+        };
+        menu.add_item(ctx.core(), spec, Some(ctx.item_id()), client, Some(target));
+    }
+    if menu.count == 0 {
+        return Ok(CmdFlow::Normal);
+    }
+
+    let inputs = DisplayPosition::from_client(ctx, client);
+    let position = inputs.menu(
+        ctx,
+        arguments,
+        Size {
+            width: menu.width + 4,
+            height: menu.count + 2,
+        },
+    );
+    let lines = if let Some(value) = arguments.get(b'b') {
+        // The choice schema is fixed; no live window option borrow is needed to validate it.
+        let definition =
+            crate::config::options::OptionDef::find(b"menu-border-lines").expect("menu-border-lines schema");
+        let choice = definition
+            .choice_index(value)
+            .map_err(|error| {
+                ctx.error_fmt(|message| {
+                    message.bytes(b"menu-border-lines ");
+                    message.bytes(
+                        error
+                            .message()
+                            .as_ref(),
+                    );
+                });
+                CmdError
+            })?;
+        BoxLines(choice as i32)
+    } else {
+        BoxLines::BOX_LINES_DEFAULT
+    };
+    let mut flags = 0;
+    if arguments.flag_count(b'O') != 0 {
+        flags |= MENU_STAYOPEN;
+    }
+    if !event
+        .m
+        .valid
+        && arguments.flag_count(b'M') == 0
+    {
+        flags |= MENU_NOMOUSE;
+    }
+    let _ = menu_display(
+        ctx.core(),
+        menu,
+        flags,
+        starting_choice,
+        Some(&event),
+        position.x,
+        position.y,
+        client,
+        lines,
+        arguments
+            .get(b's')
+            .map(AsRef::as_ref),
+        arguments
+            .get(b'H')
+            .map(AsRef::as_ref),
+        arguments
+            .get(b'S')
+            .map(AsRef::as_ref),
+        Some(target),
+        None,
+    );
+    Ok(CmdFlow::Normal)
+}
+fn cmd_display_popup_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
+    let target = ctx.target();
+    let client = ctx
+        .target_client_key()
+        .expect("popup client key");
+    let session = target.session_key();
+    let (modify, control, client_size) = ctx
+        .core()
+        .with_registry(|registry| {
+            let client = registry
+                .client(client)
+                .expect("popup client is live");
+            (
+                client.has_overlay(),
+                client
+                    .flags
+                    .contains(crate::app::server_client::ClientFlags::CONTROL),
+                Size {
+                    width: client
+                        .tty
+                        .width,
+                    height: client
+                        .tty
+                        .height,
+                },
+            )
+        });
+    let mut words: Vec<BString> = Vec::new();
+    let mut flags: i32 = -1;
     let mut lines: crate::ui::popup::BoxLines = crate::ui::popup::BoxLines::BOX_LINES_DEFAULT;
     let mut px: u32 = 0;
     let mut py: u32 = 0;
@@ -858,117 +779,93 @@ unsafe fn cmd_display_popup_exec(
     let mut environment: Option<Environment> = None;
     let mut cwd = BString::default();
     let mut shell_command: Option<BString> = None;
-    let session = &*session_pointer;
-    let current_winlink = &*session.current();
-    let current_window = &*current_winlink.window();
     if arguments.flag_count(b'C') != 0 {
-        server_client_clear_overlay(tc);
+        server_client_clear_overlay(ctx.core(), client);
         return Ok(CmdFlow::Normal);
     }
-    if (*tc)
-        .flags
-        .intersects(crate::app::server_client::ClientFlags::CONTROL)
-    {
-        return Ok(CmdFlow::Normal);
-    }
-    if modify == 0 && (&*tc).has_overlay() {
+    if control {
         return Ok(CmdFlow::Normal);
     }
     '_fail: {
         '_out: {
-            if modify == 0 {
-                h = (*tty).height / 2;
-                if arguments.flag_count(b'h') != 0 {
-                    match arguments.percentage(b'h', 1, (*tty).height as i64, (*tty).height as i64) {
-                        Ok(height) => h = height as u32,
-                        Err(cause) => {
+            if !modify {
+                let dimension = |flag, limit: u32, name: &[u8]| {
+                    if arguments.flag_count(flag) == 0 {
+                        return Ok(limit / 2);
+                    }
+                    let value = arguments
+                        .percentage(flag, 1, i64::from(limit), i64::from(limit))
+                        .map_err(|cause| {
                             ctx.error_fmt(|message| {
-                                message.bytes(b"height ");
+                                message.bytes(name);
+                                message.bytes(b" ");
                                 message.bytes(cause);
                             });
-                            break '_fail;
-                        }
-                    }
-                }
-                w = (*tty).width / 2;
-                if arguments.flag_count(b'w') != 0 {
-                    match arguments.percentage(b'w', 1, (*tty).width as i64, (*tty).width as i64) {
-                        Ok(width) => w = width as u32,
-                        Err(cause) => {
-                            ctx.error_fmt(|message| {
-                                message.bytes(b"width ");
-                                message.bytes(cause);
-                            });
-                            break '_fail;
-                        }
-                    }
-                }
-                if w > (*tty).width {
-                    w = (*tty).width;
-                }
-                if h > (*tty).height {
-                    h = (*tty).height;
-                }
-                if cmd_display_menu_get_popup_pos(
-                    ctx.core_handle(),
-                    tc,
+                            CmdError
+                        })?;
+                    Ok(value as u32)
+                };
+                h = dimension(b'h', client_size.height, b"height")?.min(client_size.height);
+                w = dimension(b'w', client_size.width, b"width")?.min(client_size.width);
+                let position = DisplayPosition::from_client(ctx, client).popup(
                     ctx,
                     arguments,
-                    &raw mut px,
-                    &raw mut py,
-                    w,
-                    h,
-                ) == 0
-                {
-                    break '_out;
-                } else {
-                    if let Some(value) = arguments.get(b'd') {
-                        cwd = format_single_from_target(ctx.core_handle(), ctx.item_id(), value);
-                    } else {
-                        cwd = server_client_get_cwd(tc, session_pointer);
-                    }
-                    let session_owner = OptionOwner::Session(
-                        ctx.target()
-                            .session_key()
-                            .expect("popup target has a session"),
-                    );
-                    if count == 0 {
-                        shell_command = Some(option_string(ctx.core(), session_owner, b"default-command"));
-                    } else if count == 1 {
-                        let command = arguments
-                            .string(0)
-                            .expect("one positional argument is present");
-                        shell_command = Some(BString::from(command));
-                    }
-                    let use_default_shell = count <= 1
-                        && match &shell_command {
-                            Some(command) => command.is_empty(),
-                            None => true,
-                        };
-                    if use_default_shell {
-                        shell_command = None;
-                        let mut shell = option_string(ctx.core(), session_owner, b"default-shell");
-                        if !checkshell(&shell) {
-                            shell = BString::from(b"/bin/sh");
+                    Size {
+                        width: w,
+                        height: h,
+                    },
+                );
+                match position {
+                    None => break '_out,
+                    Some(position) => {
+                        (px, py) = (position.x, position.y);
+                        if let Some(value) = arguments.get(b'd') {
+                            cwd = format_single_from_target(ctx.core(), ctx.item_id(), value);
+                        } else {
+                            cwd = server_client_get_cwd(ctx.core(), Some(client), session);
                         }
-                        cmd_append_argv(
-                            &raw mut argc,
-                            &raw mut argv,
-                            build_c_string_or_fatal(|output| output.bytes(&shell)).as_ptr(),
+                        let session_owner = OptionOwner::Session(
+                            ctx.target()
+                                .session_key()
+                                .expect("popup target has a session"),
                         );
-                    } else {
-                        args_to_vector(args, &raw mut argc, &raw mut argv);
-                    }
-                    if arguments.flag_count(b'e') >= 1 {
-                        environment = Some(Environment::default());
-                        let environment = environment
-                            .as_mut()
-                            .expect("popup environment was just created");
-                        for value in arguments.flag_values(b'e') {
-                            let variable = value
-                                .string()
-                                .expect("-e values are strings");
-                            environment.put(variable, false);
+                        if count == 0 {
+                            shell_command = Some(option_string(ctx.core(), session_owner, b"default-command"));
+                        } else if count == 1 {
+                            let command = arguments
+                                .string(0)
+                                .expect("one positional argument is present");
+                            shell_command = Some(BString::from(command));
+                        }
+                        let use_default_shell = count <= 1
+                            && match &shell_command {
+                                Some(command) => command.is_empty(),
+                                None => true,
+                            };
+                        if use_default_shell {
+                            shell_command = None;
+                            let mut shell = option_string(ctx.core(), session_owner, b"default-shell");
+                            if !checkshell(&shell) {
+                                shell = BString::from(b"/bin/sh");
+                            }
+                            words.push(shell);
+                        } else {
+                            words = arguments
+                                .words()
+                                .map(BString::from)
+                                .collect();
+                        }
+                        if arguments.flag_count(b'e') >= 1 {
+                            environment = Some(Environment::default());
+                            let environment = environment
+                                .as_mut()
+                                .expect("popup environment was just created");
+                            for value in arguments.flag_values(b'e') {
+                                let variable = value
+                                    .string()
+                                    .expect("-e values are strings");
+                                environment.put(variable, false);
+                            }
                         }
                     }
                 }
@@ -976,14 +873,8 @@ unsafe fn cmd_display_popup_exec(
             if arguments.flag_count(b'B') != 0 {
                 lines = crate::ui::popup::BoxLines::BOX_LINES_NONE;
             } else if let Some(value) = arguments.get(b'b') {
-                let definition = ctx
-                    .core()
-                    .options(current_window.option_owner())
-                    .with_entry(b"popup-border-lines", |entry| {
-                        entry
-                            .and_then(|entry| entry.definition())
-                            .expect("popup-border-lines has a schema entry")
-                    });
+                let definition = crate::config::options::OptionDef::find(b"popup-border-lines")
+                    .expect("popup-border-lines has a schema entry");
                 match definition.choice_index(value) {
                     Ok(choice) => {
                         lines = crate::ui::popup::BoxLines(choice as i32);
@@ -1002,71 +893,53 @@ unsafe fn cmd_display_popup_exec(
                 }
             }
             let title = match arguments.get(b'T') {
-                Some(format) => format_single_from_target(ctx.core_handle(), ctx.item_id(), format),
+                Some(format) => format_single_from_target(ctx.core(), ctx.item_id(), format),
                 None => BString::default(),
             };
-            if arguments.flag_count(b'N') != 0 || modify == 0 {
-                flags = 0 as i32;
+            if arguments.flag_count(b'N') != 0 || !modify {
+                flags = 0;
             }
-            if arguments.flag_count(b'E') > 1 {
-                if flags == -1 as i32 {
-                    flags = 0 as i32;
-                }
-                flags |= POPUP_CLOSEEXITZERO;
-            } else if arguments.flag_count(b'E') != 0 {
-                if flags == -1 as i32 {
-                    flags = 0 as i32;
-                }
-                flags |= POPUP_CLOSEEXIT;
-            }
+            let mut close_flags = match arguments.flag_count(b'E') {
+                0 => 0,
+                1 => POPUP_CLOSEEXIT,
+                _ => POPUP_CLOSEEXITZERO,
+            };
             if arguments.flag_count(b'k') != 0 {
-                if flags == -1 as i32 {
-                    flags = 0 as i32;
-                }
-                flags |= POPUP_CLOSEANYKEY;
+                close_flags |= POPUP_CLOSEANYKEY;
             }
-            if modify != 0 {
-                let title = build_c_string_or_fatal(|output| output.bytes(&title));
-                let style = arguments
-                    .get(b's')
-                    .map(|value| build_c_string_or_fatal(|output| output.bytes(value)));
-                let border_style = arguments
-                    .get(b'S')
-                    .map(|value| build_c_string_or_fatal(|output| output.bytes(value)));
-                let style = match &style {
-                    Some(value) => value.as_ptr(),
-                    None => ptr::null(),
-                };
-                let border_style = match &border_style {
-                    Some(value) => value.as_ptr(),
-                    None => ptr::null(),
-                };
-                popup_modify(tc, title.as_ptr(), style, border_style, lines, flags);
+            if close_flags != 0 {
+                if flags == -1 {
+                    flags = 0;
+                }
+                flags |= close_flags;
+            }
+            if modify {
+                PopupState::modify(
+                    ctx.core(),
+                    client,
+                    Some(&title),
+                    arguments
+                        .get(b's')
+                        .map(|value| value.as_ref()),
+                    arguments
+                        .get(b'S')
+                        .map(|value| value.as_ref()),
+                    lines,
+                    if flags == -1 { None } else { Some(flags) },
+                );
             } else {
-                let title = build_c_string_or_fatal(|output| output.bytes(&title));
-                let cwd = build_c_string_or_fatal(|output| output.bytes(&cwd));
-                let shell_command = shell_command
-                    .as_ref()
-                    .map(|value| build_c_string_or_fatal(|output| output.bytes(value)));
                 let style = arguments
                     .get(b's')
-                    .map(|value| build_c_string_or_fatal(|output| output.bytes(value)));
+                    .map(|value| value.as_ref());
                 let border_style = arguments
                     .get(b'S')
-                    .map(|value| build_c_string_or_fatal(|output| output.bytes(value)));
+                    .map(|value| value.as_ref());
                 let shell_command = match &shell_command {
-                    Some(value) => value.as_ptr(),
-                    None => ptr::null(),
-                };
-                let style = match &style {
-                    Some(value) => value.as_ptr(),
-                    None => ptr::null(),
-                };
-                let border_style = match &border_style {
-                    Some(value) => value.as_ptr(),
-                    None => ptr::null(),
+                    Some(value) => JobCommand::Shell(value),
+                    None => JobCommand::Argv(&words),
                 };
                 let item = Some(ctx.item_id());
+                let session = target.session_key();
                 let display_result = popup_display(
                     ctx.io(),
                     flags,
@@ -1078,33 +951,65 @@ unsafe fn cmd_display_popup_exec(
                     h,
                     environment.as_ref(),
                     shell_command,
-                    argc,
-                    argv,
-                    cwd.as_ptr(),
-                    title.as_ptr(),
-                    tc,
-                    session_pointer,
+                    Some(&cwd),
+                    Some(&title),
+                    client,
+                    session,
                     style,
                     border_style,
-                    None,
-                    NULL,
                 );
                 if display_result == 0 {
-                    cmd_free_argv(argc, argv);
                     return Ok(CmdFlow::Wait);
                 }
             }
         }
-        cmd_free_argv(argc, argv);
         return Ok(CmdFlow::Normal);
     }
-    cmd_free_argv(argc, argv);
     Err(CmdError)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::popup_clamp_position;
+    use super::*;
+
+    mod positioning {
+        use super::*;
+
+        /// Given a popup filling the client, when an extreme position is requested, then it stays at the origin.
+        #[test]
+        fn full_client_popups_clamp_both_signed_extremes() {
+            // When / Then
+            for position in [i64::MIN, -1, 0, 1, i64::MAX] {
+                assert_eq!(popup_clamp_position(position, 80, 80), 0, "position {position}");
+            }
+        }
+
+        /// Given a smaller popup, when positioned at its last fitting cell, then the boundary is inclusive.
+        #[test]
+        fn last_fitting_cell_is_inclusive() {
+            // When / Then
+            for (position, expected) in [(-1, 0), (0, 0), (69, 69), (70, 70), (71, 70)] {
+                assert_eq!(popup_clamp_position(position, 10, 80), expected, "position {position}");
+            }
+        }
+
+        /// Given an expanded position, when read as a number, then decimal prefixes and overflow match strtol.
+        #[test]
+        fn decimal_prefixes_keep_whitespace_sign_suffix_and_overflow() {
+            // When / Then
+            for (text, expected) in [
+                (b" \t\x0b+17tail".as_slice(), 17),
+                (b"-8\xff", -8),
+                (b"42\0ignored", 42),
+                (b"+", 0),
+                (b"words", 0),
+                (b"9223372036854775808", i64::MAX),
+                (b"-9223372036854775809", i64::MIN),
+            ] {
+                assert_eq!(position_number(text), expected, "text {text:?}");
+            }
+        }
+    }
 
     #[test]
     fn popup_pane_right_on_narrow_client_clips_to_last_fitting_column() {

@@ -1,16 +1,11 @@
-use crate::app::server_fn::{server_destroy_session, server_redraw_session};
-use crate::command::cmd::cmd_get_args;
+use crate::app::server_actions::ServerActions;
+use crate::app::server_client::ClientFlags;
+use crate::app::server_sessions::ServerSessions;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
 pub use crate::format::FormatTree;
-use crate::format::format_true;
-pub use crate::mux::session::Session;
-use crate::mux::session::{
-    session_destroy, session_group, session_group_contains, sessions_first, sessions_next,
-};
-pub use crate::mux::window::WinLink;
-use crate::mux::window::{winlinks_first, winlinks_next};
-use std::ptr;
+use crate::format::{FormatContext, format_true};
+use crate::mux::model::SessionKey;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -46,86 +41,84 @@ pub static cmd_kill_session_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_kill_session_exec,
 };
-unsafe fn cmd_kill_session_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain alive and immutable for this synchronous handler.
-    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
-    let target = ctx.target();
-    let mut s: *mut Session = target.session();
-    let mut sloop: *mut Session = ptr::null_mut();
-    let mut stmp: *mut Session = ptr::null_mut();
-    let mut sg: *mut session_group = ptr::null_mut();
-    let mut wl: *mut WinLink = ptr::null_mut();
+fn cmd_kill_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
+    let session = ctx
+        .target()
+        .session_key()
+        .expect("kill-session target has no key");
+    let core = ctx.core();
     let filter = arguments.get(b'f');
     if filter.is_some() && (arguments.flag_count(b'a') == 0 || arguments.flag_count(b'C') != 0) {
         ctx.error_fmt(|message| message.bytes(b"-f only valid with -a"));
         return Err(CmdError);
     }
     if arguments.flag_count(b'C') != 0 {
-        wl = winlinks_first(&raw mut (*s).windows);
-        while !wl.is_null() {
-            let winlink = &*wl;
-            let window = &mut *winlink.window();
-            window.flags &= !WINDOW_ALERTFLAGS;
-            (*wl).flags &= !WINLINK_ALERTFLAGS;
-            wl = winlinks_next(wl);
-        }
-        server_redraw_session(s);
+        core.with_registry_mut(|registry| {
+            let links = registry
+                .session_winlink_keys(session)
+                .expect("target session disappeared");
+            for key in links {
+                let link = registry
+                    .winlink_mut(key)
+                    .expect("session link disappeared");
+                link.flags &= !WINLINK_ALERTFLAGS;
+                let window = link
+                    .window_key()
+                    .expect("session link has no window");
+                registry
+                    .window_mut(window)
+                    .expect("linked window disappeared")
+                    .flags &= !WINDOW_ALERTFLAGS;
+            }
+        });
+        ServerActions::new(core).refresh_session(session, ClientFlags::ALL_REDRAW);
     } else if arguments.flag_count(b'a') != 0 {
         return cmd_kill_session_all(ctx, filter);
-    } else if arguments.flag_count(b'g') != 0 && {
-        sg = session_group_contains(s);
-        !sg.is_null()
-    } {
-        sloop = crate::mux::session::session_group_member(sg, 0);
-        while !sloop.is_null() && {
-            stmp = crate::mux::session::session_group_next_member(sg, sloop);
-            1 as i32 != 0
-        } {
-            server_destroy_session(sloop);
-            session_destroy(sloop, 1 as i32, b"cmd_kill_session_exec\0".as_ptr() as *const ::core::ffi::c_char);
-            sloop = stmp;
+    } else if arguments.flag_count(b'g') != 0 {
+        // Group membership changes during teardown, so preserve its original order before effects.
+        let members = core.with_registry(|registry| ServerSessions::new(registry).group_keys(session));
+        for member in members {
+            ServerActions::new(core).move_session_clients(member);
+            core.sessions()
+                .destroy(member, true, "cmd_kill_session_exec");
         }
     } else {
-        server_destroy_session(s);
-        session_destroy(s, 1 as i32, b"cmd_kill_session_exec\0".as_ptr() as *const ::core::ffi::c_char);
+        ServerActions::new(core).move_session_clients(session);
+        core.sessions()
+            .destroy(session, true, "cmd_kill_session_exec");
     }
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_kill_session_all(ctx: &CmdCtx<'_, '_>, filter: Option<&BStr>) -> CmdResult {
-    let mut s: *mut Session = ctx
+fn cmd_kill_session_all(ctx: &CmdCtx<'_, '_>, filter: Option<&BStr>) -> CmdResult {
+    let target = ctx
         .target()
-        .session();
-    let mut sloop: *mut Session = ptr::null_mut();
-    let mut stmp: *mut Session = ptr::null_mut();
-    sloop = sessions_first();
-    while !sloop.is_null() && {
-        stmp = sessions_next(sloop);
-        1 as i32 != 0
-    } {
-        if sloop != s {
-            if cmd_kill_session_filter(ctx, sloop, filter) != 0 {
-                server_destroy_session(sloop);
-                session_destroy(
-                    sloop,
-                    1 as i32,
-                    b"cmd_kill_session_all\0".as_ptr() as *const ::core::ffi::c_char,
-                );
-            }
+        .session_key();
+    let core = ctx.core();
+    let sessions = core.with_registry(|registry| ServerSessions::new(registry).keys());
+    for session in sessions {
+        if Some(session) == target || !cmd_kill_session_filter(ctx, session, filter) {
+            continue;
         }
-        sloop = stmp;
+        ServerActions::new(core).move_session_clients(session);
+        core.sessions()
+            .destroy(session, true, "cmd_kill_session_all");
     }
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_kill_session_filter(ctx: &CmdCtx<'_, '_>, mut s: *mut Session, filter: Option<&BStr>) -> i32 {
+fn cmd_kill_session_filter(ctx: &CmdCtx<'_, '_>, session: SessionKey, filter: Option<&BStr>) -> bool {
     let Some(filter) = filter else {
-        return 1 as i32;
+        return true;
     };
-    let mut tree = FormatTree::new(ctx.core_handle(), ctx.client(), ctx.item_id(), FORMAT_NONE, 0 as i32);
-    tree.defaults(ptr::null_mut(), s, ptr::null_mut(), ptr::null_mut());
+    let mut tree = FormatTree::new_for_keys(
+        ctx.core(),
+        FormatContext::Jobs,
+        ctx.client_key(),
+        ctx.item_id(),
+        FORMAT_NONE,
+        0,
+    );
+    tree.defaults_by_key(None, Some(session), None, None);
     let expanded = tree.expand(filter);
-    let flag = format_true(&expanded) as i32;
-    flag
+    format_true(&expanded)
 }

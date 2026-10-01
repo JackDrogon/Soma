@@ -48,19 +48,18 @@ pub(crate) fn classify(descriptor: BorrowedFd<'_>) -> io::Result<FdClass> {
 }
 
 #[cfg(test)]
+#[allow(unsafe_code)]
 mod tests {
     use super::*;
-    use std::ptr;
-
-    use std::fs::{File, OpenOptions};
+    use std::fs::OpenOptions;
     use std::io::{self, Read, Write};
-    use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd};
+    use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
     use std::os::unix::net::UnixStream;
     use std::process::{Command, Stdio};
 
     use nix::fcntl::{FcntlArg, fcntl};
-
-    use crate::platform::libc_bindings::{_exit, forkpty, waitpid};
+    use nix::pty::{ForkptyResult, forkpty};
+    use nix::sys::wait::{WaitStatus, waitpid};
 
     fn assert_class_preserves_status_flags(descriptor: BorrowedFd<'_>, expected: FdClass) {
         let before = fcntl(descriptor, FcntlArg::F_GETFL).expect("F_GETFL before classify failed");
@@ -121,28 +120,22 @@ mod tests {
     }
 
     fn owned_pty_remains_pollable() -> io::Result<()> {
-        let mut master = -1;
-        // SAFETY: the parent receives exclusive ownership of master. The child
-        // performs only the async-signal-safe _exit call after forkpty returns.
-        let pid = unsafe { forkpty(&raw mut master, ptr::null_mut(), ptr::null(), ptr::null()) };
-        if pid == 0 {
-            // SAFETY: the fork child exits immediately without unwinding.
-            unsafe { _exit(0) };
-        }
-        if pid < 0 {
-            return Err(io::Error::last_os_error());
-        }
-
-        // SAFETY: only the parent reaches this point and it exclusively owns master.
-        let master = unsafe { File::from_raw_fd(master) };
+        // SAFETY: forkpty has no safe API. The child only calls async-signal-safe
+        // _exit and never allocates, unwinds or drops inherited Rust values.
+        let (pid, master) = unsafe {
+            match forkpty(None, None).map_err(io::Error::from)? {
+                ForkptyResult::Child => nix::libc::_exit(0),
+                ForkptyResult::Parent {
+                    child,
+                    master,
+                } => (child, master),
+            }
+        };
+        assert_class_preserves_status_flags(master.as_fd(), FdClass::Pollable);
         assert_class_preserves_status_flags(master.as_fd(), FdClass::Pollable);
 
-        let mut status = 0;
-        // SAFETY: pid is the unreaped child returned by forkpty.
-        if unsafe { waitpid(pid, &raw mut status, 0) } != pid {
-            return Err(io::Error::last_os_error());
-        }
-        assert_eq!(status, 0, "raw PTY child did not exit cleanly");
+        let status = waitpid(pid, None).map_err(io::Error::from)?;
+        assert_eq!(status, WaitStatus::Exited(pid, 0), "raw PTY child did not exit cleanly");
         Ok(())
     }
 

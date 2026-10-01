@@ -1,263 +1,331 @@
 use super::*;
+use std::os::fd::AsFd;
 
-pub unsafe fn server_client_check_nested(client: *mut Client) -> bool {
-    let environment = &(*client).environ;
-    let Some(entry) = environment.find(b"TMUX") else {
-        return false;
-    };
-    let Some(value) = entry.value() else {
-        return false;
-    };
-    if value.is_empty() {
-        return false;
-    }
-    let mut pane = window_pane_tree_first();
-    while !pane.is_null() {
-        if (*pane).tty.as_slice() == (*client).tty_name() {
-            return true;
-        }
-        pane = window_pane_tree_next(pane);
-    }
-    false
-}
-
-pub(crate) unsafe fn server_client_create(
-    fd: i32,
+/// Registers the inherited socket as a nonblocking peer before creating its client state.
+pub(crate) fn create_client_from_fd(
+    core: &CoreState,
+    fd: OwnedFd,
     driver: &mut crate::app::driver::RoleDriver,
-) -> *mut Client {
-    setblocking(fd, 0);
-    let core_handle = driver.io_context().core_handle();
-    server_client_create_inner(core_handle, |client_key| {
-        let dispatch = PeerDispatch::ServerClient(core_handle, client_key);
-        proc_add_peer(server_proc(), fd, dispatch, driver)
-    })
+) -> ClientKey {
+    let stream = std::os::unix::net::UnixStream::from(fd);
+    stream
+        .set_nonblocking(true)
+        .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::last(), "set peer nonblocking"));
+    let stream = tokio::net::UnixStream::from_std(stream)
+        .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::last(), "register peer stream"));
+    create_client(core, crate::ipc::owned::AcceptedConnection::new(stream), driver)
 }
 
-pub(crate) unsafe fn server_client_create_connection(
+/// Creates a client for an accepted socket; the role owns both until deferred teardown completes.
+pub(crate) fn create_client(
+    core: &CoreState,
     connection: crate::ipc::owned::AcceptedConnection,
     driver: &mut crate::app::driver::RoleDriver,
-) -> *mut Client {
-    let core_handle = driver.io_context().core_handle();
-    server_client_create_inner(core_handle, |client_key| {
-        let dispatch = PeerDispatch::ServerClient(core_handle, client_key);
-        proc_add_peer_connection(server_proc(), connection, dispatch, driver)
+) -> ClientKey {
+    server_client_create_inner(core, |client_key| {
+        let dispatch = PeerDispatch::ServerClient(client_key);
+        core.server_state()
+            .with_process(|process| proc_add_peer_connection(process, connection, dispatch, driver))
     })
 }
 
-unsafe fn server_client_create_inner(
-    core_handle: CoreHandle,
-    add_peer: impl FnOnce(ClientKey) -> PeerId,
-) -> *mut Client {
-    let mut client_owner = Box::new(Client::empty());
-    let client = client_owner.as_mut() as *mut Client;
-    let client_key = core_handle
-        .with_registry(|registry| registry.try_insert_client(client_owner))
+fn server_client_create_inner(core: &CoreState, add_peer: impl FnOnce(ClientKey) -> PeerId) -> ClientKey {
+    let client_key = core
+        .with_registry_mut(|registry| registry.try_insert_client(Box::new(Client::empty())))
         .unwrap_or_else(|_| crate::fatalx!("out of memory"));
     let [repeat_order, click_order, exit_order, overlay_order] = [(); 4].map(|()| {
-        core_handle
-            .allocate_deadline_order()
+        core.allocate_deadline_order()
             .unwrap_or_else(|_| crate::fatalx!("client deadline order allocation failed"))
     });
     let [status_order, message_order, format_cycle_order] = [(); 3].map(|()| {
-        core_handle
-            .allocate_deadline_order()
+        core.allocate_deadline_order()
             .unwrap_or_else(|_| crate::fatalx!("client deadline order allocation failed"))
     });
-    (&mut *client).set_registry_identity(core_handle, client_key);
-    (*client).repeat_deadline_order = Some(repeat_order);
-    (*client).click_deadline_order = Some(click_order);
-    (*client).exit_deadline_order = Some(exit_order);
-    (*client).overlay_deadline_order = Some(overlay_order);
-    (*client).status_deadline_order = Some(status_order);
-    (*client).message_deadline_order = Some(message_order);
-    (*client).format_cycle_deadline_order = Some(format_cycle_order);
     let peer = add_peer(client_key);
-    (*client).peer = Some(peer);
-    if gettimeofday(&raw mut (*client).creation_time, NULL) != 0 {
-        crate::fatal!(nix::errno::Errno::last(), "gettimeofday failed");
-    }
-    (*client).activity_time = (*client).creation_time;
-    (*client).fd = -1;
-    (*client).theme_colours = [Colour::Default; ThemeColour::COUNT];
-    (*client).theme = ClientTheme::THEME_UNKNOWN;
-    status_init(client);
-    (*client).flags.insert(ClientFlags::FOCUSED);
-    let key_table = KeyTableRef::lookup(b"root", true).expect("root key table should exist");
-    (&mut *client).set_key_table(key_table);
-    crate::log_debug!("new client {client:p}");
-    client
+    let creation_time = rustix::time::clock_gettime(rustix::time::ClockId::Realtime);
+    let key_table = KeyTableRef::lookup(core, b"root", true).expect("root key table should exist");
+    core.with_registry_mut(|registry| {
+        let client = registry
+            .client_mut(client_key)
+            .expect("new client disappeared");
+        client.set_registry_identity(core.handle(), client_key);
+        client.repeat_deadline_order = Some(repeat_order);
+        client.click_deadline_order = Some(click_order);
+        client.exit_deadline_order = Some(exit_order);
+        client.overlay_deadline_order = Some(overlay_order);
+        client.status_deadline_order = Some(status_order);
+        client.message_deadline_order = Some(message_order);
+        client.format_cycle_deadline_order = Some(format_cycle_order);
+        client.peer = Some(peer);
+        client.creation_time = timeval {
+            tv_sec: creation_time.tv_sec,
+            tv_usec: creation_time.tv_nsec / 1_000,
+        };
+        client.activity_time = client.creation_time;
+        client.fd = -1;
+        client.theme_colours = [Colour::Default; ThemeColour::COUNT];
+        client.theme = ClientTheme::THEME_UNKNOWN;
+        client
+            .flags
+            .insert(ClientFlags::FOCUSED);
+        client.set_key_table(key_table);
+        status_init(core, client);
+        crate::log_debug!("new client {client:p}");
+    });
+    client_key
 }
 
 /// Opens the client's terminal, preserving tmux's raw-byte failure text.
-pub unsafe fn server_client_open(client: *mut Client) -> Result<(), BString> {
-    let mut system_tty_name: *const ::core::ffi::c_char = _PATH_TTY.as_ptr();
-    if (*client).flags.intersects(ClientFlags::CONTROL) {
+pub fn server_client_open(core: &CoreState, key: ClientKey) -> Result<(), BString> {
+    let (flags, tty_name) = core.with_registry(|registry| {
+        let client = registry
+            .client(key)
+            .expect("opening client disappeared");
+        (client.flags, BString::from(client.tty_name()))
+    });
+    if flags.intersects(ClientFlags::CONTROL) {
         return Ok(());
     }
-    let tty_name = (*client).tty_name();
-    if tty_name == c_bytes!(system_tty_name)
-        || (isatty(STDIN_FILENO) != 0
-            && {
-                system_tty_name = ttyname(STDIN_FILENO);
-                !system_tty_name.is_null()
+    let default_tty = _PATH_TTY.map(|byte| byte as u8);
+    let mut is_server_terminal = tty_name.as_slice() == c_string_bytes(&default_tty);
+    if !is_server_terminal {
+        let (stdin, stdout, stderr) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
+        for descriptor in [stdin.as_fd(), stdout.as_fd(), stderr.as_fd()] {
+            if !nix::unistd::isatty(descriptor).unwrap_or(false) {
+                continue;
             }
-            && tty_name == c_bytes!(system_tty_name)
-            || isatty(STDOUT_FILENO) != 0
-                && {
-                    system_tty_name = ttyname(STDOUT_FILENO);
-                    !system_tty_name.is_null()
-                }
-                && tty_name == c_bytes!(system_tty_name)
-            || isatty(STDERR_FILENO) != 0
-                && {
-                    system_tty_name = ttyname(STDERR_FILENO);
-                    !system_tty_name.is_null()
-                }
-                && tty_name == c_bytes!(system_tty_name))
-    {
+            if let Ok(system_tty_name) = nix::unistd::ttyname(descriptor)
+                && tty_name.as_slice()
+                    == system_tty_name
+                        .as_os_str()
+                        .as_encoded_bytes()
+            {
+                is_server_terminal = true;
+                break;
+            }
+        }
+    }
+    if is_server_terminal {
         let mut message = BString::from("can't use ");
-        message.extend_from_slice(tty_name);
+        message.extend_from_slice(&tty_name);
         return Err(message);
     }
-    if !(*client).flags.intersects(ClientFlags::TERMINAL) {
+    if !flags.contains(ClientFlags::TERMINAL) {
         return Err(BString::from("not a terminal"));
     }
-    let mut cause = ptr::null_mut();
-    if tty_open(&raw mut (*client).tty, &raw mut cause) != 0 {
-        let message = BString::from(c_bytes!(cause));
-        free(cause.cast());
-        return Err(message);
-    }
-    Ok(())
+    TtyClient::new(core, key).open()
 }
 
-pub unsafe fn server_client_lost(client_pointer: *mut Client) {
-    let client = &*client_pointer;
-    let terminal_is_open = if !client.flags.intersects(ClientFlags::TERMINAL) {
-        false
-    } else {
-        let native_tty = &*client.tty.native;
-        native_tty.lifecycle != crate::terminal::tty::TtyNativeLifecycle::Closed
-    };
+pub fn server_client_lost(core: &CoreState, client_key: ClientKey) {
+    let terminal_is_open = core.with_registry_mut(|registry| {
+        let client = registry
+            .client_mut(client_key)
+            .expect("lost client disappeared");
+        let open = client
+            .flags
+            .contains(ClientFlags::TERMINAL)
+            && client
+                .tty
+                .native
+                .lifecycle
+                != crate::terminal::tty::TtyNativeLifecycle::Closed;
+        if open {
+            client
+                .flags
+                .insert(ClientFlags::DEAD);
+        }
+        open
+    });
     if terminal_is_open {
-        (*client_pointer).flags.insert(ClientFlags::DEAD);
-        tty_free(&raw mut (*client_pointer).tty);
+        TtyClient::new(core, client_key).free();
         return;
     }
-    server_client_lost_finish(client_pointer);
+    server_client_lost_finish(core, client_key);
 }
 
-pub(super) unsafe fn server_client_lost_finish(client: *mut Client) {
-    if (*client).teardown_started {
+pub(super) fn server_client_lost_finish(core: &CoreState, client_key: ClientKey) {
+    let client = ClientView::new(core, client_key);
+    let started = client.update(|client| {
+        if client.teardown_started {
+            return false;
+        }
+        client.teardown_started = true;
+        client
+            .flags
+            .insert(ClientFlags::DEAD);
+        true
+    });
+    if !started {
         return;
     }
-    (*client).teardown_started = true;
-    let (core, client_key) = server_client_core(&*client);
-    if core.state().cfg_client() == Some(client_key) {
-        core.state().set_cfg_client(None);
+    if core.cfg_client() == Some(client_key) {
+        core.set_cfg_client(None);
     }
-    (*client).flags.insert(ClientFlags::DEAD);
     core.remove_deadline_owner(DeadlineOwner::Client(client_key));
-    server_client_clear_overlay(client);
-    core.state().clear_status_prompt(client_key);
-    status_message_clear(client);
-    let scope = FileScope::Client(client_key);
-    for file in file_keys(core, scope) {
+    server_client_clear_overlay(core, client_key);
+    core.status_line()
+        .clear_prompt(client_key);
+    client.update(status_message_clear);
+    for file in file_keys(core, FileScope::Client(client_key)) {
         file_fire_done(core, file, Err(nix::errno::Errno::EINTR));
     }
     assert!(
-        core.with_registry(|registry| registry.detach_client(client_key)),
+        core.with_registry_mut(|registry| registry.detach_client(client_key)),
         "lost client missing from active order"
     );
-    crate::log_debug!("lost client {client:p}");
-    if (*client).flags.intersects(ClientFlags::ATTACHED) {
-        server_client_attached_lost(client);
-        events_fire(Notification::ClientDetached(NotificationData::for_client(&mut *client)));
-    }
-    if (*client).name.is_some()
-        && (*client)
+    let attached = client.read(|client| {
+        crate::log_debug!("lost client {client:p}");
+        client
             .flags
-            .intersects(ClientFlags::CONTROL | ClientFlags::TERMINAL)
-    {
-        events_fire(Notification::ClientClosed(NotificationData::for_client(&mut *client)));
+            .contains(ClientFlags::ATTACHED)
+    });
+    if attached {
+        Client::attached_lost(core, client_key);
+        Events::new(core).fire(Notification::ClientDetached(NotificationData::for_client(core, client_key)));
     }
-    if (*client).flags.intersects(ClientFlags::CONTROL) {
-        core.state().control(client_key).stop();
+    let notify_closed = client.read(|client| {
+        client
+            .name
+            .is_some()
+            && client
+                .flags
+                .intersects(ClientFlags::CONTROL | ClientFlags::TERMINAL)
+    });
+    if notify_closed {
+        Events::new(core).fire(Notification::ClientClosed(NotificationData::for_client(core, client_key)));
     }
-    if (*client).flags.intersects(ClientFlags::TERMINAL) {
-        tty_free(&raw mut (*client).tty);
+    let flags = client.read(|client| client.flags);
+    if flags.contains(ClientFlags::CONTROL) {
+        core.control_clients()
+            .context(client_key)
+            .stop();
     }
-    (*client).ttyname = None;
-    (*client).clipboard_panes = Vec::new();
-    (*client).term_name = None;
-    (*client).term_type = None;
-    (*client).term_caps = Vec::new();
-    status_free(client);
-    input_cancel_requests(core.state(), client_key);
-    (*client).title = None;
-    (*client).path = None;
-    (*client).cwd = None;
-    (*client).exit_session = BString::default();
-    (*client).exit_message = None;
-    (&mut *client).clear_key_table();
-    // `status_message_clear` above already released any message still being
-    // shown; this releases one left by a path that did not go through it, so
-    // the client never reaches its own drop still owning a message.
-    (*client).message_string = None;
-    format_lost_client(core, client);
-    (*client).environ = Environment::default();
-    let peer_id = (*client).peer.take().expect("live client is missing its peer");
-    proc_remove_peer(&mut *server_proc(), peer_id);
-    // A control client that got as far as `ControlCtx::start` hands the rest of
-    // teardown to the endpoint close barrier, which ends in `control_finalize`
-    // releasing this reference through `server_client_control_closed`. A
-    // client that died before that -- an identification cut short, say -- has
-    // no barrier to wait for and still owns whatever it was given, so it
-    // finishes here.
-    if (*client).control_state.is_some() {
-        recalculate_sizes();
-        server_check_unattached();
-        server_update_socket();
-        return;
+    let terminal = client.read(|client| {
+        client
+            .flags
+            .contains(ClientFlags::TERMINAL)
+    });
+    if terminal {
+        TtyClient::new(core, client_key).free();
     }
-    let identified = client_identified(client);
-    identified.stdin = None;
-    identified.stdout = None;
-    server_client_unref(client);
-    recalculate_sizes();
-    server_check_unattached();
-    server_update_socket();
+    client.update(|client| {
+        client.ttyname = None;
+        client
+            .clipboard_panes
+            .clear();
+        client.term_name = None;
+        client.term_type = None;
+        client
+            .term_caps
+            .clear();
+        status_free(client);
+    });
+    input_cancel_requests(core, client_key);
+    client.update(|client| {
+        client.title = None;
+        client.path = None;
+        client.cwd = None;
+        client
+            .exit_session
+            .clear();
+        client.exit_message = None;
+        client.clear_key_table();
+        client.message_string = None;
+    });
+    format_lost_client(core, client_key);
+    let peer_id = client.update(|client| {
+        client.environ = Environment::default();
+        client
+            .peer
+            .take()
+            .expect("live client is missing its peer")
+    });
+    core.server_state()
+        .with_process(|process| proc_remove_peer(process, peer_id));
+    // An identified control client releases its owner pin at the endpoint close barrier.
+    // An incomplete identify has no barrier and releases the owner here.
+    let has_barrier = client.update(|client| {
+        if client
+            .control_state
+            .is_some()
+        {
+            return true;
+        }
+        client
+            .identified()
+            .stdin = None;
+        client
+            .identified()
+            .stdout = None;
+        false
+    });
+    if !has_barrier {
+        server_client_unref(core, client_key);
+    }
+    recalculate_sizes(core);
+    crate::app::server_actions::ServerActions::new(core).check_unattached();
+    crate::app::server_socket::ServerSocket::new(core).update();
 }
 
 /// Release the active-list owner's client reference after the control endpoint
 /// join set and terminal fences have completed. The model registration remains
 /// valid until the final reference queues its typed deferred free.
-pub(crate) unsafe fn server_client_control_closed(client: *mut Client) {
-    assert!((*client).flags.contains(ClientFlags::CONTROL));
-    assert!((*client).teardown_started);
-    assert!((*client).control_state.is_none());
-    assert!(client_identified(client).stdin.is_none());
-    assert!(client_identified(client).stdout.is_none());
-    server_client_unref(client);
+pub(crate) fn server_client_control_closed(core: &CoreState, key: ClientKey) {
+    core.with_registry_mut(|registry| {
+        let client_ref = registry
+            .client_mut(key)
+            .expect("closing control client disappeared");
+        assert!(
+            client_ref
+                .flags
+                .contains(ClientFlags::CONTROL)
+        );
+        assert!(client_ref.teardown_started);
+        assert!(
+            client_ref
+                .control_state
+                .is_none()
+        );
+        assert!(
+            client_ref
+                .identified()
+                .stdin
+                .is_none()
+        );
+        assert!(
+            client_ref
+                .identified()
+                .stdout
+                .is_none()
+        );
+    });
+    server_client_unref(core, key);
 }
 
-pub fn server_client_add_ref(client: &Client) {
-    with_client_registry!(client, |registry: &mut ModelRegistry, key| registry.pin_client(key))
+/// Retains client storage through a reentrant or deferred operation.
+pub(crate) fn server_client_add_ref(core: &CoreState, client: ClientKey) {
+    core.with_registry_mut(|registry| registry.pin_client(client))
         .unwrap_or_else(|_| crate::fatalx!("failed to pin client"));
 }
 
-pub(crate) fn server_client_reference_count(client: &Client) -> usize {
-    let references =
-        with_client_registry!(client, |registry: &mut ModelRegistry, key| registry.client_pins(key));
-    references.expect("client model registration missing")
+#[cfg(test)]
+pub(crate) fn server_client_reference_count(core: &CoreState, client: ClientKey) -> usize {
+    core.with_registry(|registry| registry.client_pins(client))
+        .expect("client model registration missing")
 }
 
-pub unsafe fn server_client_unref(client: *mut Client) {
-    let (core, client_key) = server_client_core(&*client);
-    let references = server_client_reference_count(&*client);
-    crate::log_debug!("unref client {client:p} ({references} references)");
+pub fn server_client_unref(core: &CoreState, client_key: ClientKey) {
     let remaining = core
-        .with_registry(|registry| registry.unpin_client(client_key))
+        .with_registry_mut(|registry| {
+            let references = registry
+                .client_pins(client_key)
+                .expect("client model registration missing");
+            let client = registry
+                .client(client_key)
+                .expect("retained client disappeared");
+            crate::log_debug!("unref client {client:p} ({references} references)");
+            registry.unpin_client(client_key)
+        })
         .unwrap_or_else(|_| crate::fatalx!("failed to unpin client"));
     if remaining == 0 {
         core.try_defer_free(DeferredFree::Client(client_key))
@@ -265,18 +333,253 @@ pub unsafe fn server_client_unref(client: *mut Client) {
     }
 }
 
-pub(crate) unsafe fn server_client_free_deferred(client: *mut Client) {
-    let (core, client_key) = server_client_core(&*client);
-    let references = server_client_reference_count(&*client);
-    crate::log_debug!("free client {client:p} ({references} references)");
-    (*client).redraw_scene = None;
-    core.state()
-        .with_command_state(|state| state.remove_client_queue(client_key));
-    let owner = core.with_registry(|registry| registry.remove_client(client_key));
+pub(crate) fn server_client_free_deferred(core: &CoreState, client_key: ClientKey) {
+    let redraw_scene = core.with_registry_mut(|registry| {
+        let references = registry
+            .client_pins(client_key)
+            .expect("client model registration missing");
+        let client = registry
+            .client_mut(client_key)
+            .expect("deferred client disappeared");
+        crate::log_debug!("free client {client:p} ({references} references)");
+        client
+            .redraw_scene
+            .take()
+    });
+    drop(redraw_scene);
+    core.with_command_state(|state| state.remove_client_queue(client_key));
+    let owner = core.with_registry_mut(|registry| registry.remove_client(client_key));
     if let Some(mut owner) = owner {
-        assert_eq!(owner.as_mut() as *mut Client, client, "client model registration changed");
         owner.core_handle = None;
         owner.model_key = None;
         drop(owner);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod nesting {
+        use super::*;
+
+        /// Given a raw-byte tty shared with a pane, when nesting is checked, then only indexed panes count.
+        #[test]
+        fn a_matching_indexed_pane_requires_nonempty_tmux() {
+            // Given
+            let core = crate::app::core::test_core();
+            let key = crate::control::test_support::queued_client(&core);
+            let client = ClientView::new(&core, key);
+            client.update(|client| client.ttyname = Some(BString::from(b"/dev/pts/\xff")));
+            let pane = core.with_registry_mut(|registry| {
+                let mut pane = Box::new(Pane::empty());
+                pane.id = registry.allocate_pane_id();
+                pane.tty = BString::from(b"/dev/pts/\xff");
+                let key = registry
+                    .try_insert_pane(pane)
+                    .unwrap_or_else(|_| panic!("test pane registry is full"));
+                registry.index_pane(key);
+                key
+            });
+
+            // When / Then
+            assert!(!client.is_nested(), "matching tty without TMUX was nested");
+            client.update(|client| {
+                client
+                    .environ
+                    .set(b"TMUX", b"socket,42,0", false)
+            });
+            assert!(client.is_nested(), "matching raw tty was not nested");
+            client.update(|client| {
+                client
+                    .environ
+                    .set(b"TMUX", b"", false)
+            });
+            assert!(!client.is_nested(), "empty TMUX was nested");
+            client.update(|client| {
+                client
+                    .environ
+                    .set(b"TMUX", b"socket,42,0", false)
+            });
+            core.with_registry_mut(|registry| registry.detach_pane_index(pane));
+            assert!(!client.is_nested(), "detached pane storage was nested");
+        }
+
+        /// Given missing, cleared, empty and nonempty TMUX values without a matching pane, then none is nested.
+        #[test]
+        fn environment_alone_does_not_imply_a_nested_client() {
+            // Given
+            let core = crate::app::core::test_core();
+            let key = crate::control::test_support::queued_client(&core);
+            let client = ClientView::new(&core, key);
+            client.update(|client| client.ttyname = Some(BString::from(b"/dev/pts/\xff")));
+
+            // When / Then
+            assert!(!client.is_nested(), "missing TMUX was nested");
+            client.update(|client| {
+                client
+                    .environ
+                    .clear(b"TMUX")
+            });
+            assert!(!client.is_nested(), "cleared TMUX was nested");
+            for value in [b"".as_slice(), b"socket,42,0"] {
+                client.update(|client| {
+                    client
+                        .environ
+                        .set(b"TMUX", value, false)
+                });
+                assert!(!client.is_nested(), "TMUX {value:?} was nested without a pane");
+            }
+        }
+    }
+
+    mod creation {
+        use super::*;
+        use std::cell::Cell;
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        /// Given a peer factory, when a client is created, then identity is published before peer registration.
+        #[test]
+        fn identity_precedes_peer_registration() {
+            // Given
+            let core = crate::app::core::test_core();
+            let registered = Cell::new(None);
+
+            // When
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                server_client_create_inner(&core, |key| {
+                    assert!(
+                        core.with_registry(|registry| registry
+                            .client(key)
+                            .is_some()),
+                        "peer saw no client"
+                    );
+                    registered.set(Some(key));
+                    panic!("stop before registering a real peer");
+                });
+            }));
+
+            // Then
+            assert!(result.is_err(), "fixture unexpectedly registered a real peer");
+            let key = registered
+                .get()
+                .expect("peer registration did not run");
+            assert_eq!(core.with_registry(|registry| registry.client_pins(key)), Some(1), "owner pin missing");
+        }
+    }
+
+    mod opening {
+        use super::*;
+
+        /// Given a control client without a terminal, when opened, then no terminal is required.
+        #[test]
+        fn control_clients_skip_terminal_open() {
+            // Given
+            let mut client = Client::empty();
+            client.flags = ClientFlags::CONTROL;
+            let core = crate::app::core::test_core();
+            let key = core.with_registry_mut(|registry| {
+                registry
+                    .try_insert_client(Box::new(client))
+                    .unwrap_or_else(|_| panic!("test client registry is full"))
+            });
+
+            // When / Then
+            assert_eq!(server_client_open(&core, key), Ok(()));
+        }
+
+        /// Given the server's controlling-terminal path, when opened, then the exact rejection bytes survive.
+        #[test]
+        fn controlling_terminal_is_rejected_before_terminal_flags() {
+            // Given
+            let mut client = Client::empty();
+            client.ttyname = Some(BString::from("/dev/tty"));
+            let core = crate::app::core::test_core();
+            let key = core.with_registry_mut(|registry| {
+                registry
+                    .try_insert_client(Box::new(client))
+                    .unwrap_or_else(|_| panic!("test client registry is full"))
+            });
+
+            // When / Then
+            assert_eq!(server_client_open(&core, key), Err(BString::from("can't use /dev/tty")),);
+        }
+    }
+
+    mod references {
+        use super::*;
+
+        /// A detached client with the active-list owner's initial pin and no I/O resources.
+        fn retained_client(core: &CoreState) -> ClientKey {
+            core.with_registry_mut(|registry| {
+                let key = registry
+                    .try_insert_client(Box::new(Client::empty()))
+                    .unwrap_or_else(|_| panic!("client insertion failed"));
+                let client = registry
+                    .client_mut(key)
+                    .expect("new client disappeared");
+                client.set_registry_identity(core.handle(), key);
+                assert!(registry.detach_client(key), "new client was not active");
+                key
+            })
+        }
+
+        /// Given a retained client, when its final pin is released, then storage stays live until deferred free.
+        #[test]
+        fn final_release_queues_reclaim_without_removing_storage() {
+            // Given
+            let core = crate::app::core::test_core();
+            let key = retained_client(&core);
+            core.with_registry_mut(|registry| registry.pin_client(key))
+                .expect("extra pin failed");
+
+            // When / Then
+            server_client_unref(&core, key);
+            assert_eq!(core.deferred_free_turn_cutoff(64), 0, "nonfinal release queued reclaim");
+            server_client_unref(&core, key);
+            assert_eq!(core.with_registry(|registry| registry.client_pins(key)), Some(0));
+            assert!(
+                core.with_registry(|registry| registry
+                    .client(key)
+                    .is_some()),
+                "storage vanished early"
+            );
+            let mut cutoff = core.deferred_free_turn_cutoff(64);
+            assert_eq!(core.pop_deferred_free(&mut cutoff), Some(DeferredFree::Client(key)));
+            assert_eq!(core.pop_deferred_free(&mut cutoff), None, "reclaim was queued twice");
+
+            server_client_free_deferred(&core, key);
+            assert!(
+                core.with_registry(|registry| registry
+                    .client(key)
+                    .is_none()),
+                "reclaim kept storage"
+            );
+        }
+
+        /// Given a joined control close barrier, when completed, then exactly its owner pin is released.
+        #[test]
+        fn control_close_releases_only_the_barrier_pin() {
+            // Given
+            let core = crate::app::core::test_core();
+            let key = retained_client(&core);
+            core.with_registry_mut(|registry| {
+                registry
+                    .pin_client(key)
+                    .expect("extra pin failed");
+                let client = registry
+                    .client_mut(key)
+                    .expect("client disappeared");
+                client.flags = ClientFlags::CONTROL | ClientFlags::DEAD;
+                client.teardown_started = true;
+            });
+
+            // When
+            server_client_control_closed(&core, key);
+
+            // Then
+            assert_eq!(core.with_registry(|registry| registry.client_pins(key)), Some(1));
+            assert_eq!(core.deferred_free_turn_cutoff(64), 0, "barrier release reclaimed a retained client");
+        }
     }
 }

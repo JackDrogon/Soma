@@ -1,10 +1,7 @@
 use crate::command::arguments::{ArgValue, Args};
-use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
-pub use crate::mux::window::Pane;
 use crate::mux::window::window_pane_set_mode;
 use crate::platform::bytes::build_c_string_or_fatal;
-use std::ptr;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -31,14 +28,9 @@ pub static cmd_find_window_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_find_window_exec,
 };
-unsafe fn cmd_find_window_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain alive and immutable for this synchronous handler.
-    let arguments = &*cmd_get_args((&raw const *command).cast_mut());
+fn cmd_find_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
     let target = ctx.target();
-    let mut wp: *mut Pane = target.pane();
     let search = arguments
         .string(0)
         .expect("find-window requires one argument");
@@ -109,12 +101,15 @@ unsafe fn cmd_find_window_exec(
     }
     new_args.set(b'f', Some(ArgValue::from(filter.as_c_str())), false);
     window_pane_set_mode(
-        wp,
-        ptr::null_mut(),
-        &raw const window_tree_mode,
+        ctx.core(),
+        target
+            .pane_key()
+            .expect("find-window target has a pane"),
+        None,
+        &window_tree_mode,
         Some(ctx.item_id()),
-        target,
-        &raw mut new_args,
+        Some(target),
+        Some(&mut new_args),
     );
     Ok(CmdFlow::Normal)
 }

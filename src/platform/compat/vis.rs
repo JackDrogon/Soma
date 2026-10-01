@@ -122,16 +122,7 @@ fn encode(c: u8, flag: i32, next: u8) -> Encoded {
     out
 }
 
-/// Encodes every byte of `src`, `strvisx(3)`: the byte after the last one is
-/// taken as NUL, as it is for a C string.
-#[must_use]
-pub(crate) fn strvisx(src: &[u8], flag: i32) -> Vec<u8> {
-    let mut out = Vec::with_capacity(src.len());
-    strvisx_into(&mut out, src, flag);
-    out
-}
-
-/// [`strvisx`] appending to an existing buffer, so a caller that builds a
+/// Encodes every byte of `src`, appending to an existing buffer, so a caller that builds a
 /// larger record encodes in place instead of through a temporary.
 pub(crate) fn strvisx_into(out: &mut Vec<u8>, src: &[u8], flag: i32) {
     out.reserve(src.len());
@@ -214,6 +205,12 @@ mod tests {
     use super::*;
 
     const LOG: i32 = VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL;
+
+    fn strvisx(src: &[u8], flag: i32) -> Vec<u8> {
+        let mut out = Vec::with_capacity(src.len());
+        strvisx_into(&mut out, src, flag);
+        out
+    }
 
     #[test]
     fn log_flags_escape_controls_high_bytes_and_backslash() {

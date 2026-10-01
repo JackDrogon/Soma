@@ -3,6 +3,7 @@
 //! Only a copyable libc sigset is kept before fork. In particular, the server
 //! must restore this original mask, not the already-blocked mask observed by
 //! its nested bootstrap guard.
+#![allow(unsafe_code)]
 
 use std::cell::Cell;
 use std::io;

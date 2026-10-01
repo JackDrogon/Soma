@@ -1,16 +1,11 @@
-use crate::app::core::CoreHandle;
-use crate::app::file::{ClientFileEvent, file_write};
+use crate::app::file::{ClientFileEvent, ClientFiles, write_file_error};
 use crate::app::paste::{paste_get, paste_get_top};
-pub use crate::app::server_client::Client;
-use crate::platform::libc_bindings::strerror;
-use bstr::{BStr, BString};
-use nix::errno::Errno;
+use crate::command::command_queues::CommandQueues;
+use bstr::BString;
 use nix::fcntl::OFlag;
 use std::ptr;
 
-use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::command::cmd_queue::QueueItemId;
 use crate::format::format_single_from_target;
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -48,47 +43,20 @@ pub static cmd_show_buffer_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_save_buffer_exec,
 };
-unsafe fn cmd_save_buffer_done(
-    core: CoreHandle,
-    _c: *mut Client,
-    path: &BStr,
-    result: Result<&[u8], Errno>,
-    item: QueueItemId,
-) -> usize {
-    if let Err(error) = result {
-        core.state()
-            .queue_item(item)
-            .error_fmt(|message| {
-                message.c_str(strerror(error as i32));
-                message.bytes(b": ");
-                message.bytes(path);
-            });
-    }
-    core.state()
-        .continue_item(item);
-    0
-}
-unsafe fn cmd_save_buffer_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain live for the command execution.
-    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
+fn cmd_save_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
     let core = ctx.core();
-    let mut c: *mut Client = ctx.client();
-    let flags;
+    let client = ctx.client_key();
     let buffer_name = arguments.get(b'b');
-    let buffer = if buffer_name.is_none() {
-        match paste_get_top(core) {
+    let buffer = match buffer_name {
+        None => match paste_get_top(core) {
             Some(buffer) => buffer,
             None => {
                 ctx.error_fmt(|message| message.bytes(b"no buffers"));
                 return Err(CmdError);
             }
-        }
-    } else {
-        let buffer_name = buffer_name.expect("present buffer flag must have a value");
-        match paste_get(core, buffer_name) {
+        },
+        Some(buffer_name) => match paste_get(core, buffer_name) {
             Some(buffer) => buffer,
             None => {
                 ctx.error_fmt(|message| {
@@ -97,43 +65,48 @@ unsafe fn cmd_save_buffer_exec(
                 });
                 return Err(CmdError);
             }
-        }
+        },
     };
     let buffer_data = buffer.data();
     let path = if ptr::eq(command.entry(), &cmd_show_buffer_entry) {
-        if !(*c)
-            .session()
-            .is_null()
-            || (*c)
-                .flags
-                .intersects(crate::app::server_client::ClientFlags::CONTROL)
-        {
+        let print_to_queue = core.with_registry(|registry| {
+            let key = client.expect("show-buffer requires a client");
+            let client = registry
+                .client(key)
+                .expect("queued client disappeared");
+            registry
+                .client_session(key)
+                .is_some()
+                || client
+                    .flags
+                    .intersects(crate::app::server_client::ClientFlags::CONTROL)
+        });
+        if print_to_queue {
             ctx.print_data(buffer_data);
             return Ok(CmdFlow::Normal);
         }
         BString::from("-")
     } else {
         format_single_from_target(
-            ctx.core_handle(),
+            ctx.core(),
             ctx.item_id(),
             arguments
                 .string(0)
                 .expect("save-buffer requires a path"),
         )
     };
-    if arguments.flag_count(b'a') != 0 {
-        flags = OFlag::O_APPEND;
+    let flags = if arguments.flag_count(b'a') != 0 {
+        OFlag::O_APPEND
     } else {
-        flags = OFlag::O_TRUNC;
-    }
+        OFlag::O_TRUNC
+    };
     let item = ctx.item_id();
-    file_write(
-        ctx.core_handle(),
-        ctx.client(),
+    ClientFiles::new(ctx.core()).write(
+        client,
         &path,
         flags,
         buffer_data,
-        Some(Box::new(move |core, client, event| {
+        Some(Box::new(move |core, _client, event| {
             let ClientFileEvent::Done {
                 path,
                 result,
@@ -141,7 +114,14 @@ unsafe fn cmd_save_buffer_exec(
             else {
                 return 0;
             };
-            cmd_save_buffer_done(core, client, path, result, item)
+            let queues = CommandQueues::new(core);
+            if let Err(error) = result {
+                queues
+                    .item(item)
+                    .error_fmt(|message| write_file_error(message, error, path));
+            }
+            queues.continue_item(item);
+            0
         })),
     );
     Ok(CmdFlow::Wait)

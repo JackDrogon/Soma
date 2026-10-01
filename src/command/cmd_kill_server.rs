@@ -1,4 +1,6 @@
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
 use std::ptr;
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -6,8 +8,6 @@ pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::CommandTargetSpec;
 
 use crate::command::cmd::CmdEntryFlags;
-pub use crate::platform::libc_bindings::SIGTERM;
-use crate::platform::libc_bindings::{getpid, kill};
 pub static cmd_kill_server_entry: CommandEntry = CommandEntry {
     name: c"kill-server",
     alias: None,
@@ -38,12 +38,9 @@ pub static cmd_start_server_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::START_SERVER,
     exec: cmd_kill_server_exec,
 };
-unsafe fn cmd_kill_server_exec(
-    command: &Command,
-    _ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
+fn cmd_kill_server_exec(command: &Command, _ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
     if ptr::eq(command.entry(), &cmd_kill_server_entry) {
-        kill(getpid(), SIGTERM);
+        let _ = kill(Pid::this(), Signal::SIGTERM);
     }
     Ok(CmdFlow::Normal)
 }

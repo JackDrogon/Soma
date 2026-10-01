@@ -1,16 +1,10 @@
-pub use crate::command::cmd_find::FindState;
 use std::ptr;
 
-use crate::app::server_fn::{server_link_window, server_status_session, server_unlink_window};
+use crate::app::server_actions::ServerActions;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::command::cmd_find::find_target;
-use crate::config::options::number as option_number;
+use crate::command::cmd_find::find_target_bytes;
+use crate::config::options::{OptionOwner, number as option_number};
 use crate::mux::resize::recalculate_sizes;
-pub use crate::mux::session::Session;
-use crate::mux::session::session_renumber_windows;
-pub use crate::mux::window::WinLink;
-use crate::mux::window::winlink_shuffle_up;
-use crate::platform::bytes::build_c_string_or_fatal;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -55,79 +49,112 @@ pub static cmd_link_window_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_move_window_exec,
 };
-unsafe fn cmd_move_window_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain live for the command execution.
-    let arguments = &*crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
+fn cmd_move_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
     let source = ctx.source();
-    let current = *ctx.current();
-    let mut target = FindState::default();
+    let current = ctx.current_target();
     let target_flag = arguments.get(b't');
-    let find_target =
-        |target_name, kind, flags| find_target(ctx.core(), ctx.item_id(), current, target_name, kind, flags);
-    let mut src: *mut Session = source.session();
-    let mut dst: *mut Session = ptr::null_mut();
-    let mut wl: *mut WinLink = source.winlink();
-    let mut idx: i32 = 0;
-    let mut kflag: i32 = 0;
-    let mut dflag: i32 = 0;
-    let mut sflag: i32 = 0;
-    let mut before: i32 = 0;
+    let find_target = |kind, flags| {
+        find_target_bytes(ctx.core(), ctx.item_id(), current, target_flag.map(AsRef::as_ref), kind, flags)
+    };
     if arguments.flag_count(b'r') != 0 {
-        let result = match target_flag {
-            Some(value) => {
-                let value = build_c_string_or_fatal(|output| output.bytes(value));
-                find_target(value.as_ptr(), TargetKind::Session, FindFlags::QUIET)
-            }
-            None => find_target(ptr::null(), TargetKind::Session, FindFlags::QUIET),
-        };
-        target = result?;
-        session_renumber_windows(target.session());
-        recalculate_sizes();
-        server_status_session(target.session());
+        let target = find_target(TargetKind::Session, FindFlags::QUIET)?;
+        ctx.core()
+            .sessions()
+            .renumber_windows(
+                target
+                    .session_key()
+                    .expect("resolved target has a session"),
+            );
+        recalculate_sizes(ctx.core());
+        ServerActions::new(ctx.core()).status_session(
+            target
+                .session_key()
+                .expect("target session key"),
+        );
         return Ok(CmdFlow::Normal);
     }
-    let result = match target_flag {
-        Some(value) => {
-            let value = build_c_string_or_fatal(|output| output.bytes(value));
-            find_target(value.as_ptr(), TargetKind::Window, FindFlags::WINDOW_INDEX)
-        }
-        None => find_target(ptr::null(), TargetKind::Window, FindFlags::WINDOW_INDEX),
-    };
-    target = result?;
-    dst = target.session();
-    idx = target.index;
-    kflag = i32::from(arguments.flag_count(b'k') != 0);
-    dflag = i32::from(arguments.flag_count(b'd') != 0);
-    sflag = i32::from(arguments.flag_count(b's') != 0);
-    before = i32::from(arguments.flag_count(b'b') != 0);
-    if arguments.flag_count(b'a') != 0 || before != 0 {
-        if !target
-            .winlink()
-            .is_null()
-        {
-            idx = winlink_shuffle_up(dst, target.winlink(), before);
-        } else {
-            let destination_session = &*dst;
-            idx = winlink_shuffle_up(dst, destination_session.current(), before);
-        }
-        if idx == -1 as i32 {
+    let target = find_target(TargetKind::Window, FindFlags::WINDOW_INDEX)?;
+    let source_session = source
+        .session_key()
+        .expect("source session key");
+    let destination_session = target
+        .session_key()
+        .expect("destination session key");
+    let mut index = target.index;
+    let before = arguments.flag_count(b'b') != 0;
+    if arguments.flag_count(b'a') != 0 || before {
+        let link = match target.winlink_key() {
+            Some(key) => Some(key),
+            None => ctx
+                .core()
+                .with_registry(|registry| {
+                    registry
+                        .session(destination_session)
+                        .expect("destination session is live")
+                        .current_key()
+                }),
+        };
+        index = match link {
+            Some(link) => ctx
+                .core()
+                .with_registry_mut(|registry| {
+                    registry
+                        .winlinks_mut()
+                        .shuffle_winlinks_up(
+                            target
+                                .session_key()
+                                .expect("destination session key"),
+                            link,
+                            before,
+                        )
+                })
+                .unwrap_or(-1),
+            None => -1,
+        };
+        if index == -1 {
             return Err(CmdError);
         }
     }
-    let destination_index = (idx != -1).then_some(idx);
-    if let Err(cause) = server_link_window(src, wl, dst, destination_index, kflag != 0, dflag == 0) {
+    let destination_index = (index != -1).then_some(index);
+    if let Err(cause) = ServerActions::new(ctx.core()).link_window(
+        source
+            .session_key()
+            .expect("source session key"),
+        source
+            .winlink_key()
+            .expect("source link key"),
+        target
+            .session_key()
+            .expect("destination session key"),
+        destination_index,
+        arguments.flag_count(b'k') != 0,
+        arguments.flag_count(b'd') == 0,
+    ) {
         ctx.error_fmt(|message| message.bytes(&cause));
         return Err(CmdError);
     }
     if ptr::eq(command.entry(), &cmd_move_window_entry) {
-        server_unlink_window(src, wl);
+        ServerActions::new(ctx.core()).unlink_window(
+            source
+                .session_key()
+                .expect("source session key"),
+            source
+                .winlink_key()
+                .expect("source link key"),
+        );
     }
-    if sflag == 0 && option_number(ctx.core(), (*src).option_owner(), b"renumber-windows") != 0 {
-        session_renumber_windows(src);
+    if arguments.flag_count(b's') == 0
+        && option_number(ctx.core(), OptionOwner::Session(source_session), b"renumber-windows") != 0
+    {
+        ctx.core()
+            .sessions()
+            .renumber_windows(
+                source
+                    .session_key()
+                    .expect("resolved source has a session"),
+            );
     }
-    recalculate_sizes();
+    recalculate_sizes(ctx.core());
     Ok(CmdFlow::Normal)
 }

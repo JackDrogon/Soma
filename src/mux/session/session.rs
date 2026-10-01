@@ -1,5 +1,6 @@
+#![allow(unsafe_code)]
+
 use std::ptr;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use bstr::BString;
 
@@ -7,41 +8,12 @@ use crate::app::core::CoreHandle;
 use crate::config::options::{OptionOwner, OptionStore};
 use crate::environment::Environment;
 use crate::mux::SessionId;
-use crate::mux::model::{SessionGroupKey, SessionKey, WinLinkKey};
+use crate::mux::model::{SessionKey, WinLinkKey};
 use crate::mux::window::{WinLink, WinLinkMap, WinLinkStack};
-use crate::platform::libc_bindings::{termios, timeval};
+use crate::platform::libc_bindings::termios;
 use crate::runtime::deadline::DeadlineDispatchOrder;
 
-/// Wall-clock time retains microseconds for activity and creation ordering.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SessionTime {
-    pub tv_sec: i64,
-    pub tv_usec: i64,
-}
-
-impl SessionTime {
-    /// Samples wall-clock time with microsecond precision.
-    pub fn now() -> Self {
-        let elapsed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock is before the Unix epoch");
-        Self {
-            tv_sec: i64::try_from(elapsed.as_secs()).expect("wall-clock seconds exceed i64"),
-            tv_usec: elapsed
-                .subsec_micros()
-                .into(),
-        }
-    }
-}
-
-impl From<timeval> for SessionTime {
-    fn from(time: timeval) -> Self {
-        Self {
-            tv_sec: time.tv_sec,
-            tv_usec: time.tv_usec,
-        }
-    }
-}
+use super::SessionTime;
 
 pub struct Session {
     pub id: SessionId,
@@ -52,7 +24,6 @@ pub struct Session {
     pub creation_time: SessionTime,
     pub last_attached_time: SessionTime,
     pub activity_time: SessionTime,
-    pub last_activity_time: SessionTime,
     pub(crate) lock_deadline_order: Option<DeadlineDispatchOrder>,
     pub curw: Option<WinLinkKey>,
     pub lastw: WinLinkStack,
@@ -75,13 +46,36 @@ bitflags::bitflags! {
 }
 
 impl Session {
-    /// Borrows the session-owned tree for APIs that still use raw option handles.
-    pub fn options(&self) -> *mut OptionStore {
-        ptr::from_ref(
-            self.options
-                .as_ref(),
-        )
-        .cast_mut()
+    pub(super) fn new(environment: Box<Environment>) -> Self {
+        Self {
+            id: SessionId::new(0),
+            model: None,
+            key: None,
+            name: BString::default(),
+            cwd: None,
+            creation_time: SessionTime::default(),
+            last_attached_time: SessionTime::default(),
+            activity_time: SessionTime::default(),
+            lock_deadline_order: None,
+            curw: None,
+            lastw: WinLinkStack::new(),
+            windows: WinLinkMap::new(),
+            statusat: 0,
+            statuslines: 0,
+            options: Box::new(OptionStore::new(Some(crate::config::options::OptionScope::SESSION))),
+            flags: SessionFlags::empty(),
+            attached: 0,
+            tio: None,
+            environ: environment,
+        }
+    }
+
+    pub(super) fn initialize_lock(&mut self, order: DeadlineDispatchOrder) {
+        self.lock_deadline_order = Some(order);
+    }
+
+    pub(super) fn lock_deadline_order(&self) -> Option<DeadlineDispatchOrder> {
+        self.lock_deadline_order
     }
 
     /// Records wall-clock attach time at the existing sampling point.
@@ -132,37 +126,12 @@ impl Session {
             .copied()
     }
 
-    /// The most recently selected previous link, if any.
-    pub fn last_link(&self) -> *mut WinLink {
-        let Some(key) = self.last_link_key() else {
-            return ptr::null_mut();
-        };
-        self.winlink(key)
-    }
-
     fn winlink(&self, key: WinLinkKey) -> *mut WinLink {
         let model = self.model();
         // SAFETY: a registered session's handle names the live core, which owns every linked winlink.
         unsafe { crate::mux::window::winlink_pointer(model, key) }
     }
-
-    pub(super) fn registry_identity(&self) -> (CoreHandle, SessionKey) {
-        (
-            self.model(),
-            self.key
-                .expect("registered session has no model key"),
-        )
-    }
 }
-
-pub struct SessionGroup {
-    pub name: BString,
-    pub sessions: Vec<SessionKey>,
-    pub(super) model: CoreHandle,
-    pub(super) key: Option<SessionGroupKey>,
-}
-
-pub use SessionGroup as session_group;
 
 pub const WINLINK_BELL: i32 = 0x1;
 pub const WINLINK_ACTIVITY: i32 = 0x2;
@@ -173,55 +142,61 @@ pub const WINLINK_VISITED: i32 = 0x8;
 #[cfg(test)]
 mod tests {
     use crate::mux::session::tests::RegisteredSession;
-    use crate::mux::window::{winlink_add, winlink_remove};
-
-    use super::*;
-
-    #[test]
-    fn wall_clock_order_retains_microseconds() {
-        let earlier = SessionTime {
-            tv_sec: 123,
-            tv_usec: 1,
-        };
-        let later = SessionTime {
-            tv_sec: 123,
-            tv_usec: 2,
-        };
-        assert!(earlier < later);
-        assert_eq!((later.tv_sec, later.tv_usec), (123, 2));
-    }
+    use crate::mux::window::winlink_remove;
 
     #[test]
     fn detached_current_link_remains_addressable_until_session_teardown() {
         let fixture = RegisteredSession::new(0);
-        unsafe {
-            let session_pointer = fixture.pointer;
-            let session = &mut *session_pointer;
-            let link = winlink_add(&raw mut session.windows, 0);
-            session.assign_current(link.as_ref());
-            winlink_remove(&raw mut session.windows, link);
+        let core = &fixture._core;
+        let link_key = core.with_registry_mut(|registry| {
+            let key = registry
+                .winlinks_mut()
+                .add_winlink(fixture.key, 0, core.handle())
+                .unwrap();
+            registry
+                .session_mut(fixture.key)
+                .unwrap()
+                .curw = Some(key);
+            key
+        });
+        winlink_remove(core, link_key, None);
+        core.with_registry(|registry| {
+            let session = registry
+                .session(fixture.key)
+                .unwrap();
+            let current = registry
+                .winlink(
+                    session
+                        .current_key()
+                        .unwrap(),
+                )
+                .unwrap();
             assert!(
                 session
                     .windows
                     .is_empty()
             );
-            assert_eq!(session.current(), link);
-            let current = &*session.current();
+            assert_eq!(session.current_key(), Some(link_key));
             assert_eq!(current.idx, 0);
-
-            session.assign_current(None);
-            let key = current
-                .key
-                .expect("registered winlink must have a key");
-            let owner = fixture
-                .handle
-                .with_registry(|registry| registry.remove_winlink(key));
-            drop(owner.expect("deferred winlink owner disappeared"));
+            assert_eq!(current.key, Some(link_key));
+        });
+        let owner = core.with_registry_mut(|registry| {
+            registry
+                .session_mut(fixture.key)
+                .unwrap()
+                .assign_current(None);
+            registry.remove_winlink(link_key)
+        });
+        drop(owner.expect("deferred winlink owner disappeared"));
+        core.with_registry(|registry| {
+            let session = registry
+                .session(fixture.key)
+                .unwrap();
             assert!(
                 session
-                    .current()
-                    .is_null()
+                    .current_key()
+                    .is_none()
             );
-        }
+        });
     }
 }

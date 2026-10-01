@@ -1,164 +1,186 @@
 use super::*;
 
-pub(crate) unsafe fn window_pane_handle_scrollbar_due(pane_pointer: *mut Pane, due: DueDeadline) {
-    let Some(key) = (*pane_pointer).key else {
-        return;
-    };
+pub(crate) fn window_pane_handle_scrollbar_due(core: &CoreState, key: PaneKey, due: DueDeadline) {
     if due.owner != DeadlineOwner::Pane(key) || due.kind != DeadlineKind::PaneScrollbar {
         return;
     }
-    (*pane_pointer).sb_auto_hover = 0;
-    window_pane_scrollbar_hide(pane_pointer);
-}
-
-impl Pane {
-    fn scrollbar_auto_hide(&self) -> i32 {
-        // SAFETY: a pane with a parent resolves to that live window for this flag read.
-        let window = unsafe { &*self.window() };
-        (window.sb == PANE_SCROLLBARS_MODAL || window.sb == PANE_SCROLLBARS_AUTOHIDE) as i32
-    }
-}
-
-pub unsafe fn window_pane_scrollbar_overlay_visible(pane_pointer: *mut Pane) -> i32 {
-    (window_pane_scrollbar_overlay(pane_pointer) != 0 && window_pane_scrollbar_visible(pane_pointer) != 0) as i32
-}
-
-pub unsafe fn window_pane_scrollbar_redraw(pane_pointer: *mut Pane) {
-    if window_pane_scrollbar_visible(pane_pointer) == 0 {
-        return;
-    }
-    if window_pane_scrollbar_overlay_visible(pane_pointer) != 0 {
-        (*pane_pointer)
-            .flags
-            .insert(PaneFlags::REDRAW);
-        return;
-    }
-    (*pane_pointer)
-        .flags
-        .insert(PaneFlags::REDRAWSCROLLBAR);
-}
-
-unsafe fn window_pane_scrollbar_redraw_visibility(pane_pointer: *mut Pane) {
-    let window_pointer = (&*pane_pointer).window();
-    redraw_invalidate_scene(window_pointer);
-    (*pane_pointer)
-        .flags
-        .insert(PaneFlags::REDRAW);
-    server_redraw_window(window_pointer);
-}
-
-pub unsafe fn window_pane_show_scrollbar(pane: *mut Pane) -> i32 {
-    let pane_ref = &*pane;
-    let window = &*pane_ref.window();
-    if pane_ref
-        .base
-        .saved_grid
-        .is_some()
-    {
-        return 0;
-    }
-    let active_pointer = window.active();
-    if window.flags & WINDOW_ZOOMED != 0 && !active_pointer.is_null() {
-        let active_pane = &*active_pointer;
-        if let Some(descriptor) = active_pane.current_mode_descriptor()
-            && descriptor.flags & WINDOW_MODE_HIDE_SCROLLBARS != 0
-        {
-            return 0;
+    core.with_registry_mut(|registry| {
+        if let Some(pane) = registry.pane_mut(key) {
+            pane.sb_auto_hover = 0;
         }
-    }
-    if window.sb == PANE_SCROLLBARS_ALWAYS
-        || window.sb == PANE_SCROLLBARS_AUTOHIDE
-        || window.sb == PANE_SCROLLBARS_MODAL && window_pane_mode(pane) != WINDOW_PANE_NO_MODE
-    {
-        return 1;
-    }
-    0
+    });
+    window_pane_scrollbar_hide(core, key);
 }
 
-pub unsafe fn window_pane_scrollbar_reserve(pane: *mut Pane) -> i32 {
-    if window_pane_show_scrollbar(pane) == 0 {
-        return 0;
+impl Window {
+    pub(crate) fn scrollbar_auto_hides(&self) -> bool {
+        self.sb == PANE_SCROLLBARS_MODAL || self.sb == PANE_SCROLLBARS_AUTOHIDE
     }
-    let window = &*(&*pane).window();
-    (window.sb == PANE_SCROLLBARS_ALWAYS) as i32
 }
 
-pub unsafe fn window_pane_scrollbar_overlay(pane: *mut Pane) -> i32 {
-    if window_pane_show_scrollbar(pane) == 0 {
-        return 0;
-    }
-    (&*pane).scrollbar_auto_hide()
+pub fn window_pane_scrollbar_overlay_visible(core: &CoreState, pane: &Pane, window: &Window) -> i32 {
+    core.with_registry(|registry| {
+        pane.scrollbar_overlay(window, registry) && pane.scrollbar_visible(window, registry)
+    }) as i32
 }
 
-pub unsafe fn window_pane_scrollbar_visible(pane: *mut Pane) -> i32 {
-    if window_pane_show_scrollbar(pane) == 0 {
-        return 0;
-    }
-    if (&*pane).scrollbar_auto_hide() == 0 {
-        return 1;
-    }
-    (*pane).sb_auto_visible
-}
-
-pub unsafe fn window_pane_scrollbar_start_timer(pane: *mut Pane) {
-    let auto_hide = (&*pane).scrollbar_auto_hide();
-    if auto_hide == 0 || (*pane).sb_auto_visible == 0 {
+pub fn window_pane_scrollbar_redraw(core: &CoreState, key: PaneKey) {
+    let (visible, overlay) = core.with_registry(|registry| {
+        let pane = registry
+            .pane(key)
+            .expect("scrollbar pane disappeared");
+        let window = registry
+            .window_storage(
+                pane.window_key()
+                    .expect("pane has no window"),
+            )
+            .expect("pane window disappeared");
+        (pane.scrollbar_visible(window, registry), pane.scrollbar_overlay(window, registry))
+    });
+    if !visible {
         return;
     }
-    let pane_ref = &*pane;
-    let model = pane_ref.model();
-    let window_owner = OptionOwner::Window(
-        pane_ref
+    core.with_registry_mut(|registry| {
+        registry
+            .pane_mut(key)
+            .expect("scrollbar pane disappeared")
+            .mark_scrollbar_redraw(overlay)
+    });
+}
+
+fn window_pane_scrollbar_redraw_visibility(core: &CoreState, key: PaneKey) {
+    let window_key = core.with_registry_mut(|registry| {
+        let pane = registry
+            .pane_mut(key)
+            .expect("scrollbar pane disappeared");
+        pane.flags
+            .insert(PaneFlags::REDRAW);
+        let window_key = pane
             .window_key()
-            .expect("registered pane has no parent window"),
-    );
-    let delay_milliseconds = option_number(model.state(), window_owner, b"pane-scrollbars-timeout") as u32;
-    let pane_key = pane_ref
-        .key
-        .expect("registered pane has no model key");
-    let deadline_order = pane_ref
-        .scrollbar_deadline_order
-        .expect("registered pane has no scrollbar deadline order");
+            .expect("pane has no window");
+        let window = registry
+            .window_mut(window_key)
+            .expect("pane window disappeared");
+        redraw_invalidate_scene(window);
+        window_key
+    });
+    crate::app::server_actions::ServerActions::new(core).redraw_window(window_key);
+}
+
+pub fn window_pane_scrollbar_overlay(core: &CoreState, pane: &Pane, window: &Window) -> i32 {
+    core.with_registry(|registry| pane.scrollbar_overlay(window, registry)) as i32
+}
+
+pub fn window_pane_scrollbar_visible(core: &CoreState, pane: &Pane, window: &Window) -> i32 {
+    core.with_registry(|registry| pane.scrollbar_visible(window, registry)) as i32
+}
+
+pub fn window_pane_scrollbar_start_timer(core: &CoreState, key: PaneKey) {
+    let timer = core.with_registry(|registry| {
+        let pane = registry.pane(key)?;
+        let window_key = pane
+            .window_key()
+            .expect("pane has no window");
+        let window = registry
+            .window_storage(window_key)
+            .expect("pane window disappeared");
+        if !window.scrollbar_auto_hides() || pane.sb_auto_visible == 0 {
+            return None;
+        }
+        Some((OptionOwner::Window(window_key), pane.scrollbar_deadline_order()))
+    });
+    let Some((window_owner, deadline_order)) = timer else {
+        return;
+    };
+    let delay_milliseconds = option_number(core, window_owner, b"pane-scrollbars-timeout") as u32;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(u64::from(delay_milliseconds));
-    if model
-        .try_arm(DeadlineOwner::Pane(pane_key), DeadlineKind::PaneScrollbar, deadline_order, deadline)
+    if core
+        .try_arm(DeadlineOwner::Pane(key), DeadlineKind::PaneScrollbar, deadline_order, deadline)
         .is_err()
     {
         crate::fatalx!("out of memory");
     }
 }
 
-pub unsafe fn window_pane_scrollbar_show(pane: *mut Pane, start_timer: i32) {
-    if (&*pane).scrollbar_auto_hide() == 0 || window_pane_show_scrollbar(pane) == 0 {
+pub fn window_pane_scrollbar_show(core: &CoreState, key: PaneKey, start_timer: bool) {
+    let eligible = core.with_registry(|registry| {
+        let pane = registry
+            .pane(key)
+            .expect("scrollbar pane disappeared");
+        let window = registry
+            .window_storage(
+                pane.window_key()
+                    .expect("pane has no window"),
+            )
+            .expect("pane window disappeared");
+        window.scrollbar_auto_hides() && pane.shows_scrollbar(window, registry)
+    });
+    if !eligible {
         return;
     }
-    let changed = (*pane).sb_auto_visible == 0;
-    if changed {
-        (*pane).sb_auto_visible = 1;
-    }
-    let model = (*pane).model();
-    let pane_key = (*pane)
-        .key
-        .expect("registered pane has no model key");
-    model.disarm(DeadlineOwner::Pane(pane_key), DeadlineKind::PaneScrollbar);
-    if start_timer != 0 {
-        window_pane_scrollbar_start_timer(pane);
+    let changed = core.with_registry_mut(|registry| {
+        registry
+            .pane_mut(key)
+            .expect("scrollbar pane disappeared")
+            .set_scrollbar_visible(true)
+    });
+    core.disarm(DeadlineOwner::Pane(key), DeadlineKind::PaneScrollbar);
+    if start_timer {
+        window_pane_scrollbar_start_timer(core, key);
     }
     if changed {
-        window_pane_scrollbar_redraw_visibility(pane);
+        window_pane_scrollbar_redraw_visibility(core, key);
     }
 }
 
-pub unsafe fn window_pane_scrollbar_hide(pane: *mut Pane) {
-    let model = (*pane).model();
-    let pane_key = (*pane)
-        .key
-        .expect("registered pane has no model key");
-    model.disarm(DeadlineOwner::Pane(pane_key), DeadlineKind::PaneScrollbar);
-    (*pane).sb_auto_hover = 0;
-    if (*pane).sb_auto_visible == 0 {
+pub fn window_pane_scrollbar_hide(core: &CoreState, key: PaneKey) {
+    core.disarm(DeadlineOwner::Pane(key), DeadlineKind::PaneScrollbar);
+    let changed = core.with_registry_mut(|registry| {
+        registry
+            .pane_mut(key)
+            .is_some_and(|pane| pane.set_scrollbar_visible(false))
+    });
+    if !changed {
         return;
     }
-    (*pane).sb_auto_visible = 0;
-    window_pane_scrollbar_redraw_visibility(pane);
+    window_pane_scrollbar_redraw_visibility(core, key);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod visibility {
+        use super::*;
+
+        /// Given reserved and auto-hidden scrollbar policies, when queried through borrowed panes,
+        /// then reservation, overlay eligibility and current visibility remain distinct.
+        #[test]
+        fn borrowed_queries_preserve_scrollbar_policies() {
+            // Given
+            let core = crate::app::core::test_core();
+            let mut window = window_empty();
+            let mut pane = Pane::empty();
+            let cases = [
+                (PANE_SCROLLBARS_ALWAYS, 0, (1, 0, 1, 0)),
+                (PANE_SCROLLBARS_AUTOHIDE, 0, (0, 1, 0, 0)),
+                (PANE_SCROLLBARS_AUTOHIDE, 1, (0, 1, 1, 1)),
+                (PANE_SCROLLBARS_MODAL, 1, (0, 0, 0, 0)),
+            ];
+
+            for (policy, visible, expected) in cases {
+                window.sb = policy;
+                pane.sb_auto_visible = visible;
+                // When
+                let actual = (
+                    core.with_registry(|registry| pane.reserves_scrollbar(&window, registry)) as i32,
+                    window_pane_scrollbar_overlay(&core, &pane, &window),
+                    window_pane_scrollbar_visible(&core, &pane, &window),
+                    window_pane_scrollbar_overlay_visible(&core, &pane, &window),
+                );
+                // Then
+                assert_eq!(actual, expected, "policy={policy}, visible={visible}");
+            }
+        }
+    }
 }

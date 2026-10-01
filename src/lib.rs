@@ -3,11 +3,10 @@
 #![allow(non_snake_case)]
 #![allow(non_upper_case_globals)]
 #![allow(unsafe_op_in_unsafe_fn)]
-#![allow(unused_assignments)]
-#![allow(unused_mut)]
 #![feature(extern_types)]
 #![feature(allocator_ext)]
 
+mod geometry;
 mod runtime;
 
 // Preserve C2Rust's discarded C expressions without weakening handwritten runtime.

@@ -1,160 +1,248 @@
 use super::*;
 
-pub unsafe fn window_update_focus(window_pointer: *mut Window) {
-    if !window_pointer.is_null() {
-        let window = &*window_pointer;
+pub fn window_update_focus(core: &CoreState, key: Option<WindowKey>) {
+    let active = core.with_registry(|registry| {
+        let window = registry.window_storage(key?)?;
         crate::log_debug!(
             "window_update_focus: @{}",
             window
                 .id
                 .get()
         );
-        window_pane_update_focus(window.active());
-    }
+        window.active_key()
+    });
+    window_pane_update_focus(core, active);
 }
 
-pub unsafe fn window_pane_update_focus(pane_pointer: *mut Pane) {
-    let mut focused = false;
-    if !pane_pointer.is_null() {
-        let pane = &*pane_pointer;
+pub fn window_pane_update_focus(core: &CoreState, key: Option<PaneKey>) {
+    let Some(key) = key else { return };
+    let change = core.with_registry(|registry| {
+        let pane = registry.pane(key)?;
         if pane
             .flags
             .contains(PaneFlags::EXITED)
         {
-            return;
+            return None;
         }
-        let window_pointer = pane.window();
-        let window = &*window_pointer;
-        if pane_pointer != window.active() {
-            focused = false;
-        } else {
-            for client_pointer in server_clients!(snapshot) {
-                let client = &*client_pointer;
-                let session_pointer = client.session();
-                let matches_window = if session_pointer.is_null() {
-                    false
-                } else {
-                    let session = &*session_pointer;
-                    if session.attached == 0
-                        || !client
-                            .flags
-                            .intersects(crate::app::server_client::ClientFlags::FOCUSED)
-                    {
-                        false
-                    } else {
-                        let current_winlink = &*session.current();
-                        current_winlink.window() == window_pointer
-                            && !client.has_overlay()
-                            && window
-                                .menu
-                                .is_none()
-                    }
-                };
-                if matches_window {
-                    focused = true;
-                    break;
-                }
-            }
-        }
-        let was_focused = pane
+        let focused = pane.should_focus(registry);
+        if pane
             .flags
-            .contains(PaneFlags::FOCUSED);
-        if !focused && was_focused {
-            crate::log_debug!(
-                "window_pane_update_focus: %{} focus out",
-                pane.id
-                    .get()
-            );
-            if pane
-                .base
-                .mode
-                .contains(ScreenMode::FOCUS_EVENTS)
-            {
-                window_pane_write(pane_pointer, b"\x1B[O");
-            }
-            events_fire(Notification::PaneFocusOut(NotificationData::for_pane(&mut *pane_pointer)));
-            let pane = &mut *pane_pointer;
-            pane.flags
-                .remove(PaneFlags::FOCUSED);
-        } else if focused && !was_focused {
-            crate::log_debug!(
-                "window_pane_update_focus: %{} focus in",
-                pane.id
-                    .get()
-            );
-            if pane
-                .base
-                .mode
-                .contains(ScreenMode::FOCUS_EVENTS)
-            {
-                window_pane_write(pane_pointer, b"\x1B[I");
-            }
-            events_fire(Notification::PaneFocusIn(NotificationData::for_pane(&mut *pane_pointer)));
-            let pane = &mut *pane_pointer;
-            pane.flags
-                .insert(PaneFlags::FOCUSED);
-        } else {
+            .contains(PaneFlags::FOCUSED)
+            == focused
+        {
             crate::log_debug!(
                 "window_pane_update_focus: %{} focus unchanged",
                 pane.id
                     .get()
             );
+            return None;
         }
+        crate::log_debug!(
+            "window_pane_update_focus: %{} focus {}",
+            pane.id
+                .get(),
+            if focused { "in" } else { "out" }
+        );
+        Some((
+            focused,
+            pane.window_key()
+                .expect("focus pane has a window"),
+        ))
+    });
+    let Some((focused, window)) = change else { return };
+    core.with_registry_mut(|registry| {
+        let pane = registry
+            .pane_mut(key)
+            .expect("focus pane disappeared");
+        if pane
+            .base()
+            .mode
+            .contains(ScreenMode::FOCUS_EVENTS)
+        {
+            // This only queues endpoint bytes; it does not dispatch pane or mode callbacks.
+            pane.write(if focused { b"\x1B[I" } else { b"\x1B[O" });
+        }
+    });
+    let payload = pane_notification_data(core, key, window);
+    core.events()
+        .fire(if focused {
+            Notification::PaneFocusIn(payload)
+        } else {
+            Notification::PaneFocusOut(payload)
+        });
+    // Focus hooks see the old flag, matching tmux; commit only after the event sink returns.
+    core.with_registry_mut(|registry| {
+        if let Some(pane) = registry.pane_mut(key) {
+            pane.flags
+                .set(PaneFlags::FOCUSED, focused);
+        }
+    });
+}
+
+pub fn window_redraw_active_switch(core: &CoreState, window_key: WindowKey, key: PaneKey) {
+    let selection = core.with_registry(|registry| {
+        let window = registry
+            .window_storage(window_key)
+            .expect("incoming pane window disappeared");
+        let pane = registry
+            .pane(key)
+            .expect("incoming pane disappeared");
+        let active = window.active_key();
+        if window
+            .modal_key()
+            .is_some_and(|modal| modal != key)
+            || active == Some(key)
+        {
+            return None;
+        }
+        Some((active, pane.is_floating(&window.layout)))
+    });
+    let Some((active, floating)) = selection else { return };
+    core.with_registry_mut(|registry| {
+        registry
+            .pane_mut(key)
+            .expect("incoming pane disappeared")
+            .redraw_active_style()
+    });
+    if floating {
+        core.with_registry_mut(|registry| {
+            registry
+                .window_mut(window_key)
+                .expect("incoming pane window disappeared")
+                .move_pane_in_z_order(key, 0);
+        });
+        core.with_registry_mut(|registry| {
+            registry
+                .pane_mut(key)
+                .expect("incoming pane disappeared")
+                .flags
+                .insert(PaneFlags::REDRAW)
+        });
+        core.with_registry_mut(|registry| {
+            let window = registry
+                .window_mut(window_key)
+                .expect("incoming pane window disappeared");
+            redraw_invalidate_scene(window);
+        });
+    }
+    if let Some(active) = active {
+        core.with_registry_mut(|registry| {
+            registry
+                .pane_mut(active)
+                .expect("active pane disappeared")
+                .redraw_active_style()
+        });
     }
 }
 
-pub unsafe fn window_redraw_active_switch(window_pointer: *mut Window, mut pane_pointer: *mut Pane) {
-    let window = &*window_pointer;
-    let modal = window.modal();
-    if !modal.is_null() && pane_pointer != modal {
-        return;
-    }
-    if pane_pointer == window.active() {
-        return;
-    }
-    loop {
-        let pane = &mut *pane_pointer;
-        let cached = &pane.cached_gc;
-        let cached_active = &pane.cached_active_gc;
-        if !cached.looks_like(cached_active) {
-            pane.flags
-                .insert(PaneFlags::REDRAW);
-        } else if pane.cached_dim != pane.cached_active_dim {
-            pane.flags
-                .insert(PaneFlags::REDRAW);
-        } else {
-            let foreground = pane.palette(cached.foreground);
-            let active_foreground = pane.palette(cached_active.foreground);
-            if foreground != active_foreground {
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell as Flag;
+
+    mod notifications {
+        use super::*;
+
+        /// A registered, pinned window with one focused pane and no attached client.
+        fn focused_pane(core: &CoreState) -> PaneKey {
+            core.with_registry_mut(|registry| {
+                let mut window = Box::new(window_empty());
+                window.model = Some(core.handle());
+                window
+                    .layout
+                    .model = Some(core.handle());
+                let window = WindowRegistryMut::new(registry).create_window(window);
+                registry
+                    .pin_window(window)
+                    .unwrap();
+                let mut pane = Box::new(Pane::empty());
+                pane.model = Some(core.handle());
+                pane.window = Some(window);
                 pane.flags
-                    .insert(PaneFlags::REDRAW);
-            } else {
-                let background = pane.palette(cached.background);
-                let active_background = pane.palette(cached_active.background);
-                if background != active_background {
-                    pane.flags
-                        .insert(PaneFlags::REDRAW);
-                }
-            }
+                    .insert(PaneFlags::FOCUSED);
+                let pane = PaneRecordsMut::new(registry).create_pane(pane);
+                let parent = registry
+                    .window_mut(window)
+                    .unwrap();
+                parent
+                    .panes
+                    .push(pane);
+                parent.active = Some(pane);
+                pane
+            })
         }
-        let active = {
-            let window = &*window_pointer;
-            window.active()
-        };
-        if pane_pointer == active {
-            break;
+
+        /// Given a focused pane without a client, when focus changes, then sinks see the old flag before commit.
+        #[test]
+        fn sinks_see_the_old_flag_and_can_reenter_the_registry() {
+            // Given
+            let core = crate::app::core::test_core();
+            let pane = focused_pane(&core);
+            let observed = Rc::new(Flag::new(false));
+            let seen = Rc::clone(&observed);
+            let sink = core
+                .events()
+                .add_sink(b"pane-focus-out", move |context| {
+                    context
+                        .core()
+                        .with_registry(|registry| {
+                            seen.set(
+                                registry
+                                    .pane(pane)
+                                    .unwrap()
+                                    .flags
+                                    .contains(PaneFlags::FOCUSED),
+                            );
+                        });
+                });
+
+            // When
+            window_pane_update_focus(&core, Some(pane));
+
+            // Then
+            assert!(observed.get(), "the sink must observe the pre-notification focus flag");
+            core.with_registry(|registry| {
+                assert!(
+                    !registry
+                        .pane(pane)
+                        .unwrap()
+                        .flags
+                        .contains(PaneFlags::FOCUSED)
+                );
+            });
+            core.events()
+                .remove_sink(sink);
         }
-        if window_pane_is_floating(pane_pointer) != 0 {
-            window_pane_z_move(window_pointer, pane_pointer, 0);
-            (*pane_pointer)
-                .flags
-                .insert(PaneFlags::REDRAW);
-            redraw_invalidate_scene(window_pointer);
-        }
-        let window = &*window_pointer;
-        pane_pointer = window.active();
-        if pane_pointer.is_null() {
-            break;
+
+        /// Given an absent or exited pane, when focus is updated, then no notification or flag change occurs.
+        #[test]
+        fn absent_and_exited_panes_leave_focus_unchanged() {
+            // Given
+            let core = crate::app::core::test_core();
+            let pane = focused_pane(&core);
+            core.with_registry_mut(|registry| {
+                registry
+                    .pane_mut(pane)
+                    .unwrap()
+                    .flags
+                    .insert(PaneFlags::EXITED)
+            });
+
+            // When
+            window_update_focus(&core, None);
+            window_pane_update_focus(&core, None);
+            window_pane_update_focus(&core, Some(pane));
+
+            // Then
+            core.with_registry(|registry| {
+                assert!(
+                    registry
+                        .pane(pane)
+                        .unwrap()
+                        .flags
+                        .contains(PaneFlags::FOCUSED)
+                );
+            });
         }
     }
 }

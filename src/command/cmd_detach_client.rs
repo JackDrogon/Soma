@@ -1,8 +1,6 @@
-use crate::app::server::server_clients;
-pub use crate::app::server_client::Client;
-use crate::app::server_client::{server_client_detach, server_client_exec, server_client_suspend};
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_get_args};
-pub use crate::mux::session::Session;
+use crate::app::server_actions::ServerActions;
+use crate::app::server_client::{ClientFlags, server_client_exec};
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 pub use crate::process::proc::MessageType;
 use std::ptr;
 
@@ -46,67 +44,85 @@ pub static cmd_suspend_client_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::CLIENT_T_FLAG,
     exec: cmd_detach_client_exec,
 };
-unsafe fn cmd_detach_client_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain alive and immutable for this synchronous handler.
-    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
-    let source = ctx.source();
-    let mut c: *mut Client = ctx.client();
-    let mut tc: *mut Client = ctx.target_client();
-    let mut s: *mut Session = ptr::null_mut();
-    let mut msgtype_0: MessageType = MessageType(0);
-    let shell_command = arguments.get(b'E');
+fn cmd_detach_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let core = ctx.core();
+    let arguments = command.args();
+    let target = ctx
+        .target_client_key()
+        .expect("detach target has a client");
     if ptr::eq(command.entry(), &cmd_suspend_client_entry) {
-        server_client_suspend(tc);
+        ServerActions::new(core).suspend_client(target);
         return Ok(CmdFlow::Normal);
     }
-    if (*c)
-        .flags
-        .intersects(crate::app::server_client::ClientFlags::READ_ONLY)
+    let read_only = core.with_registry(|registry| {
+        registry
+            .client(
+                ctx.client_key()
+                    .expect("detach command has a client"),
+            )
+            .expect("detach client is live")
+            .flags
+            .contains(ClientFlags::READ_ONLY)
+    });
+    if read_only
+        && (arguments.flag_count(b's') != 0
+            || arguments.flag_count(b'a') != 0
+            || ctx.client_key() != Some(target))
     {
-        if arguments.flag_count(b's') != 0 || arguments.flag_count(b'a') != 0 || c != tc {
-            ctx.error_fmt(|message| message.bytes(b"client is read-only"));
-            return Err(CmdError);
-        }
+        ctx.error_fmt(|message| message.bytes(b"client is read-only"));
+        return Err(CmdError);
     }
-    if arguments.flag_count(b'P') != 0 {
-        msgtype_0 = MessageType::MSG_DETACHKILL;
+    let message_type = if arguments.flag_count(b'P') != 0 {
+        MessageType::MSG_DETACHKILL
     } else {
-        msgtype_0 = MessageType::MSG_DETACH;
-    }
+        MessageType::MSG_DETACH
+    };
     let detach = |client| {
-        if let Some(shell_command) = shell_command {
-            server_client_exec(client, shell_command);
+        if let Some(shell_command) = arguments.get(b'E') {
+            core.server_state()
+                .with_process(|process| server_client_exec(core, client, process, shell_command));
         } else {
-            server_client_detach(client, msgtype_0);
+            ServerActions::new(core).detach_client(client, message_type);
         }
     };
     if arguments.flag_count(b's') != 0 {
-        s = source.session();
-        if s.is_null() {
+        let Some(session) = ctx
+            .source()
+            .session_key()
+        else {
             return Ok(CmdFlow::Normal);
-        }
-        for r#loop in server_clients!(snapshot) {
-            if (*r#loop).session() == s {
-                detach(r#loop);
+        };
+        let clients = core.with_registry(|registry| registry.client_keys());
+        for client in clients {
+            let matches = core.with_registry(|registry| {
+                registry
+                    .client(client)
+                    .is_some_and(|client| client.session_key() == Some(session))
+            });
+            if matches {
+                detach(client);
             }
         }
         return Ok(CmdFlow::Stop);
     }
     if arguments.flag_count(b'a') != 0 {
-        for r#loop in server_clients!(snapshot) {
-            if !(*r#loop)
-                .session()
-                .is_null()
-                && r#loop != tc
-            {
-                detach(r#loop);
+        let clients = core.with_registry(|registry| registry.client_keys());
+        for client in clients {
+            let attached = core.with_registry(|registry| {
+                registry
+                    .client(client)
+                    .is_some_and(|client| {
+                        client
+                            .session_key()
+                            .is_some()
+                    })
+            });
+            if client != target && attached {
+                detach(client);
             }
         }
         return Ok(CmdFlow::Normal);
     }
-    detach(tc);
+    detach(target);
     Ok(CmdFlow::Stop)
 }

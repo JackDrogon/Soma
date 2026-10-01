@@ -1,15 +1,10 @@
 use crate::command::arguments::Args;
-use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
-use crate::format::{FormatTree, format_true};
-use crate::mux::model::SessionKey;
-pub use crate::mux::session::Session;
-pub use crate::mux::window::WinLink;
-use crate::mux::window::winlink_pointer;
-use crate::platform::bytes::build_c_string_or_fatal;
+use crate::format::{FormatContext, FormatTree, format_true};
+use crate::mux::model::{SessionKey, WinLinkKey};
+use crate::mux::window::WinLink;
 use crate::ui::sort::{SortCriteria, SortOrder, sort_get_panes_window, sort_order_from_string};
-use std::ptr;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -44,13 +39,12 @@ pub static cmd_list_panes_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_list_panes_exec,
 };
-unsafe fn cmd_list_panes_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
-    // SAFETY: command arguments remain alive and immutable for this synchronous handler.
-    let arguments = &*cmd_get_args((&raw const *command).cast_mut());
+fn cmd_list_panes_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
     let target = ctx.target();
     let order = match arguments.get(b'O') {
-        Some(value) => sort_order_from_string(build_c_string_or_fatal(|output| output.bytes(value)).as_ptr()),
-        None => sort_order_from_string(ptr::null()),
+        Some(value) => sort_order_from_string(value),
+        None => sort_order_from_string(b""),
     };
     if order.0 == SortOrder::SORT_END.0 && arguments.flag_count(b'O') != 0 {
         ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
@@ -63,11 +57,21 @@ unsafe fn cmd_list_panes_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> Cm
             cmd_list_panes_session(ctx, arguments, session, ListPanesScope::Session);
         }
     } else {
-        cmd_list_panes_window(ctx, arguments, target.session(), target.winlink(), ListPanesScope::Window);
+        cmd_list_panes_window(
+            ctx,
+            arguments,
+            target
+                .session_key()
+                .expect("target session key"),
+            target
+                .winlink_key()
+                .expect("target link key"),
+            ListPanesScope::Window,
+        );
     }
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_list_panes_server(ctx: &CmdCtx<'_, '_>, arguments: &Args) {
+fn cmd_list_panes_server(ctx: &CmdCtx<'_, '_>, arguments: &Args) {
     let core = ctx.core();
     let mut current = core.with_registry(|registry| registry.first_session_key());
     while let Some(session) = current {
@@ -78,35 +82,26 @@ unsafe fn cmd_list_panes_server(ctx: &CmdCtx<'_, '_>, arguments: &Args) {
         });
     }
 }
-unsafe fn cmd_list_panes_session(
-    ctx: &CmdCtx<'_, '_>,
-    arguments: &Args,
-    session: SessionKey,
-    scope: ListPanesScope,
-) {
+fn cmd_list_panes_session(ctx: &CmdCtx<'_, '_>, arguments: &Args, session: SessionKey, scope: ListPanesScope) {
     let core = ctx.core();
     let Some(winlinks) = core.with_registry(|registry| registry.session_winlink_keys(session)) else {
         return;
     };
     for winlink in winlinks {
-        let link = winlink_pointer(core.handle(), winlink);
-        if !link.is_null() {
-            cmd_list_panes_window(ctx, arguments, (*link).session(), link, scope);
-        }
+        cmd_list_panes_window(ctx, arguments, session, winlink, scope);
     }
 }
-unsafe fn cmd_list_panes_window(
+fn cmd_list_panes_window(
     ctx: &CmdCtx<'_, '_>,
     arguments: &Args,
-    s: *mut Session,
-    wl: *mut WinLink,
+    session: SessionKey,
+    winlink: WinLinkKey,
     scope: ListPanesScope,
 ) {
-    let c = ctx.client();
-    let mut sort_crit = SortCriteria {
+    let mut criteria = SortCriteria {
         order: SortOrder::SORT_ACTIVITY,
         reversed: arguments.flag_count(b'r') as i32,
-        order_seq: ptr::null_mut(),
+        order_seq: &[],
     };
     let template: &[u8] = match arguments.get(b'F') {
         Some(template) => template,
@@ -117,17 +112,24 @@ unsafe fn cmd_list_panes_window(
         },
     };
     let filter = arguments.get(b'f');
-    sort_crit.order = match arguments.get(b'O') {
-        Some(value) => sort_order_from_string(build_c_string_or_fatal(|output| output.bytes(value)).as_ptr()),
-        None => sort_order_from_string(ptr::null()),
+    let core = ctx.core();
+    criteria.order = match arguments.get(b'O') {
+        Some(value) => sort_order_from_string(value),
+        None => sort_order_from_string(b""),
     };
-    let panes = sort_get_panes_window((*wl).window(), &raw mut sort_crit);
-    let n = panes.len();
-    for wp in panes {
-        let mut ft = FormatTree::new(ctx.core_handle(), c, ctx.item_id(), 0, 0);
-        ft.add(b"line", |value| write!(value, "{n}"));
-        ft.defaults(c, s, wl, wp);
-        let tree = &mut *ft;
+    let window = core.with_registry(|registry| {
+        registry
+            .winlink(winlink)
+            .and_then(WinLink::window_key)
+            .expect("listed winlink has a window")
+    });
+    let panes = sort_get_panes_window(core, window, &criteria);
+    let count = panes.len();
+    for pane in panes {
+        let mut tree =
+            FormatTree::new_for_keys(core, FormatContext::Jobs, ctx.client_key(), ctx.item_id(), 0, 0);
+        tree.add(b"line", |value| write!(value, "{count}"));
+        tree.defaults_by_key(ctx.client_key(), Some(session), Some(winlink), Some(pane));
         let visible = if let Some(filter) = filter {
             format_true(&tree.expand(filter))
         } else {

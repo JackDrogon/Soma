@@ -2,7 +2,7 @@ use super::*;
 
 /// The outer terminal's colour support, read once per cell so that choosing
 /// and writing colours below are plain functions of it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ColourCapabilities {
     /// Colours the terminal shows: 256 with `TermFlags::COLOURS_256`, else its `colors`.
     count: u32,
@@ -55,21 +55,12 @@ impl ColourCapabilities {
     }
 }
 
-/// The client's resolved theme colours, if the tty has a client identity.
-///
-/// # Safety
-/// `tty` is null or points at a live tty whose client identity resolves.
-pub(super) unsafe fn tty_theme_colours(tty: *const Tty) -> Option<[Colour; ThemeColour::COUNT]> {
-    if tty.is_null() {
-        return None;
-    }
-    let client = (&*tty).client_handle()?;
-    Some(client.read(|client| client.theme_colours))
-}
-
 /// A theme colour resolved through the client's theme; the default colour
 /// without a client (`tty_map_theme_colour`). Other colours pass through.
-fn resolve_theme_colour(colour: Colour, theme_colours: Option<[Colour; ThemeColour::COUNT]>) -> Colour {
+pub(super) fn resolve_theme_colour(
+    colour: Colour,
+    theme_colours: Option<[Colour; ThemeColour::COUNT]>,
+) -> Colour {
     // tmux's -1 carries the theme flag with an index past the theme table, so
     // it becomes the default colour here, after any palette substitution.
     if colour == Colour::Unset {
@@ -229,39 +220,50 @@ pub(super) trait ColourWriter {
 }
 
 /// Colour output to a live tty, borrowed for the duration of one cell's output.
-pub(super) struct TtyColourWriter<'a>(pub(super) &'a mut Tty);
+pub(super) struct TtyColourWriter<'a, 'out> {
+    tty: &'a mut Tty,
+    out: &'a mut TtyOutputContext<'out>,
+}
 
-impl ColourWriter for TtyColourWriter<'_> {
+impl<'a, 'out> TtyColourWriter<'a, 'out> {
+    pub(super) fn new(tty: &'a mut Tty, out: &'a mut TtyOutputContext<'out>) -> Self {
+        Self {
+            tty,
+            out,
+        }
+    }
+}
+
+impl ColourWriter for TtyColourWriter<'_, '_> {
     fn current(&mut self) -> &mut Cell {
-        &mut self
-            .0
-            .cell
+        self.tty
+            .attributes
+            .current_mut()
     }
 
     fn reset(&mut self) {
-        // SAFETY: the writer borrows a live tty, so its terminal and client are live.
-        unsafe { tty_reset(self.0) }
+        cursor::tty_reset_output(self.tty, self.out);
     }
 
     fn sgr(&mut self, parameter: u32) {
-        let sequence = CString::new(format!("\x1b[{parameter}m")).expect("SGR has no NUL");
-        // SAFETY: as in `reset`; the string outlives the call.
-        unsafe { tty_puts(self.0, sequence.as_ptr()) }
+        let sequence = format!("\x1b[{parameter}m");
+        self.tty
+            .put_bytes(self.out, sequence.as_bytes());
     }
 
     fn code(&mut self, code: TtyCode) {
-        // SAFETY: as in `reset`.
-        unsafe { tty_putcode(self.0, code) }
+        self.tty
+            .put_code(self.out, code);
     }
 
     fn code_number(&mut self, code: TtyCode, number: i32) {
-        // SAFETY: as in `reset`.
-        unsafe { tty_putcode_i(self.0, code, number) }
+        self.tty
+            .put_code_i(self.out, code, number);
     }
 
     fn code_rgb(&mut self, code: TtyCode, red: u8, green: u8, blue: u8) {
-        // SAFETY: as in `reset`.
-        unsafe { tty_putcode_iii(self.0, code, red.into(), green.into(), blue.into()) }
+        self.tty
+            .put_code_iii(self.out, code, red.into(), green.into(), blue.into());
     }
 }
 
@@ -455,17 +457,27 @@ fn write_extended_colour(
     }
 }
 
-/// [`resolve_theme_colour`] with the tty's client.
-///
-/// # Safety
-/// As for [`tty_theme_colours`].
-pub(super) unsafe fn tty_map_theme_colour(tty: *mut Tty, colour: Colour) -> Colour {
-    resolve_theme_colour(colour, tty_theme_colours(tty))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod colour_selection {
+        use super::*;
+
+        /// Given a cell opting out of the pane palette, when selected, then its basic colour stays intact.
+        #[test]
+        fn no_palette_preserves_the_requested_colour() {
+            // Given
+            let mut cell = cell(Colour::Basic(AnsiColour::Red), Colour::Default, Colour::Default);
+            cell.flags
+                .insert(CellFlags::NO_PALETTE);
+            let palette = sample_palette();
+            // When
+            select_foreground(&mut cell, Some(&palette), None, &FULL);
+            // Then
+            assert_eq!(cell.foreground, Colour::Basic(AnsiColour::Red), "selected cell {cell:?}");
+        }
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Output {

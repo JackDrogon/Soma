@@ -3,78 +3,63 @@
 //! [`Notification`] fixes each known event name at construction. Its data owns
 //! retained registry keys rather than object pointers.
 
-use crate::app::core::CoreHandle;
-use crate::app::server_client::Client;
+use crate::app::core::CoreState;
 use crate::app::server_client::server_client_unref;
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_find::{
-    cmd_find_clear_state, cmd_find_from_nothing, cmd_find_from_pane, cmd_find_from_session,
-    cmd_find_from_session_window, cmd_find_from_winlink, cmd_find_from_winlink_pane, cmd_find_valid_state,
-};
+use crate::command::cmd_find::{FindFlags, cmd_find_clear_state};
 use crate::command::cmd_queue::QueueItemId;
-use crate::mux::model::{ClientKey, ModelRegistry, PaneKey, SessionKey, WindowKey};
+use crate::mux::model::{ClientKey, ModelRegistry, PaneKey, SessionKey, WinLinkKey, WindowKey};
 use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
 use bstr::{BStr, BString, ByteSlice};
-use core::ffi::c_void;
-use std::{mem, ptr};
+use std::mem;
+use std::rc::Rc;
+use std::sync::Weak;
 
+use super::hooks::HookMonitorState;
 use super::{events_out_of_memory, events_own};
 
 pub use crate::format::FormatTree;
-pub use crate::mux::session::Session;
-use crate::mux::session::{session_add_ref, session_alive, session_remove_ref};
-pub use crate::mux::window::{Pane, WinLink, Window};
-use crate::mux::window::{
-    window_add_ref, window_has_pane, window_pane_add_ref, window_pane_remove_ref, window_remove_ref,
-    winlink_find_by_index,
-};
+use crate::mux::window::WinLink;
+use crate::mux::window::{window_pane_remove_ref, window_remove_ref};
 
-/// Resolves one object retained by the notification.
-///
-/// # Safety
-/// The originating role must still own `core`, and the retained pin must keep
-/// the object alive until the returned pointer is used.
-unsafe fn resolve_object<K, T>(
-    core: CoreHandle,
+/// Reads a pinned object's fields while the registry borrow is still active.
+fn read_object<K, T, R>(
+    core: &CoreState,
     key: K,
     resolve: for<'a> fn(&'a ModelRegistry, K) -> Option<&'a T>,
-) -> *mut T {
+    read: impl FnOnce(&T) -> R,
+) -> R {
     core.with_registry(|registry| {
-        ptr::from_ref(resolve(registry, key).expect("retained notification object disappeared")).cast_mut()
+        read(resolve(registry, key).expect("retained notification object disappeared"))
     })
-}
-
-fn object_identity<K: Copy>(core: Option<CoreHandle>, key: Option<K>) -> (CoreHandle, K) {
-    match (core, key) {
-        (Some(core), Some(key)) => (core, key),
-        _ => panic!("event object is not registered"),
-    }
 }
 
 #[derive(Default)]
 struct PayloadTarget {
-    session: Option<(CoreHandle, SessionKey)>,
-    window: Option<(CoreHandle, WindowKey)>,
-    pane: Option<(CoreHandle, PaneKey)>,
+    cleanup: Weak<CoreState>,
+    session: Option<SessionKey>,
+    window: Option<WindowKey>,
+    pane: Option<PaneKey>,
     window_index: Option<i32>,
 }
 
 impl Drop for PayloadTarget {
     fn drop(&mut self) {
-        // SAFETY: each stored key is pinned until this destructor releases it.
-        unsafe {
-            if let Some((core, key)) = self.session {
-                let session = resolve_object(core, key, ModelRegistry::session);
-                session_remove_ref(session, c"event target".as_ptr());
-            }
-            if let Some((core, key)) = self.window {
-                let window = resolve_object(core, key, ModelRegistry::window);
-                window_remove_ref(window, c"event target".as_ptr());
-            }
-            if let Some((core, key)) = self.pane {
-                let pane = resolve_object(core, key, ModelRegistry::pane);
-                window_pane_remove_ref(pane, c"event target".as_ptr());
-            }
+        let Some(core) = self
+            .cleanup
+            .upgrade()
+        else {
+            return;
+        };
+        if let Some(key) = self.session {
+            core.sessions()
+                .unpin(key, b"event target");
+        }
+        if let Some(key) = self.window {
+            window_remove_ref(&core, key, b"event target");
+        }
+        if let Some(key) = self.pane {
+            window_pane_remove_ref(&core, key, b"event target");
         }
     }
 }
@@ -91,6 +76,136 @@ pub struct NotificationData {
 }
 
 impl NotificationData {
+    pub(crate) fn for_client(core: &CoreState, client: ClientKey) -> Box<Self> {
+        let mut data = Self::new();
+        let mut state = FindState::default();
+        state.fill_from_client(core, Some(client), FindFlags::empty());
+        data.set_target_keys(core, &state);
+        data.set_client_key(core, b"client", client);
+        data.add_find_state_items(core, &state);
+        data
+    }
+
+    pub(crate) fn for_session(core: &CoreState, session: SessionKey) -> Box<Self> {
+        let mut data = Self::new();
+        if core.with_registry(|registry| {
+            registry
+                .session_records()
+                .is_alive(session)
+        }) {
+            let mut state = FindState::default();
+            state.fill_from_session(core, session, FindFlags::empty());
+            data.set_target_keys(core, &state);
+        }
+        data.set_session_key(core, b"session", session);
+        data
+    }
+
+    pub(crate) fn for_window(core: &CoreState, window: WindowKey) -> Box<Self> {
+        let mut data = Self::new();
+        let mut state = FindState::default();
+        state.fill_from_window(core, window, FindFlags::empty());
+        data.set_target_keys(core, &state);
+        data.set_window_key(core, b"window", window);
+        data
+    }
+
+    pub(crate) fn for_pane_key(core: &CoreState, pane: PaneKey) -> Box<Self> {
+        let mut data = Self::new();
+        let mut state = FindState::default();
+        state.fill_from_pane(core, pane, FindFlags::empty());
+        data.set_target_keys(core, &state);
+        data.set_pane_key(core, b"pane", pane);
+        let window = core.with_registry(|registry| {
+            let pane = registry
+                .pane(pane)
+                .expect("event pane is registered");
+            pane.window_key()
+                .expect("event pane has a window")
+        });
+        data.set_window_key(core, b"window", window);
+        data
+    }
+
+    pub(crate) fn for_winlink_key(core: &CoreState, key: WinLinkKey) -> Box<Self> {
+        let mut data = Self::new();
+        let (state, session, window, window_index) = core.with_registry(|registry| {
+            let winlink = registry
+                .winlink(key)
+                .expect("event winlink is registered");
+            let session = winlink
+                .session_key()
+                .expect("event winlink has a session");
+            let window = winlink
+                .window_key()
+                .expect("event winlink has a window");
+            let window_object = registry
+                .window_storage(window)
+                .expect("linked window is registered");
+            let mut state = FindState::default();
+            state.index = -1;
+            state.set_session(registry.session(session));
+            state.set_winlink(Some(winlink));
+            state.set_window(Some(window_object));
+            state.set_pane(
+                window_object
+                    .active_key()
+                    .and_then(|key| registry.pane(key)),
+            );
+            (state, session, window, winlink.idx)
+        });
+        data.reserve_items(4);
+        data.set_target_keys(core, &state);
+        data.set_session_key(core, b"session", session);
+        data.set_window_key(core, b"window", window);
+        data.set_int(b"window_index", window_index);
+        data
+    }
+
+    fn add_find_state_items(&mut self, core: &CoreState, state: &FindState) {
+        let (session, window, pane, window_index) = core.with_registry(|registry| {
+            (
+                state
+                    .session_key()
+                    .filter(|&key| {
+                        registry
+                            .session(key)
+                            .is_some()
+                    }),
+                state
+                    .window_key()
+                    .filter(|&key| {
+                        registry
+                            .window_storage(key)
+                            .is_some()
+                    }),
+                state
+                    .pane_key()
+                    .filter(|&key| {
+                        registry
+                            .pane(key)
+                            .is_some()
+                    }),
+                state
+                    .winlink_key()
+                    .and_then(|key| registry.winlink(key))
+                    .map(|link| link.idx),
+            )
+        });
+        if let Some(session) = session {
+            self.set_session_key(core, b"session", session);
+        }
+        if let Some(window) = window {
+            self.set_window_key(core, b"window", window);
+        }
+        if let Some(index) = window_index.or((state.index != -1).then_some(state.index)) {
+            self.set_int(b"window_index", index);
+        }
+        if let Some(pane) = pane {
+            self.set_pane_key(core, b"pane", pane);
+        }
+    }
+
     /// Allocates an empty event under the legacy payload allocation policy.
     pub(crate) fn new() -> Box<Self> {
         Box::try_new(Self {
@@ -100,208 +215,209 @@ impl NotificationData {
         .unwrap_or_else(|_| events_out_of_memory(size_of::<Self>()))
     }
 
+    pub(super) fn reserve_items(&mut self, count: usize) {
+        self.items
+            .try_reserve(count)
+            .unwrap_or_else(|_| events_out_of_memory(size_of::<PayloadItem>()));
+    }
+
     /// Replaces the event target with typed registry identities retained until dispatch ends.
-    pub(crate) unsafe fn set_target(&mut self, state: &FindState) {
+    pub(crate) fn set_target_keys(&mut self, core: &CoreState, state: &FindState) {
         self.target = PayloadTarget::default();
-        let winlink = state.winlink();
-        let mut session = state.session();
-        let mut window = state.window();
-        if let Some(winlink) = winlink.as_ref() {
-            if session.is_null() {
-                session = winlink.session();
+        let (session, window, pane, window_index) = core.with_registry(|registry| {
+            let winlink = state
+                .winlink_key()
+                .and_then(|key| registry.winlink(key));
+            let session = state
+                .session_key()
+                .filter(|&key| {
+                    registry
+                        .session(key)
+                        .is_some()
+                });
+            let window = state
+                .window_key()
+                .filter(|&key| {
+                    registry
+                        .window_storage(key)
+                        .is_some()
+                });
+            let pane = state
+                .pane_key()
+                .filter(|&key| {
+                    registry
+                        .pane(key)
+                        .is_some()
+                });
+            (
+                session.or_else(|| winlink.and_then(WinLink::session_key)),
+                window.or_else(|| winlink.and_then(WinLink::window_key)),
+                pane,
+                winlink.map(|winlink| winlink.idx),
+            )
+        });
+        core.with_registry_mut(|registry| {
+            if let Some(key) = session {
+                registry
+                    .pin_session(key)
+                    .unwrap_or_else(|_| crate::fatalx!("failed to pin session"));
             }
-            if window.is_null() {
-                window = winlink.window();
+            if let Some(key) = window {
+                registry
+                    .pin_window(key)
+                    .unwrap_or_else(|_| crate::fatalx!("failed to pin window"));
             }
-            self.target
-                .window_index = Some(winlink.idx);
-        }
-        if let Some(session) = session.as_mut() {
-            let session = ptr::from_mut(session);
-            session_add_ref(session, c"event target".as_ptr());
-            let (core, key) = object_identity((*session).model, (*session).key);
-            self.target
-                .session = Some((core, key));
-        }
-        if let Some(window) = window.as_mut() {
-            let window = ptr::from_mut(window);
-            window_add_ref(window, c"event target".as_ptr());
-            let (core, key) = object_identity((*window).model, (*window).key);
-            self.target
-                .window = Some((core, key));
-        }
-        if let Some(pane) = state
-            .pane()
-            .as_mut()
-        {
-            let pane = ptr::from_mut(pane);
-            window_pane_add_ref(pane, c"event target".as_ptr());
-            let (core, key) = object_identity((*pane).model, (*pane).key);
-            self.target
-                .pane = Some((core, key));
-        }
+            if let Some(key) = pane {
+                registry
+                    .pin_pane(key)
+                    .unwrap_or_else(|_| crate::fatalx!("failed to pin pane"));
+            }
+        });
+        self.target = PayloadTarget {
+            cleanup: core.cleanup_token(),
+            session,
+            window,
+            pane,
+            window_index,
+        };
     }
 
     /// Stores C-string bytes under `key`; both end at their first NUL.
     pub(crate) fn set(&mut self, key: &[u8], value: impl AsRef<[u8]>) {
         let value = c_string_bytes(value.as_ref());
+        if let Ok(slot) = self.item_slot(key)
+            && let PayloadValue::String(stored) = &mut self.items[slot].value
+        {
+            stored.clear();
+            stored
+                .try_reserve(value.len())
+                .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"));
+            stored.extend_from_slice(value);
+            return;
+        }
         let value = payload_build_bytes(|out| out.bytes(value));
-        payload_set(self, key, PayloadValue::String(value.into()));
+        self.set_value(key, PayloadValue::String(value.into()));
     }
 
     /// Borrows the string stored under `key`.
     pub(crate) fn get(&self, key: &[u8]) -> Option<&BStr> {
-        match payload_find(self, key) {
+        match self.value(key) {
             Some(PayloadValue::String(value)) => Some(value.as_bstr()),
             _ => None,
         }
     }
 
     pub(crate) fn set_time(&mut self, key: &[u8], value: i64) {
-        payload_set(self, key, PayloadValue::Time(value));
+        self.set_value(key, PayloadValue::Time(value));
     }
 
     pub(crate) fn set_int(&mut self, key: &[u8], value: i32) {
-        payload_set(self, key, PayloadValue::Int(value));
+        self.set_value(key, PayloadValue::Int(value));
     }
 
     pub(crate) fn set_uint(&mut self, key: &[u8], value: u32) {
-        payload_set(self, key, PayloadValue::Uint(value));
+        self.set_value(key, PayloadValue::Uint(value));
     }
 
-    /// Retains `client` and stores it under `key`.
-    pub(crate) fn set_client(&mut self, key: &[u8], client: &mut Client) {
-        crate::app::server_client::server_client_add_ref(client);
-        let (core, key_value) = object_identity(client.core_handle, client.model_key);
-        payload_set(self, key, PayloadValue::Client(core, key_value));
+    pub(crate) fn set_client_key(&mut self, core: &CoreState, name: &[u8], key: ClientKey) {
+        core.with_registry_mut(|registry| registry.pin_client(key))
+            .unwrap_or_else(|_| crate::fatalx!("failed to pin client"));
+        self.set_value(name, PayloadValue::Client(key, core.cleanup_token()));
     }
 
-    pub(crate) fn client(&self, key: &[u8]) -> Option<*mut Client> {
-        match payload_find(self, key) {
-            // SAFETY: the value pins the client until the notification drops.
-            Some(PayloadValue::Client(core, key)) => unsafe {
-                Some(resolve_object(*core, *key, ModelRegistry::client))
-            },
+    /// The registry key of the client stored under `key`.
+    pub(crate) fn client_key(&self, key: &[u8]) -> Option<ClientKey> {
+        match self.value(key) {
+            Some(PayloadValue::Client(client, _)) => Some(*client),
             _ => None,
         }
     }
 
-    /// Retains `session` and stores it under `key`.
-    pub(crate) fn set_session(&mut self, key: &[u8], session: &Session) {
-        let session_pointer = ptr::from_ref(session).cast_mut();
-        // SAFETY: the borrowed session is live and registered while this value takes its pin.
-        unsafe { session_add_ref(session_pointer, c"event value".as_ptr()) };
-        let (core, key_value) = object_identity(session.model, session.key);
-        payload_set(self, key, PayloadValue::Session(core, key_value));
+    pub(crate) fn set_session_key(&mut self, core: &CoreState, name: &[u8], key: SessionKey) {
+        core.with_registry_mut(|registry| registry.pin_session(key))
+            .unwrap_or_else(|_| crate::fatalx!("failed to pin session"));
+        self.set_value(name, PayloadValue::Session(key, core.cleanup_token()));
     }
 
-    pub(crate) fn session(&self, key: &[u8]) -> Option<*mut Session> {
-        match payload_find(self, key) {
-            // SAFETY: the value pins the session until the notification drops.
-            Some(PayloadValue::Session(core, key)) => unsafe {
-                Some(resolve_object(*core, *key, ModelRegistry::session))
-            },
+    /// The registry key of the session stored under `key`.
+    pub(crate) fn session_key(&self, key: &[u8]) -> Option<SessionKey> {
+        match self.value(key) {
+            Some(PayloadValue::Session(session, _)) => Some(*session),
             _ => None,
         }
     }
 
-    /// Retains `window` and stores it under `key`.
-    pub(crate) fn set_window(&mut self, key: &[u8], window: &Window) {
-        let window_pointer = ptr::from_ref(window).cast_mut();
-        // SAFETY: the borrowed window is live and registered while this value takes its pin.
-        unsafe { window_add_ref(window_pointer, c"event value".as_ptr()) };
-        let (core, key_value) = object_identity(window.model, window.key);
-        payload_set(self, key, PayloadValue::Window(core, key_value));
+    pub(crate) fn set_window_key(&mut self, core: &CoreState, name: &[u8], key: WindowKey) {
+        core.with_registry_mut(|registry| registry.pin_window(key))
+            .unwrap_or_else(|_| crate::fatalx!("failed to pin window"));
+        self.set_value(name, PayloadValue::Window(key, core.cleanup_token()));
     }
 
-    pub(crate) fn window(&self, key: &[u8]) -> Option<*mut Window> {
-        match payload_find(self, key) {
-            // SAFETY: the value pins the window until the notification drops.
-            Some(PayloadValue::Window(core, key)) => unsafe {
-                Some(resolve_object(*core, *key, ModelRegistry::window))
-            },
+    /// The registry key of the window stored under `key`.
+    pub(crate) fn window_key(&self, key: &[u8]) -> Option<WindowKey> {
+        match self.value(key) {
+            Some(PayloadValue::Window(window, _)) => Some(*window),
             _ => None,
         }
     }
 
-    /// Retains `pane` and stores it under `key`.
-    pub(crate) fn set_pane(&mut self, key: &[u8], pane: &mut Pane) {
-        let pane_pointer = ptr::from_mut(pane);
-        // SAFETY: the borrowed pane is live and registered while this value takes its pin.
-        unsafe { window_pane_add_ref(pane_pointer, c"event value".as_ptr()) };
-        let (core, key_value) = object_identity(pane.model, pane.key);
-        payload_set(self, key, PayloadValue::Pane(core, key_value));
+    pub(crate) fn set_pane_key(&mut self, core: &CoreState, name: &[u8], key: PaneKey) {
+        core.with_registry_mut(|registry| registry.pin_pane(key))
+            .unwrap_or_else(|_| crate::fatalx!("failed to pin pane"));
+        self.set_value(name, PayloadValue::Pane(key, core.cleanup_token()));
     }
 
-    pub(crate) fn pane(&self, key: &[u8]) -> Option<*mut Pane> {
-        match payload_find(self, key) {
-            // SAFETY: the value pins the pane until the notification drops.
-            Some(PayloadValue::Pane(core, key)) => unsafe {
-                Some(resolve_object(*core, *key, ModelRegistry::pane))
-            },
+    /// The registry key of the pane stored under `key`.
+    pub(crate) fn pane_key(&self, key: &[u8]) -> Option<PaneKey> {
+        match self.value(key) {
+            Some(PayloadValue::Pane(pane, _)) => Some(*pane),
             _ => None,
         }
     }
 
-    pub(crate) fn set_pointer<T>(&mut self, key: &[u8], pointer: *mut T, release: Option<Box<dyn FnOnce()>>) {
-        payload_set(
-            self,
-            key,
-            PayloadValue::Pointer {
-                ptr: pointer.cast(),
-                release,
-            },
-        );
+    pub(super) fn set_hook_monitor(&mut self, monitor: &Rc<HookMonitorState>) {
+        self.set_value(b"_hooks_monitor", PayloadValue::HookMonitor(Rc::clone(monitor)));
     }
 
     pub(crate) fn set_queue_item(&mut self, item: QueueItemId) {
-        payload_set(self, b"_cmdq_item", PayloadValue::QueueItem(item));
+        self.set_value(b"_cmdq_item", PayloadValue::QueueItem(item));
     }
 
     pub(crate) fn queue_item(&self) -> Option<QueueItemId> {
-        match payload_find(self, b"_cmdq_item") {
+        match self.value(b"_cmdq_item") {
             Some(PayloadValue::QueueItem(id)) => Some(*id),
             _ => None,
         }
     }
 
-    pub(crate) fn pointer<T>(&self, key: &[u8]) -> Option<*mut T> {
-        match payload_find(self, key) {
-            Some(PayloadValue::Pointer {
-                ptr,
-                ..
-            }) => Some(ptr.cast()),
+    pub(super) fn hook_monitor(&self) -> Option<&Rc<HookMonitorState>> {
+        match self.value(b"_hooks_monitor") {
+            Some(PayloadValue::HookMonitor(monitor)) => Some(monitor),
             _ => None,
         }
     }
 
     /// Visits public items in bytewise key order.
-    pub(crate) fn visit_public(&self, mut visit: impl FnMut(&BStr, &[u8])) {
+    pub(crate) fn visit_public(&self, core: &CoreState, mut visit: impl FnMut(&BStr, &[u8])) {
         for item in &self.items {
             if !item.is_public() {
                 continue;
             }
-            let printed = payload_value_bytes(&item.value);
+            if let PayloadValue::String(value) = &item.value {
+                visit(
+                    item.name
+                        .as_bstr(),
+                    value,
+                );
+                continue;
+            }
+            let printed = payload_value_bytes(core, &item.value);
             visit(
                 item.name
                     .as_bstr(),
                 c_string_bytes(&printed),
             );
         }
-    }
-
-    /// Publishes public items under one byte prefix.
-    pub(crate) unsafe fn add_formats(&self, tree: *mut FormatTree, prefix: &[u8]) {
-        payload_add_formats(self, tree, c_string_bytes(prefix));
-    }
-
-    /// Reconstructs the retained find target for a hook invocation.
-    pub(crate) unsafe fn get_target(&self, state: &mut FindState) -> bool {
-        payload_get_target(self, state)
-    }
-
-    pub(crate) fn log_bytes(&self) -> Vec<u8> {
-        payload_log_bytes(self)
     }
 }
 
@@ -427,47 +543,32 @@ enum PayloadValue {
     Time(i64),
     Int(i32),
     Uint(u32),
-    Client(CoreHandle, ClientKey),
-    Session(CoreHandle, SessionKey),
-    Window(CoreHandle, WindowKey),
-    Pane(CoreHandle, PaneKey),
+    Client(ClientKey, Weak<CoreState>),
+    Session(SessionKey, Weak<CoreState>),
+    Window(WindowKey, Weak<CoreState>),
+    Pane(PaneKey, Weak<CoreState>),
     QueueItem(QueueItemId),
-    Pointer {
-        ptr: *mut c_void,
-        release: Option<Box<dyn FnOnce()>>,
-    },
+    HookMonitor(Rc<HookMonitorState>),
 }
 
 impl Drop for PayloadValue {
     fn drop(&mut self) {
-        // SAFETY: object values retain their registry object until this destructor releases it.
-        unsafe {
-            match self {
-                Self::Client(core, key) => {
-                    server_client_unref(resolve_object(*core, *key, ModelRegistry::client))
-                }
-                Self::Session(core, key) => {
-                    let session = resolve_object(*core, *key, ModelRegistry::session);
-                    session_remove_ref(session, c"event value".as_ptr());
-                }
-                Self::Window(core, key) => {
-                    let window = resolve_object(*core, *key, ModelRegistry::window);
-                    window_remove_ref(window, c"event value".as_ptr());
-                }
-                Self::Pane(core, key) => {
-                    let pane = resolve_object(*core, *key, ModelRegistry::pane);
-                    window_pane_remove_ref(pane, c"event value".as_ptr());
-                }
-                Self::Pointer {
-                    release,
-                    ..
-                } => {
-                    if let Some(release) = release.take() {
-                        release();
-                    }
-                }
-                Self::String(_) | Self::Time(_) | Self::Int(_) | Self::Uint(_) | Self::QueueItem(_) => {}
-            }
+        let cleanup = match self {
+            Self::Client(_, cleanup)
+            | Self::Session(_, cleanup)
+            | Self::Window(_, cleanup)
+            | Self::Pane(_, cleanup) => cleanup,
+            _ => return,
+        };
+        let Some(core) = cleanup.upgrade() else { return };
+        match self {
+            Self::Client(key, _) => server_client_unref(&core, *key),
+            Self::Session(key, _) => core
+                .sessions()
+                .unpin(*key, b"event value"),
+            Self::Window(key, _) => window_remove_ref(&core, *key, b"event value"),
+            Self::Pane(key, _) => window_pane_remove_ref(&core, *key, b"event value"),
+            _ => unreachable!(),
         }
     }
 }
@@ -478,246 +579,242 @@ fn payload_build_bytes(build: impl FnOnce(&mut ByteWriter)) -> Vec<u8> {
     try_build_bytes(build).unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"))
 }
 
-unsafe fn payload_get_target(payload: &NotificationData, state: &mut FindState) -> bool {
-    let stored = &payload.target;
-    let session = match stored.session {
-        Some((core, key)) => resolve_object(core, key, ModelRegistry::session),
-        None => ptr::null_mut(),
-    };
-    let window = match stored.window {
-        Some((core, key)) => resolve_object(core, key, ModelRegistry::window),
-        None => ptr::null_mut(),
-    };
-    let pane = match stored.pane {
-        Some((core, key)) => resolve_object(core, key, ModelRegistry::pane),
-        None => ptr::null_mut(),
-    };
-    let mut winlink: *mut WinLink = ptr::null_mut();
-    let flags = state.flags;
-    if let Some(window_index) = stored.window_index
-        && !session.is_null()
-        && !window.is_null()
-        && session_alive(session) != 0
-    {
-        winlink = winlink_find_by_index(&raw mut (*session).windows, window_index);
-        if let Some(found) = winlink.as_ref()
-            && found.window() != window
-        {
-            winlink = ptr::null_mut();
-        }
-    }
-    cmd_find_clear_state(state, flags);
-    state.set_session(session.as_ref());
-    state.set_window(window.as_ref());
-    state.set_pane(pane.as_ref());
-    state.set_winlink(winlink.as_ref());
-    state.index = if !winlink.is_null() { (*winlink).idx } else { -1 };
-    if cmd_find_valid_state(state) != 0 {
-        return true;
-    }
-    if let Some(link) = winlink.as_ref()
-        && !pane.is_null()
-        && window_has_pane(link.window(), pane) != 0
-    {
-        cmd_find_from_winlink_pane(state, winlink, pane, flags);
-        if cmd_find_valid_state(state) != 0 {
-            return true;
-        }
-    }
-    if !pane.is_null() && cmd_find_from_pane(state, pane, flags) == 0 && cmd_find_valid_state(state) != 0 {
-        return true;
-    }
-    if !winlink.is_null() {
-        cmd_find_from_winlink(state, winlink, flags);
-        if cmd_find_valid_state(state) != 0 {
-            return true;
-        }
-    }
-    if !session.is_null()
-        && !window.is_null()
-        && session_alive(session) != 0
-        && cmd_find_from_session_window(state, session, window, flags) == 0
-        && cmd_find_valid_state(state) != 0
-    {
-        return true;
-    }
-    if !session.is_null() && session_alive(session) != 0 {
-        cmd_find_from_session(state, session, flags);
-        if cmd_find_valid_state(state) != 0 {
-            return true;
-        }
-    }
-    if cmd_find_from_nothing(state, flags) == 0 {
-        return true;
-    }
-    cmd_find_clear_state(state, flags);
-    false
-}
-
-/// Stores `value` under `name`, replacing whatever was there.
-fn payload_set(payload: &mut NotificationData, name: &[u8], value: PayloadValue) {
-    let name = events_own(name);
-
-    // Step 1: install the new value and take the replaced one out of the
-    // payload.
-    let replaced = payload_install(payload, name, value);
-
-    // Step 2: release it only once the payload is no longer borrowed, so a
-    // pointer's free callback cannot reach a payload that is mid-update.
-    drop(replaced);
-}
-
-fn payload_install(payload: &mut NotificationData, name: BString, value: PayloadValue) -> Option<PayloadValue> {
-    let slot = payload
-        .items
-        .binary_search_by(|item| {
-            item.name
-                .cmp(&name)
+impl NotificationData {
+    /// Reconstructs the retained find target for a hook invocation.
+    pub(crate) fn get_target(&self, core: &CoreState, state: &mut FindState) -> bool {
+        let stored = &self.target;
+        let session = stored.session;
+        let window = stored.window;
+        let pane = stored.pane;
+        let flags = state.flags;
+        cmd_find_clear_state(state, flags);
+        let (alive, winlink, pane_in_window) = core.with_registry(|registry| {
+            let alive = session.is_some_and(|key| {
+                registry
+                    .session_records()
+                    .is_alive(key)
+            });
+            let winlink = if alive {
+                session
+                    .and_then(|key| registry.session(key))
+                    .and_then(|session| session.winlink_at_index(stored.window_index?))
+                    .filter(|&key| {
+                        registry
+                            .winlink(key)
+                            .and_then(WinLink::window_key)
+                            == window
+                    })
+            } else {
+                None
+            };
+            state.set_session(session.and_then(|key| registry.session(key)));
+            state.set_window(window.and_then(|key| registry.window(key)));
+            state.set_pane(pane.and_then(|key| registry.pane(key)));
+            state.set_winlink(winlink.and_then(|key| registry.winlink(key)));
+            state.index = winlink
+                .and_then(|key| registry.winlink(key))
+                .map_or(-1, |link| link.idx);
+            let pane_in_window = pane.is_some_and(|pane| {
+                window
+                    .and_then(|key| registry.window(key))
+                    .is_some_and(|window| window.has_pane(pane))
+            });
+            (alive, winlink, pane_in_window)
         });
-    match slot {
-        Ok(slot) => Some(mem::replace(&mut payload.items[slot].value, value)),
-        Err(slot) => {
-            payload
-                .items
-                .try_reserve(1)
-                .unwrap_or_else(|_| events_out_of_memory(size_of::<PayloadItem>()));
-            payload
-                .items
-                .insert(
-                    slot,
-                    PayloadItem {
-                        name,
-                        value,
-                    },
-                );
-            None
+        if state.is_valid(core) {
+            return true;
         }
+        if let (Some(winlink), Some(pane)) = (winlink, pane)
+            && pane_in_window
+        {
+            state.fill_from_winlink_pane(core, winlink, pane, flags);
+            if state.is_valid(core) {
+                return true;
+            }
+        }
+        if let Some(pane) = pane
+            && state.fill_from_pane(core, pane, flags)
+            && state.is_valid(core)
+        {
+            return true;
+        }
+        if let Some(winlink) = winlink {
+            state.fill_from_winlink(core, winlink, flags);
+            if state.is_valid(core) {
+                return true;
+            }
+        }
+        if let (Some(session), Some(window)) = (session, window)
+            && alive
+            && state.fill_from_session_window(core, session, window, flags)
+            && state.is_valid(core)
+        {
+            return true;
+        }
+        if let Some(session) = session
+            && alive
+        {
+            state.fill_from_session(core, session, flags);
+            if state.is_valid(core) {
+                return true;
+            }
+        }
+        if state.fill_from_nothing(core, flags) {
+            return true;
+        }
+        cmd_find_clear_state(state, flags);
+        false
     }
-}
 
-/// The value stored under `name`, borrowed from the payload for as long as the
-/// caller holds it.
-fn payload_find<'a>(payload: &'a NotificationData, name: &[u8]) -> Option<&'a PayloadValue> {
-    let name = c_string_bytes(name);
-    let slot = payload
-        .items
-        .binary_search_by(|item| {
-            item.name
-                .as_slice()
-                .cmp(name)
-        })
-        .ok()?;
-    Some(&payload.items[slot].value)
+    /// Stores `value` under `name`, releasing the previous retained value after installation.
+    fn set_value(&mut self, name: &[u8], value: PayloadValue) {
+        let name = c_string_bytes(name);
+        let slot = self.item_slot(name);
+        let replaced = match slot {
+            Ok(slot) => Some(mem::replace(&mut self.items[slot].value, value)),
+            Err(slot) => {
+                self.items
+                    .try_reserve(1)
+                    .unwrap_or_else(|_| events_out_of_memory(size_of::<PayloadItem>()));
+                self.items
+                    .insert(
+                        slot,
+                        PayloadItem {
+                            name: events_own(name),
+                            value,
+                        },
+                    );
+                None
+            }
+        };
+        drop(replaced);
+    }
+
+    /// The value stored under `name`, borrowed from the payload for as long as the
+    /// caller holds it.
+    fn value(&self, name: &[u8]) -> Option<&PayloadValue> {
+        let slot = self
+            .item_slot(name)
+            .ok()?;
+        Some(&self.items[slot].value)
+    }
+
+    fn item_slot(&self, name: &[u8]) -> Result<usize, usize> {
+        let name = c_string_bytes(name);
+        self.items
+            .binary_search_by(|item| {
+                item.name
+                    .as_slice()
+                    .cmp(name)
+            })
+    }
 }
 
 /// Appends the bytes this value prints as.
-fn payload_append_value(out: &mut ByteWriter, value: &PayloadValue) {
-    // SAFETY: object values pin their registry objects for the notification's lifetime.
-    unsafe {
-        match value {
-            PayloadValue::String(text) => out.bytes(text.as_slice()),
-            PayloadValue::Time(time) => write!(out, "{time}"),
-            PayloadValue::Int(number) => write!(out, "{number}"),
-            PayloadValue::Uint(number) => write!(out, "{number}"),
-            PayloadValue::Client(core, key) => {
-                out.bytes((*resolve_object(*core, *key, ModelRegistry::client)).name())
+fn payload_append_value(core: &CoreState, out: &mut ByteWriter, value: &PayloadValue) {
+    match value {
+        PayloadValue::String(text) => out.bytes(text.as_slice()),
+        PayloadValue::Time(time) => write!(out, "{time}"),
+        PayloadValue::Int(number) => write!(out, "{number}"),
+        PayloadValue::Uint(number) => write!(out, "{number}"),
+        PayloadValue::Client(key, _) => {
+            read_object(core, *key, ModelRegistry::client, |client| out.bytes(client.name()));
+        }
+        // The id types already carry the `$`, `@` and `%` sigils a consumer
+        // reads them by.
+        PayloadValue::Session(key, _) => {
+            let id = read_object(core, *key, ModelRegistry::session, |session| session.id);
+            write!(out, "{id}");
+        }
+        PayloadValue::Window(key, _) => {
+            let id = read_object(core, *key, ModelRegistry::window, |window| window.id);
+            write!(out, "{id}");
+        }
+        PayloadValue::Pane(key, _) => {
+            let id = read_object(core, *key, ModelRegistry::pane, |pane| pane.id);
+            write!(out, "{id}");
+        }
+        PayloadValue::QueueItem(id) => write!(out, "{id:?}"),
+        PayloadValue::HookMonitor(monitor) => write!(out, "{:p}", Rc::as_ptr(monitor)),
+    }
+}
+
+fn payload_value_bytes(core: &CoreState, value: &PayloadValue) -> Vec<u8> {
+    payload_build_bytes(|out| payload_append_value(core, out, value))
+}
+
+impl NotificationData {
+    /// Publishes public items under one byte prefix.
+    pub(crate) fn add_formats(&self, tree: &mut FormatTree, prefix: &[u8]) {
+        let prefix = c_string_bytes(prefix);
+        let mut format_name = Vec::new();
+        for item in &self.items {
+            if !item.is_public() {
+                continue;
             }
-            // The id types already carry the `$`, `@` and `%` sigils a consumer
-            // reads them by.
-            PayloadValue::Session(core, key) => {
-                write!(out, "{}", (*resolve_object(*core, *key, ModelRegistry::session)).id)
-            }
-            PayloadValue::Window(core, key) => {
-                write!(out, "{}", (*resolve_object(*core, *key, ModelRegistry::window)).id)
-            }
-            PayloadValue::Pane(core, key) => {
-                write!(out, "{}", (*resolve_object(*core, *key, ModelRegistry::pane)).id)
-            }
-            PayloadValue::QueueItem(id) => {
-                let core = crate::app::core::current_core().state();
-                if core
-                    .find_waiting(*id)
-                    .is_some()
+            let key = item
+                .name
+                .as_slice();
+            format_name.clear();
+            format_name
+                .try_reserve(prefix.len() + key.len() + 5)
+                .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::ENOMEM, "xvasprintf"));
+            format_name.extend_from_slice(prefix);
+            format_name.extend_from_slice(key);
+            let value = payload_value_bytes(tree.core(), &item.value);
+            tree.add_owned(&format_name, value.into());
+
+            // A session or window is published by id, which does not carry the
+            // name a user typed, so that goes beside it.
+            let object_name = match &item.value {
+                PayloadValue::Session(key, _) => {
+                    read_object(tree.core(), *key, ModelRegistry::session, |session| {
+                        session
+                            .name
+                            .clone()
+                    })
+                }
+                PayloadValue::Window(key, _) => {
+                    read_object(tree.core(), *key, ModelRegistry::window, |window| {
+                        window
+                            .name
+                            .clone()
+                    })
+                }
+                _ => continue,
+            };
+            format_name.extend_from_slice(b"_name");
+            tree.add_owned(&format_name, object_name);
+        }
+    }
+
+    pub(crate) fn log_bytes(&self, core: &CoreState) -> Vec<u8> {
+        payload_build_bytes(|out| {
+            let items = self
+                .items
+                .iter();
+            for (index, item) in items.enumerate() {
+                if index != 0 {
+                    out.bytes(b", ");
+                }
+                out.bytes(
+                    item.name
+                        .as_slice(),
+                );
+                out.bytes(b"=");
+                if let PayloadValue::QueueItem(id) = &item.value
+                    && core
+                        .command_queues()
+                        .find_waiting(*id)
+                        .is_none()
                 {
-                    write!(out, "{id:?}");
-                } else {
                     out.bytes(b"(nil)");
+                } else {
+                    payload_append_value(core, out, &item.value);
                 }
             }
-            PayloadValue::Pointer {
-                ptr,
-                ..
-            } => payload_append_pointer(out, *ptr),
-        }
+        })
     }
-}
-
-fn payload_append_pointer(out: &mut ByteWriter, pointer: *mut c_void) {
-    if pointer.is_null() {
-        out.bytes(b"(nil)");
-    } else {
-        write!(out, "{pointer:p}");
-    }
-}
-
-fn payload_value_bytes(value: &PayloadValue) -> Vec<u8> {
-    payload_build_bytes(|out| payload_append_value(out, value))
-}
-
-unsafe fn payload_add_formats(payload: &NotificationData, ft: *mut FormatTree, prefix: &[u8]) {
-    // SAFETY: the caller owns the format tree for the duration of this publication.
-    let tree = &mut *ft;
-    for item in &payload.items {
-        if !item.is_public() {
-            continue;
-        }
-        let key = item
-            .name
-            .as_slice();
-        let name = payload_build_bytes(|out| {
-            out.bytes(prefix);
-            out.bytes(key);
-        });
-        let value = payload_value_bytes(&item.value);
-        tree.add_owned(&name, value.into());
-
-        // A session or window is published by id, which does not carry the
-        // name a user typed, so that goes beside it.
-        let object_name = match &item.value {
-            PayloadValue::Session(core, key) => (*resolve_object(*core, *key, ModelRegistry::session))
-                .name
-                .as_slice(),
-            PayloadValue::Window(core, key) => (*resolve_object(*core, *key, ModelRegistry::window))
-                .name
-                .as_slice(),
-            _ => continue,
-        };
-        let name = payload_build_bytes(|out| {
-            out.bytes(prefix);
-            out.bytes(key);
-            out.bytes(b"_name");
-        });
-        tree.add(&name, |message| message.bytes(object_name));
-    }
-}
-
-fn payload_log_bytes(payload: &NotificationData) -> Vec<u8> {
-    payload_build_bytes(|out| {
-        let items = payload
-            .items
-            .iter();
-        for (index, item) in items.enumerate() {
-            if index != 0 {
-                out.bytes(b", ");
-            }
-            out.bytes(
-                item.name
-                    .as_slice(),
-            );
-            out.bytes(b"=");
-            payload_append_value(out, &item.value);
-        }
-    })
 }
 
 #[cfg(test)]
@@ -729,62 +826,58 @@ mod tests {
     //! start above zero: reaching zero is the owning module's business, not the
     //! payload's.
 
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
+    use crate::app::server_client::Client;
     use crate::mux::PaneId;
+    use crate::mux::session::fixtures::register_session;
+    use crate::mux::window::Pane;
 
     use super::*;
 
     /// Typed readers for looking inside a payload; consumers walk it instead.
     impl NotificationData {
-        fn printed(&self, name: &[u8]) -> Option<Vec<u8>> {
-            payload_find(self, name).map(payload_value_bytes)
+        fn printed(&self, core: &CoreState, name: &[u8]) -> Option<Vec<u8>> {
+            self.value(name)
+                .map(|value| payload_value_bytes(core, value))
         }
 
         fn time(&self, name: &[u8]) -> Option<i64> {
-            match payload_find(self, name) {
+            match self.value(name) {
                 Some(PayloadValue::Time(value)) => Some(*value),
                 _ => None,
             }
         }
 
         fn int(&self, name: &[u8]) -> Option<i32> {
-            match payload_find(self, name) {
+            match self.value(name) {
                 Some(PayloadValue::Int(value)) => Some(*value),
                 _ => None,
             }
         }
 
         fn uint(&self, name: &[u8]) -> Option<u32> {
-            match payload_find(self, name) {
+            match self.value(name) {
                 Some(PayloadValue::Uint(value)) => Some(*value),
                 _ => None,
             }
         }
     }
 
-    macro_rules! pane_reference_count {
-        ($pane:expr) => {{
-            let pane = &*$pane;
-            let model = pane.model.expect("registered test pane has no model");
-            let key = pane.key.expect("registered test pane has no key");
-            model.with_registry(|registry| registry.pane_pins(key)).expect("test pane disappeared")
-        }};
+    fn pane_reference_count(core: &CoreState, pane: PaneKey) -> usize {
+        core.with_registry(|registry| registry.pane_pins(pane))
+            .expect("test pane disappeared")
     }
 
-    fn test_session(id: u32, name: &'static [u8], references: usize) -> *mut Session {
-        let core = Box::leak(Box::new(crate::app::core::CoreState::new()));
-        unsafe { crate::mux::session::session_test_fixture(core.handle(), id, name, references) }
+    fn session_reference_count(core: &CoreState, session: SessionKey) -> usize {
+        core.with_registry(|registry| registry.session_pins(session))
+            .expect("test session disappeared")
     }
 
-    unsafe fn test_pane(id: u32, references: usize) -> *mut Pane {
-        let core = Box::leak(Box::new(crate::app::core::CoreState::new()));
+    fn test_pane(core: &CoreState, id: u32, references: usize) -> PaneKey {
         let model = core.handle();
         let mut owner = Box::new(Pane::empty());
         owner.id = PaneId::new(id);
         owner.model = Some(model);
-        let pane_pointer = owner.as_mut() as *mut Pane;
-        let key = model.with_registry(|registry| {
+        core.with_registry_mut(|registry| {
             let key = registry
                 .try_insert_pane(owner)
                 .unwrap_or_else(|_| panic!("test pane registry is full"));
@@ -805,52 +898,198 @@ mod tests {
                     .unpin_pane(key)
                     .expect("failed to unpin test pane");
             }
+            debug_assert_eq!(
+                registry
+                    .pane(key)
+                    .expect("new test pane disappeared")
+                    .key,
+                Some(key)
+            );
             key
-        });
-        debug_assert_eq!((*pane_pointer).key, Some(key));
-        pane_pointer
+        })
     }
 
-    fn test_client(name: &[u8], references: usize) -> *mut Client {
-        let core = Box::leak(Box::new(crate::app::core::CoreState::new()));
-        let model = core.handle();
+    fn test_client(core: &CoreState, name: &[u8], references: usize) -> ClientKey {
         let mut owner = Box::new(Client::empty());
         owner.name = Some(BString::from(name));
-        owner.core_handle = Some(model);
-        let client_pointer = owner.as_mut() as *mut Client;
-        unsafe {
-            let key = model
-                .with_registry(|registry| registry.try_insert_client(owner))
+        owner.core_handle = Some(core.handle());
+        core.with_registry_mut(|registry| {
+            let key = registry
+                .try_insert_client(owner)
                 .unwrap_or_else(|_| panic!("test client registry is full"));
-            (*client_pointer).model_key = Some(key);
+            registry
+                .client_mut(key)
+                .unwrap()
+                .model_key = Some(key);
             for _ in 1..references {
-                model
-                    .with_registry(|registry| registry.pin_client(key))
+                registry
+                    .pin_client(key)
                     .expect("failed to pin test client");
             }
-        }
-        client_pointer
+            key
+        })
     }
 
     /// What a named item prints as. The payload hands the value over, so it is
     /// released by going out of scope here rather than by a free the caller owes.
-    fn printed_bytes(payload: &NotificationData, name: &[u8]) -> Vec<u8> {
+    fn printed_bytes(core: &CoreState, payload: &NotificationData, name: &[u8]) -> Vec<u8> {
         payload
-            .printed(name)
+            .printed(core, name)
             .expect("the payload has an item under this name")
-            .to_vec()
     }
 
-    fn visited(payload: &NotificationData) -> Vec<(BString, Vec<u8>)> {
+    fn visited(core: &CoreState, payload: &NotificationData) -> Vec<(BString, Vec<u8>)> {
         let mut items = Vec::new();
-        payload.visit_public(|name, value| {
+        payload.visit_public(core, |name, value| {
             items.push((name.to_owned(), value.to_vec()));
         });
         items
     }
 
+    mod constructors {
+        use super::*;
+
+        /// Given an existing target pin, when the target becomes empty, then only that pin is released.
+        #[test]
+        fn clearing_the_target_releases_its_pin_but_keeps_public_items() {
+            // Given
+            let core = CoreState::shared();
+            let key = register_session(&core, 43, b"retained-\xff", 3);
+            let target = core.with_registry(|registry| {
+                let mut target = FindState::default();
+                target.set_session(registry.session(key));
+                target
+            });
+            let mut payload = NotificationData::new();
+            payload.set_target_keys(&core, &target);
+            payload.set_session_key(&core, b"session", key);
+            assert_eq!(core.with_registry(|registry| registry.session_pins(key)), Some(5));
+
+            // When
+            payload.set_target_keys(&core, &FindState::default());
+
+            // Then
+            assert_eq!(core.with_registry(|registry| registry.session_pins(key)), Some(4));
+            assert_eq!(printed_bytes(&core, &payload, b"session"), b"$43");
+            drop(payload);
+            assert_eq!(core.with_registry(|registry| registry.session_pins(key)), Some(3));
+        }
+
+        /// Given an unindexed retained session, when its close payload is built,
+        /// then the session id is public and its pin lasts exactly as long as the payload.
+        #[test]
+        fn closed_session_payload_keeps_the_id_and_one_pin() {
+            // Given
+            let core = crate::app::core::test_core();
+            let session = register_session(&core, 42, b"closed-\xff", 3);
+
+            // When
+            let data = NotificationData::for_session(&core, session);
+            let mut notification = Notification::SessionClosed(data);
+            notification.prepare();
+
+            // Then
+            assert_eq!(
+                visited(&core, notification.data()),
+                [
+                    (BString::from(b"event"), b"session-closed".to_vec()),
+                    (BString::from(b"session"), b"$42".to_vec()),
+                ]
+            );
+            assert_eq!(session_reference_count(&core, session), 4);
+            drop(notification);
+            assert_eq!(session_reference_count(&core, session), 3);
+        }
+    }
+
+    mod cleanup {
+        use super::*;
+
+        /// A registered pane with one fixture pin besides its own lifetime pin.
+        fn retained_pane(core: &CoreState) -> (PaneKey, FindState) {
+            core.with_registry_mut(|registry| {
+                let mut pane = Box::new(Pane::empty());
+                pane.model = Some(core.handle());
+                let key = registry
+                    .try_insert_pane(pane)
+                    .unwrap_or_else(|_| panic!("pane registry full"));
+                let pane = registry
+                    .pane_mut(key)
+                    .unwrap();
+                pane.key = Some(key);
+                let mut target = FindState::default();
+                target.set_pane(Some(pane));
+                assert_eq!(registry.pin_pane(key), Ok(2));
+                (key, target)
+            })
+        }
+
+        /// Given retained target and value pins, when their root is already gone, then dropping is inert.
+        #[test]
+        fn payload_outliving_its_owner_does_not_access_the_root() {
+            // Given
+            let core = CoreState::shared();
+            let cleanup = core.cleanup_token();
+            let (key, target) = retained_pane(&core);
+            let mut payload = NotificationData::new();
+            payload.set_target_keys(&core, &target);
+            payload.set_pane_key(&core, b"pane", key);
+            assert_eq!(core.with_registry(|registry| registry.pane_pins(key)), Some(4));
+
+            // When
+            drop(core);
+
+            // Then
+            assert!(
+                cleanup
+                    .upgrade()
+                    .is_none(),
+                "payload kept the root alive"
+            );
+            drop(payload);
+        }
+
+        /// Given a sink owning a payload, when the driver shuts down, then both pins release before the root.
+        #[test]
+        fn shutdown_drains_captured_payloads_while_the_owner_is_strong() {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let mut driver = crate::app::driver::RoleDriver::start(crate::app::core::test_core()).unwrap();
+                let core = driver
+                    .io_context()
+                    .core();
+                let (key, target) = retained_pane(core);
+                let mut payload = NotificationData::new();
+                payload.set_target_keys(core, &target);
+                payload.set_pane_key(core, b"pane", key);
+                core.events()
+                    .add_sink(b"cleanup", move |_| {
+                        let _ = &payload;
+                    });
+                assert_eq!(core.with_registry(|registry| registry.pane_pins(key)), Some(4));
+
+                // When
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+
+                // Then
+                assert_eq!(
+                    driver
+                        .io_context()
+                        .core()
+                        .with_registry(|registry| registry.pane_pins(key)),
+                    Some(2)
+                );
+            })
+            .unwrap();
+        }
+    }
+
     #[test]
     fn notification_kind_installs_the_event_item_without_losing_empty_values() {
+        let core = CoreState::new();
         let mut data = NotificationData::new();
         data.set(b"pane", b"");
 
@@ -863,29 +1102,77 @@ mod tests {
         assert_eq!(payload.get(b"pane"), Some(b"".as_bstr()));
         assert_eq!(payload.get(b"missing"), None);
         assert_eq!(
-            visited(&payload),
+            visited(&core, payload),
             [(BString::from(b"event"), b"pane-mode-changed".to_vec()), (BString::from(b"pane"), Vec::new()),]
         );
     }
 
     #[test]
     fn typed_target_retains_its_registry_object_until_the_event_drops() {
-        unsafe {
-            let session = test_session(21, b"target-session", 4);
+        let core = CoreState::shared();
+        let session = register_session(&core, 21, b"target-session", 4);
+        let state = core.with_registry(|registry| {
             let mut state = FindState::default();
-            state.set_session(session.as_ref());
+            state.set_session(registry.session(session));
+            state
+        });
 
-            let mut data = NotificationData::new();
-            data.set_target(&state);
-            assert_eq!(crate::mux::session::session_test_reference_count(session), 5);
+        let mut data = NotificationData::new();
+        data.set_target_keys(&core, &state);
+        assert_eq!(core.with_registry(|registry| registry.session_pins(session)), Some(5));
 
-            drop(data);
-            assert_eq!(crate::mux::session::session_test_reference_count(session), 4);
-        }
+        drop(data);
+        assert_eq!(core.with_registry(|registry| registry.session_pins(session)), Some(4));
+    }
+
+    #[test]
+    fn replacing_string_reuses_its_name_value_and_item_storage() {
+        let mut payload = NotificationData::new();
+        payload.set(b"text", b"long first value");
+        let name_address = payload.items[0]
+            .name
+            .as_ptr();
+        let value_address = payload
+            .get(b"text")
+            .unwrap()
+            .as_ptr();
+        let capacity = payload
+            .items
+            .capacity();
+        payload.set(b"text\0ignored", b"short\0ignored");
+        assert_eq!(
+            payload.items[0]
+                .name
+                .as_ptr(),
+            name_address
+        );
+        assert_eq!(
+            payload
+                .get(b"text")
+                .unwrap()
+                .as_ptr(),
+            value_address
+        );
+        assert_eq!(
+            payload
+                .items
+                .capacity(),
+            capacity
+        );
+        assert_eq!(payload.get(b"text"), Some(b"short".as_bstr()));
+    }
+
+    #[test]
+    fn queue_item_logging_uses_the_supplied_root_without_an_installed_role() {
+        let core = CoreState::new();
+        let mut payload = NotificationData::new();
+        payload.set_queue_item(QueueItemId::from_raw(1));
+        assert_eq!(payload.log_bytes(&core), b"_cmdq_item=(nil)");
     }
 
     #[test]
     fn payload_printing_preserves_raw_empty_scalar_and_key_order_bytes() {
+        let core = CoreState::new();
         let mut ep = NotificationData::new();
         let raw = [0xff_u8, b'=', 0];
         let payload = &mut *ep;
@@ -895,8 +1182,6 @@ mod tests {
         payload.set_time(b"middle", i64::MIN);
         payload.set(b"empty", b"");
         payload.set_int(b"a", i32::MIN);
-        payload.set_pointer(b"pointer", 0x1234_usize as *mut c_void, None);
-        payload.set_pointer(b"null", ptr::null_mut::<c_void>(), None);
 
         assert_eq!(payload.get(b"raw"), Some(raw[..2].as_bstr()));
         assert_eq!(payload.get(b"empty"), Some(b"".as_bstr()));
@@ -904,47 +1189,43 @@ mod tests {
         assert_eq!(payload.time(b"middle"), Some(i64::MIN));
         assert_eq!(payload.int(b"a"), Some(i32::MIN));
         assert_eq!(payload.uint(b"z"), Some(u32::MAX));
-        assert_eq!(payload.pointer(b"pointer"), Some(0x1234_usize as *mut c_void));
-        assert_eq!(payload.pointer::<c_void>(b"absent"), None);
-        assert_eq!(printed_bytes(payload, b"raw"), &raw[..2]);
+        assert_eq!(printed_bytes(&core, payload, b"raw"), &raw[..2]);
         assert_eq!(
             payload
-                .printed(b"raw")
+                .printed(&core, b"raw")
                 .as_ref()
                 .map(|value| value
                     .as_slice()
                     .as_bstr()),
             Some(raw[..2].as_bstr())
         );
-        assert_eq!(printed_bytes(payload, b"empty"), b"");
+        assert_eq!(printed_bytes(&core, payload, b"empty"), b"");
         assert!(
             payload
-                .printed(b"absent")
+                .printed(&core, b"absent")
                 .is_none(),
             "a missing item must stay distinguishable from one that prints as nothing"
         );
         assert_eq!(
-            printed_bytes(payload, b"middle"),
+            printed_bytes(&core, payload, b"middle"),
             i64::MIN
                 .to_string()
                 .as_bytes()
         );
         assert_eq!(
-            printed_bytes(payload, b"a"),
+            printed_bytes(&core, payload, b"a"),
             i32::MIN
                 .to_string()
                 .as_bytes()
         );
         assert_eq!(
-            printed_bytes(payload, b"z"),
+            printed_bytes(&core, payload, b"z"),
             u32::MAX
                 .to_string()
                 .as_bytes()
         );
-        assert_eq!(printed_bytes(payload, b"pointer"), b"0x1234");
-        assert_eq!(printed_bytes(payload, b"null"), b"(nil)");
 
-        let names: Vec<BString> = visited(payload)
+        let names: Vec<BString> = visited(&core, payload)
             .into_iter()
             .map(|(name, _)| name)
             .collect();
@@ -954,26 +1235,16 @@ mod tests {
                 BString::from(b"a"),
                 BString::from(b"empty"),
                 BString::from(b"middle"),
-                BString::from(b"null"),
-                BString::from(b"pointer"),
                 BString::from(b"raw"),
                 BString::from(b"z"),
             ]
         );
         let mut byte_names = Vec::new();
-        payload.visit_public(|name, _| byte_names.push(name.to_owned()));
+        payload.visit_public(&core, |name, _| byte_names.push(name.to_owned()));
         assert_eq!(
             byte_names,
-            [
-                b"a".as_slice(),
-                b"empty".as_slice(),
-                b"middle".as_slice(),
-                b"null".as_slice(),
-                b"pointer".as_slice(),
-                b"raw".as_slice(),
-                b"z".as_slice(),
-            ]
-            .map(BString::from)
+            [b"a".as_slice(), b"empty".as_slice(), b"middle".as_slice(), b"raw".as_slice(), b"z".as_slice(),]
+                .map(BString::from)
         );
 
         let mut expected_log = Vec::new();
@@ -989,7 +1260,7 @@ mod tests {
                 .to_string()
                 .as_bytes(),
         );
-        expected_log.extend_from_slice(b", null=(nil), pointer=0x1234, raw=");
+        expected_log.extend_from_slice(b", raw=");
         expected_log.extend_from_slice(&raw[..2]);
         expected_log.extend_from_slice(b", z=");
         expected_log.extend_from_slice(
@@ -997,7 +1268,7 @@ mod tests {
                 .to_string()
                 .as_bytes(),
         );
-        assert_eq!(payload_log_bytes(&*ep), expected_log);
+        assert_eq!(ep.log_bytes(&core), expected_log);
 
         drop(ep);
     }
@@ -1007,6 +1278,7 @@ mod tests {
     /// not by a prefix.
     #[test]
     fn payload_orders_and_finds_names_by_raw_unsigned_bytes() {
+        let core = CoreState::new();
         let mut ep = NotificationData::new();
         let payload = &mut *ep;
 
@@ -1014,7 +1286,7 @@ mod tests {
             payload.set_int(name.to_bytes(), index);
         }
 
-        let names: Vec<BString> = visited(payload)
+        let names: Vec<BString> = visited(&core, payload)
             .into_iter()
             .map(|(name, _)| name)
             .collect();
@@ -1041,15 +1313,16 @@ mod tests {
     /// ended. Everything that reads it back sees the same cut.
     #[test]
     fn payload_string_values_end_at_their_first_nul() {
+        let core = CoreState::new();
         let mut ep = NotificationData::new();
         let payload = &mut *ep;
         payload.set(b"text\0ignored", b"kept\0dropped");
 
         assert_eq!(payload.get(b"text"), Some(b"kept".as_bstr()));
         assert_eq!(payload.get(b"text\0another"), Some(b"kept".as_bstr()));
-        assert_eq!(printed_bytes(payload, b"text"), b"kept");
-        assert_eq!(payload_log_bytes(payload), b"text=kept");
-        assert_eq!(visited(payload), [(BString::from(b"text"), b"kept".to_vec())]);
+        assert_eq!(printed_bytes(&core, payload, b"text"), b"kept");
+        assert_eq!(payload.log_bytes(&core), b"text=kept");
+        assert_eq!(visited(&core, payload), [(BString::from(b"text"), b"kept".to_vec())]);
 
         drop(ep);
     }
@@ -1058,146 +1331,113 @@ mod tests {
     /// walking the payload never sees them -- but naming one still finds it.
     #[test]
     fn payload_hides_internal_items_from_a_walk_but_not_from_a_lookup() {
+        let core = CoreState::new();
         let mut ep = NotificationData::new();
-        let owner = 0x2000_usize as *mut c_void;
         let payload = &mut *ep;
 
-        payload.set_pointer(b"_cmdq_item", owner, None);
+        payload.set_int(b"_internal", 3);
         payload.set_int(b"shown", 7);
 
-        assert_eq!(visited(payload), [(BString::from(b"shown"), b"7".to_vec())]);
-        assert_eq!(payload.pointer(b"_cmdq_item"), Some(owner));
+        assert_eq!(visited(&core, payload), [(BString::from(b"shown"), b"7".to_vec())]);
+        assert_eq!(payload.int(b"_internal"), Some(3));
 
         drop(ep);
     }
-
-    static REPLACED_POINTER_FREES: AtomicUsize = AtomicUsize::new(0);
 
     /// Replacing an item under a name it already has leaves one value behind and
     /// releases the one it displaced, once, for every variant that owns something.
     #[test]
     fn payload_replacement_keeps_one_value_and_releases_the_displaced_one() {
-        unsafe {
-            let mut ep = NotificationData::new();
-            let old_session = test_session(1, b"old-session", 5);
-            let new_session = test_session(2, b"new-session", 5);
-            let old_pane = test_pane(3, 5);
-            let new_pane = test_pane(4, 5);
-            let old_client = test_client(b"old-client", 5);
-            let new_client = test_client(b"new-client", 5);
-            let payload = &mut *ep;
+        // Given
+        let core = CoreState::shared();
+        let mut payload = NotificationData::new();
+        let old_session = register_session(&core, 1, b"old-session", 5);
+        let new_session = register_session(&core, 2, b"new-session", 5);
+        let old_pane = test_pane(&core, 3, 5);
+        let new_pane = test_pane(&core, 4, 5);
+        let old_client = test_client(&core, b"old-client", 5);
+        let new_client = test_client(&core, b"new-client", 5);
 
-            payload.set(b"value", b"first");
-            payload.set_session(b"session", &*old_session);
-            payload.set_pane(b"pane", &mut *old_pane);
-            payload.set_client(b"client", &mut *old_client);
-            payload.set_pointer(
-                b"pointer",
-                0x10_usize as *mut c_void,
-                Some(Box::new(|| {
-                    REPLACED_POINTER_FREES.fetch_add(1, Ordering::Relaxed);
-                })),
-            );
+        payload.set(b"value", b"first");
+        payload.set_session_key(&core, b"session", old_session);
+        payload.set_pane_key(&core, b"pane", old_pane);
+        payload.set_client_key(&core, b"client", old_client);
 
-            // Replacing a string with a scalar also proves a name keeps whatever
-            // variant was stored last, not the variant it was created with.
-            payload.set_int(b"value", 9);
-            payload.set_session(b"session", &*new_session);
-            payload.set_pane(b"pane", &mut *new_pane);
-            payload.set_client(b"client", &mut *new_client);
-            payload.set_pointer(b"pointer", 0x20_usize as *mut c_void, None);
+        // When: a name keeps the last stored variant, even when a scalar displaces a string.
+        payload.set_int(b"value", 9);
+        payload.set_session_key(&core, b"session", new_session);
+        payload.set_pane_key(&core, b"pane", new_pane);
+        payload.set_client_key(&core, b"client", new_client);
 
-            assert_eq!(
-                REPLACED_POINTER_FREES.load(Ordering::Relaxed),
-                1,
-                "the displaced pointer was not released exactly once"
-            );
-            assert_eq!(payload.get(b"value"), None);
-            assert_eq!(payload.int(b"value"), Some(9));
-            assert_eq!(payload.session(b"session"), Some(new_session));
-            assert_eq!(payload.pane(b"pane"), Some(new_pane));
-            assert_eq!(payload.client(b"client"), Some(new_client));
-            assert_eq!(payload.pointer(b"pointer"), Some(0x20_usize as *mut c_void));
+        // Then
+        assert_eq!(payload.get(b"value"), None);
+        assert_eq!(payload.int(b"value"), Some(9));
+        assert_eq!(payload.session_key(b"session"), Some(new_session));
+        assert_eq!(payload.pane_key(b"pane"), Some(new_pane));
+        assert_eq!(payload.client_key(b"client"), Some(new_client));
 
-            assert_eq!(
-                crate::mux::session::session_test_reference_count(old_session),
-                5,
-                "displaced session kept a reference"
-            );
-            assert_eq!(pane_reference_count!(old_pane), 5, "displaced pane kept a reference");
-            assert_eq!(
-                crate::app::server_client::server_client_reference_count(&*old_client),
-                5,
-                "displaced client kept a reference"
-            );
-            assert_eq!(crate::mux::session::session_test_reference_count(new_session), 6);
-            assert_eq!(pane_reference_count!(new_pane), 6);
-            assert_eq!(crate::app::server_client::server_client_reference_count(&*new_client), 6);
+        assert_eq!(session_reference_count(&core, old_session), 5, "displaced session kept a reference");
+        assert_eq!(pane_reference_count(&core, old_pane), 5, "displaced pane kept a reference");
+        assert_eq!(
+            crate::app::server_client::server_client_reference_count(&core, old_client),
+            5,
+            "displaced client kept a reference"
+        );
+        assert_eq!(session_reference_count(&core, new_session), 6);
+        assert_eq!(pane_reference_count(&core, new_pane), 6);
+        assert_eq!(crate::app::server_client::server_client_reference_count(&core, new_client), 6);
 
-            // The replaced payload still prints one item per name.
-            assert_eq!(
-                visited(payload),
-                [
-                    (BString::from(b"client"), b"new-client".to_vec()),
-                    (BString::from(b"pane"), b"%4".to_vec()),
-                    (BString::from(b"pointer"), b"0x20".to_vec()),
-                    (BString::from(b"session"), b"$2".to_vec()),
-                    (BString::from(b"value"), b"9".to_vec()),
-                ]
-            );
+        assert_eq!(
+            visited(&core, &payload),
+            [
+                (BString::from(b"client"), b"new-client".to_vec()),
+                (BString::from(b"pane"), b"%4".to_vec()),
+                (BString::from(b"session"), b"$2".to_vec()),
+                (BString::from(b"value"), b"9".to_vec()),
+            ]
+        );
 
-            drop(ep);
-            assert_eq!(REPLACED_POINTER_FREES.load(Ordering::Relaxed), 1);
-            assert_eq!(crate::mux::session::session_test_reference_count(new_session), 5);
-            assert_eq!(pane_reference_count!(new_pane), 5);
-            assert_eq!(crate::app::server_client::server_client_reference_count(&*new_client), 5);
-        }
+        // When / Then: releasing the replacement payload drops its new pins exactly once.
+        drop(payload);
+        assert_eq!(session_reference_count(&core, new_session), 5);
+        assert_eq!(pane_reference_count(&core, new_pane), 5);
+        assert_eq!(crate::app::server_client::server_client_reference_count(&core, new_client), 5);
     }
 
-    static FREED_POINTER_FREES: AtomicUsize = AtomicUsize::new(0);
-
-    /// Freeing a payload releases every reference it took, once each, and runs a
-    /// pointer's callback once.
+    /// Freeing a payload releases every object reference it took, once each.
     #[test]
     fn freeing_a_payload_releases_every_reference_exactly_once() {
-        unsafe {
-            let mut ep = NotificationData::new();
-            let s = test_session(11, b"session", 4);
-            let wp = test_pane(12, 4);
-            let c = test_client(b"client", 4);
-            let payload = &mut *ep;
+        // Given
+        let core = CoreState::shared();
+        let mut payload = NotificationData::new();
+        let session = register_session(&core, 11, b"session", 4);
+        let pane = test_pane(&core, 12, 4);
+        let client = test_client(&core, b"client", 4);
 
-            payload.set_session(b"session", &*s);
-            payload.set_pane(b"pane", &mut *wp);
-            payload.set_client(b"client", &mut *c);
-            payload.set_pointer(
-                b"pointer",
-                0x30_usize as *mut c_void,
-                Some(Box::new(|| {
-                    FREED_POINTER_FREES.fetch_add(1, Ordering::Relaxed);
-                })),
-            );
-            assert_eq!(
-                (
-                    crate::mux::session::session_test_reference_count(s),
-                    pane_reference_count!(wp),
-                    crate::app::server_client::server_client_reference_count(&*c)
-                ),
-                (5, 5, 5)
-            );
+        payload.set_session_key(&core, b"session", session);
+        payload.set_pane_key(&core, b"pane", pane);
+        payload.set_client_key(&core, b"client", client);
+        assert_eq!(
+            (
+                session_reference_count(&core, session),
+                pane_reference_count(&core, pane),
+                crate::app::server_client::server_client_reference_count(&core, client)
+            ),
+            (5, 5, 5)
+        );
 
-            drop(ep);
+        // When
+        drop(payload);
 
-            assert_eq!(
-                (
-                    crate::mux::session::session_test_reference_count(s),
-                    pane_reference_count!(wp),
-                    crate::app::server_client::server_client_reference_count(&*c)
-                ),
-                (4, 4, 4)
-            );
-            assert_eq!(FREED_POINTER_FREES.load(Ordering::Relaxed), 1);
-        }
+        // Then
+        assert_eq!(
+            (
+                session_reference_count(&core, session),
+                pane_reference_count(&core, pane),
+                crate::app::server_client::server_client_reference_count(&core, client)
+            ),
+            (4, 4, 4)
+        );
     }
 
     mod allocation {

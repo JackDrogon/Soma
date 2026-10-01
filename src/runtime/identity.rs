@@ -101,9 +101,6 @@ macro_rules! byte_offset {
     };
 }
 
-byte_offset!(SourceOffset);
-byte_offset!(EncodedOffset);
-byte_offset!(ConsumedOffset);
 byte_offset!(PhysicalOffset);
 
 #[cfg(test)]
@@ -136,31 +133,16 @@ mod tests {
     }
 
     #[test]
-    fn byte_offset_types_start_at_zero_and_advance_independently() {
-        let source = SourceOffset::ZERO
-            .checked_advance(1)
-            .unwrap();
-        let encoded = EncodedOffset::ZERO
-            .checked_advance(2)
-            .unwrap();
-        let consumed = ConsumedOffset::ZERO
-            .checked_advance(3)
-            .unwrap();
+    fn physical_offset_starts_at_zero_and_advances() {
         let physical = PhysicalOffset::ZERO
             .checked_advance(4)
             .unwrap();
 
-        assert_eq!(source.get(), 1);
-        assert_eq!(encoded.get(), 2);
-        assert_eq!(consumed.get(), 3);
         assert_eq!(physical.get(), 4);
     }
 
     #[test]
-    fn every_byte_offset_rejects_overflow() {
-        assert_eq!(SourceOffset::new(u64::MAX).checked_advance(1), None);
-        assert_eq!(EncodedOffset::new(u64::MAX).checked_advance(1), None);
-        assert_eq!(ConsumedOffset::new(u64::MAX).checked_advance(1), None);
+    fn physical_offset_rejects_overflow() {
         assert_eq!(PhysicalOffset::new(u64::MAX).checked_advance(1), None);
     }
 }

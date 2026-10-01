@@ -1,27 +1,28 @@
-pub use crate::app::server_client::Client;
+use crate::app::core::CoreState;
+use crate::app::server_client::ClientFlags;
 use crate::command::arguments::Args;
 use crate::command::arguments::args_make_commands_now;
 use crate::command::cmd::{CmdError, CmdFlow, CmdList, CmdResult, Command};
 use crate::command::cmd_queue::{QueueItemId, cmdq_get_command};
-pub use crate::ui::prompt::{PromptKeyResult, PromptKind, PromptResult};
-use std::ptr;
+use crate::command::command_queues::CommandQueues;
+use crate::mux::model::ClientKey;
+pub use crate::ui::prompt::{PromptKind, PromptResult};
+use crate::ui::status_prompt_spec::StatusPromptSpec;
 use std::rc::Rc;
 
 pub use crate::command::arguments::{ArgumentParseKind, ArgumentParseSpec};
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::CommandTargetSpec;
 
-use crate::command::cmd::cmd_get_args;
 use crate::platform::bytes::build_c_string_or_fatal;
-pub struct ConfirmBeforeState {
-    pub core: crate::app::core::CoreHandle,
-    pub item: Option<QueueItemId>,
-    pub cmdlist: Rc<CmdList>,
-    pub confirm_key: u8,
-    pub default_yes: i32,
+struct ConfirmBeforeState {
+    item: Option<QueueItemId>,
+    cmdlist: Rc<CmdList>,
+    confirm_key: u8,
+    default_yes: bool,
 }
 use crate::command::cmd::CmdEntryFlags;
-pub const PROMPT_SINGLE: i32 = 0x1 as i32;
+pub const PROMPT_SINGLE: i32 = 0x1;
 
 pub static cmd_confirm_before_entry: CommandEntry = CommandEntry {
     name: c"confirm-before",
@@ -39,44 +40,34 @@ pub static cmd_confirm_before_entry: CommandEntry = CommandEntry {
     exec: cmd_confirm_before_exec,
 };
 fn cmd_confirm_before_args_parse(
-    _args: *mut Args,
-    _idx: u32,
-    _cause: *mut *mut ::core::ffi::c_char,
-) -> ArgumentParseKind {
-    return ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING;
+    _args: &Args,
+    _index: usize,
+) -> Result<ArgumentParseKind, crate::command::arguments::ArgsError> {
+    Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)
 }
-unsafe fn cmd_confirm_before_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    let command_ptr = (command as *const Command).cast_mut();
-    // SAFETY: command arguments remain alive and immutable for this synchronous handler.
-    let arguments = &*cmd_get_args(command_ptr);
-    let mut tc: *mut Client = ctx.target_client();
-    let wait = (arguments.flag_count(b'b') == 0) as i32;
-    let Some(cmdlist) = args_make_commands_now(ctx.core_handle(), command_ptr, ctx.item_id(), 0, 1) else {
-        return Err(CmdError);
-    };
-    let mut cdata = Box::new(ConfirmBeforeState {
-        core: ctx.core_handle(),
-        item: None,
+fn cmd_confirm_before_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
+    let wait = arguments.flag_count(b'b') == 0;
+    let cmdlist = args_make_commands_now(ctx.core(), command, ctx.item_id(), 0, true);
+    let Some(cmdlist) = cmdlist else { return Err(CmdError) };
+    let queue_item = ctx
+        .core()
+        .command_queues()
+        .item(ctx.item_id());
+    let (client, _) = queue_item.target_keys();
+    let client_key = client.expect("target client missing model key");
+    let mut state = ConfirmBeforeState {
+        item: wait.then_some(ctx.item_id()),
         cmdlist,
-        confirm_key: 0,
-        default_yes: 0,
-    });
-    if wait != 0 {
-        cdata.item = Some(ctx.item_id());
-    }
-    cdata.default_yes = arguments.flag_count(b'y') as i32;
+        confirm_key: b'y',
+        default_yes: arguments.flag_count(b'y') != 0,
+    };
     if let Some(confirm_key) = arguments.get(b'c') {
-        if confirm_key.len() == 1 && confirm_key[0] > 31 && confirm_key[0] < 127 {
-            cdata.confirm_key = confirm_key[0];
-        } else {
+        if confirm_key.len() != 1 || confirm_key[0] <= 31 || confirm_key[0] >= 127 {
             ctx.error_fmt(|message| message.bytes(b"invalid confirm key"));
             return Err(CmdError);
         }
-    } else {
-        cdata.confirm_key = b'y';
+        state.confirm_key = confirm_key[0];
     }
     let new_prompt = if let Some(prompt) = arguments.get(b'p') {
         build_c_string_or_fatal(|output| {
@@ -84,92 +75,196 @@ unsafe fn cmd_confirm_before_exec(
             output.bytes(b" ");
         })
     } else {
-        let command_name = cdata
+        let first_command = state
             .cmdlist
             .commands()
             .first()
-            .expect("confirm-before command list is not empty")
+            .expect("confirm-before command list is not empty");
+        let command_name = first_command
             .entry()
             .name;
         build_c_string_or_fatal(|output| {
             output.bytes(b"Confirm '");
             output.bytes(command_name.to_bytes());
             output.bytes(b"'? (");
-            output.bytes(&[cdata.confirm_key]);
+            output.bytes(&[state.confirm_key]);
             output.bytes(b"/n) ");
         })
     };
-    let cdata = Box::into_raw(cdata);
-    let client_key = (*tc)
-        .model_key
-        .expect("target client missing model key");
+    let spec = StatusPromptSpec {
+        target: Some(ctx.target()),
+        message: Some(&new_prompt),
+        input: None,
+        flags: PROMPT_SINGLE,
+        kind: PromptKind::PROMPT_TYPE_COMMAND,
+    };
     ctx.core()
-        .set_status_prompt(
+        .status_line()
+        .set_prompt(
             client_key,
-            ctx.target(),
-            new_prompt.as_ptr(),
-            ptr::null(),
-            Box::new(move |c, s, key| cmd_confirm_before_callback(c, cdata, s, key)),
-            Some(Box::new(move || cmd_confirm_before_free(cdata))),
-            PROMPT_SINGLE,
-            PromptKind::PROMPT_TYPE_COMMAND,
+            spec,
+            Box::new(move |core, _client, input, _key| {
+                cmd_confirm_before_callback(core, client_key, &state, input)
+            }),
+            None,
         );
-    if wait == 0 {
-        return Ok(CmdFlow::Normal);
-    }
-    Ok(CmdFlow::Wait)
+    Ok(if wait { CmdFlow::Wait } else { CmdFlow::Normal })
 }
-unsafe fn cmd_confirm_before_callback(
-    mut c: *mut Client,
-    cdata: *mut ConfirmBeforeState,
-    mut s: *const ::core::ffi::c_char,
-    _key: PromptKeyResult,
+fn cmd_confirm_before_callback(
+    core: &CoreState,
+    client: ClientKey,
+    state: &ConfirmBeforeState,
+    input: Option<&[u8]>,
 ) -> PromptResult {
-    let item = (*cdata).item;
-    let core = (*cdata)
-        .core
-        .state();
-    let mut retcode: i32 = 1 as i32;
-    if !(*c)
-        .flags
-        .intersects(crate::app::server_client::ClientFlags::DEAD)
-    {
-        if !s.is_null() {
-            if !(*s.offset(0isize) as i32 != (*cdata).confirm_key as i32
-                && (*s.offset(0isize) as i32 != '\r' as i32 || (*cdata).default_yes == 0))
-            {
-                retcode = 0 as i32;
-                if let Some(item) = item {
-                    let new_item = cmdq_get_command(
-                        Rc::clone(&(*cdata).cmdlist),
-                        Some(
-                            core.queue_item(item)
-                                .state(),
-                        ),
-                    );
-                    core.insert_after(item, new_item);
-                } else {
-                    let new_item = cmdq_get_command(Rc::clone(&(*cdata).cmdlist), None);
-                    core.append(c, new_item);
-                }
-            }
+    let item = state.item;
+    let alive = core.with_registry(|registry| {
+        registry
+            .client(client)
+            .is_some_and(|client| {
+                !client
+                    .flags
+                    .contains(ClientFlags::DEAD)
+            })
+    });
+    let confirmed = alive
+        && input.is_some_and(|input| {
+            let key = input
+                .first()
+                .copied()
+                .unwrap_or(0);
+            key == state.confirm_key || (key == b'\r' && state.default_yes)
+        });
+    if confirmed {
+        if let Some(item) = item {
+            let queue_state = CommandQueues::new(core)
+                .item(item)
+                .state();
+            let new_item = cmdq_get_command(Rc::clone(&state.cmdlist), Some(queue_state));
+            CommandQueues::new(core).insert_after(item, new_item);
+        } else {
+            let new_item = cmdq_get_command(Rc::clone(&state.cmdlist), None);
+            CommandQueues::new(core).append(Some(client), new_item);
         }
     }
     if let Some(item) = item {
-        let item_client = core
-            .queue_item(item)
-            .client();
-        if !item_client.is_null()
-            && (*item_client)
-                .session()
-                .is_null()
-        {
-            (*item_client).retval = retcode;
-        }
-        core.continue_item(item);
+        let item_client = CommandQueues::new(core)
+            .item(item)
+            .client_key();
+        core.with_registry_mut(|registry| {
+            if let Some(client) = item_client.and_then(|key| registry.client_mut(key))
+                && client
+                    .session_key()
+                    .is_none()
+            {
+                client.retval = i32::from(!confirmed);
+            }
+        });
+        CommandQueues::new(core).continue_item(item);
     }
-    return PromptResult::PROMPT_CLOSE;
+    PromptResult::PROMPT_CLOSE
 }
-unsafe fn cmd_confirm_before_free(cdata: *mut ConfirmBeforeState) {
-    drop(Box::from_raw(cdata));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod confirmation {
+        use super::*;
+        use crate::app::server_client::Client;
+        use crate::command::cmd_queue::QueueOwner;
+
+        /// Given a live client, when confirmation arrives, then only the configured key or default enter queues commands.
+        #[test]
+        fn only_confirmed_input_queues_the_command() {
+            for (confirm_key, default_yes, input, expected) in [
+                (b'y', false, Some(b"y".as_slice()), 1),
+                (b'x', false, Some(b"x"), 1),
+                (b'x', false, Some(b"y"), 0),
+                (b'y', true, Some(b"\r"), 1),
+                (b'y', false, Some(b"\r"), 0),
+                (b'y', true, Some(b"n"), 0),
+                (b'y', true, Some(b""), 0),
+                (b'y', true, Some(b"\xff"), 0),
+                (b'y', true, None, 0),
+            ] {
+                // Given
+                let core = crate::app::core::test_core();
+                let client = core.with_registry_mut(|registry| {
+                    let key = registry
+                        .try_insert_client(Box::new(Client::empty()))
+                        .ok()
+                        .expect("test client registry");
+                    let client = registry
+                        .client_mut(key)
+                        .unwrap();
+                    client.model_key = Some(key);
+                    client.core_handle = Some(core.handle());
+                    key
+                });
+                let state = ConfirmBeforeState {
+                    item: None,
+                    cmdlist: CmdList::parse(&core, b"display-message accepted", None)
+                        .unwrap_or_else(|_| panic!("test confirmation command")),
+                    confirm_key,
+                    default_yes,
+                };
+
+                // When
+                let result = cmd_confirm_before_callback(&core, client, &state, input);
+
+                // Then
+                assert_eq!(result.0, PromptResult::PROMPT_CLOSE.0);
+                let queued = core
+                    .command_state()
+                    .with_queue(QueueOwner::Client(client), |queue| {
+                        queue
+                            .items
+                            .len()
+                    });
+                assert_eq!(queued, expected, "key {confirm_key}, default {default_yes}, input {input:?}");
+                core.command_state()
+                    .with_queue(QueueOwner::Client(client), |queue| {
+                        queue
+                            .items
+                            .clear()
+                    });
+            }
+        }
+
+        /// Given a dead client, when the confirmation key arrives, then no command is queued.
+        #[test]
+        fn dead_clients_cannot_confirm_commands() {
+            // Given
+            let core = crate::app::core::test_core();
+            let mut client = Box::new(Client::empty());
+            client
+                .flags
+                .insert(ClientFlags::DEAD);
+            let client = core.with_registry_mut(|registry| {
+                registry
+                    .try_insert_client(client)
+                    .ok()
+                    .expect("test client registry")
+            });
+            let state = ConfirmBeforeState {
+                item: None,
+                cmdlist: CmdList::parse(&core, b"display-message accepted", None)
+                    .unwrap_or_else(|_| panic!("test confirmation command")),
+                confirm_key: b'y',
+                default_yes: true,
+            };
+
+            // When
+            let result = cmd_confirm_before_callback(&core, client, &state, Some(b"y"));
+
+            // Then
+            assert_eq!(result.0, PromptResult::PROMPT_CLOSE.0);
+            assert!(
+                core.command_state()
+                    .with_queue(QueueOwner::Client(client), |queue| queue
+                        .items
+                        .is_empty())
+            );
+        }
+    }
 }

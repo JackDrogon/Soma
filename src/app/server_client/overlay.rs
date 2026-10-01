@@ -1,95 +1,112 @@
 use super::*;
 
-impl Client {
-    pub(crate) fn has_overlay(&self) -> bool {
-        self.overlay
-            .is_some()
-    }
-
-    pub(crate) fn overlay_checks_content(&self) -> bool {
-        let Some(overlay) = &self.overlay else {
-            return false;
-        };
-        overlay.checks_content()
-    }
-
-    pub(crate) fn overlay_pointer(&mut self) -> Option<*mut PopupState> {
-        match self
-            .overlay
-            .as_deref_mut()
-        {
-            Some(overlay) => Some(ptr::from_mut(overlay)),
-            None => None,
-        }
-    }
-}
-
-pub unsafe fn server_client_set_overlay(client: *mut Client, delay: u32, overlay: Box<PopupState>) {
-    let (core, client_key) = server_client_core(&*client);
+pub fn server_client_set_overlay(core: &CoreState, client_key: ClientKey, delay: u32, overlay: Box<PopupState>) {
     let owner = DeadlineOwner::Client(client_key);
-    if (&*client).has_overlay() {
-        server_client_clear_overlay(client);
-    }
+    server_client_clear_overlay(core, client_key);
     core.disarm(owner, DeadlineKind::ClientOverlay);
     if delay != 0 {
+        let order = core.with_registry(|registry| {
+            registry
+                .client(client_key)
+                .expect("overlay client disappeared")
+                .overlay_deadline_order
+                .expect("client missing overlay deadline order")
+        });
         core.try_arm(
             owner,
             DeadlineKind::ClientOverlay,
-            (*client)
-                .overlay_deadline_order
-                .expect("client missing overlay deadline order"),
+            order,
             Instant::now() + Duration::from_millis(u64::from(delay)),
         )
         .unwrap_or_else(|_| crate::fatalx!("client overlay deadline registration failed"));
     }
-    (*client).overlay = Some(overlay);
-    let client_ref = &*client;
-    let session = &*client_ref.session();
-    let current_winlink = &*session.current();
-    window_update_focus(current_winlink.window());
-    server_redraw_client(client);
+    let window = core.with_registry_mut(|registry| {
+        registry
+            .client_mut(client_key)
+            .expect("overlay client disappeared")
+            .overlay = Some(overlay);
+        registry
+            .client_current_window(client_key)
+            .and_then(|window| window.key)
+    });
+    window_update_focus(core, window);
+    core.with_registry_mut(|registry| {
+        registry
+            .client_mut(client_key)
+            .expect("overlay client disappeared")
+            .request_redraw();
+    });
 }
-pub unsafe fn server_client_clear_overlay(client: *mut Client) {
-    if !(&*client).has_overlay() {
+pub fn server_client_clear_overlay(core: &CoreState, client_key: ClientKey) {
+    let has_overlay = core.with_registry(|registry| {
+        registry
+            .client(client_key)
+            .is_some_and(Client::has_overlay)
+    });
+    if !has_overlay {
         return;
     }
-    let (core, client_key) = server_client_core(&*client);
     core.disarm(DeadlineOwner::Client(client_key), DeadlineKind::ClientOverlay);
-    let overlay = (&mut *client)
-        .overlay
-        .take()
-        .expect("client overlay disappeared while clearing");
-    overlay.close();
-    (*client)
-        .tty
-        .flags &= !(TtyFlags::FREEZE | TtyFlags::NO_CURSOR);
-    if !(*client)
-        .session()
-        .is_null()
-    {
-        let client_ref = &*client;
-        let session = &*client_ref.session();
-        let current_winlink = &*session.current();
-        window_update_focus(current_winlink.window());
+    let overlay = core.with_registry_mut(|registry| {
+        registry
+            .client_mut(client_key)
+            .expect("overlay client disappeared")
+            .overlay
+            .take()
+            .expect("client overlay disappeared while clearing")
+    });
+    overlay.close(core);
+    let window = core.with_registry_mut(|registry| {
+        registry
+            .client_mut(client_key)
+            .expect("overlay client disappeared")
+            .tty
+            .flags
+            .remove(TtyFlags::FREEZE | TtyFlags::NO_CURSOR);
+        registry
+            .client_current_window(client_key)
+            .and_then(|window| window.key)
+    });
+    window_update_focus(core, window);
+    core.with_registry_mut(|registry| {
+        registry
+            .client_mut(client_key)
+            .expect("overlay client disappeared")
+            .request_redraw();
+    });
+}
+
+/// Draws the current popup after the registry borrow ends, allowing its style expansion to re-enter.
+pub(crate) fn server_client_draw_overlay(core: &CoreState, key: ClientKey) {
+    PopupState::draw(core, key);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod drawing {
+        use super::*;
+
+        /// Given a client without an overlay, when drawn or cleared, then its redraw flags stay unchanged.
+        #[test]
+        fn absent_overlay_does_not_request_redraw() {
+            // Given
+            let core = crate::app::core::test_core();
+            let key = crate::control::test_support::queued_client(&core);
+
+            // When
+            server_client_draw_overlay(&core, key);
+            server_client_clear_overlay(&core, key);
+
+            // Then
+            assert_eq!(
+                core.with_registry(|registry| registry
+                    .client(key)
+                    .unwrap()
+                    .flags),
+                ClientFlags::empty()
+            );
+        }
     }
-    server_redraw_client(client);
-}
-
-pub(crate) unsafe fn server_client_draw_overlay(client_pointer: *mut Client) {
-    let Some(overlay_pointer) = (&mut *client_pointer).overlay_pointer() else {
-        return;
-    };
-    PopupState::draw(client_pointer, overlay_pointer);
-}
-
-pub(super) unsafe fn server_client_overlay_screen(
-    client_pointer: *mut Client,
-    cursor_x: *mut u32,
-    cursor_y: *mut u32,
-) -> *mut Screen {
-    let overlay_pointer = (&mut *client_pointer)
-        .overlay_pointer()
-        .expect("client overlay disappeared while reading its screen");
-    let overlay = &mut *overlay_pointer;
-    overlay.screen_with_cursor(&mut *cursor_x, &mut *cursor_y)
 }

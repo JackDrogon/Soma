@@ -11,9 +11,13 @@
 | Argument values and flags | `arguments.rs` |
 | Command metadata and common result types | `cmd.rs` |
 | Text/config command parsing | `cmd_parse.rs` |
-| Target and find-state resolution | `cmd_find.rs` |
-| Queue, callbacks, and deferred completion | `cmd_queue.rs` |
+| Target state and resolution; registry-borrowed target selection | `cmd_find.rs`; `target_finder.rs` (`TargetFinder`) |
+| Queue storage, callbacks, and item handles; root-borrowed orchestration | `cmd_queue.rs`; `command_queues.rs` (`CommandQueues`) |
+| Queue and prepared-command client pins; weak-root cleanup tokens | `cmd_queue.rs` (`RetainedClient`); `arguments.rs` (`PreparedCommandState`) |
+| Wait-for commands and state; root-borrowed wait-channel orchestration | `cmd_wait_for.rs`; `wait_channels.rs` (`WaitChannels`) |
 | Individual command behavior | `cmd_*.rs` |
+| Menu and popup positioning inputs copied before format expansion | `cmd_display_menu.rs` (`DisplayPosition`) |
+| Owned prompt command state and independent queue-release token | `cmd_command_prompt.rs` (`CommandPromptState`, `PromptRelease`) |
 
 ## Local Constraints
 

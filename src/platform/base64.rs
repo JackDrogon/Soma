@@ -176,26 +176,18 @@ pub(crate) fn b64_pton(src: &[u8], target: &mut [u8]) -> Option<usize> {
 mod tests {
     use super::{b64_ntop, b64_pton};
 
-    #[link(name = "resolv")]
-    unsafe extern "C" {
-        fn __b64_ntop(src: *const u8, srclength: usize, target: *mut u8, targsize: usize) -> i32;
-        fn __b64_pton(src: *const u8, target: *mut u8, targsize: usize) -> i32;
-    }
+    /// Input bytes, target capacity, and the frozen successful output (None denotes failure).
+    type BoundaryCase<'a> = (&'a [u8], usize, Option<&'a [u8]>);
 
-    fn c_ntop(src: &[u8], size: usize) -> (i32, Vec<u8>) {
-        let mut target = vec![0xa5; size];
-        // SAFETY: both buffers are live for the call and their lengths are passed.
-        let r = unsafe { __b64_ntop(src.as_ptr(), src.len(), target.as_mut_ptr(), size) };
-        (r, target)
-    }
-
-    fn c_pton(text: &[u8], size: usize) -> (i32, Vec<u8>) {
-        let mut src = text.to_vec();
-        src.push(0);
-        let mut target = vec![0; size];
-        // SAFETY: `src` is NUL-terminated and `target` has `size` bytes.
-        let r = unsafe { __b64_pton(src.as_ptr(), target.as_mut_ptr(), size) };
-        (r, target)
+    /// FNV-1a frames each result with its signed length before the successful output bytes.
+    fn record(digest: &mut u64, length: i32, output: &[u8]) {
+        for byte in length
+            .to_le_bytes()
+            .iter()
+            .chain(output)
+        {
+            *digest = (*digest ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
+        }
     }
 
     /// Deterministic xorshift so the corpus is reproducible without a dependency.
@@ -212,9 +204,11 @@ mod tests {
         }
     }
 
+    /// Given the original 20,000 encodings, when encoded, then lengths and terminated bytes match libresolv.
     #[test]
-    fn ntop_matches_libresolv() {
+    fn ntop_matches_frozen_libresolv_corpus() {
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let mut digest = 0xcbf2_9ce4_8422_2325;
         for _ in 0..20_000 {
             let src: Vec<u8> = (0..rng.below(40))
                 .map(|_| rng.next() as u8)
@@ -225,26 +219,25 @@ mod tests {
                 * 4
                 + 1;
             let size = if rng.below(4) == 0 { rng.below(full + 2) } else { full };
-            let (c_len, c_target) = c_ntop(&src, size);
             let mut target = vec![0xa5; size];
-            let ours = b64_ntop(&src, &mut target);
-            match ours {
-                Some(n) => {
-                    assert_eq!(c_len, n as i32, "src={src:?} size={size}");
-                    assert_eq!(target[..=n], c_target[..=n], "src={src:?} size={size}");
-                }
-                None => assert_eq!(c_len, -1, "src={src:?} size={size}"),
+            match b64_ntop(&src, &mut target) {
+                Some(n) => record(&mut digest, n as i32, &target[..=n]),
+                None => record(&mut digest, -1, &[]),
             }
         }
+        // Frozen from __b64_ntop, including its success terminator but not unspecified error buffers.
+        assert_eq!(digest, 0x5cbd_0788_44bf_d842);
     }
 
+    /// Given the original 60,000 decoding inputs, when decoded, then failures, lengths and bytes match libresolv.
     #[test]
-    fn pton_matches_libresolv() {
+    fn pton_matches_frozen_libresolv_corpus() {
         // Alphabet, pads, C whitespace, a vertical tab, bytes outside the alphabet,
         // and high bytes, weighted toward valid text.
         const POOL: &[u8] = b"AQgw+/Zz09==  \t\n\x0b\x0c\r-_.*\x80\xff\xa0";
         let mut rng = Rng(0x2545_f491_4f6c_dd1d);
         let mut accepted = 0;
+        let mut digest = 0xcbf2_9ce4_8422_2325;
         for round in 0..60_000 {
             let text: Vec<u8> = if round % 3 == 0 {
                 // Valid encodings, sometimes with whitespace and trailing noise.
@@ -279,18 +272,67 @@ mod tests {
                 1 => exact + 4,
                 _ => exact,
             };
-            let (c_len, c_target) = c_pton(&text, size);
             let mut target = vec![0; size];
             match b64_pton(&text, &mut target) {
                 Some(n) => {
                     accepted += 1;
-                    assert_eq!(c_len, n as i32, "text={text:?} size={size}");
-                    assert_eq!(target[..n], c_target[..n], "text={text:?} size={size}");
+                    record(&mut digest, n as i32, &target[..n]);
                 }
-                None => assert_eq!(c_len, -1, "text={text:?} size={size}"),
+                None => record(&mut digest, -1, &[]),
             }
         }
         assert!(accepted > 10_000, "corpus must exercise the success path: {accepted}");
+        assert_eq!(accepted, 15_604);
+        assert_eq!(digest, 0xd36d_e49f_8478_818e);
+    }
+
+    /// Given encoding and decoding edge classes, when processed, then frozen libresolv bytes and failures agree.
+    #[test]
+    fn boundary_results_match_frozen_libresolv() {
+        // Successful encoding expectations include the C terminator.
+        let encodings: &[BoundaryCase<'_>] = &[
+            (b"", 0, None),
+            (b"", 1, Some(b"\0")),
+            (b"f", 4, None),
+            (b"f", 5, Some(b"Zg==\0")),
+            (b"fo", 5, Some(b"Zm8=\0")),
+            (b"foo", 5, Some(b"Zm9v\0")),
+            (b"foob", 9, Some(b"Zm9vYg==\0")),
+            (b"\xfb\xff\xff", 5, Some(b"+///\0")),
+        ];
+        for &(input, size, expected) in encodings {
+            let mut output = vec![0xa5; size];
+            let actual = b64_ntop(input, &mut output);
+            assert_eq!(actual.map(|n| &output[..=n]), expected, "input={input:?} size={size}");
+        }
+        let decodings: &[BoundaryCase<'_>] = &[
+            (b"", 0, Some(b"")),
+            (b"Zg==", 1, None),
+            (b"Zm8=", 2, None),
+            (b"Zm9v", 3, Some(b"foo")),
+            (b"+/ //", 3, Some(b"\xfb\xff\xff")),
+            (b" \tZ\ng\x0b=\x0c=\r ", 1, None),
+            (b"Zg==", 0, None),
+            (b"Zm8=", 1, None),
+            (b"Zm9v", 2, None),
+            (b"Z", 3, None),
+            (b"Zg", 3, None),
+            (b"Zm8", 3, None),
+            (b"=Zg=", 3, None),
+            (b"Zg=", 3, None),
+            (b"Zg===", 3, None),
+            (b"Zg==A", 3, None),
+            (b"Zh==", 3, None),
+            (b"Zm9=", 3, None),
+            (b"Zg--", 3, None),
+            (b"Zg\xff=", 3, None),
+            (b"QUJD\0garbage", 3, Some(b"ABC")),
+        ];
+        for &(input, size, expected) in decodings {
+            let mut output = vec![0; size];
+            let actual = b64_pton(input, &mut output);
+            assert_eq!(actual.map(|n| &output[..n]), expected, "input={input:?} size={size}");
+        }
     }
 
     #[test]
@@ -298,5 +340,16 @@ mod tests {
         let mut target = [0; 8];
         assert_eq!(b64_pton(b"QUJD\0garbage", &mut target), Some(3));
         assert_eq!(&target[..3], b"ABC");
+    }
+
+    /// Given padded encodings and spare capacity, when decoded, then the trailing sextet needs an extra slot.
+    #[test]
+    fn padded_results_match_frozen_libresolv() {
+        let cases: &[(&[u8], &[u8])] = &[(b"Zg==", b"f"), (b"Zm8=", b"fo"), (b" \tZ\ng\x0b=\x0c=\r ", b"f")];
+        for &(text, expected) in cases {
+            let mut target = [0; 3];
+            assert_eq!(b64_pton(text, &mut target), Some(expected.len()), "text={text:?}");
+            assert_eq!(&target[..expected.len()], expected, "text={text:?}");
+        }
     }
 }

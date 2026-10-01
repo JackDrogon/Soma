@@ -1,5 +1,4 @@
 use super::error::OptionMatchError;
-use super::owner::OptionView;
 use super::value::ArrayKey;
 use crate::config::options::{OPTIONS_TABLE, OptionDef};
 use crate::platform::bytes::c_string_bytes;
@@ -80,49 +79,6 @@ impl OptionName {
     #[inline]
     pub fn is_user(name: &[u8]) -> bool {
         name.first() == Some(&b'@')
-    }
-}
-
-impl OptionView<'_> {
-    /// Finds parsed option text and lends the matching entry only during `read`.
-    pub(crate) fn find_text<R>(
-        self,
-        text: &[u8],
-        only: bool,
-        read: impl FnOnce(Option<(&super::entry::OptionEntry, Option<BString>)>) -> R,
-    ) -> R {
-        let Some(name) = OptionName::parse(text) else {
-            return read(None);
-        };
-        self.find_option_name(name, only, read)
-    }
-
-    /// Resolves option text and lends the matching entry only during `read`.
-    pub(crate) fn resolve_text<R>(
-        self,
-        text: &[u8],
-        only: bool,
-        read: impl FnOnce(Option<(&super::entry::OptionEntry, Option<BString>)>) -> R,
-    ) -> Result<R, OptionMatchError> {
-        let name = OptionName::resolve(text)?;
-        Ok(self.find_option_name(name, only, read))
-    }
-
-    fn find_option_name<R>(
-        self,
-        name: OptionName,
-        only: bool,
-        read: impl FnOnce(Option<(&super::entry::OptionEntry, Option<BString>)>) -> R,
-    ) -> R {
-        let OptionName {
-            name,
-            key,
-        } = name;
-        if only {
-            self.with_local_entry(&name, |entry| read(entry.map(|entry| (entry, key))))
-        } else {
-            self.with_entry(&name, |entry| read(entry.map(|entry| (entry, key))))
-        }
     }
 }
 

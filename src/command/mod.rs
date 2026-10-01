@@ -70,4 +70,7 @@ pub mod cmd_swap_window;
 pub mod cmd_switch_client;
 pub mod cmd_unbind_key;
 pub mod cmd_wait_for;
+pub(crate) mod command_queues;
 pub mod option_target;
+pub(crate) mod target_finder;
+pub(crate) mod wait_channels;

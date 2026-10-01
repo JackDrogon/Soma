@@ -1,36 +1,23 @@
-use crate::app::server::{server_clients, server_proc};
+use crate::app::server::active_client_keys;
 pub use crate::app::server_client::Client;
-use crate::app::server_client::{
-    server_client_check_nested, server_client_detach, server_client_open, server_client_set_flags,
-    server_client_set_key_table, server_client_set_session,
-};
-use crate::app::tmux::c_bytes;
-pub use crate::command::cmd_find::FindState;
-use std::ptr;
+use crate::app::server_client::{ClientFlags, ClientView, server_client_open, server_client_set_key_table};
 
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::events::{Notification, NotificationData, events_fire};
-use crate::format::format_single;
-pub use crate::mux::session::Session;
-
-pub use crate::mux::window::{Pane, WinLink};
+use crate::events::{Events, Notification, NotificationData};
+use crate::format::FormatTree;
 pub use crate::process::proc::MessageType;
-use std::ffi::{CStr, CString};
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
-use crate::command::cmd::cmd_get_args;
-use crate::command::cmd_find::{cmd_find_from_winlink, cmd_find_from_winlink_pane, find_target};
+use crate::command::cmd_find::find_target_bytes;
 use crate::command::cmd_queue::{CmdCtx, QueueStateFlags};
 use crate::config::cfg::{ConfigState, cfg_show_causes};
-use crate::environment::environ_update;
-use crate::mux::session::{session_set_current, sessions_empty};
+use crate::config::options::OptionOwner;
 use crate::mux::window::window_set_active_pane;
-use crate::platform::bytes::{build_c_string_or_fatal, c_string_bytes};
-use crate::platform::libc_bindings::{getuid, strcspn};
+use crate::platform::bytes::c_string_bytes;
 use bstr::BString;
 
 use crate::process::proc::proc_get_peer_uid;
@@ -50,201 +37,283 @@ pub static cmd_attach_session_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::START_SERVER.union(CmdEntryFlags::READ_ONLY),
     exec: cmd_attach_session_exec,
 };
-/// Attach either an explicit client or a new-session command's existing target.
-pub(crate) unsafe fn cmd_attach_session(
-    ctx: &CmdCtx<'_, '_>,
-    mut tflag: *const ::core::ffi::c_char,
-    mut dflag: i32,
-    mut xflag: i32,
-    mut rflag: i32,
-    mut cflag: *const ::core::ffi::c_char,
-    mut Eflag: i32,
-    mut fflag: *const ::core::ffi::c_char,
-) -> CmdResult {
-    let core = ctx.core_handle();
-    let current = ctx.current();
-    let mut target = FindState::default();
-    let mut r#type: TargetKind = TargetKind::Pane;
-    let mut flags: FindFlags = FindFlags::empty();
-    let mut c: *mut Client = ctx.client();
-    let mut s: *mut Session = ptr::null_mut();
-    let mut wl: *mut WinLink = ptr::null_mut();
-    let mut wp: *mut Pane = ptr::null_mut();
-    let mut msgtype_0: MessageType = MessageType(0);
-    let mut uid: u32 = 0;
-    if sessions_empty() != 0 {
+/// Attachment options shared by attach-session and new-session's existing-session branch.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct AttachRequest<'a> {
+    pub(crate) target: Option<&'a [u8]>,
+    pub(crate) detach_others: bool,
+    pub(crate) kill_others: bool,
+    pub(crate) read_only: bool,
+    pub(crate) cwd: Option<&'a [u8]>,
+    pub(crate) keep_environment: bool,
+    pub(crate) flags: Option<&'a [u8]>,
+}
+
+impl AttachRequest<'_> {
+    // A separator selects a pane target; a bare name prefers an unattached session.
+    fn target_kind(&self) -> (TargetKind, FindFlags) {
+        if self
+            .target
+            .is_some_and(|target| {
+                c_string_bytes(target)
+                    .iter()
+                    .any(|byte| matches!(byte, b':' | b'.'))
+            })
+        {
+            (TargetKind::Pane, FindFlags::empty())
+        } else {
+            (TargetKind::Session, FindFlags::PREFER_UNATTACHED)
+        }
+    }
+}
+
+/// Attaches the command's client, preserving flag notification before the ready frame.
+pub(crate) fn cmd_attach_session(ctx: &CmdCtx<'_, '_>, request: AttachRequest<'_>) -> CmdResult {
+    let core = ctx.core();
+    let mut current = ctx.current_target();
+    if core.with_registry(|registry| {
+        registry
+            .first_session_key()
+            .is_none()
+    }) {
         ctx.error_fmt(|message| message.bytes(b"no sessions"));
         return Err(CmdError);
     }
-    if c.is_null() {
+    let Some(client_key) = ctx.client_key() else {
         return Ok(CmdFlow::Normal);
-    }
-    if server_client_check_nested(c) {
+    };
+    let client = ClientView::new(core, client_key);
+    if client.is_nested() {
         ctx.error_fmt(|message| message.bytes(b"sessions should be nested with care, unset $TMUX to force"));
         return Err(CmdError);
     }
-    if !tflag.is_null()
-        && *tflag.offset(strcspn(tflag, b":.\0".as_ptr() as *const ::core::ffi::c_char) as isize) as i32
-            != '\0' as i32
-    {
-        r#type = TargetKind::Pane;
-        flags = FindFlags::empty();
-    } else {
-        r#type = TargetKind::Session;
-        flags = FindFlags::PREFER_UNATTACHED;
-    }
-    target = find_target(ctx.core(), ctx.item_id(), *current, tflag, r#type, flags)?;
-    s = target.session();
-    wl = target.winlink();
-    wp = target.pane();
-    if !wl.is_null() {
-        if !wp.is_null() {
-            let pane = &*wp;
-            window_set_active_pane(pane.window(), wp, 1 as i32);
+    let (kind, flags) = request.target_kind();
+    let target_name = request
+        .target
+        .map(c_string_bytes);
+    let target = find_target_bytes(core, ctx.item_id(), current, target_name, kind, flags)?;
+    let (session_key, winlink_key, pane_keys) = core.with_registry(|registry| {
+        let session = target
+            .session_in(registry)
+            .expect("attach target session is registered");
+        let winlink = target
+            .winlink_in(registry)
+            .and_then(|winlink| winlink.key);
+        let pane = target
+            .pane_in(registry)
+            .map(|pane| {
+                (
+                    pane.window_key()
+                        .expect("attach window key"),
+                    pane.model_key(),
+                )
+            });
+        (
+            session
+                .key
+                .expect("attach target session key"),
+            winlink,
+            pane,
+        )
+    });
+    if let Some(winlink) = winlink_key {
+        if let Some((window, pane)) = pane_keys {
+            window_set_active_pane(core, window, pane, true);
         }
-        session_set_current(s, wl);
-        if !wp.is_null() {
-            cmd_find_from_winlink_pane(&mut *current, wl, wp, FindFlags::empty());
+        core.sessions()
+            .set_current(session_key, Some(winlink));
+        if let Some((_, pane)) = pane_keys {
+            current.fill_from_winlink_pane(core, winlink, pane, FindFlags::empty());
         } else {
-            cmd_find_from_winlink(&mut *current, wl, FindFlags::empty());
+            current.fill_from_winlink(core, winlink, FindFlags::empty());
         }
+        ctx.set_current_target(current);
     }
-    if !cflag.is_null() {
-        let cwd = format_single(core, ctx.item_id(), CStr::from_ptr(cflag).to_bytes(), c, s, wl, wp);
-        (*s).cwd = Some(BString::from(c_string_bytes(&cwd)));
+    if let Some(cwd) = request.cwd {
+        let cwd = FormatTree::expand_single(
+            core,
+            ctx.item_id(),
+            c_string_bytes(cwd),
+            Some(client_key),
+            Some(session_key),
+            target.winlink_key(),
+            target.pane_key(),
+        );
+        core.with_registry_mut(|registry| {
+            registry
+                .session_mut(session_key)
+                .expect("attach session is live")
+                .cwd = Some(BString::from(c_string_bytes(&cwd)));
+        });
     }
-    if !fflag.is_null() {
-        server_client_set_flags(c, c_bytes!(fflag));
+    if let Some(flags) = request.flags {
+        client.set_flags(c_string_bytes(flags));
     }
-    if rflag != 0 {
-        if (*c)
-            .flags
-            .intersects(crate::app::server_client::ClientFlags::READ_ONLY)
-        {
-            let peer_id = (*c)
-                .peer_id()
-                .expect("live client is missing its peer");
-            uid = proc_get_peer_uid(&*server_proc(), peer_id);
-            if uid != getuid() {
+    if request.read_only {
+        let (read_only, peer) = client.read(|client| {
+            (
+                client
+                    .flags
+                    .contains(ClientFlags::READ_ONLY),
+                client.peer_id(),
+            )
+        });
+        if read_only {
+            let peer = peer.expect("live client is missing its peer");
+            let uid = core
+                .server_state()
+                .with_process(|process| proc_get_peer_uid(process, peer));
+            if uid != nix::unistd::getuid().as_raw() {
                 ctx.error_fmt(|message| message.bytes(b"client is read-only"));
                 return Err(CmdError);
             }
         }
-        (*c).flags
-            .insert(
-                crate::app::server_client::ClientFlags::READ_ONLY
-                    | crate::app::server_client::ClientFlags::IGNORE_SIZE,
-            );
+        client.update(|client| {
+            client
+                .flags
+                .insert(ClientFlags::READ_ONLY | ClientFlags::IGNORE_SIZE)
+        });
     }
-    let previous_session = (&*c).session();
-    (&mut *c).set_last_session(previous_session.as_ref());
-    if !(*c)
-        .session()
-        .is_null()
-    {
-        if dflag != 0 || xflag != 0 {
-            if xflag != 0 {
-                msgtype_0 = MessageType::MSG_DETACHKILL;
-            } else {
-                msgtype_0 = MessageType::MSG_DETACH;
-            }
-            for c_loop in server_clients!(snapshot) {
-                if !((*c_loop).session() != s || c == c_loop) {
-                    server_client_detach(c_loop, msgtype_0);
-                }
+    let detach_other_clients = || {
+        if !request.detach_others && !request.kill_others {
+            return;
+        }
+        let message_type = if request.kill_others {
+            MessageType::MSG_DETACHKILL
+        } else {
+            MessageType::MSG_DETACH
+        };
+        for key in active_client_keys(core) {
+            let same_session = core.with_registry(|registry| {
+                registry
+                    .client(key)
+                    .is_some_and(|client| client.session_key() == Some(session_key))
+            });
+            if key != client_key && same_session {
+                crate::app::server_actions::ServerActions::new(core).detach_client(key, message_type);
             }
         }
-        if Eflag == 0 {
-            environ_update(
-                ctx.core()
-                    .options((*s).option_owner()),
-                &(*c).environ,
-                (*s).environ
-                    .as_mut(),
-            );
-        }
-        server_client_set_session(c, s);
-        if !ctx
+    };
+    let previous_session = client.read(Client::session_key);
+    let previous_session = core.with_registry(|registry| {
+        previous_session.filter(|key| {
+            registry
+                .session(*key)
+                .is_some()
+        })
+    });
+    client.update(|client| client.set_last_session_key(previous_session));
+    let was_attached = previous_session.is_some();
+    if !was_attached && let Err(cause) = server_client_open(core, client_key) {
+        ctx.error_fmt(|message| {
+            message.bytes(b"open terminal failed: ");
+            message.bytes(&cause);
+        });
+        return Err(CmdError);
+    }
+    detach_other_clients();
+    if !request.keep_environment {
+        // Option lookup re-enters the registry, so update a snapshot before committing it.
+        let (mut environment, client_environment) = core.with_registry(|registry| {
+            let session = registry
+                .session(session_key)
+                .expect("attach session is live");
+            let client = registry
+                .client(client_key)
+                .expect("attach client is live");
+            (
+                session
+                    .environ
+                    .clone(),
+                client
+                    .environ
+                    .clone(),
+            )
+        });
+        environment.update_from(core.options(OptionOwner::Session(session_key)), &client_environment);
+        core.with_registry_mut(|registry| {
+            registry
+                .session_mut(session_key)
+                .expect("attach session is live")
+                .environ = environment;
+        });
+    }
+    client.set_session(Some(session_key));
+    if !was_attached
+        || !ctx
             .flags()
             .contains(QueueStateFlags::REPEAT)
-        {
-            server_client_set_key_table(c, ptr::null());
-        }
-    } else {
-        if let Err(cause) = server_client_open(c) {
-            ctx.error_fmt(|message| {
-                message.bytes(b"open terminal failed: ");
-                message.bytes(&cause);
-            });
-            return Err(CmdError);
-        }
-        if dflag != 0 || xflag != 0 {
-            if xflag != 0 {
-                msgtype_0 = MessageType::MSG_DETACHKILL;
-            } else {
-                msgtype_0 = MessageType::MSG_DETACH;
-            }
-            for c_loop in server_clients!(snapshot) {
-                if !((*c_loop).session() != s || c == c_loop) {
-                    server_client_detach(c_loop, msgtype_0);
-                }
-            }
-        }
-        if Eflag == 0 {
-            environ_update(
-                ctx.core()
-                    .options((*s).option_owner()),
-                &(*c).environ,
-                (*s).environ
-                    .as_mut(),
-            );
-        }
-        server_client_set_session(c, s);
-        server_client_set_key_table(c, ptr::null());
-        if !(*c)
-            .flags
-            .intersects(crate::app::server_client::ClientFlags::CONTROL)
-        {
-            let _ = (*c).send(&mut *server_proc(), MessageType::MSG_READY, &[]);
-        }
-        events_fire(Notification::ClientAttached(NotificationData::for_client(&mut *c)));
-        (*c).flags
-            .insert(crate::app::server_client::ClientFlags::ATTACHED);
-    }
-    if core
-        .state()
-        .with_config_state(ConfigState::is_finished)
     {
-        cfg_show_causes(s);
+        server_client_set_key_table(core, client_key, None);
+    }
+    if !was_attached {
+        if !client.read(|client| {
+            client
+                .flags
+                .contains(ClientFlags::CONTROL)
+        }) {
+            let _ = client.send(MessageType::MSG_READY, &[]);
+        }
+        Events::new(core).fire(Notification::ClientAttached(NotificationData::for_client(core, client_key)));
+        client.update(|client| {
+            client
+                .flags
+                .insert(ClientFlags::ATTACHED)
+        });
+    }
+    if core.with_config_state(ConfigState::is_finished) {
+        cfg_show_causes(core, Some(session_key));
     }
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_attach_session_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain alive and immutable for this synchronous call.
-    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
-    let c_argument = |flag| {
-        arguments
-            .get(flag)
-            .map(|value| build_c_string_or_fatal(|output| output.bytes(value)))
-    };
-    let c_pointer = |value: &Option<CString>| match value {
-        Some(value) => value.as_ptr(),
-        None => ptr::null(),
-    };
-    let target = c_argument(b't');
-    let cwd = c_argument(b'c');
-    let flags = c_argument(b'f');
+fn cmd_attach_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
     cmd_attach_session(
         ctx,
-        c_pointer(&target),
-        arguments.flag_count(b'd') as i32,
-        arguments.flag_count(b'x') as i32,
-        arguments.flag_count(b'r') as i32,
-        c_pointer(&cwd),
-        arguments.flag_count(b'E') as i32,
-        c_pointer(&flags),
+        AttachRequest {
+            target: arguments
+                .get(b't')
+                .map(AsRef::as_ref),
+            detach_others: arguments.flag_count(b'd') != 0,
+            kill_others: arguments.flag_count(b'x') != 0,
+            read_only: arguments.flag_count(b'r') != 0,
+            cwd: arguments
+                .get(b'c')
+                .map(AsRef::as_ref),
+            keep_environment: arguments.flag_count(b'E') != 0,
+            flags: arguments
+                .get(b'f')
+                .map(AsRef::as_ref),
+        },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Given raw targets, when selecting their kind, then only a separator before NUL selects a pane.
+    #[test]
+    fn target_kind_follows_the_separator_rule() {
+        // Given
+        let cases: [(Option<&[u8]>, TargetKind, FindFlags); 9] = [
+            (Some(b"s:1"), TargetKind::Pane, FindFlags::empty()),
+            (Some(b"s.1"), TargetKind::Pane, FindFlags::empty()),
+            (Some(b":"), TargetKind::Pane, FindFlags::empty()),
+            (Some(b"s"), TargetKind::Session, FindFlags::PREFER_UNATTACHED),
+            (None, TargetKind::Session, FindFlags::PREFER_UNATTACHED),
+            (Some(b""), TargetKind::Session, FindFlags::PREFER_UNATTACHED),
+            (Some(b"s\0:1"), TargetKind::Session, FindFlags::PREFER_UNATTACHED),
+            (Some(b"\xff:1"), TargetKind::Pane, FindFlags::empty()),
+            (Some(b"\xff"), TargetKind::Session, FindFlags::PREFER_UNATTACHED),
+        ];
+        for (target, kind, flags) in cases {
+            let request = AttachRequest {
+                target,
+                ..Default::default()
+            };
+            // When / Then
+            assert_eq!(request.target_kind(), (kind, flags), "target {target:?}");
+        }
+    }
 }

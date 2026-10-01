@@ -6,6 +6,7 @@
 //! sends to the outer terminal instead. Anonymous links (no internal ID) are
 //! never shared, even for the same URI: terminals should not tie them together.
 
+use crate::app::core::CoreState;
 use crate::platform::bytes::c_string_bytes;
 use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_OCTAL};
 use crate::terminal::utf8::strvis_bytes;
@@ -313,16 +314,10 @@ impl Hyperlinks {
         }
     }
 
-    /// A new, empty registry.
-    /// The current role root must be installed on this thread.
+    /// A new, empty registry belonging to the caller's role root.
     #[must_use]
-    pub(crate) fn new_for_current_role() -> Self {
-        let store = unsafe {
-            crate::app::core::current_core()
-                .state()
-                .hyperlink_store()
-        };
-        Self::new(store)
+    pub(crate) fn for_core(core: &CoreState) -> Self {
+        Self::new(core.hyperlink_store())
     }
 
     pub(crate) fn put(&self, uri: &[u8], internal_id: Option<&[u8]>) -> Option<LinkId> {
@@ -606,9 +601,9 @@ mod tests {
 
     #[test]
     fn handles_keep_their_store_after_the_role_root_is_gone() {
-        let (mut hyperlinks, stored) = {
+        let (hyperlinks, stored) = {
             let _core = crate::app::core::test_core();
-            let hyperlinks = Hyperlinks::new_for_current_role();
+            let hyperlinks = Hyperlinks::for_core(&_core);
             let stored = hyperlinks
                 .put(b"https://example.invalid/", Some(b"id"))
                 .expect("the link is stored");
@@ -634,7 +629,7 @@ mod tests {
 
     fn role_first_external_id() -> BString {
         let _core = crate::app::core::test_core();
-        let hyperlinks = Hyperlinks::new_for_current_role();
+        let hyperlinks = Hyperlinks::for_core(&_core);
         let stored = hyperlinks
             .put(b"https://example.invalid/", None)
             .expect("the link is stored");

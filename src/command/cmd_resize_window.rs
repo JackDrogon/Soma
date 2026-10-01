@@ -1,10 +1,6 @@
-use std::ptr;
-
 use crate::command::arguments::parse_number;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::mux::resize::{default_window_size, recalculate_size};
-pub use crate::mux::session::Session;
-pub use crate::mux::window::{WinLink, Window};
+use crate::mux::resize::{WindowResizes, default_window_size};
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -37,28 +33,20 @@ pub static cmd_resize_window_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_resize_window_exec,
 };
-unsafe fn cmd_resize_window_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    let arguments = &*crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
+fn cmd_resize_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
     let target = ctx.target();
-    let mut wl: *mut WinLink = target.winlink();
-    let winlink = &*wl;
-    let mut w: *mut Window = winlink.window();
-    let mut s: *mut Session = target.session();
-    let mut adjust: u32 = 0;
-    let mut sx: u32 = 0;
-    let mut sy: u32 = 0;
-    let mut xpixel: u32 = 0 as u32;
-    let mut ypixel: u32 = 0 as u32;
-    if arguments.count() == 0 {
-        adjust = 1 as u32;
+    let core = ctx.core();
+    let window_key = target
+        .window_key()
+        .expect("resize window key");
+    let adjust = if arguments.count() == 0 {
+        1
     } else {
         let adjustment = arguments
             .string(0)
             .expect("the argument count was checked");
-        adjust = match parse_number(adjustment, 1, INT_MAX as i64) {
+        match parse_number(adjustment, 1, i64::from(INT_MAX)) {
             Ok(adjustment) => adjustment as u32,
             Err(cause) => {
                 ctx.error_fmt(|message| {
@@ -67,10 +55,14 @@ unsafe fn cmd_resize_window_exec(
                 });
                 return Err(CmdError);
             }
-        };
-    }
-    sx = (*w).sx;
-    sy = (*w).sy;
+        }
+    };
+    let (mut sx, mut sy) = core.with_registry(|registry| {
+        let window = registry
+            .window(window_key)
+            .expect("resize window is registered");
+        (window.sx, window.sy)
+    });
     if arguments.flag_count(b'x') != 0 {
         sx = match arguments.number(b'x', WINDOW_MINIMUM as i64, WINDOW_MAXIMUM as i64) {
             Ok(width) => width as u32,
@@ -109,32 +101,40 @@ unsafe fn cmd_resize_window_exec(
         sy += adjust;
     }
     if arguments.flag_count(b'A') != 0 {
-        default_window_size(
-            ptr::null_mut(),
-            s,
-            w,
-            &raw mut sx,
-            &raw mut sy,
-            &raw mut xpixel,
-            &raw mut ypixel,
+        let size = default_window_size(
+            ctx.core(),
+            None,
+            target
+                .session_key()
+                .expect("resize session key"),
+            target.window_key(),
             WINDOW_SIZE_LARGEST,
         );
+        sx = size.width;
+        sy = size.height;
     } else if arguments.flag_count(b'a') != 0 {
-        default_window_size(
-            ptr::null_mut(),
-            s,
-            w,
-            &raw mut sx,
-            &raw mut sy,
-            &raw mut xpixel,
-            &raw mut ypixel,
+        let size = default_window_size(
+            ctx.core(),
+            None,
+            target
+                .session_key()
+                .expect("resize session key"),
+            target.window_key(),
             WINDOW_SIZE_SMALLEST,
         );
+        sx = size.width;
+        sy = size.height;
     }
-    let window_options = &mut *(*w).options();
-    window_options.set_number(b"window-size", WINDOW_SIZE_MANUAL as i64);
-    (*w).manual_sx = sx;
-    (*w).manual_sy = sy;
-    recalculate_size(w, 1 as i32);
+    core.with_registry_mut(|registry| {
+        let window = registry
+            .window_mut(window_key)
+            .expect("resize window is registered");
+        window
+            .options
+            .set_number(b"window-size", i64::from(WINDOW_SIZE_MANUAL));
+        window.manual_sx = sx;
+        window.manual_sy = sy;
+    });
+    WindowResizes::new(core).recalculate(window_key, true);
     Ok(CmdFlow::Normal)
 }

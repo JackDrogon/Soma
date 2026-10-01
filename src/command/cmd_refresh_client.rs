@@ -1,25 +1,21 @@
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 pub use crate::app::server_client::Client;
-use crate::app::server_client::server_client_set_flags;
-use crate::app::server_fn::{server_redraw_client, server_status_client};
-use crate::platform::bytes::build_c_string_or_fatal;
-use crate::platform::libc_bindings::sscanf;
-pub use crate::terminal::tty::Tty;
-use crate::terminal::tty::{tty_clipboard_query, tty_set_size, tty_update_client_offset};
+use crate::app::server_client::ClientView;
+use crate::platform::bytes::c_string_bytes;
+use crate::terminal::tty::{TtyClient, TtyViewport};
 use crate::terminal::tty_keys::tty_keys_colours;
-use std::ptr;
 
 use crate::command::arguments::{Args, parse_number};
-use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
 use crate::control::ControlWindowSize;
 use crate::events::monitor::monitor_parse;
+use crate::geometry::Size;
 use crate::mux::PaneId;
+use crate::mux::WindowId;
 use crate::mux::model::ClientKey;
-use crate::mux::resize::recalculate_sizes_now;
-pub use crate::mux::window::Window;
+use crate::mux::resize::WindowResizes;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -30,16 +26,6 @@ pub const PANE_MINIMUM: i32 = 1 as i32;
 pub const WINDOW_MINIMUM: i32 = PANE_MINIMUM;
 pub const WINDOW_MAXIMUM: i32 = 10000 as i32;
 use crate::command::cmd::CmdEntryFlags;
-
-macro_rules! sscanf_bytes {
-    ($value:expr, $format:expr, $($output:expr),+ $(,)?) => {
-        sscanf(
-            build_c_string_or_fatal(|bytes| bytes.bytes($value)).as_ptr(),
-            $format.as_ptr(),
-            $($output),+
-        )
-    };
-}
 
 pub static cmd_refresh_client_entry: CommandEntry = CommandEntry {
     name: c"refresh-client",
@@ -58,85 +44,156 @@ pub static cmd_refresh_client_entry: CommandEntry = CommandEntry {
 };
 fn cmd_refresh_client_update_subscription(core: &CoreState, target_client: ClientKey, value: &[u8]) {
     let Some(subscription) = monitor_parse(value) else {
-        core.control(target_client)
+        core.control_clients()
+            .context(target_client)
             .unsubscribe(value);
         return;
     };
-    core.control(target_client)
+    core.control_clients()
+        .context(target_client)
         .subscribe(subscription);
 }
-unsafe fn cmd_refresh_client_control_client_size(arguments: &Args, ctx: &CmdCtx<'_, '_>) -> CmdResult {
-    let target_client = ctx.target_client();
-    // SAFETY: the command target remains registered and exclusively serviced for this command turn.
-    let client = &mut *target_client;
-    let size = arguments
+#[derive(Debug, PartialEq, Eq)]
+enum ControlSizeUpdate {
+    Window(WindowId, Option<Size>),
+    Client(Size),
+}
+
+fn parse_control_size(value: &[u8]) -> Option<ControlSizeUpdate> {
+    let value = c_string_bytes(value);
+    if let Some(value) = value.strip_prefix(b"@") {
+        let (id, rest) = scan_control_number(value)?;
+        let size = rest
+            .strip_prefix(b":")
+            .and_then(|value| {
+                let (width, rest) = scan_control_number(value)?;
+                let (height, _) = scan_control_number(rest.strip_prefix(b"x")?)?;
+                Some(Size {
+                    width,
+                    height,
+                })
+            });
+        // A matched window ID clears its size even if the rest of the scanf pattern fails.
+        return Some(ControlSizeUpdate::Window(WindowId::new(id), size));
+    }
+    let (width, rest) = scan_control_number(value)?;
+    let rest = match rest.split_first()? {
+        (b',' | b'x', rest) => rest,
+        _ => return None,
+    };
+    let (height, _) = scan_control_number(rest)?;
+    Some(ControlSizeUpdate::Client(Size {
+        width,
+        height,
+    }))
+}
+
+/// Reads the `%u` prefix control clients used: C whitespace/sign, u64 saturation, then u32 narrowing.
+fn scan_control_number(value: &[u8]) -> Option<(u32, &[u8])> {
+    let start = value
+        .iter()
+        .position(|byte| !matches!(byte, b' ' | b'\t'..=b'\r'))
+        .unwrap_or(value.len());
+    let value = &value[start..];
+    let (negative, digits) = match value {
+        [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] => (false, rest),
+        _ => (false, value),
+    };
+    let length = digits
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if length == 0 {
+        return None;
+    }
+    let magnitude = digits[..length]
+        .iter()
+        .try_fold(0u64, |value, byte| {
+            value
+                .checked_mul(10)?
+                .checked_add(u64::from(byte - b'0'))
+        });
+    let number = match magnitude {
+        None => u64::MAX,
+        // C strtoul negates a representable magnitude modulo 2^64 before storing its low 32 bits.
+        Some(number) if negative => number.wrapping_neg(),
+        Some(number) => number,
+    };
+    Some((number as u32, &digits[length..]))
+}
+
+fn cmd_refresh_client_control_client_size(arguments: &Args, ctx: &CmdCtx<'_, '_>) -> CmdResult {
+    let value = arguments
         .get(b'C')
         .expect("the -C flag requires a value");
-    let mut w: u32 = 0;
-    let mut x: u32 = 0;
-    let mut y: u32 = 0;
-    let client_name = client
-        .name
-        .as_ref()
-        .map_or(b"(null)".as_slice(), |name| name.as_slice());
-    if sscanf_bytes!(size, c"@%u:%ux%u", &raw mut w, &raw mut x, &raw mut y) == 3 {
-        if x < WINDOW_MINIMUM as u32
-            || x > WINDOW_MAXIMUM as u32
-            || y < WINDOW_MINIMUM as u32
-            || y > WINDOW_MAXIMUM as u32
-        {
-            ctx.error_fmt(|message| message.bytes(b"size too small or too big"));
-            return Err(CmdError);
-        }
-        crate::log_debug!(
-            "cmd_refresh_client_control_client_size: client {} window @{w}: size {x}x{y}",
-            LogBytes::new(client_name)
-        );
-        if let Some(state) = client.control_state_mut() {
-            state.set_window_size(
-                crate::mux::WindowId::new(w),
-                ControlWindowSize {
-                    width: x,
-                    height: y,
-                },
-            );
-        }
-        client
-            .flags
-            .insert(crate::app::server_client::ClientFlags::WINDOW_SIZE_CHANGED);
-        recalculate_sizes_now(1 as i32);
-        return Ok(CmdFlow::Normal);
-    }
-    if sscanf_bytes!(size, c"@%u:", &raw mut w) == 1 {
-        crate::log_debug!(
-            "cmd_refresh_client_control_client_size: client {} window @{w}: no size",
-            LogBytes::new(client_name)
-        );
-        if let Some(state) = client.control_state_mut() {
-            state.clear_window_size(crate::mux::WindowId::new(w));
-        }
-        recalculate_sizes_now(1 as i32);
-        return Ok(CmdFlow::Normal);
-    }
-    if sscanf_bytes!(size, c"%u,%u", &raw mut x, &raw mut y) != 2
-        && sscanf_bytes!(size, c"%ux%u", &raw mut x, &raw mut y) != 2
-    {
+    let Some(update) = parse_control_size(value) else {
         ctx.error_fmt(|message| message.bytes(b"bad size argument"));
         return Err(CmdError);
-    }
-    if x < WINDOW_MINIMUM as u32
-        || x > WINDOW_MAXIMUM as u32
-        || y < WINDOW_MINIMUM as u32
-        || y > WINDOW_MAXIMUM as u32
+    };
+    let size = match update {
+        ControlSizeUpdate::Window(_, size) => size,
+        ControlSizeUpdate::Client(size) => Some(size),
+    };
+    if let Some(size) = size
+        && (!(WINDOW_MINIMUM as u32..=WINDOW_MAXIMUM as u32).contains(&size.width)
+            || !(WINDOW_MINIMUM as u32..=WINDOW_MAXIMUM as u32).contains(&size.height))
     {
         ctx.error_fmt(|message| message.bytes(b"size too small or too big"));
         return Err(CmdError);
     }
-    tty_set_size(&raw mut client.tty, x, y, 0 as u32, 0 as u32);
-    client
-        .flags
-        .insert(crate::app::server_client::ClientFlags::SIZE_CHANGED);
-    recalculate_sizes_now(1 as i32);
+    let core = ctx.core();
+    let (target_client, _) = core
+        .command_queues()
+        .item(ctx.item_id())
+        .target_keys();
+    let target_client = target_client.expect("control size target is registered");
+    core.with_registry_mut(|registry| {
+        let client = registry
+            .client_mut(target_client)
+            .expect("control size client disappeared");
+        match update {
+            ControlSizeUpdate::Window(window, Some(size)) => {
+                crate::log_debug!(
+                    "cmd_refresh_client_control_client_size: client {} window @{}: size {}x{}",
+                    LogBytes::new(client.name()),
+                    window.get(),
+                    size.width,
+                    size.height
+                );
+                if let Some(state) = client.control_state_mut() {
+                    state.set_window_size(
+                        window,
+                        ControlWindowSize {
+                            width: size.width,
+                            height: size.height,
+                        },
+                    );
+                }
+                client
+                    .flags
+                    .insert(crate::app::server_client::ClientFlags::WINDOW_SIZE_CHANGED);
+            }
+            ControlSizeUpdate::Window(window, None) => {
+                crate::log_debug!(
+                    "cmd_refresh_client_control_client_size: client {} window @{}: no size",
+                    LogBytes::new(client.name()),
+                    window.get()
+                );
+                if let Some(state) = client.control_state_mut() {
+                    state.clear_window_size(window);
+                }
+            }
+            ControlSizeUpdate::Client(size) => {
+                client
+                    .tty
+                    .set_size(size, Size::default());
+                client
+                    .flags
+                    .insert(crate::app::server_client::ClientFlags::SIZE_CHANGED);
+            }
+        }
+    });
     Ok(CmdFlow::Normal)
 }
 fn parse_control_pane_update(value: &[u8]) -> Option<(PaneId, &[u8])> {
@@ -150,11 +207,7 @@ fn parse_control_pane_update(value: &[u8]) -> Option<(PaneId, &[u8])> {
         return None;
     };
     let (pane_name, report) = value.split_at(split_index);
-    let mut pane_id = 0;
-    // SAFETY: the macro supplies a NUL-terminated copy and a pointer to this live u32 output.
-    if unsafe { sscanf_bytes!(pane_name, c"%%%u", &raw mut pane_id) } != 1 {
-        return None;
-    }
+    let (pane_id, _) = scan_control_number(&c_string_bytes(pane_name)[1..])?;
     Some((PaneId::new(pane_id), &report[1..]))
 }
 
@@ -165,7 +218,9 @@ fn cmd_refresh_client_update_control_pane(core: &CoreState, client: ClientKey, v
     let Some(pane) = core.with_registry(|registry| registry.pane_key_by_id(pane_id)) else {
         return;
     };
-    let control = core.control(client);
+    let control = core
+        .control_clients()
+        .context(client);
     match update {
         b"on" => control.set_pane_on(pane),
         b"off" => control.set_pane_off(pane),
@@ -175,7 +230,7 @@ fn cmd_refresh_client_update_control_pane(core: &CoreState, client: ClientKey, v
     }
 }
 
-fn cmd_refresh_client_report_control_pane(core: &CoreState, tty: &mut Tty, value: &[u8]) {
+fn cmd_refresh_client_report_control_pane(core: &CoreState, client: ClientKey, value: &[u8]) {
     let Some((pane_id, report)) = parse_control_pane_update(value) else {
         return;
     };
@@ -186,8 +241,25 @@ fn cmd_refresh_client_report_control_pane(core: &CoreState, tty: &mut Tty, value
     }) else {
         return;
     };
-    // SAFETY: this command exclusively services the target client's TTY for this turn.
-    if unsafe { tty_keys_colours(ptr::from_mut(tty), report, &mut foreground, &mut background) }.is_err() {
+    let client = ClientView::new(core, client);
+    let client_name = client.read(|client| {
+        client
+            .name()
+            .to_vec()
+    });
+    let parsed = client.update(|client| {
+        tty_keys_colours(
+            &mut client
+                .tty
+                .flags,
+            report,
+            &mut foreground,
+            &mut background,
+            Some(&client_name),
+        )
+        .is_ok()
+    });
+    if !parsed {
         return;
     }
     core.with_registry_mut(|registry| {
@@ -202,27 +274,22 @@ fn cmd_refresh_client_report_control_pane(core: &CoreState, tty: &mut Tty, value
         pane.control_bg = background;
     });
 }
-unsafe fn cmd_refresh_client_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
+fn cmd_refresh_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
+    let core = ctx.core();
     let has = |flag| arguments.flag_count(flag) != 0;
-    let mut tc: *mut Client = ctx.target_client();
-    let target_client = (*tc)
-        .model_key
+    let target_client = ctx
+        .target_client_key()
         .expect("command target client is not registered");
-    let mut tty: *mut Tty = &raw mut (*tc).tty;
-    let mut w: *mut Window = ptr::null_mut();
-    let mut adjust: u32 = 0;
+    let client = ClientView::new(core, target_client);
     if has(b'c') || has(b'L') || has(b'R') || has(b'U') || has(b'D') {
-        if arguments.count() == 0 {
-            adjust = 1 as u32;
+        let adjust = if arguments.count() == 0 {
+            1
         } else {
             let adjustment = arguments
                 .string(0)
                 .expect("the argument count was checked");
-            adjust = match parse_number(adjustment, 1, INT_MAX as i64) {
+            match parse_number(adjustment, 1, INT_MAX as i64) {
                 Ok(adjustment) => adjustment as u32,
                 Err(cause) => {
                     ctx.error_fmt(|message| {
@@ -231,112 +298,208 @@ unsafe fn cmd_refresh_client_exec(
                     });
                     return Err(CmdError);
                 }
-            };
-        }
+            }
+        };
         if has(b'c') {
-            (&mut *tc).set_pan_window(None);
+            client.update(|client| client.set_pan_window_key(None));
         } else {
-            let client = &*tc;
-            let session = &*client.session();
-            let current_winlink = &*session.current();
-            w = current_winlink.window();
-            if (&*tc).pan_window() != w {
-                (&mut *tc).set_pan_window(Some(&*w));
-                (*tc).pan_ox = (*tty).offset_x;
-                (*tc).pan_oy = (*tty).offset_y;
-            }
-            // C's unsigned room wraps if the client fits one axis but exceeds the other.
-            if has(b'L') {
-                if (*tc).pan_ox > adjust {
-                    (*tc).pan_ox -= adjust;
-                } else {
-                    (*tc).pan_ox = 0 as u32;
+            let (window, width, height) = core.with_registry(|registry| {
+                let window = registry
+                    .client_current_window(target_client)
+                    .expect("pan client has a current window");
+                let key = window
+                    .key
+                    .expect("pan window is registered");
+                (key, window.sx, window.sy)
+            });
+            client.update(|client| {
+                if client.pan_window_key() != Some(window) {
+                    client.set_pan_window_key(Some(window));
+                    client.pan_ox = client
+                        .tty
+                        .offset_x;
+                    client.pan_oy = client
+                        .tty
+                        .offset_y;
                 }
-            } else if has(b'R') {
-                let pan_x = &mut (*tc).pan_ox;
-                *pan_x += adjust;
-                let window_width = (*w).sx;
-                let room = window_width.wrapping_sub((*tty).offset_width);
-                *pan_x = (*pan_x).min(room);
-            } else if has(b'U') {
-                if (*tc).pan_oy > adjust {
-                    (*tc).pan_oy -= adjust;
-                } else {
-                    (*tc).pan_oy = 0 as u32;
+                let tty = &client.tty;
+                let pan_x = &mut client.pan_ox;
+                let pan_y = &mut client.pan_oy;
+                // C's unsigned room wraps if the client fits one axis but exceeds the other.
+                if has(b'L') {
+                    *pan_x = pan_x.saturating_sub(adjust);
+                } else if has(b'R') {
+                    *pan_x += adjust;
+                    let room = width.wrapping_sub(tty.offset_width);
+                    *pan_x = (*pan_x).min(room);
+                } else if has(b'U') {
+                    *pan_y = pan_y.saturating_sub(adjust);
+                } else if has(b'D') {
+                    *pan_y += adjust;
+                    let room = height.wrapping_sub(tty.offset_height);
+                    *pan_y = (*pan_y).min(room);
                 }
-            } else if has(b'D') {
-                let pan_y = &mut (*tc).pan_oy;
-                *pan_y += adjust;
-                let window_height = (*w).sy;
-                let room = window_height.wrapping_sub((*tty).offset_height);
-                *pan_y = (*pan_y).min(room);
-            }
+            });
         }
-        tty_update_client_offset(tc);
-        server_redraw_client(tc);
+        TtyViewport::update_client(core, target_client);
+        client.update(Client::request_redraw);
         return Ok(CmdFlow::Normal);
     }
     if has(b'l') {
-        tty_clipboard_query(&raw mut (*tc).tty);
+        TtyClient::new(core, target_client).clipboard_query();
         return Ok(CmdFlow::Normal);
     }
     if let Some(flags) = arguments.get(b'F') {
-        server_client_set_flags(tc, flags);
+        client.set_flags(flags);
     }
     if let Some(flags) = arguments.get(b'f') {
-        server_client_set_flags(tc, flags);
+        client.set_flags(flags);
     }
     if let Some(report) = arguments.get(b'r') {
-        // SAFETY: the command target remains registered and exclusively serviced for this command turn.
-        cmd_refresh_client_report_control_pane(ctx.core(), &mut *tty, report);
+        cmd_refresh_client_report_control_pane(core, target_client, report);
     }
-    if has(b'A') {
-        if (*tc)
-            .flags
-            .intersects(crate::app::server_client::ClientFlags::CONTROL)
-        {
-            for value in arguments.flag_values(b'A') {
-                let value = value
-                    .string()
-                    .expect("the -A flag requires a value");
-                cmd_refresh_client_update_control_pane(ctx.core(), target_client, value);
-            }
-            return Ok(CmdFlow::Normal);
-        }
-    } else if has(b'B') {
-        if (*tc)
-            .flags
-            .intersects(crate::app::server_client::ClientFlags::CONTROL)
-        {
-            for value in arguments.flag_values(b'B') {
-                let value = value
-                    .string()
-                    .expect("the -B flag requires a value");
-                cmd_refresh_client_update_subscription(ctx.core(), target_client, value);
-            }
-            return Ok(CmdFlow::Normal);
-        }
-    } else if has(b'C') {
-        if (*tc)
-            .flags
-            .intersects(crate::app::server_client::ClientFlags::CONTROL)
-        {
-            return cmd_refresh_client_control_client_size(arguments, ctx);
-        }
-    } else {
-        if has(b'S') {
-            (*tc)
+    if !has(b'A') && !has(b'B') && !has(b'C') {
+        client.update(|client| {
+            client
                 .flags
                 .insert(crate::app::server_client::ClientFlags::STATUS_FORCE);
-            server_status_client(tc);
-        } else {
-            (*tc)
-                .flags
-                .insert(crate::app::server_client::ClientFlags::STATUS_FORCE);
-            server_redraw_client(tc);
-        }
+            if has(b'S') {
+                client.request_status_redraw();
+            } else {
+                client.request_redraw();
+            }
+        });
         return Ok(CmdFlow::Normal);
     }
-    ctx.error_fmt(|message| message.bytes(b"not a control client"));
-    Err(CmdError)
+    if !client.read(|client| {
+        client
+            .flags
+            .contains(crate::app::server_client::ClientFlags::CONTROL)
+    }) {
+        ctx.error_fmt(|message| message.bytes(b"not a control client"));
+        return Err(CmdError);
+    }
+    if !has(b'A') && !has(b'B') {
+        let result = cmd_refresh_client_control_client_size(arguments, ctx);
+        if result.is_ok() {
+            WindowResizes::new(core).recalculate_all(true);
+        }
+        return result;
+    }
+    let update_flag = if has(b'A') { b'A' } else { b'B' };
+    for value in arguments.flag_values(update_flag) {
+        let value = value
+            .string()
+            .expect("the control flag requires a value");
+        if update_flag == b'A' {
+            cmd_refresh_client_update_control_pane(core, target_client, value);
+        } else {
+            cmd_refresh_client_update_subscription(core, target_client, value);
+        }
+    }
+    Ok(CmdFlow::Normal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod control_sizes {
+        use super::*;
+
+        /// Given scanf-compatible signs, whitespace and large numbers, when read, then the same u32 values survive.
+        #[test]
+        fn retains_unsigned_conversion_boundaries() {
+            // Given
+            let cases: &[(&[u8], u32, u32)] = &[
+                (b" +80,\t24suffix", 80, 24),
+                (b"4294967296x24", 0, 24),
+                (b"18446744073709551615,24", u32::MAX, 24),
+                (b"18446744073709551616,24", u32::MAX, 24),
+                (b"-18446744073709551616,24", u32::MAX, 24),
+                (b"80,24\xff", 80, 24),
+            ];
+            // When / Then
+            for &(value, width, height) in cases {
+                assert_eq!(
+                    parse_control_size(value),
+                    Some(ControlSizeUpdate::Client(Size {
+                        width,
+                        height
+                    })),
+                    "size bytes {value:?}"
+                );
+            }
+        }
+
+        /// Given control-client size text, when scanned, then suffixes and partial window matches retain scanf semantics.
+        #[test]
+        fn retains_partial_window_matches_and_suffixes() {
+            // Given
+            let size = Size {
+                width: 80,
+                height: 24,
+            };
+            let cases: &[(&[u8], ControlSizeUpdate)] = &[
+                (b"@7:80x24tail", ControlSizeUpdate::Window(WindowId::new(7), Some(size))),
+                (b"@7:", ControlSizeUpdate::Window(WindowId::new(7), None)),
+                (b"@7", ControlSizeUpdate::Window(WindowId::new(7), None)),
+                (b"@7:bad", ControlSizeUpdate::Window(WindowId::new(7), None)),
+                (b"80,24tail", ControlSizeUpdate::Client(size)),
+                (b"80x24\0ignored", ControlSizeUpdate::Client(size)),
+                (
+                    b"-1,24",
+                    ControlSizeUpdate::Client(Size {
+                        width: u32::MAX,
+                        height: 24,
+                    }),
+                ),
+            ];
+            // When / Then
+            for (bytes, expected) in cases {
+                assert_eq!(parse_control_size(bytes).as_ref(), Some(expected), "size bytes {bytes:?}");
+            }
+        }
+
+        /// Given incomplete client dimensions or a missing window number, when scanned, then parsing fails.
+        #[test]
+        fn rejects_missing_dimensions_and_window_numbers() {
+            // Given
+            for bytes in [b"".as_slice(), b"@", b"@x:80x24", b"80", b"80x", b"80 24"] {
+                // When / Then
+                assert_eq!(parse_control_size(bytes), None, "size bytes {bytes:?}");
+            }
+        }
+    }
+
+    mod control_panes {
+        use super::*;
+
+        /// Given pane IDs with suffixes or C unsigned syntax, when split, then only the first colon separates the report.
+        #[test]
+        fn retains_id_prefixes_and_report_bytes() {
+            // Given
+            let cases: &[(&[u8], u32, &[u8])] = &[
+                (b"%7:on", 7, b"on"),
+                (b"%7suffix:off", 7, b"off"),
+                (b"% -1:continue", u32::MAX, b"continue"),
+                (b"%+4294967296:fg:bg\xff", 0, b"fg:bg\xff"),
+                (b"%7:", 7, b""),
+            ];
+            // When / Then
+            for &(value, id, report) in cases {
+                assert_eq!(parse_control_pane_update(value), Some((PaneId::new(id), report)), "{value:?}");
+            }
+        }
+
+        /// Given missing digits, prefixes or separators, when split, then the malformed update is ignored.
+        #[test]
+        fn rejects_incomplete_pane_updates() {
+            // Given
+            for value in [b"".as_slice(), b"7:on", b"%:on", b"%+:on", b"%7", b"%\0 7:on"] {
+                // When / Then
+                assert_eq!(parse_control_pane_update(value), None, "{value:?}");
+            }
+        }
+    }
 }

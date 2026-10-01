@@ -1,13 +1,11 @@
-use crate::app::core::CoreHandle;
+use crate::app::core::CoreState;
 use crate::app::driver::IoContext;
-pub use crate::app::server_client::Client;
 use crate::app::server_client::{server_client_get_cwd, server_client_unref};
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_find::cmd_find_from_nothing;
+use crate::command::command_queues::CommandQueues;
 
-use crate::platform::bytes::{build_c_string_or_fatal, c_string_bytes};
-use crate::platform::libc_bindings::{free, strtod, toupper};
-use crate::platform::xmalloc::{xmemdup, xstrdup};
+use crate::platform::bytes::c_string_bytes;
+use crate::platform::libc_str::strtod;
 use std::ptr;
 
 use std::time::Duration;
@@ -17,22 +15,18 @@ use tokio::time::Instant;
 
 use crate::command::arguments::Args;
 use crate::command::arguments::args_make_commands_prepare;
-use crate::command::arguments::{args_make_commands, args_make_commands_free};
-use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::{QueueItemId, cmdq_get_command};
 pub use crate::format::FormatTree;
 use crate::mux::PaneId;
-use crate::mux::model::RunShellKey;
-pub use crate::mux::session::Session;
-use crate::mux::session::{session_add_ref, session_remove_ref};
-use crate::mux::window::Pane;
-use crate::mux::window::{window_pane_find_by_id, window_pane_set_mode};
+use crate::mux::model::{ClientKey, RunShellKey};
+use crate::mux::window::window_pane_set_mode;
 use crate::ui::status::status_message_set;
 use crate::ui::window_copy::{window_copy_add, window_view_mode};
 
-use crate::process::job::{JobCallbacks, job_run};
-use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
+use crate::geometry::Size;
+use crate::process::job::{JobCallbacks, JobCommand, JobFlags, job_run};
+use crate::runtime::deadline::{DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::runtime::identity::JobId;
 
 pub use crate::command::arguments::PreparedCommandState;
@@ -42,32 +36,15 @@ pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 pub struct RunShellState {
-    pub(crate) core: CoreHandle,
-    pub(crate) key: Option<RunShellKey>,
-    pub(crate) deadline_order: DeadlineDispatchOrder,
-    pub client: *mut Client,
-    pub cmd: Option<BString>,
-    pub state: *mut PreparedCommandState,
-    pub cwd: *mut ::core::ffi::c_char,
-    pub item: Option<QueueItemId>,
+    client: Option<ClientKey>,
+    command: Option<BString>,
+    prepared: Option<Box<PreparedCommandState>>,
+    cwd: BString,
+    item: Option<QueueItemId>,
     target: FindState,
-    pub wp_id: i32,
-    pub flags: i32,
+    pane: Option<PaneId>,
+    flags: JobFlags,
 }
-
-impl RunShellState {
-    fn session(&self) -> *mut Session {
-        self.target
-            .session()
-    }
-
-    fn set_session(&mut self, session: Option<&Session>) {
-        self.target
-            .set_session(session);
-    }
-}
-pub const JOB_NOWAIT: i32 = 0x1 as i32;
-pub const JOB_SHOWSTDERR: i32 = 0x10 as i32;
 use crate::command::cmd::CmdEntryFlags;
 pub static cmd_run_shell_entry: CommandEntry = CommandEntry {
     name: c"run-shell",
@@ -88,95 +65,66 @@ pub static cmd_run_shell_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_run_shell_exec,
 };
-unsafe fn cmd_run_shell_args_parse(
-    args: *mut Args,
-    _idx: u32,
-    _cause: *mut *mut ::core::ffi::c_char,
-) -> ArgumentParseKind {
-    if (&*args).flag_count(b'C') != 0 {
-        return ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING;
+fn cmd_run_shell_args_parse(
+    args: &Args,
+    _index: usize,
+) -> Result<ArgumentParseKind, crate::command::arguments::ArgsError> {
+    if args.flag_count(b'C') != 0 {
+        return Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING);
     }
-    return ArgumentParseKind::ARGS_PARSE_STRING;
+    Ok(ArgumentParseKind::ARGS_PARSE_STRING)
 }
-unsafe fn cmd_run_shell_print(cdata: *mut RunShellState, message: &[u8]) {
+fn cmd_run_shell_print(core: &CoreState, key: RunShellKey, message: &[u8]) {
     let message = c_string_bytes(message);
-    let mut wp: *mut Pane = ptr::null_mut();
-    let mut fallback = FindState::default();
-    if (*cdata).wp_id != -1 as i32 {
-        wp = window_pane_find_by_id(
-            (*cdata)
-                .core
-                .state(),
-            PaneId::new((*cdata).wp_id as u32),
-        );
-    }
-    if wp.is_null() {
-        if let Some(item) = (*cdata).item {
-            (*cdata)
-                .core
-                .state()
-                .queue_item(item)
+    let (mut pane, item, client) = core.with_registry_mut(|registry| {
+        let state = registry
+            .run_shell_mut(key)
+            .expect("printing run-shell is registered");
+        let (pane, item, client) = (state.pane, state.item, state.client);
+        (pane.and_then(|id| registry.pane_key_by_id(id)), item, client)
+    });
+    if pane.is_none() {
+        if let Some(item) = item {
+            CommandQueues::new(core)
+                .item(item)
                 .print_data(message);
             return;
         }
-        if !(*cdata)
-            .client
-            .is_null()
-        {
-            let client = &*(*cdata).client;
-            if !client
-                .session()
-                .is_null()
-            {
-                let session = &*client.session();
-                let current_winlink = &*session.current();
-                let window = &*current_winlink.window();
-                wp = window.active();
-            }
-        }
-        if wp.is_null() && cmd_find_from_nothing(&mut fallback, FindFlags::empty()) == 0 as i32 {
-            wp = fallback.pane();
-        }
-        if wp.is_null() {
-            return;
+        pane = core.with_registry(|registry| {
+            let client = client?;
+            registry
+                .client_current_window(client)?
+                .active_key()
+        });
+        let mut fallback = FindState::default();
+        if pane.is_none() && fallback.fill_from_nothing(core, FindFlags::empty()) {
+            pane = fallback.pane_key();
         }
     }
-    let view_mode_active = match (*wp).current_mode_descriptor() {
-        Some(descriptor) => ptr::eq(descriptor, &window_view_mode),
-        None => false,
-    };
+    let Some(pane) = pane else { return };
+    let view_mode_active = core.with_registry(|registry| {
+        registry
+            .pane(pane)
+            .expect("output pane is registered")
+            .current_mode_descriptor()
+            .is_some_and(|descriptor| ptr::eq(descriptor, &window_view_mode))
+    });
     if !view_mode_active {
-        window_pane_set_mode(
-            wp,
-            ptr::null_mut(),
-            &raw const window_view_mode,
-            None,
-            ptr::null_mut(),
-            ptr::null_mut(),
-        );
+        window_pane_set_mode(core, pane, None, &window_view_mode, None, None, None);
     }
-    window_copy_add(wp, 1 as i32, |line| line.bytes(message));
+    window_copy_add(core, pane, 1, |line| line.bytes(message));
 }
-unsafe fn cmd_run_shell_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    let command_ptr = (command as *const Command).cast_mut();
-    let args: *mut Args = cmd_get_args(command_ptr);
-    let arguments = &*args;
-    let target = ctx.target();
-    let mut c: *mut Client = ctx.client();
-    let mut tc: *mut Client = ctx.target_client();
-    let mut s: *mut Session = target.session();
-    let mut wp: *mut Pane = target.pane();
-    let mut d: f64 = 0.;
-    let mut end: *mut ::core::ffi::c_char = ptr::null_mut();
-    let wait: i32 = (arguments.flag_count(b'b') == 0) as i32;
+fn cmd_run_shell_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
+    let core = ctx.core();
+    let target = *ctx.target();
+    let wait = arguments.flag_count(b'b') == 0;
     let delay = arguments.get(b'd');
+    let mut seconds_fraction = 0.;
     if let Some(delay) = delay {
-        let delay_c = build_c_string_or_fatal(|output| output.bytes(delay));
-        d = strtod(delay_c.as_ptr(), &raw mut end);
-        if *end as i32 != '\0' as i32 {
+        let (number, consumed) = strtod(delay);
+        seconds_fraction = number;
+        if consumed != c_string_bytes(delay).len() {
             ctx.error_fmt(|message| {
                 message.bytes(b"invalid delay time: ");
                 message.bytes(delay);
@@ -186,24 +134,11 @@ unsafe fn cmd_run_shell_exec(
     } else if arguments.count() == 0 {
         return Ok(CmdFlow::Normal);
     }
-    let core = ctx.core_handle();
     let deadline_order = core
         .allocate_deadline_order()
         .unwrap_or_else(|_| crate::fatalx!("run-shell deadline order exhausted"));
-    let mut owner = Box::new(RunShellState {
-        core,
-        key: None,
-        deadline_order,
-        client: ptr::null_mut(),
-        cmd: None,
-        state: ptr::null_mut(),
-        cwd: ptr::null_mut(),
-        item: None,
-        target: FindState::default(),
-        wp_id: 0,
-        flags: 0,
-    });
-    let cdata = owner.as_mut() as *mut RunShellState;
+    let mut shell_command = None;
+    let mut prepared = None;
     if arguments.flag_count(b'C') == 0 {
         if let Some(command) = arguments.string(0) {
             let mut tree = FormatTree::from_target(core, ctx.item_id());
@@ -214,206 +149,228 @@ unsafe fn cmd_run_shell_exec(
                     .expect("argument index is in range");
                 tree.add(key.as_bytes(), |value| value.bytes(argument));
             }
-            (*cdata).cmd = Some(tree.expand(command));
+            shell_command = Some(tree.expand(command));
         }
     } else {
-        (*cdata).state =
-            args_make_commands_prepare(core, command_ptr, ctx.item_id(), 0 as u32, ptr::null(), wait, 1 as i32);
+        prepared = Some(args_make_commands_prepare(core, command, ctx.item_id(), 0, None, wait, true));
     }
-    if arguments.flag_count(b't') != 0 && !wp.is_null() {
-        (*cdata).wp_id = (*wp)
-            .id
-            .get() as i32;
+    let pane = if arguments.flag_count(b't') != 0 {
+        core.with_registry(|registry| {
+            Some(
+                registry
+                    .pane(target.pane_key()?)?
+                    .id,
+            )
+        })
     } else {
-        (*cdata).wp_id = -1 as i32;
-    }
-    if wait != 0 {
-        (*cdata).client = c;
-        (*cdata).item = Some(ctx.item_id());
+        None
+    };
+    let client = if wait {
+        ctx.client_key()
     } else {
-        (*cdata).client = tc;
-        (*cdata).flags |= JOB_NOWAIT;
+        ctx.target_client_key()
+    };
+    if let Some(client) = client {
+        core.with_registry_mut(|registry| registry.pin_client(client))
+            .unwrap_or_else(|_| crate::fatalx!("failed to pin client"));
     }
-    if !(*cdata)
-        .client
-        .is_null()
-    {
-        let client = &mut *(*cdata).client;
-        crate::app::server_client::server_client_add_ref(client);
-    }
-    if let Some(cwd) = arguments.get(b'c') {
-        (*cdata).cwd = xmemdup(
-            cwd.as_ptr()
-                .cast(),
-            cwd.len(),
-        );
+    let cwd = if let Some(cwd) = arguments.get(b'c') {
+        BString::from(cwd)
     } else {
-        let cwd = server_client_get_cwd(c, s);
-        let cwd = build_c_string_or_fatal(|output| output.bytes(&cwd));
-        (*cdata).cwd = xstrdup(cwd.as_ptr());
-    }
+        server_client_get_cwd(core, ctx.client_key(), target.session_key())
+    };
+    let mut flags = if wait { JobFlags::empty() } else { JobFlags::NOWAIT };
     if arguments.flag_count(b'E') != 0 {
-        (*cdata).flags |= JOB_SHOWSTDERR;
+        flags |= JobFlags::SHOWSTDERR;
     }
-    (*cdata).set_session(s.as_ref());
-    if !s.is_null() {
-        session_add_ref(s, b"cmd_run_shell_exec\0".as_ptr() as *const ::core::ffi::c_char);
+    if let Some(session) = target.session_key() {
+        core.sessions()
+            .pin(session, b"cmd_run_shell_exec");
     }
     let start_delay = if delay.is_none() {
         Duration::ZERO
     } else {
         // C casts the delay from double to time_t, truncating toward zero.
-        let seconds = d as i64;
-        let microseconds = ((d - seconds as f64) * f64::from(1_000_000u32)) as i64;
+        let seconds = seconds_fraction as i64;
+        let microseconds = ((seconds_fraction - seconds as f64) * f64::from(1_000_000u32)) as i64;
         let total_microseconds = (i128::from(seconds) * 1_000_000 + i128::from(microseconds)).max(0);
         let total_microseconds =
             u64::try_from(total_microseconds).unwrap_or_else(|_| crate::fatalx!("run-shell delay too large"));
         Duration::from_micros(total_microseconds)
     };
-    let key = core.with_registry(|registry| {
-        let key = registry
-            .try_insert_run_shell(owner)
-            .unwrap_or_else(|_| crate::fatalx!("run-shell registry full"));
-        registry
-            .run_shell_mut(key)
-            .expect("newly registered run-shell disappeared")
-            .key = Some(key);
-        key
+    let owner = Box::new(RunShellState {
+        client,
+        command: shell_command,
+        prepared,
+        cwd,
+        item: wait.then_some(ctx.item_id()),
+        target,
+        pane,
+        flags,
     });
-    debug_assert_eq!((*cdata).key, Some(key));
+    let key = core.with_registry_mut(|registry| {
+        registry
+            .try_insert_run_shell(owner)
+            .unwrap_or_else(|_| crate::fatalx!("run-shell registry full"))
+    });
     core.try_arm(
         DeadlineOwner::RunShell(key),
         DeadlineKind::RunShell,
-        (*cdata).deadline_order,
+        deadline_order,
         Instant::now() + start_delay,
     )
     .unwrap_or_else(|_| crate::fatalx!("out of memory"));
-    if wait == 0 {
+    if !wait {
         return Ok(CmdFlow::Normal);
     }
     Ok(CmdFlow::Wait)
 }
 
-pub(crate) unsafe fn cmd_run_shell_handle_deadline(io: &mut IoContext<'_>, due: DueDeadline) {
+pub(crate) fn cmd_run_shell_handle_deadline(io: &mut IoContext<'_>, due: DueDeadline) {
     let DeadlineOwner::RunShell(key) = due.owner else {
         return;
     };
     if due.kind != DeadlineKind::RunShell {
         return;
     }
-    let cdata = io
-        .core_handle()
-        .with_registry(|registry| {
+    let exists = io
+        .core()
+        .with_registry_mut(|registry| {
             registry
                 .run_shell_mut(key)
-                .map(|owner| owner as *mut RunShellState)
+                .is_some()
         });
-    if let Some(cdata) = cdata {
-        cmd_run_shell_start(cdata, io);
+    if exists {
+        cmd_run_shell_start(key, io);
     }
 }
 
-unsafe fn cmd_run_shell_start(mut cdata: *mut RunShellState, io: &mut crate::app::driver::IoContext<'_>) {
-    let mut c: *mut Client = (*cdata).client;
-    let command = (*cdata)
-        .cmd
-        .as_deref();
-    let item = (*cdata).item;
-    let core = (*cdata)
-        .core
-        .state();
-    let mut error: *mut ::core::ffi::c_char = ptr::null_mut();
-    if (*cdata)
-        .state
-        .is_null()
-    {
+fn cmd_run_shell_start(key: RunShellKey, io: &mut crate::app::driver::IoContext<'_>) {
+    let core = io.core();
+    let (client, command, item, mut prepared, target, cwd, flags) = core.with_registry_mut(|registry| {
+        let state = registry
+            .run_shell_mut(key)
+            .expect("due run-shell is registered");
+        (
+            state.client,
+            state
+                .command
+                .clone(),
+            state.item,
+            state
+                .prepared
+                .take(),
+            state.target,
+            state
+                .cwd
+                .clone(),
+            state.flags,
+        )
+    });
+    if prepared.is_none() {
         let Some(command) = command else {
             if let Some(item) = item {
-                core.continue_item(item);
+                CommandQueues::new(core).continue_item(item);
             }
-            cmd_run_shell_free(cdata);
+            cmd_run_shell_free(core, key);
             return;
         };
+        let cleanup = core.cleanup_token();
         if job_run(
             io,
-            build_c_string_or_fatal(|output| output.bytes(command)).as_ptr(),
-            0 as i32,
-            ptr::null_mut(),
+            JobCommand::Shell(&command),
             None,
-            (*cdata).session(),
-            (*cdata).cwd,
+            target.session_key(),
+            Some(&cwd),
             JobCallbacks {
-                complete: Some(Box::new(move |job, io| cmd_run_shell_callback(job, cdata, io))),
-                on_release: Some(Box::new(move || cmd_run_shell_free(cdata))),
+                complete: Some(Box::new(move |job, io| cmd_run_shell_callback(job, key, io))),
+                on_release: Some(Box::new(move || {
+                    if let Some(core) = cleanup.upgrade() {
+                        cmd_run_shell_free(&core, key);
+                    }
+                })),
                 ..JobCallbacks::default()
             },
-            (*cdata).flags,
-            -1 as i32,
-            -1 as i32,
+            flags,
+            Size::default(),
         )
         .is_none()
         {
-            if item.is_none() {
-                status_message_set(c, -1 as i32, 1 as i32, 0 as i32, 0 as i32, |message| {
-                    message.bytes(b"failed to run command: ");
-                    message.bytes(command);
-                });
-            } else {
-                core.queue_item(item.expect("waiting run-shell has an item"))
+            if let Some(item) = item {
+                CommandQueues::new(core)
+                    .item(item)
                     .error_fmt(|message| {
                         message.bytes(b"failed to run command: ");
-                        message.bytes(command);
+                        message.bytes(&command);
                     });
-                core.continue_item(item.expect("waiting run-shell has an item"));
+                CommandQueues::new(core).continue_item(item);
+            } else {
+                status_message_set(core, client, -1, 1, 0, 0, |message| {
+                    message.bytes(b"failed to run command: ");
+                    message.bytes(&command);
+                });
             }
-            cmd_run_shell_free(cdata);
+            cmd_run_shell_free(core, key);
         }
         return;
     }
-    match args_make_commands((*cdata).state, 0, ptr::null_mut(), &raw mut error) {
-        None => {
-            if item.is_none() {
-                *error = toupper(*error as u8 as i32) as ::core::ffi::c_char;
-                status_message_set(c, -1, 1, 0, 0, |message| message.c_str(error));
+    let prepared = prepared
+        .as_mut()
+        .expect("command-mode run-shell has a prepared argument");
+    match prepared.commands(core, &[]) {
+        Err(error) => {
+            if let Some(item) = item {
+                CommandQueues::new(core)
+                    .item(item)
+                    .error_fmt(|message| {
+                        message.bytes(
+                            error
+                                .message()
+                                .to_bytes(),
+                        )
+                    });
             } else {
-                core.queue_item(item.expect("waiting run-shell has an item"))
-                    .error_fmt(|message| message.c_str(error));
+                let error = error.capitalized_message();
+                status_message_set(core, client, -1, 1, 0, 0, |message| message.bytes(&error));
             }
-            free(error as *mut ::core::ffi::c_void);
         }
-        Some(cmdlist) if item.is_none() => {
+        Ok(cmdlist) if item.is_none() => {
             let new_item = cmdq_get_command(cmdlist, None);
-            core.append(c, new_item);
+            CommandQueues::new(core).append(client, new_item);
         }
-        Some(cmdlist) => {
+        Ok(cmdlist) => {
             let item = item.expect("waiting run-shell has an item");
             let new_item = cmdq_get_command(
                 cmdlist,
                 Some(
-                    core.queue_item(item)
+                    CommandQueues::new(core)
+                        .item(item)
                         .state(),
                 ),
             );
-            core.insert_after(item, new_item);
+            CommandQueues::new(core).insert_after(item, new_item);
         }
     }
     if let Some(item) = item {
-        core.continue_item(item);
+        CommandQueues::new(core).continue_item(item);
     }
-    cmd_run_shell_free(cdata);
+    cmd_run_shell_free(core, key);
 }
-unsafe fn cmd_run_shell_callback(
-    job: JobId,
-    cdata: *mut RunShellState,
-    io: &mut crate::app::driver::IoContext<'_>,
-) {
-    let item = (*cdata).item;
-    let command = (*cdata)
-        .cmd
-        .as_deref()
-        .expect("a completed shell job has a command");
-    let mut retcode: i32 = 0;
-    let mut status: i32 = 0;
+fn cmd_run_shell_callback(job: JobId, key: RunShellKey, io: &mut crate::app::driver::IoContext<'_>) {
+    let core = io.core();
+    let (item, command) = core.with_registry_mut(|registry| {
+        let state = registry
+            .run_shell_mut(key)
+            .expect("completed run-shell is registered");
+        (
+            state.item,
+            state
+                .command
+                .clone()
+                .expect("a completed shell job has a command"),
+        )
+    });
+    let mut retcode = 0;
     let output = io
         .jobs
         .take_output(job)
@@ -431,91 +388,82 @@ unsafe fn cmd_run_shell_callback(
         {
             break;
         }
-        cmd_run_shell_print(cdata, line);
+        cmd_run_shell_print(core, key, line);
     }
-    status = io
+    let status = io
         .jobs
         .status(job)
         .expect("a completing job is still registered");
-    if status & 0x7f as i32 == 0 as i32 {
-        retcode = (status & 0xff00 as i32) >> 8 as i32;
-        if retcode != 0 as i32 {
+    if status & 0x7f == 0 {
+        retcode = (status & 0xff00) >> 8;
+        if retcode != 0 {
             let mut message = Vec::new();
             message.extend_from_slice(b"'");
-            message.extend_from_slice(command);
+            message.extend_from_slice(&command);
             message.extend_from_slice(b"' returned ");
             message.extend_from_slice(
                 retcode
                     .to_string()
                     .as_bytes(),
             );
-            cmd_run_shell_print(cdata, &message);
+            cmd_run_shell_print(core, key, &message);
         }
-    } else if ((status & 0x7f as i32) + 1 as i32) as i8 as i32 >> 1 as i32 > 0 as i32 {
-        retcode = status & 0x7f as i32;
+    } else if ((status & 0x7f) + 1) as i8 as i32 >> 1 > 0 {
+        retcode = status & 0x7f;
         let mut message = Vec::new();
         message.extend_from_slice(b"'");
-        message.extend_from_slice(command);
+        message.extend_from_slice(&command);
         message.extend_from_slice(b"' terminated by signal ");
         message.extend_from_slice(
             retcode
                 .to_string()
                 .as_bytes(),
         );
-        cmd_run_shell_print(cdata, &message);
-        retcode += 128 as i32;
-    } else {
-        retcode = 0 as i32;
+        cmd_run_shell_print(core, key, &message);
+        retcode += 128;
     }
     if let Some(item) = item {
-        let item_client = (*cdata)
-            .core
-            .state()
-            .queue_item(item)
-            .client();
-        if !item_client.is_null()
-            && (*item_client)
-                .session()
-                .is_null()
-        {
-            (*item_client).retval = retcode;
+        let item_client = CommandQueues::new(core)
+            .item(item)
+            .client_key();
+        if let Some(client) = item_client {
+            core.with_registry_mut(|registry| {
+                let client = registry
+                    .client_mut(client)
+                    .expect("queued client is retained");
+                if client
+                    .session_key()
+                    .is_none()
+                {
+                    client.retval = retcode;
+                }
+            });
         }
-        (*cdata)
-            .core
-            .state()
-            .continue_item(item);
+        CommandQueues::new(core).continue_item(item);
     }
 }
-unsafe fn cmd_run_shell_free(cdata: *mut RunShellState) {
-    let core = (*cdata).core;
-    let key = (*cdata)
-        .key
-        .expect("registered run-shell has no model key");
+fn cmd_run_shell_free(core: &CoreState, key: RunShellKey) {
     core.remove_deadline_owner(DeadlineOwner::RunShell(key));
-    let session = (*cdata).session();
-    if !session.is_null() {
-        session_remove_ref(session, b"cmd_run_shell_free\0".as_ptr() as *const ::core::ffi::c_char);
+    let (session, client) = core.with_registry_mut(|registry| {
+        let state = registry
+            .run_shell_mut(key)
+            .expect("run-shell is registered until final free");
+        (
+            state
+                .target
+                .session_key(),
+            state.client,
+        )
+    });
+    if let Some(session) = session {
+        core.sessions()
+            .unpin(session, b"cmd_run_shell_free");
     }
-    if !(*cdata)
-        .client
-        .is_null()
-    {
-        server_client_unref((*cdata).client);
+    if let Some(client) = client {
+        server_client_unref(core, client);
     }
-    if !(*cdata)
-        .state
-        .is_null()
-    {
-        args_make_commands_free((*cdata).state);
-    }
-    free(
-        (*cdata)
-            .cwd
-            .cast(),
-    );
     let owner = core
-        .with_registry(|registry| registry.remove_run_shell(key))
+        .with_registry_mut(|registry| registry.remove_run_shell(key))
         .expect("run-shell registry entry disappeared before final free");
-    assert_eq!(owner.as_ref() as *const RunShellState, cdata as *const RunShellState);
     drop(owner);
 }

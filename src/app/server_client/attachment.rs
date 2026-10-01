@@ -1,159 +1,55 @@
 use super::*;
 
-pub unsafe fn server_client_how_many() -> u32 {
-    let mut count = 0;
-    for client in server_clients!(snapshot) {
-        if !(*client)
-            .session()
-            .is_null()
-            && !(*client)
-                .flags
-                .contains(ClientFlags::UNATTACHED)
-        {
-            count += 1;
-        }
-    }
-    count
-}
-
-pub(super) unsafe fn server_client_attached_lost(lost_client: *mut Client) {
-    crate::log_debug!("lost attached client {lost_client:p}");
-    let mut window_pointer = windows_first();
-    while !window_pointer.is_null() {
-        if (*window_pointer).latest == (*lost_client).model_key {
-            let mut newest_client: *mut Client = ptr::null_mut();
-            for candidate in server_clients!(snapshot) {
-                let session_pointer = (*candidate).session();
-                let linked_window = if candidate == lost_client || session_pointer.is_null() {
-                    ptr::null_mut()
-                } else {
-                    let session = &*session_pointer;
-                    let current_winlink = &*session.current();
-                    current_winlink.window()
-                };
-                if linked_window != window_pointer {
-                    continue;
-                }
-                let candidate_activity = (
-                    (*candidate)
-                        .activity_time
-                        .tv_sec,
-                    (*candidate)
-                        .activity_time
-                        .tv_usec,
-                );
-                let is_newest = newest_client.is_null()
-                    || candidate_activity
-                        > (
-                            (*newest_client)
-                                .activity_time
-                                .tv_sec,
-                            (*newest_client)
-                                .activity_time
-                                .tv_usec,
-                        );
-                if is_newest {
-                    newest_client = candidate;
-                }
-            }
-            if !newest_client.is_null() {
-                server_client_update_latest(&mut *newest_client);
-            }
-        }
-        window_pointer = windows_next(window_pointer);
-    }
-}
-
-pub unsafe fn server_client_set_session(client: *mut Client, session: *mut Session) {
-    let old_session = (&*client).session();
-    if !session.is_null() && !old_session.is_null() && old_session != session {
-        (&mut *client).set_last_session(old_session.as_ref());
-    } else if session.is_null() {
-        (&mut *client).set_last_session(None);
-    }
-    (&mut *client).set_session(session.as_ref());
-    (*client)
-        .flags
-        .insert(ClientFlags::FOCUSED);
-    if !old_session.is_null() {
-        let previous_session = &*old_session;
-        let old_current = previous_session.current();
-        if !old_current.is_null() {
-            let old_winlink = &*old_current;
-            window_update_focus(old_winlink.window());
-        }
-    }
-    if !session.is_null() {
-        let attached_session = &mut *session;
-        let current_winlink_pointer = attached_session.current();
-        let current_winlink = &mut *current_winlink_pointer;
-        let window_pointer = current_winlink.window();
-        let window = &mut *window_pointer;
-        window.latest = (*client).model_key;
-        recalculate_sizes();
-        window_update_focus(window_pointer);
-        session_update_activity(session, ptr::null_mut());
-        session_theme_changed(session);
-        let attached_session = &mut *session;
-        attached_session.set_attached_time();
-        let current_winlink = &mut *attached_session.current();
-        current_winlink.flags &= !WINLINK_ALERTFLAGS;
-        alerts_check_session(session);
-        tty_update_client_offset(client);
-        status_timer_start(client);
-        server_client_fire_session_changed(client, old_session);
-        server_redraw_client(client);
-    }
-    server_check_unattached();
-    server_update_socket();
-}
-pub unsafe fn server_client_suspend(client: *mut Client) {
-    if (*client)
-        .session()
-        .is_null()
-        || (*client)
-            .flags
-            .intersects(ClientFlags::UNATTACHED)
-    {
-        return;
-    }
-    tty_stop_tty(&raw mut (*client).tty);
-}
-pub unsafe fn server_client_detach(client: *mut Client, message_type: MessageType) {
-    let session = (*client).session();
-    if session.is_null()
-        || (*client)
-            .flags
-            .intersects(ClientFlags::NO_DETACH)
-    {
-        return;
-    }
-    (*client)
+/// Commits the exit state after the root view has resolved the client's session.
+pub(crate) fn request_client_detach(client: &mut Client, message_type: MessageType, session_name: BString) {
+    client
         .flags
         .insert(ClientFlags::EXIT);
-    (*client).exit_type = ClientExitType::Detach;
-    (*client).exit_msgtype = message_type;
-    (*client).exit_session = (*session)
-        .name
-        .clone();
+    client.exit_type = ClientExitType::Detach;
+    client.exit_msgtype = message_type;
+    client.exit_session = session_name;
 }
-pub unsafe fn server_client_exec(client: *mut Client, command: &[u8]) {
+
+pub fn server_client_how_many(core: &CoreState) -> usize {
+    core.with_registry(|registry| {
+        registry
+            .client_keys()
+            .into_iter()
+            .filter(|&key| {
+                let client = registry
+                    .client(key)
+                    .expect("active client disappeared");
+                registry
+                    .client_session(key)
+                    .is_some()
+                    && !client
+                        .flags
+                        .contains(ClientFlags::UNATTACHED)
+            })
+            .count()
+    })
+}
+
+pub fn server_client_exec(core: &CoreState, key: ClientKey, process: &mut Process, command: &[u8]) {
     let command = c_string_bytes(command);
     if command.is_empty() {
         return;
     }
-    let client_ref = &*client;
-    let core = client_ref
-        .core_handle
-        .expect("client missing core handle");
-    let owner = if let Some(session) = client_ref.session_key() {
+    let Some((session, peer)) = core.with_registry(|registry| {
+        let client = registry.client(key)?;
+        Some((client.session_key(), client.peer_id()))
+    }) else {
+        return;
+    };
+    let owner = if let Some(session) = session {
         OptionOwner::Session(session)
     } else {
         OptionOwner::GlobalSession
     };
-    let mut shell = option_string(core.state(), owner, b"default-shell");
+    let mut shell = option_string(core, owner, b"default-shell");
     if !checkshell(&shell) {
-        shell = c_bytes!(_PATH_BSHELL.as_ptr()).into();
+        let default_shell = _PATH_BSHELL.map(|byte| byte as u8);
+        shell = BString::from(c_string_bytes(&default_shell));
     }
     let mut message = Vec::new();
     message
@@ -163,5 +59,77 @@ pub unsafe fn server_client_exec(client: *mut Client, command: &[u8]) {
     message.push(0);
     message.extend_from_slice(&shell);
     message.push(0);
-    let _ = (*client).send(&mut *server_proc(), MessageType::MSG_EXEC, &message);
+    if let Some(peer) = peer.and_then(|peer| process.peer_mut(peer)) {
+        let _ = peer.send(MessageType::MSG_EXEC, &message, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod attachment_history {
+        use super::*;
+
+        /// Given an attached client, when switching, reattaching and detaching, then history follows tmux order.
+        #[test]
+        fn switches_record_the_previous_session_and_detach_clears_history() {
+            // Given
+            let core = crate::app::core::test_core();
+            let first = test_support::session(&core, b"first");
+            let second = test_support::session(&core, b"second");
+            let mut client = Client::empty();
+
+            // When / Then
+            client.commit_attachment(None, Some(first));
+            assert_eq!(client.session_key(), Some(first), "initial attachment missing");
+            assert_eq!(client.last_session_key(), None, "initial attachment invented history");
+            client.commit_attachment(Some(first), Some(second));
+            assert_eq!(client.last_session_key(), Some(first), "switch lost the previous session");
+            client.commit_attachment(Some(second), Some(second));
+            assert_eq!(client.last_session_key(), Some(first), "reattach overwrote history");
+            client.commit_attachment(Some(second), None);
+            assert_eq!(client.session_key(), None, "detach kept an attachment");
+            assert_eq!(client.last_session_key(), None, "detach kept history");
+            assert!(
+                client
+                    .flags
+                    .contains(ClientFlags::FOCUSED),
+                "attachment did not restore focus"
+            );
+        }
+    }
+
+    mod attached_count {
+        use super::*;
+
+        /// Given attached, unattached and stale sessions, when counted, then only a live attachment contributes.
+        #[test]
+        fn unattached_and_stale_sessions_do_not_count() {
+            // Given
+            let core = crate::app::core::test_core();
+            let session = test_support::session(&core, b"count");
+            let attached = crate::control::test_support::queued_client(&core);
+            let unattached = crate::control::test_support::queued_client(&core);
+            core.with_registry_mut(|registry| {
+                registry
+                    .client_mut(attached)
+                    .unwrap()
+                    .session = Some(session);
+                let client = registry
+                    .client_mut(unattached)
+                    .unwrap();
+                client.session = Some(session);
+                client
+                    .flags
+                    .insert(ClientFlags::UNATTACHED);
+            });
+
+            // When / Then
+            assert_eq!(server_client_how_many(&core), 1, "unattached client contributed");
+            core.with_registry_mut(|registry| registry.remove_session(session))
+                .unwrap();
+            assert_eq!(server_client_how_many(&core), 0, "stale session contributed");
+        }
+    }
 }

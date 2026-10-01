@@ -1,89 +1,70 @@
 use std::any::Any;
 use std::cell::RefCell;
-use std::ffi::{CStr, c_char, c_void};
-use std::os::fd::{AsRawFd, OwnedFd};
-use std::ptr::NonNull;
+use std::ffi::CStr;
+use std::os::fd::OwnedFd;
 use std::rc::Rc;
 use std::{mem, ptr};
 
 use bstr::BString;
 
-use crate::app::core::{CoreState, DeferredFree, current_core};
+use crate::app::core::{CoreState, DeferredFree};
 use crate::app::driver::{CoreStep, IoContext};
-use crate::app::endpoint::{
-    EndpointCloseError, EndpointEvent, EndpointHandle, NativeEndpoint, begin_close_set, poll_close_set,
-};
-use crate::app::file::{ClientFileEvent, file_cancel, file_read};
-use crate::app::server::{marked_pane_state, server_clients};
+use crate::app::endpoint::{EndpointCloseError, EndpointEvent, NativeEndpoint, begin_close_set, poll_close_set};
+use crate::app::file::{ClientFileEvent, ClientFiles, file_cancel};
+use crate::app::server::marked_pane_state;
 use crate::app::server_client::server_client_unref;
 pub use crate::app::server_client::{Client, ClientTheme, Prompt};
-use crate::app::server_fn::{
-    server_destroy_pane, server_kill_pane, server_redraw_window, server_redraw_window_borders,
-    server_status_session, server_status_window,
-};
-use crate::command::cmd::{CmdFlow, cmd_mouse_at};
+use crate::command::cmd::CmdFlow;
+use crate::command::cmd_find::FindFlags;
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_find::{FindFlags, cmd_find_from_pane, cmd_find_from_window};
 use crate::command::cmd_pipe_pane::{
     OwnedPipePaneRequest, cancel_pipe_pane_request, commit_pipe_pane_request, complete_pipe_pane_request,
     fail_pipe_pane_close,
 };
 use crate::command::cmd_queue::QueueItemId;
 use crate::config::options::{OptionOwner, OptionScope, OptionStore, number as option_number};
-use crate::mux::alerts::alerts_queue;
 use crate::mux::layout::{layout_assign_pane, layout_fix_panes, layout_floating_pane, layout_init};
 use crate::mux::model::{
     ClientFileKey, ClientKey, LayoutNodeKey, ModelHandle, PaneKey, SessionKey, WinLinkKey, WindowKey,
 };
 pub use crate::mux::session::Session;
-use crate::mux::session::session_has;
 use crate::mux::spawn::{
     OwnedRespawnRequest, cancel_respawn_request, commit_respawn_request, spawn_editor_finish,
 };
 use crate::mux::{PaneId, WindowId};
-use crate::platform::compat::strtonum::strtonum;
 use crate::runtime::deadline::ModeInstance;
 use crate::runtime::deadline::{DeadlineDispatchOrder, DeadlineKind, DeadlineOwner, DueDeadline};
 use crate::runtime::flow::ResourceEpoch;
 use crate::runtime::io::ModelLink;
-use crate::runtime::slots::GenerationalSlots;
 pub use crate::terminal::grid::Cell;
+pub use crate::terminal::screen::Screen;
 use crate::terminal::screen::ScreenMode;
-pub use crate::terminal::screen::{CursorStyle, Screen};
 pub use crate::terminal::style::{FormatTree, StyleLine, StyleRange};
 use crate::terminal::style::{Style, pane_scrollbar_style};
-use crate::terminal::tty::{tty_default_colours, tty_update_window_offset};
+use crate::terminal::tty::{TtyPaneStyle, TtyViewport};
 use crate::terminal::tty_keys::MouseEvent;
-pub use crate::ui::status::StatusPromptInputCallback;
-use crate::ui::status::status_at_line;
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Bound;
 
 use crate::command::arguments::Args;
 pub use crate::mux::spawn::SpawnEditorState;
 pub use crate::terminal::input::InputParser;
-use crate::terminal::input::{input_init, input_parse_buffer, input_parse_pane};
+use crate::terminal::input::{input_parse_buffer, input_parse_pane};
 use crate::terminal::input_keys::input_key_pane;
 use crate::terminal::screen_write::{screen_write_clear_dirty, screen_write_stop_sync};
 pub use crate::ui::menu::MenuState;
-use crate::ui::menu::{menu_destroy, menu_resize};
+use crate::ui::menu::menu_destroy;
 use crate::ui::prompt::PromptCallbacks;
-pub use crate::ui::prompt::{PromptCreateOptions, PromptKeyResult, PromptKind};
-use crate::ui::prompt::{
-    prompt_closed, prompt_create, prompt_incremental_start, prompt_key, prompt_mouse, prompt_set_options,
-    prompt_update,
-};
+use crate::ui::prompt::{PromptInput, prompt_closed, prompt_create};
+pub use crate::ui::prompt::{PromptKeyResult, PromptKind};
 use crate::ui::screen_redraw::redraw_invalidate_scene;
 
-use crate::control::control_write_output;
-use crate::events::{Notification, NotificationData, events_fire};
+use crate::events::{Notification, NotificationData};
 
 use crate::app::log::LogBytes;
-use crate::app::server::{server_check_marked, server_clear_marked};
+use crate::app::server::server_clear_marked;
 use crate::app::tmux::clean_name;
-use crate::platform::xmalloc::xstrdup;
-use crate::terminal::colour::{AnsiColour, Colour, ColourPalette};
-use crate::ui::prompt::prompt_type_string;
+use crate::terminal::colour::{Colour, ColourPalette};
 use crate::ui::window_copy::{window_copy_mode, window_view_mode};
 
 mod focus;
@@ -91,53 +72,60 @@ mod geometry;
 mod layout_types;
 mod order;
 mod pane;
+mod pane_resizes;
+use pane_resizes::PaneResizes;
 mod selection;
 mod state;
+mod window_registry;
+mod window_registry_mut;
+mod windows;
+mod winlink;
+mod winlinks;
+mod winlinks_mut;
+pub(crate) use window_registry::WindowRegistry;
+pub(crate) use window_registry_mut::WindowRegistryMut;
+pub(crate) use windows::Windows;
+pub(crate) use winlinks::WinLinks;
+pub(crate) use winlinks_mut::WinLinksMut;
 mod types;
 mod zoom;
+mod zoom_state;
+use zoom_state::ZoomState;
 
 pub use appearance::*;
 pub(crate) use close::*;
-pub(crate) use dispatch::*;
 pub use focus::*;
-pub use geometry::*;
+pub(crate) use geometry::*;
 pub use input::*;
 pub use io::*;
 pub use layout_types::*;
 pub use lifecycle::*;
 pub use links::*;
-pub use mode::*;
-pub(crate) use mode_dispatch::*;
-pub use mode_stack::*;
+pub use mode_context::*;
+pub use mode_descriptor::*;
+pub use mode_entry::*;
+pub(crate) use mode_id::*;
 pub use mode_state::*;
+pub(crate) use modes::Modes;
 pub use notifications::*;
-pub use order::*;
 pub use pane::*;
 pub use pane_lifecycle::*;
 pub use prompt::*;
 pub(crate) use respawn::*;
 pub use scrollbar::*;
-pub use search::*;
+pub(crate) use search::*;
 pub use selection::*;
 pub use state::*;
 pub use theme::*;
 pub use types::*;
+pub use winlink::*;
 pub use zoom::*;
 
-fn allocate_owner_deadline_order(model: ModelHandle) -> DeadlineDispatchOrder {
-    // SAFETY: a model handle is only used while its owning core is live on the role thread.
-    unsafe {
-        model
-            .allocate_deadline_order()
-            .unwrap_or_else(|_| crate::fatalx!("out of memory"))
-    }
+fn allocate_owner_deadline_order(core: &CoreState) -> DeadlineDispatchOrder {
+    core.allocate_deadline_order()
+        .unwrap_or_else(|_| crate::fatalx!("out of memory"))
 }
 
-macro_rules! c_string_slice {
-    ($value:expr) => {
-        CStr::from_ptr($value).to_bytes()
-    };
-}
 mod appearance;
 mod close;
 mod dispatch;
@@ -145,12 +133,20 @@ mod input;
 mod io;
 mod lifecycle;
 mod links;
-mod mode;
-mod mode_dispatch;
-mod mode_stack;
+mod mode_context;
+mod mode_descriptor;
+mod mode_entry;
+mod mode_id;
 mod mode_state;
+mod modes;
 mod notifications;
 mod pane_lifecycle;
+mod pane_records_mut;
+use pane_records_mut::PaneRecordsMut;
+mod pane_records;
+use pane_records::PaneRecords;
+mod panes;
+pub(crate) use panes::Panes;
 mod prompt;
 mod respawn;
 mod scrollbar;
@@ -160,25 +156,54 @@ mod theme;
 pub use crate::config::key_string::Key;
 use crate::config::key_string::KeyType;
 use crate::platform::fnmatch;
-pub use crate::platform::libc_bindings::{
-    FIONREAD, INT_MAX, REG_EXTENDED, REG_ICASE, TIOCSWINSZ, UINT_MAX, regex_t, timeval, winsize,
-};
-use crate::platform::libc_bindings::{gethostname, gettimeofday, ioctl, regcomp, regexec, regfree, strcasecmp};
+pub use crate::platform::libc_bindings::{INT_MAX, REG_EXTENDED, REG_ICASE, timeval};
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    /// Installs an initialized field-screen mode without running UI callbacks.
+    pub(crate) fn install_mode_screen(core: &CoreState, pane: PaneKey, screen: Screen) -> ModeId {
+        let instance = core
+            .allocate_mode_instance()
+            .expect("test mode identity exhausted");
+        core.with_registry_mut(|registry| {
+            let pane = registry
+                .pane_mut(pane)
+                .expect("test pane disappeared");
+            let mut entry = new_mode_entry(pane, None, &tests::TEST_MODE_DESCRIPTOR, instance);
+            let (state, _) = ModeState::new(
+                tests::TestMode {
+                    screen,
+                },
+                false,
+            );
+            entry.state = Some(state);
+            entry.initialized = true;
+            pane.insert_mode_entry(0, entry)
+        })
+    }
+}
+
+#[cfg(test)]
+#[allow(unsafe_code)]
 pub(super) mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
     use super::*;
 
-    struct TestMode {
-        screen: Screen,
+    pub(super) struct TestMode {
+        pub(super) screen: Screen,
     }
 
     impl ModeStateScreen for TestMode {
-        fn mode_screen(&mut self) -> NonNull<Screen> {
-            NonNull::from(&mut self.screen)
+        fn lend_screen(&self, read: &mut dyn FnMut(&Screen)) {
+            read(&self.screen);
+        }
+
+        fn lend_screen_mut(&mut self, write: &mut dyn FnMut(&mut Screen)) {
+            write(&mut self.screen);
         }
     }
 
@@ -188,7 +213,7 @@ pub(super) mod tests {
 
     fn test_mode_free(_context: &mut ModeCtx<'_>, _args: ()) {}
 
-    static TEST_MODE_DESCRIPTOR: WindowModeDescriptor =
+    pub(super) static TEST_MODE_DESCRIPTOR: WindowModeDescriptor =
         WindowModeDescriptor::native(c"test-mode", None, 0, test_mode_init, test_mode_free);
 
     struct FormatQueryingMode {
@@ -197,13 +222,19 @@ pub(super) mod tests {
     }
 
     impl ModeStateScreen for FormatQueryingMode {
-        fn mode_screen(&mut self) -> NonNull<Screen> {
-            NonNull::from(&mut self.screen)
+        fn lend_screen(&self, read: &mut dyn FnMut(&Screen)) {
+            read(&self.screen);
+        }
+
+        fn lend_screen_mut(&mut self, write: &mut dyn FnMut(&mut Screen)) {
+            write(&mut self.screen);
         }
     }
 
-    unsafe fn format_querying_mode_init(context: &mut ModeCtx<'_>, _arguments: ModeInitArgs<'_>) -> bool {
-        let pane = context.pane();
+    fn format_querying_mode_init(context: &mut ModeCtx<'_>, _arguments: ModeInitArgs<'_>) -> bool {
+        let pane = context
+            .id()
+            .pane;
         drop(context.install_state(
             FormatQueryingMode {
                 screen: Screen::default(),
@@ -212,15 +243,8 @@ pub(super) mod tests {
             false,
         ));
 
-        let model = (*pane).model();
-        let _tree = crate::format::FormatTree::new_with_defaults(
-            model,
-            None,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            pane,
-        );
+        let _tree =
+            crate::format::FormatTree::new_with_defaults(context.core(), None, None, None, None, Some(pane));
         true
     }
 
@@ -258,8 +282,12 @@ pub(super) mod tests {
     }
 
     impl ModeStateScreen for ReentrantMode {
-        fn mode_screen(&mut self) -> NonNull<Screen> {
-            NonNull::from(&mut self.screen)
+        fn lend_screen(&self, read: &mut dyn FnMut(&Screen)) {
+            read(&self.screen);
+        }
+
+        fn lend_screen_mut(&mut self, write: &mut dyn FnMut(&mut Screen)) {
+            write(&mut self.screen);
         }
     }
 
@@ -269,42 +297,49 @@ pub(super) mod tests {
         }
     }
 
-    unsafe fn reentrant_mode_free(context: &mut ModeCtx<'_>, _args: ()) {
+    fn reentrant_mode_free(context: &mut ModeCtx<'_>, _args: ()) {
         let state = context.state::<ReentrantMode>();
         let mut state = state.borrow_mut();
         state.nested_updates += 1;
         state.record("free");
     }
 
-    unsafe fn reentrant_mode_resize(context: &mut ModeCtx<'_>, (_width, _height): (u32, u32)) {
+    fn reentrant_mode_resize(context: &mut ModeCtx<'_>, (_width, _height): (u32, u32)) {
         let state = context.state::<ReentrantMode>();
         let mut state = state.borrow_mut();
         state.nested_updates += 1;
         state.record("nested-resize");
     }
 
-    unsafe fn reentrant_mode_update(context: &mut ModeCtx<'_>, _args: ()) {
+    fn reentrant_mode_update(context: &mut ModeCtx<'_>, _args: ()) {
         {
             let state = context.state::<ReentrantMode>();
             let mut state = state.borrow_mut();
             state.nested_updates += 1;
             state.record("update-start");
         }
-        window_pane_resize(context.pane(), 81, 25);
+        window_pane_resize(
+            context.core(),
+            context.pane_key(),
+            crate::geometry::Size {
+                width: 81,
+                height: 25,
+            },
+        );
         let state = context.state::<ReentrantMode>();
         let mut state = state.borrow_mut();
         state.nested_updates += 1;
         state.record("update-end");
     }
 
-    unsafe fn reentrant_mode_key(context: &mut ModeCtx<'_>, _arguments: ModeKeyArgs<'_>) {
+    fn reentrant_mode_key(context: &mut ModeCtx<'_>, _arguments: ModeKeyArgs<'_>) {
         {
             let state = context.state::<ReentrantMode>();
             let mut state = state.borrow_mut();
             state.nested_updates += 1;
             state.record("key-start");
         }
-        window_pane_reset_mode(context.pane());
+        window_pane_reset_mode(context.core(), context.pane_key());
         let state = context.state::<ReentrantMode>();
         let mut state = state.borrow_mut();
         state.nested_updates += 1;
@@ -327,12 +362,16 @@ pub(super) mod tests {
     }
 
     impl ModeStateScreen for NextMode {
-        fn mode_screen(&mut self) -> NonNull<Screen> {
-            NonNull::from(&mut self.screen)
+        fn lend_screen(&self, read: &mut dyn FnMut(&Screen)) {
+            read(&self.screen);
+        }
+
+        fn lend_screen_mut(&mut self, write: &mut dyn FnMut(&mut Screen)) {
+            write(&mut self.screen);
         }
     }
 
-    unsafe fn next_mode_resize(context: &mut ModeCtx<'_>, (_width, _height): (u32, u32)) {
+    fn next_mode_resize(context: &mut ModeCtx<'_>, (_width, _height): (u32, u32)) {
         let state = context.state::<NextMode>();
         let state = state.borrow();
         state
@@ -373,69 +412,77 @@ pub(super) mod tests {
             .layout
             .model = Some(model);
         window_owner.id = WindowId::new(79);
-        let window_pointer = ptr::from_mut(window_owner.as_mut());
+        let window_key = core.with_registry_mut(|registry| {
+            let key = registry
+                .try_insert_window(window_owner)
+                .unwrap_or_else(|_| panic!("window fixture registration failed"));
+            registry
+                .window_mut(key)
+                .unwrap()
+                .key = Some(key);
+            key
+        });
         let mut pane_owner = Box::new(pane_with_size(80, 24));
         pane_owner.model = Some(model);
         pane_owner.id = PaneId::new(79);
-        let pane_pointer = ptr::from_mut(pane_owner.as_mut());
-
-        unsafe {
-            let window_key = model.with_registry(|registry| {
-                registry
-                    .try_insert_window(window_owner)
-                    .unwrap_or_else(|_| panic!("window fixture registration failed"))
-            });
-            (*window_pointer).key = Some(window_key);
-            (*pane_pointer).set_window(&*window_pointer);
-            let pane_key = model.with_registry(|registry| {
-                registry
-                    .try_insert_pane(pane_owner)
-                    .unwrap_or_else(|_| panic!("pane fixture registration failed"))
-            });
-            (*pane_pointer).key = Some(pane_key);
-            (*window_pointer)
+        pane_owner.window = Some(window_key);
+        let pane_key = core.with_registry_mut(|registry| {
+            let key = registry
+                .try_insert_pane(pane_owner)
+                .unwrap_or_else(|_| panic!("pane fixture registration failed"));
+            registry
+                .pane_mut(key)
+                .unwrap()
+                .key = Some(key);
+            let window = registry
+                .window_mut(window_key)
+                .unwrap();
+            window
                 .panes
-                .push(pane_key);
-            (*window_pointer).set_active(Some(&*pane_pointer));
+                .push(key);
+            window.active = Some(key);
+            key
+        });
+        let instance = core
+            .allocate_mode_instance()
+            .expect("test mode identity exhausted");
+        let id = core.with_registry_mut(|registry| {
+            let pane = registry
+                .pane_mut(pane_key)
+                .unwrap();
+            let entry = new_mode_entry(pane, None, &FORMAT_QUERYING_MODE_DESCRIPTOR, instance);
+            pane.insert_mode_entry(0, entry)
+        });
+        let initialized = Modes::new(&core)
+            .with_mode(id, |context| {
+                (FORMAT_QUERYING_MODE_DESCRIPTOR.init)(
+                    context,
+                    ModeInitArgs {
+                        item: None,
+                        target: None,
+                        arguments: None,
+                    },
+                )
+            })
+            .expect("initializing mode disappeared");
+        assert!(initialized);
+        let formats_seen = Modes::new(&core)
+            .with_mode(id, |context| {
+                let state = context.state::<FormatQueryingMode>();
+                state
+                    .borrow()
+                    .formats_seen
+            })
+            .expect("initialized mode disappeared");
+        assert!(formats_seen);
 
-            let id = (*pane_pointer).insert_mode_entry(
-                0,
-                new_mode_entry(
-                    &*pane_pointer,
-                    None,
-                    &FORMAT_QUERYING_MODE_DESCRIPTOR,
-                    model
-                        .allocate_mode_instance()
-                        .expect("test mode identity exhausted"),
-                ),
-            );
-            let initialized = core
-                .with_mode(id, |context| {
-                    (FORMAT_QUERYING_MODE_DESCRIPTOR.init)(
-                        context,
-                        ModeInitArgs {
-                            item: None,
-                            target: None,
-                            arguments: None,
-                        },
-                    )
-                })
-                .expect("initializing mode disappeared");
-            assert!(initialized);
-            let formats_seen = core
-                .with_mode(id, |context| {
-                    let state = context.state::<FormatQueryingMode>();
-                    let formats_seen = state
-                        .borrow()
-                        .formats_seen;
-                    formats_seen
-                })
-                .expect("initialized mode disappeared");
-            assert!(formats_seen);
-
-            assert_eq!((*pane_pointer).remove_mode_from_stack(0), id);
-            drop((*pane_pointer).take_mode_entry(id));
-        }
+        core.with_registry_mut(|registry| {
+            let pane = registry
+                .pane_mut(pane_key)
+                .unwrap();
+            assert_eq!(pane.remove_mode_from_stack(0), id);
+            drop(pane.take_mode_entry(id));
+        });
     }
 
     pub(super) fn self_removing_mode_keeps_nested_dispatch_and_teardown_order() {
@@ -463,18 +510,16 @@ pub(super) mod tests {
         // nested resize reaches them; initialising reads `extended-keys`.
         let extended_keys =
             crate::config::options::OptionDef::find(b"extended-keys").expect("extended-keys is a known option");
-        let state = unsafe { model.state() };
-        state
-            .global_options()
+        core.global_options()
             .borrow_mut()
-            .set_default(extended_keys);
+            .set_default(&core, extended_keys);
         let mut pane_owner = Box::new(pane_with_size(80, 24));
         pane_owner
-            .base
-            .init(80, 24, 0);
+            .base_mut()
+            .init(&core, 80, 24, 0);
         pane_owner.model = Some(model);
         pane_owner.id = PaneId::new(80);
-        unsafe { pane_owner.set_window(&*window_pointer) };
+        pane_owner.window = Some(window_key);
         let pane_pointer = pane_owner.as_mut() as *mut Pane;
         let pane_key = core.with_registry_mut(|registry| {
             let key = registry
@@ -493,19 +538,18 @@ pub(super) mod tests {
             window
                 .panes
                 .push(pane_key);
-            window.set_active(Some(&*pane_pointer));
+            window.set_active(Some(pane_key));
 
             // Real modes draw on an initialised screen; a pane resize reaches it.
             let mut next_screen = Screen::default();
-            next_screen.init(80, 24, 0);
+            next_screen.init(&core, 80, 24, 0);
             let next_id = (*pane_pointer).insert_mode_entry(
                 0,
                 new_mode_entry(
                     &*pane_pointer,
                     None,
                     &NEXT_MODE_DESCRIPTOR,
-                    model
-                        .allocate_mode_instance()
+                    core.allocate_mode_instance()
                         .expect("test mode identity exhausted"),
                 ),
             );
@@ -513,21 +557,20 @@ pub(super) mod tests {
                 screen: next_screen,
                 events: Rc::clone(&events),
             };
-            let next_state = core
+            let next_state = Modes::new(&core)
                 .with_mode(next_id, |context| context.install_state(next_state, false))
                 .expect("next mode disappeared during state installation");
             drop(next_state);
             mark_mode_initialized(&mut *pane_pointer, next_id);
             let mut current_screen = Screen::default();
-            current_screen.init(80, 24, 0);
+            current_screen.init(&core, 80, 24, 0);
             let current_id = (*pane_pointer).insert_mode_entry(
                 0,
                 new_mode_entry(
                     &*pane_pointer,
                     None,
                     &REENTRANT_MODE_DESCRIPTOR,
-                    model
-                        .allocate_mode_instance()
+                    core.allocate_mode_instance()
                         .expect("test mode identity exhausted"),
                 ),
             );
@@ -536,7 +579,7 @@ pub(super) mod tests {
                 events: Rc::clone(&events),
                 nested_updates: 0,
             };
-            let current_state = core
+            let current_state = Modes::new(&core)
                 .with_mode(current_id, |context| context.install_state(current_state, false))
                 .expect("current mode disappeared during state installation");
             drop(current_state);
@@ -548,20 +591,14 @@ pub(super) mod tests {
                     .mode_entries
                     .contains_key(&current_id)
             }));
-            model
-                .state()
-                .with_mode(current_id, |mode| mode.update());
-            model
-                .state()
-                .with_mode(current_id, |mode| {
-                    mode.key(ModeKeyArgs {
-                        client: None,
-                        session: None,
-                        winlink: None,
-                        key: Key::NONE,
-                        mouse: None,
-                    })
-                });
+            Modes::new(&core).with_mode(current_id, |mode| mode.update());
+            Modes::new(&core).with_mode(current_id, |mode| {
+                mode.key(ModeKeyArgs {
+                    client: None,
+                    key: Key::NONE,
+                    mouse: None,
+                })
+            });
 
             assert_eq!((*pane_pointer).current_mode_id(), Some(next_id));
             assert!(!core.with_registry(|registry| {
@@ -587,11 +624,11 @@ pub(super) mod tests {
                 ],
             );
 
-            window_pane_reset_mode(pane_pointer);
+            window_pane_reset_mode(&core, pane_key);
         }
 
         assert_eq!(
-            unsafe { model.with_registry(|registry| registry.window_usage(window_key)) },
+            core.with_registry(|registry| registry.window_usage(window_key)),
             Some(crate::mux::model::WindowUsage {
                 links: 0,
                 pins: 1,
@@ -602,257 +639,278 @@ pub(super) mod tests {
     pub(super) fn public_indexes_keep_id_order_and_detach_before_storage() {
         let core = crate::app::core::test_core();
         let model = core.handle();
-        let mut first = Box::new(window_empty());
-        first.model = Some(model);
-        first.id = WindowId::new(4);
-        let first_pointer = first.as_mut() as *mut Window;
-        let first_key = unsafe {
-            model.with_registry(|registry| {
-                registry
-                    .try_insert_window(first)
-                    .unwrap_or_else(|_| panic!("first window registration failed"))
-            })
-        };
-        let mut second = Box::new(window_empty());
-        second.model = Some(model);
-        second.id = WindowId::new(9);
-        let second_pointer = second.as_mut() as *mut Window;
-        let second_key = unsafe {
-            model.with_registry(|registry| {
-                registry
-                    .try_insert_window(second)
-                    .unwrap_or_else(|_| panic!("second window registration failed"))
-            })
-        };
+        core.with_registry_mut(|registry| {
+            let mut first = Box::new(window_empty());
+            first.model = Some(model);
+            first.id = WindowId::new(4);
+            let first = registry
+                .try_insert_window(first)
+                .unwrap_or_else(|_| panic!("first window fixture"));
+            registry
+                .window_mut(first)
+                .unwrap()
+                .key = Some(first);
+            let mut second = Box::new(window_empty());
+            second.model = Some(model);
+            second.id = WindowId::new(9);
+            let second = registry
+                .try_insert_window(second)
+                .unwrap_or_else(|_| panic!("second window fixture"));
+            registry
+                .window_mut(second)
+                .unwrap()
+                .key = Some(second);
 
-        unsafe {
-            (*first_pointer).key = Some(first_key);
-            (*second_pointer).key = Some(second_key);
-            assert!(windows_insert(first_pointer).is_null());
-            assert!(windows_insert(second_pointer).is_null());
-            assert_eq!(windows_first(), first_pointer);
-            assert_eq!(windows_next(first_pointer), second_pointer);
-            assert_eq!(window_find_by_id(&core, WindowId::new(4)), first_pointer);
-
-            windows_remove(first_pointer);
-            assert!(window_find_by_id(&core, WindowId::new(4)).is_null());
-            assert!(model.with_registry(|registry| {
+            assert_eq!(registry.index_window(first), None);
+            assert_eq!(registry.index_window(second), None);
+            assert_eq!(registry.first_window_key(), Some(first));
+            assert_eq!(registry.next_window_key(WindowId::new(4)), Some(second));
+            assert_eq!(registry.window_key_by_id(WindowId::new(4)), Some(first));
+            registry.detach_window_index(first);
+            assert_eq!(registry.window_key_by_id(WindowId::new(4)), None);
+            assert!(
                 registry
-                    .window_storage(first_key)
+                    .window_storage(first)
                     .is_some()
-            }));
-        }
-
-        let mut pane = Box::new(Pane::empty());
-        pane.model = Some(model);
-        pane.id = PaneId::new(7);
-        let pane_pointer = pane.as_mut() as *mut Pane;
-        let pane_key = unsafe {
-            model.with_registry(|registry| {
-                registry
-                    .try_insert_pane(pane)
-                    .unwrap_or_else(|_| panic!("pane registration failed"))
-            })
-        };
-        unsafe {
-            (*pane_pointer).key = Some(pane_key);
-            assert!(window_pane_tree_insert(pane_pointer).is_null());
-            assert_eq!(window_pane_find_by_id(&core, PaneId::new(7)), pane_pointer);
-            window_pane_tree_remove(pane_pointer);
-            assert!(window_pane_find_by_id(&core, PaneId::new(7)).is_null());
-            assert!(model.with_registry(|registry| {
-                registry
-                    .pane(pane_key)
-                    .is_some()
-            }));
-        }
-    }
-
-    pub(super) fn pane_screen_uses_only_initialized_modes_in_stack_order() {
-        let owner = Box::new(crate::app::core::CoreState::new());
-        let model = owner.handle();
-        let mut pane = Box::new(Pane::empty());
-        pane.model = Some(model);
-        let pane_pointer = Box::as_mut(&mut pane) as *mut Pane;
-        let pane_key = unsafe {
-            model.with_registry(|registry| {
-                registry
-                    .try_insert_pane(pane)
-                    .unwrap_or_else(|_| panic!("pane fixture insertion failed"))
-            })
-        };
-
-        unsafe {
-            (*pane_pointer).key = Some(pane_key);
-            let base_screen = ptr::from_ref(&(*pane_pointer).base).cast_mut();
-            assert_eq!((*pane_pointer).screen(), base_screen);
-
-            let previous_id = (*pane_pointer).insert_mode_entry(
-                0,
-                new_mode_entry(
-                    &*pane_pointer,
-                    None,
-                    &TEST_MODE_DESCRIPTOR,
-                    model
-                        .allocate_mode_instance()
-                        .expect("test mode identity exhausted"),
-                ),
             );
-            let previous_state = TestMode {
-                screen: Screen::default(),
-            };
-            let previous_state = owner
-                .with_mode(previous_id, |context| context.install_state(previous_state, false))
-                .expect("previous mode disappeared during state installation");
-            let previous_screen = ptr::from_mut(&mut (*previous_state.as_ptr()).screen);
-            drop(previous_state);
-            mark_mode_initialized(&mut *pane_pointer, previous_id);
-            assert_eq!((*pane_pointer).screen(), previous_screen);
-
-            let initializing_id = (*pane_pointer).insert_mode_entry(
-                0,
-                new_mode_entry(
-                    &*pane_pointer,
-                    None,
-                    &TEST_MODE_DESCRIPTOR,
-                    model
-                        .allocate_mode_instance()
-                        .expect("test mode identity exhausted"),
-                ),
-            );
-            let initializing_state = TestMode {
-                screen: Screen::default(),
-            };
-            let initializing_state = owner
-                .with_mode(initializing_id, |context| context.install_state(initializing_state, false))
-                .expect("initializing mode disappeared during state installation");
-            let initializing_screen = ptr::from_mut(&mut (*initializing_state.as_ptr()).screen);
-            drop(initializing_state);
-            assert_eq!((*pane_pointer).screen(), previous_screen);
-
-            mark_mode_initialized(&mut *pane_pointer, initializing_id);
-            assert_eq!((*pane_pointer).screen(), initializing_screen);
-
-            let removed_initializing_id = (*pane_pointer).remove_mode_from_stack(0);
-            assert_eq!(removed_initializing_id, initializing_id);
-            assert_eq!((*pane_pointer).screen(), previous_screen);
-            drop((*pane_pointer).take_mode_entry(removed_initializing_id));
-
-            let removed_previous_id = (*pane_pointer).remove_mode_from_stack(0);
-            assert_eq!(removed_previous_id, previous_id);
-            assert_eq!((*pane_pointer).screen(), base_screen);
-            drop((*pane_pointer).take_mode_entry(removed_previous_id));
-            let pane = model.with_registry(|registry| {
-                registry
-                    .unpin_pane(pane_key)
-                    .expect("failed to release test pane pin");
-                registry
-                    .remove_pane(pane_key)
-                    .expect("pane removal failed")
-            });
-            drop(pane);
-        }
-    }
-
-    pub(super) fn pending_pane_keeps_destroyed_window_storage_but_not_identity() {
-        let owner = Box::new(crate::app::core::CoreState::new());
-        let model = owner.handle();
-        let mut root = Box::new(window_empty());
-        unsafe {
-            root.model = Some(model);
-            root.layout
-                .model = Some(model);
-            // The fixture tree has no parent to copy the definition from, so add it from the table.
-            let definition = crate::config::options::OptionDef::find(b"pane-base-index")
-                .expect("pane-base-index is a known option");
-            root.options
-                .set_default(definition);
-            root.options
-                .set_number(b"pane-base-index", 7);
-            let window_ptr = Box::as_mut(&mut root) as *mut Window;
-            let window_key = model.with_registry(|registry| {
-                registry
-                    .try_insert_window(root)
-                    .unwrap_or_else(|_| panic!("window fixture insertion failed"))
-            });
-            (*window_ptr).key = Some(window_key);
 
             let mut pane = Box::new(Pane::empty());
             pane.model = Some(model);
-            pane.set_window(&*window_ptr);
-            let pane_ptr = Box::as_mut(&mut pane) as *mut Pane;
-            let pane_key = model.with_registry(|registry| {
+            pane.id = PaneId::new(7);
+            let pane = registry
+                .try_insert_pane(pane)
+                .unwrap_or_else(|_| panic!("pane fixture"));
+            registry
+                .pane_mut(pane)
+                .unwrap()
+                .key = Some(pane);
+            assert_eq!(registry.index_pane(pane), None);
+            assert_eq!(registry.pane_key_by_id(PaneId::new(7)), Some(pane));
+            registry.detach_pane_index(pane);
+            assert_eq!(registry.pane_key_by_id(PaneId::new(7)), None);
+            assert!(
                 registry
-                    .try_insert_pane(pane)
-                    .unwrap_or_else(|_| panic!("pane fixture insertion failed"))
-            });
-            (*pane_ptr).key = Some(pane_key);
-            (*pane_ptr).options = Box::new(OptionStore::new(Some(OptionScope::WINDOW)));
-            let selection =
-                |window: &Window| [window.active(), window.modal(), window.modal_last(), window.was_zoomed()];
+                    .pane(pane)
+                    .is_some()
+            );
+        });
+    }
 
-            {
-                let window = &mut *window_ptr;
-                let pane = &*pane_ptr;
-                window.set_active(Some(pane));
-                window.set_modal(Some(pane));
-                window.set_modal_last(Some(pane));
-                window.set_was_zoomed(Some(pane));
-                assert_eq!(selection(window), [pane_ptr; 4]);
-                window.destroyed = true;
-            }
-            let retained =
-                model.with_registry(|registry| registry.take_destroyed_window_if_orphaned(window_key));
-            assert!(matches!(retained, Ok(None)));
-            assert!(model.with_registry(|registry| {
+    /// Given a mode stack, only initialized entries replace the base screen in stack order.
+    pub(super) fn pane_screen_uses_only_initialized_modes_in_stack_order() {
+        // Given
+        let owner = crate::app::core::test_core();
+        let model = owner.handle();
+        let mut pane = Box::new(Pane::empty());
+        pane.model = Some(model);
+        let pane_key = owner.with_registry_mut(|registry| {
+            let key = registry
+                .try_insert_pane(pane)
+                .unwrap_or_else(|_| panic!("pane fixture insertion failed"));
+            registry
+                .pane_mut(key)
+                .unwrap()
+                .key = Some(key);
+            key
+        });
+        let insert_mode = || {
+            let instance = owner
+                .allocate_mode_instance()
+                .expect("test mode identity exhausted");
+            owner.with_registry_mut(|registry| {
+                let pane = registry
+                    .pane_mut(pane_key)
+                    .unwrap();
+                let entry = new_mode_entry(pane, None, &TEST_MODE_DESCRIPTOR, instance);
+                pane.insert_mode_entry(0, entry)
+            })
+        };
+        owner.with_registry(|registry| {
+            let pane = registry
+                .pane(pane_key)
+                .unwrap();
+            assert!(ptr::eq(pane.screen(), pane.base()), "an empty stack shows the base screen");
+        });
+
+        // When: the previous mode finishes initialization.
+        let previous_id = insert_mode();
+        let previous_state = TestMode {
+            screen: Screen::default(),
+        };
+        let previous_state = Modes::new(&owner)
+            .with_mode(previous_id, |context| context.install_state(previous_state, false))
+            .expect("previous mode disappeared during state installation");
+        let previous_screen = ptr::from_ref(
+            &previous_state
+                .borrow()
+                .screen,
+        );
+        drop(previous_state);
+        owner.with_registry_mut(|registry| {
+            let pane = registry
+                .pane_mut(pane_key)
+                .unwrap();
+            mark_mode_initialized(pane, previous_id);
+            assert!(ptr::eq(pane.screen(), previous_screen), "the initialized mode is visible");
+        });
+
+        // When: a new top mode starts initialization, then finishes and is popped.
+        let initializing_id = insert_mode();
+        let initializing_state = TestMode {
+            screen: Screen::default(),
+        };
+        let initializing_state = Modes::new(&owner)
+            .with_mode(initializing_id, |context| context.install_state(initializing_state, false))
+            .expect("initializing mode disappeared during state installation");
+        let initializing_screen = ptr::from_ref(
+            &initializing_state
+                .borrow()
+                .screen,
+        );
+        drop(initializing_state);
+        owner.with_registry_mut(|registry| {
+            let pane = registry
+                .pane_mut(pane_key)
+                .unwrap();
+            assert!(ptr::eq(pane.screen(), previous_screen), "initialization keeps the previous screen visible");
+            mark_mode_initialized(pane, initializing_id);
+            assert!(ptr::eq(pane.screen(), initializing_screen), "the top initialized mode is visible");
+
+            let removed_initializing_id = pane.remove_mode_from_stack(0);
+            assert_eq!(removed_initializing_id, initializing_id);
+            assert!(
+                ptr::eq(pane.screen(), previous_screen),
+                "popping the top mode restores the previous screen"
+            );
+            drop(pane.take_mode_entry(removed_initializing_id));
+
+            let removed_previous_id = pane.remove_mode_from_stack(0);
+            assert_eq!(removed_previous_id, previous_id);
+            assert!(ptr::eq(pane.screen(), pane.base()), "popping the last mode restores the base screen");
+            drop(pane.take_mode_entry(removed_previous_id));
+        });
+        let pane = owner.with_registry_mut(|registry| {
+            registry
+                .unpin_pane(pane_key)
+                .expect("failed to release test pane pin");
+            registry
+                .remove_pane(pane_key)
+                .expect("pane removal failed")
+        });
+        drop(pane);
+    }
+
+    pub(super) fn pending_pane_keeps_destroyed_window_storage_but_not_identity() {
+        // Given: an unlinked window retained by one detached pane.
+        let owner = Box::new(crate::app::core::CoreState::new());
+        let model = owner.handle();
+        let mut root = Box::new(window_empty());
+        root.model = Some(model);
+        root.layout
+            .model = Some(model);
+        // The fixture tree has no parent to copy the definition from, so add it from the table.
+        let definition = crate::config::options::OptionDef::find(b"pane-base-index")
+            .expect("pane-base-index is a known option");
+        root.options
+            .set_default(&owner, definition);
+        root.options
+            .set_number(b"pane-base-index", 7);
+        let window_pointer = ptr::from_ref(root.as_ref());
+        let window_key = owner.with_registry_mut(|registry| {
+            let key = registry
+                .try_insert_window(root)
+                .unwrap_or_else(|_| panic!("window fixture insertion failed"));
+            registry
+                .window_mut(key)
+                .unwrap()
+                .key = Some(key);
+            key
+        });
+        let mut pane = Box::new(Pane::empty());
+        pane.model = Some(model);
+        pane.window = Some(window_key);
+        let pane_key = owner.with_registry_mut(|registry| {
+            let key = registry
+                .try_insert_pane(pane)
+                .unwrap_or_else(|_| panic!("pane fixture insertion failed"));
+            registry
+                .pane_mut(key)
+                .unwrap()
+                .key = Some(key);
+            key
+        });
+        let selection = |window: &Window| {
+            [window.active_key(), window.modal_key(), window.modal_last, window.was_zoomed_key()]
+        };
+        owner.with_registry_mut(|registry| {
+            let window = registry
+                .window_mut(window_key)
+                .unwrap();
+            window.active = Some(pane_key);
+            window.modal = Some(pane_key);
+            window.modal_last = Some(pane_key);
+            window.was_zoomed = Some(pane_key);
+            assert_eq!(selection(window), [Some(pane_key); 4]);
+            window.destroyed = true;
+        });
+
+        // When / Then: identity disappears, but storage and inherited options remain usable.
+        let retained =
+            owner.with_registry_mut(|registry| registry.take_destroyed_window_if_orphaned(window_key));
+        assert!(matches!(retained, Ok(None)));
+        owner.with_registry(|registry| {
+            assert!(
                 registry
                     .window(window_key)
                     .is_none()
-            }));
-            let retained = model.with_registry(|registry| {
-                registry
-                    .window_storage(window_key)
-                    .unwrap() as *const Window
-            });
-            assert_eq!(retained, window_ptr.cast_const());
-            assert_eq!((*pane_ptr).window(), window_ptr);
+            );
+            let retained = registry
+                .window_storage(window_key)
+                .unwrap();
+            assert_eq!(ptr::from_ref(retained), window_pointer);
             assert_eq!(
-                option_number(model.state(), OptionOwner::Pane((*pane_ptr).model_key()), b"pane-base-index"),
-                7
-            );
-            {
-                let window = &mut *window_ptr;
-                // Selection resolves independently of pane-list membership during teardown.
-                assert_eq!(selection(window), [pane_ptr; 4]);
-
-                window.set_active(None);
-                window.set_modal(None);
-                window.set_modal_last(None);
-                window.set_was_zoomed(None);
-                assert_eq!(selection(window), [ptr::null_mut(); 4]);
-            }
-
-            let pane = model.with_registry(|registry| {
                 registry
-                    .unpin_pane(pane_key)
-                    .expect("failed to release test pane pin");
-                registry
-                    .remove_pane(pane_key)
+                    .pane(pane_key)
                     .unwrap()
-            });
-            drop(pane);
-            let removed = model.with_registry(|registry| registry.take_destroyed_window_if_orphaned(window_key));
-            drop(
-                removed
-                    .expect("window storage removal failed")
-                    .expect("window must be orphaned"),
+                    .window_key(),
+                Some(window_key)
             );
-            assert!(model.with_registry(|registry| {
-                registry
-                    .window_storage(window_key)
-                    .is_none()
-            }));
-        }
+        });
+        assert_eq!(option_number(&owner, OptionOwner::Pane(pane_key), b"pane-base-index"), 7);
+        owner.with_registry_mut(|registry| {
+            let window = registry
+                .window_storage_mut(window_key)
+                .unwrap();
+            // Selection survives independently of pane-list membership during teardown.
+            assert_eq!(selection(window), [Some(pane_key); 4]);
+            window.set_active(None);
+            window.modal = None;
+            window.modal_last = None;
+            window.was_zoomed = None;
+            assert_eq!(selection(window), [None; 4]);
+        });
+
+        // When / Then: releasing the final pane makes the destroyed window reclaimable.
+        let pane = owner.with_registry_mut(|registry| {
+            registry
+                .unpin_pane(pane_key)
+                .expect("failed to release test pane pin");
+            registry
+                .remove_pane(pane_key)
+                .unwrap()
+        });
+        drop(pane);
+        let removed = owner.with_registry_mut(|registry| registry.take_destroyed_window_if_orphaned(window_key));
+        drop(
+            removed
+                .expect("window storage removal failed")
+                .expect("window must be orphaned"),
+        );
+        assert!(owner.with_registry(|registry| {
+            registry
+                .window_storage(window_key)
+                .is_none()
+        }));
     }
 
     pub(super) fn pending_resizes_keep_fifo_order_and_handle_empty_and_single_queues() {

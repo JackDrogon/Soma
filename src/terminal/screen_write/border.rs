@@ -65,60 +65,72 @@ pub(super) fn border_cell(template: Option<&Cell>) -> Cell {
 
 /// Draws a horizontal line `width` long from the cursor, with a tee at the
 /// `left` or `right` end joining a vertical border. The cursor stays put.
-pub unsafe fn screen_write_hline(
+pub fn screen_write_hline(
     writer: &mut ScreenWriter<'_>,
     width: u32,
     left: i32,
     right: i32,
     lines: BoxLines,
-    border_template: *const Cell,
+    border_template: Option<&Cell>,
 ) {
-    let screen = writer.screen_pointer();
-    let (cursor_x, cursor_y) = ((*screen).cursor_x, (*screen).cursor_y);
-    let mut cell = border_cell(border_template.as_ref());
+    let (cursor_x, cursor_y) = (
+        writer
+            .screen
+            .cursor_x,
+        writer
+            .screen
+            .cursor_y,
+    );
+    let mut cell = border_cell(border_template);
     cell.attributes
         .insert(CellAttributes::CHARSET);
 
     let first = if left != 0 { CELL_URD } else { CELL_LR };
     screen_write_box_border_set(lines, first, &mut cell);
-    screen_write_cell(writer, &cell);
+    writer.write_cell(&cell);
     screen_write_box_border_set(lines, CELL_LR, &mut cell);
     // Never 0: every caller passes a menu width + 4 or a tree/client preview width,
     // which mode_tree only draws when it is non-zero (mode-tree.c box_x != 0).
     for _ in 1..width - 1 {
-        screen_write_cell(writer, &cell);
+        writer.write_cell(&cell);
     }
     let last = if right != 0 { CELL_ULD } else { CELL_LR };
     screen_write_box_border_set(lines, last, &mut cell);
-    screen_write_cell(writer, &cell);
+    writer.write_cell(&cell);
 
-    screen_write_set_cursor(writer, Some(cursor_x), Some(cursor_y));
+    writer.set_cursor(Some(cursor_x), Some(cursor_y));
 }
 
 /// Draws a vertical ACS line `height` long down from the cursor, with a tee
 /// at the `top` or `bottom` end. The cursor stays put.
-pub unsafe fn screen_write_vline(
+pub fn screen_write_vline(
     writer: &mut ScreenWriter<'_>,
     height: u32,
     top: i32,
     bottom: i32,
-    template: *const Cell,
+    template: Option<&Cell>,
 ) {
-    let screen = writer.screen_pointer();
-    let (cursor_x, cursor_y) = ((*screen).cursor_x, (*screen).cursor_y);
-    let mut cell = border_cell(template.as_ref());
+    let (cursor_x, cursor_y) = (
+        writer
+            .screen
+            .cursor_x,
+        writer
+            .screen
+            .cursor_y,
+    );
+    let mut cell = border_cell(template);
     cell.attributes
         .insert(CellAttributes::CHARSET);
 
-    screen_write_putc(writer, &cell, if top != 0 { b'w' } else { b'x' });
+    writer.put_char(&cell, if top != 0 { b'w' } else { b'x' });
     // Never 0: callers pass a non-zero preview height (mode-tree.c box_y != 0) or
     // `sy - i` only when `i < sy`.
     for i in 1..height - 1 {
-        screen_write_set_cursor(writer, Some(cursor_x), Some(cursor_y + i));
-        screen_write_putc(writer, &cell, b'x');
+        writer.set_cursor(Some(cursor_x), Some(cursor_y + i));
+        writer.put_char(&cell, b'x');
     }
-    screen_write_set_cursor(writer, Some(cursor_x), Some(cursor_y + height - 1));
-    screen_write_putc(writer, &cell, if bottom != 0 { b'v' } else { b'x' });
+    writer.set_cursor(Some(cursor_x), Some(cursor_y + height - 1));
+    writer.put_char(&cell, if bottom != 0 { b'v' } else { b'x' });
 
-    screen_write_set_cursor(writer, Some(cursor_x), Some(cursor_y));
+    writer.set_cursor(Some(cursor_x), Some(cursor_y));
 }

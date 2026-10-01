@@ -1,17 +1,12 @@
-use crate::app::core::{CoreState, current_core};
+use crate::app::core::CoreState;
 use crate::app::paste::{PasteBuffer, paste_buffers};
-pub use crate::app::server_client::Client;
 use crate::app::server_client::ClientFlags;
 use crate::config::key_bindings::{KeyBinding, KeyTable, KeyTableRef};
 use crate::mux::model::{ClientKey, ModelRegistry, PaneKey, SessionKey, WinLinkKey, WindowKey};
-pub use crate::mux::session::Session;
-pub use crate::mux::window::{Pane, WinLink, Window};
-use crate::platform::bytes::build_c_string_or_fatal;
-use crate::platform::libc_bindings::strcasecmp;
+use crate::platform::bytes::c_string_bytes;
 use bstr::BString;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::ptr;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -26,13 +21,19 @@ impl SortOrder {
     pub const SORT_SIZE: Self = Self(6);
     pub const SORT_Z: Self = Self(7);
     pub const SORT_END: Self = Self(8);
+
+    /// The fixed user-visible spelling; the end sentinel has no name.
+    pub fn name(self) -> Option<&'static std::ffi::CStr> {
+        [c"activity", c"creation", c"index", c"modifier", c"name", c"order", c"size", c"z"]
+            .get(self.0 as usize)
+            .copied()
+    }
 }
 #[derive(Copy, Clone)]
-#[repr(C)]
 pub struct SortCriteria {
     pub order: SortOrder,
     pub reversed: i32,
-    pub order_seq: *mut SortOrder,
+    pub order_seq: &'static [SortOrder],
 }
 
 fn sort_qsort<T: Clone>(
@@ -95,11 +96,6 @@ fn sort_buffer_cmp(left: &PasteBuffer, right: &PasteBuffer, criteria: &SortCrite
     if criteria.reversed != 0 { order.reverse() } else { order }
 }
 
-// SAFETY: sort runs on the role thread while that role's owner is alive.
-unsafe fn role_core<'a>() -> &'a CoreState {
-    current_core().state()
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Primary {
     Empty,
@@ -111,12 +107,11 @@ enum Primary {
 
 type Rank = (Primary, BString);
 
-fn list_by<T, K: Copy>(
+fn list_keys_by<K: Copy>(
     core: &CoreState,
     criteria: &SortCriteria,
     rank: impl FnOnce(&ModelRegistry, &SortCriteria) -> Vec<(K, Rank)>,
-    find: impl for<'a> Fn(&'a ModelRegistry, K) -> Option<&'a T>,
-) -> Vec<*mut T> {
+) -> Vec<K> {
     let mut ranked = core.with_registry(|registry| rank(registry, criteria));
     sort_qsort(&mut ranked, criteria, |left, right, criteria| {
         let rank = &left.1;
@@ -127,18 +122,7 @@ fn list_by<T, K: Copy>(
     for (key, _) in ranked {
         keys.push(key);
     }
-    // Callers still consume addresses. Sorting has finished, so this borrow does not cross it.
-    core.with_registry(|registry| {
-        let mut addresses = Vec::with_capacity(keys.len());
-        for key in keys {
-            let address = match find(registry, key) {
-                Some(object) => ptr::from_ref(object).cast_mut(),
-                None => ptr::null_mut(),
-            };
-            addresses.push(address);
-        }
-        addresses
-    })
+    keys
 }
 
 fn rank_keys<K: Copy>(
@@ -272,17 +256,15 @@ fn pane_positions(
     let window = window.expect("pane window");
     let mut index = base_indices[&window_key];
     let panes = &window.panes;
-    let panes = panes.clone();
     let z_order = &window.z_order;
-    let z_order = z_order.clone();
-    for candidate in &panes {
+    for candidate in panes {
         if *candidate == key {
             break;
         }
         index += 1;
     }
     let mut zindex = 0;
-    for candidate in &z_order {
+    for candidate in z_order {
         if !panes.contains(candidate) {
             break;
         }
@@ -309,10 +291,11 @@ fn pane_sort_key(
     let (active_point, id, size, title, window_key) = {
         let pane = registry.pane(key);
         let pane = pane.expect("listed pane");
-        // SAFETY: screen() points at this pane's base screen or a mode entry still on its stack.
-        let screen = unsafe { &*pane.screen() };
-        let title = &screen.title;
-        let title = title.clone();
+        let title = pane.with_screen(|screen| {
+            screen
+                .title
+                .clone()
+        });
         let window_key = pane.window_key();
         (pane.active_point, pane.id, pane.sx * pane.sy, title, window_key.expect("pane window"))
     };
@@ -326,37 +309,6 @@ fn pane_sort_key(
         _ => Primary::Empty,
     };
     (primary, BString::from(title))
-}
-
-fn session_pane_keys(registry: &ModelRegistry, session_key: SessionKey) -> Vec<PaneKey> {
-    let mut panes = Vec::new();
-    let links = registry.session_winlink_keys(session_key);
-    let links = links.expect("session");
-    for link in links {
-        let window_key = {
-            let link = registry.winlink(link);
-            let link = link.expect("winlink");
-            let window_key = link.window_key();
-            window_key.expect("linked window")
-        };
-        let window_panes = registry.window_pane_keys(window_key);
-        panes.extend(window_panes.expect("window panes"));
-    }
-    panes
-}
-
-fn pane_ranks(
-    registry: &ModelRegistry,
-    criteria: &SortCriteria,
-    base_indices: &BTreeMap<WindowKey, u32>,
-) -> Vec<(PaneKey, Rank)> {
-    let mut keys = Vec::new();
-    for session_key in session_keys(registry) {
-        keys.extend(session_pane_keys(registry, session_key));
-    }
-    rank_keys(keys, registry, criteria, |registry, key, criteria| {
-        pane_sort_key(registry, key, criteria, base_indices)
-    })
 }
 
 fn pane_base_indices(core: &CoreState) -> BTreeMap<WindowKey, u32> {
@@ -386,10 +338,9 @@ fn sort_key_binding_cmp(left: &KeyBinding, right: &KeyBinding, criteria: &SortCr
     // Not a total order, as in C: key differences wrap and are narrowed to int (dropping the
     // modifier bits), and bindings in the same table compare as "greater". The resulting list
     // order comes from glibc's merge sort, which sort_qsort reproduces.
-    let left_table_name = build_c_string_or_fatal(|value| value.bytes(left.table_name()));
-    let right_table_name = build_c_string_or_fatal(|value| value.bytes(right.table_name()));
-    // SAFETY: both names are NUL-terminated C strings just built above.
-    let same_table = unsafe { strcasecmp(left_table_name.as_ptr(), right_table_name.as_ptr()) == 0 };
+    let left_table_name = c_string_bytes(left.table_name());
+    let right_table_name = c_string_bytes(right.table_name());
+    let same_table = left_table_name.eq_ignore_ascii_case(right_table_name);
     let mut result = match criteria.order {
         SortOrder::SORT_INDEX => u64::from(left.key()).wrapping_sub(u64::from(right.key())) as i32,
         SortOrder::SORT_MODIFIER => {
@@ -415,109 +366,56 @@ fn sort_key_binding_cmp(left: &KeyBinding, right: &KeyBinding, criteria: &SortCr
     }
     result.cmp(&0)
 }
-pub unsafe fn sort_next_order(mut sort_crit: *mut SortCriteria) {
-    let mut i: u32 = 0;
-    // SAFETY: callers pass an initialized criteria object for the duration of this update.
-    let criteria = &mut *sort_crit;
-    let order_sequence = criteria.order_seq;
-    if order_sequence.is_null() {
+pub fn sort_next_order(criteria: &mut SortCriteria) {
+    let sequence = criteria.order_seq;
+    if sequence.is_empty() {
         return;
     }
-    i = 0 as u32;
-    while (*order_sequence.offset(i as isize)).0 != SortOrder::SORT_END.0 {
-        if criteria
-            .order
-            .0
-            == (*order_sequence.offset(i as isize)).0
-        {
-            break;
-        }
-        i += 1;
-    }
-    if (*order_sequence.offset(i as isize)).0 == SortOrder::SORT_END.0 {
-        i = 0 as u32;
-    } else {
-        i += 1;
-        if (*order_sequence.offset(i as isize)).0 == SortOrder::SORT_END.0 {
-            i = 0 as u32;
-        }
-    }
-    criteria.order = *order_sequence.offset(i as isize);
+    let end = sequence
+        .iter()
+        .position(|order| *order == SortOrder::SORT_END)
+        .unwrap_or(sequence.len());
+    let next = match sequence[..end]
+        .iter()
+        .position(|order| *order == criteria.order)
+    {
+        Some(index) if index + 1 < end => index + 1,
+        _ => 0,
+    };
+    criteria.order = sequence[next];
 }
-pub unsafe fn sort_order_from_string(mut order: *const ::core::ffi::c_char) -> SortOrder {
-    if !order.is_null() {
-        if strcasecmp(order, b"activity\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
-            return SortOrder::SORT_ACTIVITY;
-        }
-        if strcasecmp(order, b"creation\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
-            return SortOrder::SORT_CREATION;
-        }
-        if strcasecmp(order, b"index\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-            || strcasecmp(order, b"key\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-        {
-            return SortOrder::SORT_INDEX;
-        }
-        if strcasecmp(order, b"modifier\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
-            return SortOrder::SORT_MODIFIER;
-        }
-        if strcasecmp(order, b"name\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-            || strcasecmp(order, b"title\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32
-        {
-            return SortOrder::SORT_NAME;
-        }
-        if strcasecmp(order, b"order\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
-            return SortOrder::SORT_ORDER;
-        }
-        if strcasecmp(order, b"size\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
-            return SortOrder::SORT_SIZE;
-        }
-        if strcasecmp(order, b"z\0".as_ptr() as *const ::core::ffi::c_char) == 0 as i32 {
-            return SortOrder::SORT_Z;
+pub fn sort_order_from_string(order: &[u8]) -> SortOrder {
+    let order = order
+        .split(|byte| *byte == 0)
+        .next()
+        .unwrap();
+    for (name, value) in [
+        (b"activity".as_slice(), SortOrder::SORT_ACTIVITY),
+        (b"creation", SortOrder::SORT_CREATION),
+        (b"index", SortOrder::SORT_INDEX),
+        (b"key", SortOrder::SORT_INDEX),
+        (b"modifier", SortOrder::SORT_MODIFIER),
+        (b"name", SortOrder::SORT_NAME),
+        (b"title", SortOrder::SORT_NAME),
+        (b"order", SortOrder::SORT_ORDER),
+        (b"size", SortOrder::SORT_SIZE),
+        (b"z", SortOrder::SORT_Z),
+    ] {
+        if order.eq_ignore_ascii_case(name) {
+            return value;
         }
     }
-    return SortOrder::SORT_END;
+    SortOrder::SORT_END
 }
-pub fn sort_order_to_string(mut order: SortOrder) -> *const ::core::ffi::c_char {
-    if order.0 == SortOrder::SORT_ACTIVITY.0 {
-        return b"activity\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if order.0 == SortOrder::SORT_CREATION.0 {
-        return b"creation\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if order.0 == SortOrder::SORT_INDEX.0 {
-        return b"index\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if order.0 == SortOrder::SORT_MODIFIER.0 {
-        return b"modifier\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if order.0 == SortOrder::SORT_NAME.0 {
-        return b"name\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if order.0 == SortOrder::SORT_ORDER.0 {
-        return b"order\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if order.0 == SortOrder::SORT_SIZE.0 {
-        return b"size\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    if order.0 == SortOrder::SORT_Z.0 {
-        return b"z\0".as_ptr() as *const ::core::ffi::c_char;
-    }
-    return ptr::null();
-}
-pub unsafe fn sort_would_window_tree_swap(
-    sort_crit: *mut SortCriteria,
-    wla: *mut WinLink,
-    wlb: *mut WinLink,
+pub fn sort_would_window_tree_swap(
+    core: &CoreState,
+    criteria: &SortCriteria,
+    left_key: WinLinkKey,
+    right_key: WinLinkKey,
 ) -> i32 {
-    let criteria = &*sort_crit;
     if criteria.order == SortOrder::SORT_INDEX {
         return 0;
     }
-    let left_key = (*wla).key;
-    let left_key = left_key.expect("winlink");
-    let right_key = (*wlb).key;
-    let right_key = right_key.expect("winlink");
-    let core = role_core();
     let (left, right) = core.with_registry(|registry| {
         let left = winlink_sort_key(registry, left_key, criteria);
         let right = winlink_sort_key(registry, right_key, criteria);
@@ -527,102 +425,61 @@ pub unsafe fn sort_would_window_tree_swap(
     (if criteria.reversed != 0 { order.reverse() } else { order } != Ordering::Equal) as i32
 }
 /// Returns buffer snapshots in tmux's list order, owned by the caller.
-pub unsafe fn sort_get_buffers(core: &CoreState, sort_crit: *mut SortCriteria) -> Vec<PasteBuffer> {
+pub fn sort_get_buffers(core: &CoreState, criteria: &SortCriteria) -> Vec<PasteBuffer> {
     let mut buffers = paste_buffers(core);
-    sort_qsort(&mut buffers, &*sort_crit, sort_buffer_cmp);
+    sort_qsort(&mut buffers, criteria, sort_buffer_cmp);
     buffers
 }
 /// Returns the attached clients in tmux's list order, owned by the caller.
-pub unsafe fn sort_get_clients(sort_crit: *mut SortCriteria) -> Vec<*mut Client> {
-    list_by(role_core(), &*sort_crit, client_ranks, ModelRegistry::client)
+pub fn sort_get_clients(core: &CoreState, criteria: &SortCriteria) -> Vec<ClientKey> {
+    list_keys_by(core, criteria, client_ranks)
 }
 /// Returns the sessions in tmux's list order, owned by the caller.
-pub unsafe fn sort_get_sessions(sort_crit: *mut SortCriteria) -> Vec<*mut Session> {
-    list_by(role_core(), &*sort_crit, session_ranks, ModelRegistry::session)
-}
-/// Returns every pane reachable through the session list, owned by the caller.
-pub unsafe fn sort_get_panes(sort_crit: *mut SortCriteria) -> Vec<*mut Pane> {
-    let core = role_core();
-    let base_indices = pane_base_indices(core);
-    list_by(
-        core,
-        &*sort_crit,
-        |registry, criteria| pane_ranks(registry, criteria, &base_indices),
-        ModelRegistry::pane,
-    )
-}
-/// Returns one session's panes, owned by the caller.
-pub unsafe fn sort_get_panes_session(session: *mut Session, sort_crit: *mut SortCriteria) -> Vec<*mut Pane> {
-    let session_key = (*session).key;
-    let session_key = session_key.expect("registered session");
-    let core = role_core();
-    let base_indices = pane_base_indices(core);
-    list_by(
-        core,
-        &*sort_crit,
-        |registry, criteria| {
-            rank_keys(session_pane_keys(registry, session_key), registry, criteria, |registry, key, criteria| {
-                pane_sort_key(registry, key, criteria, &base_indices)
-            })
-        },
-        ModelRegistry::pane,
-    )
+pub fn sort_get_sessions(core: &CoreState, criteria: &SortCriteria) -> Vec<SessionKey> {
+    list_keys_by(core, criteria, session_ranks)
 }
 /// Returns a window's panes in tmux's list order, owned by the caller.
-pub unsafe fn sort_get_panes_window(w: *mut Window, sort_crit: *mut SortCriteria) -> Vec<*mut Pane> {
-    let window_key = (*w).key;
-    let window_key = window_key.expect("registered window");
-    let core = role_core();
+pub fn sort_get_panes_window(core: &CoreState, window_key: WindowKey, criteria: &SortCriteria) -> Vec<PaneKey> {
     let base_indices = pane_base_indices(core);
-    list_by(
-        core,
-        &*sort_crit,
-        |registry, criteria| {
-            let panes = registry.window_pane_keys(window_key);
-            rank_keys(panes.expect("window panes"), registry, criteria, |registry, key, criteria| {
-                pane_sort_key(registry, key, criteria, &base_indices)
-            })
-        },
-        ModelRegistry::pane,
-    )
+    list_keys_by(core, criteria, |registry, criteria| {
+        let panes = registry.window_pane_keys(window_key);
+        rank_keys(panes.expect("window panes"), registry, criteria, |registry, key, criteria| {
+            pane_sort_key(registry, key, criteria, &base_indices)
+        })
+    })
 }
 /// Returns all linked windows in tmux's list order, owned by the caller.
-pub unsafe fn sort_get_winlinks(sort_crit: *mut SortCriteria) -> Vec<*mut WinLink> {
-    list_by(role_core(), &*sort_crit, winlink_ranks, ModelRegistry::winlink)
+pub fn sort_get_winlinks(core: &CoreState, criteria: &SortCriteria) -> Vec<WinLinkKey> {
+    list_keys_by(core, criteria, winlink_ranks)
 }
 /// Returns one session's linked windows in tmux's list order, owned by the caller.
-pub unsafe fn sort_get_winlinks_session(s: *mut Session, sort_crit: *mut SortCriteria) -> Vec<*mut WinLink> {
-    let session_key = (*s).key;
-    let session_key = session_key.expect("registered session");
-    list_by(
-        role_core(),
-        &*sort_crit,
-        |registry, criteria| {
-            let links = registry.session_winlink_keys(session_key);
-            rank_keys(links.expect("session"), registry, criteria, winlink_sort_key)
-        },
-        ModelRegistry::winlink,
-    )
+pub fn sort_get_winlinks_session(
+    core: &CoreState,
+    session_key: SessionKey,
+    criteria: &SortCriteria,
+) -> Vec<WinLinkKey> {
+    list_keys_by(core, criteria, |registry, criteria| {
+        let links = registry.session_winlink_keys(session_key);
+        rank_keys(links.expect("session"), registry, criteria, winlink_sort_key)
+    })
 }
 /// Returns the bindings in tmux's list order, owned by the caller.
-pub fn sort_get_key_bindings(sort_crit: *mut SortCriteria) -> Vec<KeyBinding> {
+pub fn sort_get_key_bindings(core: &CoreState, criteria: &SortCriteria) -> Vec<KeyBinding> {
     let mut bindings = Vec::new();
-    for table in KeyTableRef::all() {
+    for table in KeyTableRef::all(core) {
         bindings.extend(
             table
                 .table()
                 .bindings(),
         );
     }
-    // SAFETY: callers pass an initialized criteria object for this synchronous sort.
-    unsafe { sort_qsort(&mut bindings, &*sort_crit, sort_key_binding_cmp) };
+    sort_qsort(&mut bindings, criteria, sort_key_binding_cmp);
     bindings
 }
 /// Returns one table's bindings in tmux's list order, owned by the caller.
-pub fn sort_get_key_bindings_table(table: &KeyTable, sort_crit: *mut SortCriteria) -> Vec<KeyBinding> {
+pub fn sort_get_key_bindings_table(table: &KeyTable, criteria: &SortCriteria) -> Vec<KeyBinding> {
     let mut bindings = table.bindings();
-    // SAFETY: callers pass an initialized criteria object for this synchronous sort.
-    unsafe { sort_qsort(&mut bindings, &*sort_crit, sort_key_binding_cmp) };
+    sort_qsort(&mut bindings, criteria, sort_key_binding_cmp);
     bindings
 }
 
@@ -630,13 +487,63 @@ pub fn sort_get_key_bindings_table(table: &KeyTable, sort_crit: *mut SortCriteri
 mod tests {
     use super::*;
 
+    mod orders {
+        use super::*;
+
+        /// Given aliases, mixed case and byte boundaries, when parsed, then the C prefix rules hold.
+        #[test]
+        fn names_preserve_aliases_case_and_nul_termination() {
+            // Given
+            let cases = [
+                (b"KEY".as_slice(), SortOrder::SORT_INDEX),
+                (b"Title\0ignored", SortOrder::SORT_NAME),
+                (b"\xff", SortOrder::SORT_END),
+                (b"", SortOrder::SORT_END),
+            ];
+            for (name, expected) in cases {
+                // When / Then
+                assert_eq!(sort_order_from_string(name).0, expected.0, "name {name:?}");
+            }
+        }
+
+        /// Given a sentinel-terminated sequence, when advanced, then the last and unknown order wrap first.
+        #[test]
+        fn cycling_wraps_and_empty_sequences_do_not_change_order() {
+            // Given
+            let mut criteria = SortCriteria {
+                order: SortOrder::SORT_END,
+                reversed: 0,
+                order_seq: &[SortOrder::SORT_NAME, SortOrder::SORT_SIZE, SortOrder::SORT_END],
+            };
+            for expected in [SortOrder::SORT_NAME, SortOrder::SORT_SIZE, SortOrder::SORT_NAME] {
+                // When
+                sort_next_order(&mut criteria);
+                // Then
+                assert_eq!(
+                    criteria
+                        .order
+                        .0,
+                    expected.0
+                );
+            }
+            criteria.order_seq = &[];
+            sort_next_order(&mut criteria);
+            assert_eq!(
+                criteria
+                    .order
+                    .0,
+                SortOrder::SORT_NAME.0
+            );
+        }
+    }
+
     #[test]
     fn equal_sort_keys_keep_input_order() {
         let mut entries = [(2, 0), (1, 1), (2, 2)];
         let criteria = SortCriteria {
             order: SortOrder::SORT_NAME,
             reversed: 0,
-            order_seq: ptr::null_mut(),
+            order_seq: &[],
         };
         sort_qsort(&mut entries, &criteria, |a, b, _| {
             a.0.cmp(&b.0)

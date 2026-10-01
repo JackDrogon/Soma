@@ -1,19 +1,14 @@
 use std::ffi::CStr;
-use std::ptr;
 
 use bstr::BString;
 
-pub use crate::app::server_client::Client;
 use crate::app::server_client::server_client_print;
-use crate::command::arguments::Args;
-use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_find::cmd_find_best_client;
+use crate::format::FormatContext;
 use crate::format::FormatTree;
 use crate::format::json;
-pub use crate::mux::session::Session;
-use crate::mux::window::window_pane_start_input;
-pub use crate::mux::window::{Pane, WinLink};
+use crate::mux::window::PaneInputRequest;
 use crate::ui::status::status_message_set;
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -22,18 +17,11 @@ pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::command::cmd::CmdEntryFlags;
 pub use crate::platform::libc_bindings::UINT_MAX;
-use crate::platform::libc_bindings::free;
 
-pub const FORMAT_VERBOSE: i32 = 0x8 as i32;
-pub const FORMAT_NONE: i32 = 0 as i32;
+pub const FORMAT_VERBOSE: i32 = 0x8;
+pub const FORMAT_NONE: i32 = 0;
 pub const DISPLAY_MESSAGE_TEMPLATE: &CStr =
     c"[#{session_name}] #{window_index}:#{window_name}, current pane #{pane_index} - (%H:%M %d-%b-%y)";
-
-macro_rules! borrowed_c_str {
-    ($pointer:expr $(,)?) => {
-        CStr::from_ptr($pointer)
-    };
-}
 
 pub static cmd_display_message_entry: CommandEntry = CommandEntry {
     name: c"display-message",
@@ -61,37 +49,30 @@ pub static cmd_display_message_entry: CommandEntry = CommandEntry {
 /// empty value is a value and stays empty.
 const NO_VALUE_TEXT: &[u8] = b"(null)";
 
-unsafe fn cmd_display_message_exec(
+fn cmd_display_message_exec(
     command: &Command,
     ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
-    let args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
-    let arguments = &*args;
+    let arguments = command.args();
     let target = ctx.target();
-    let mut tc: *mut Client = ctx.target_client();
-    let mut c: *mut Client = ptr::null_mut();
-    let mut s: *mut Session = target.session();
-    let mut wl: *mut WinLink = target.winlink();
-    let mut wp: *mut Pane = target.pane();
-    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut delay: i32 = -1 as i32;
+    let target_client = ctx.target_client_key();
+    let session = target.session_key();
+    let mut delay: i32 = -1;
     let Nflag = arguments.flag_count(b'N') as i32;
     let Cflag = arguments.flag_count(b'C') as i32;
     let count = arguments.count();
     if arguments.flag_count(b'I') != 0 && arguments.flag_count(b'j') == 0 {
-        if wp.is_null() {
+        let Some(pane) = target.pane_key() else {
             return Ok(CmdFlow::Normal);
-        }
-        match window_pane_start_input(wp, ctx.item_id(), &raw mut cause) {
-            -1 => {
-                ctx.error_fmt(|message| message.bytes(borrowed_c_str!(cause).to_bytes()));
-                free(cause as *mut ::core::ffi::c_void);
-                return Err(CmdError);
+        };
+        return match PaneInputRequest::start(ctx.core(), pane, ctx.item_id()) {
+            Err(cause) => {
+                ctx.error_fmt(|message| message.bytes(cause.as_bytes()));
+                Err(CmdError)
             }
-            1 => return Ok(CmdFlow::Normal),
-            0 => return Ok(CmdFlow::Wait),
-            _ => {}
-        }
+            Ok(false) => Ok(CmdFlow::Normal),
+            Ok(true) => Ok(CmdFlow::Wait),
+        };
     }
     if arguments.flag_count(b'F') != 0 && count != 0 {
         ctx.error_fmt(|message| message.bytes(b"only one of -F or argument must be given"));
@@ -120,20 +101,34 @@ unsafe fn cmd_display_message_exec(
             None => DISPLAY_MESSAGE_TEMPLATE.to_bytes(),
         }
     };
-    if !tc.is_null() && (*tc).session() == s {
-        c = tc;
-    } else if !s.is_null() {
-        c = cmd_find_best_client(s);
+    let target_matches = ctx
+        .core()
+        .with_registry(|registry| {
+            target_client
+                .and_then(|key| registry.client(key))
+                .is_some_and(|client| client.session_key() == session)
+        });
+    let client = if target_matches {
+        target_client
+    } else if let Some(session) = session {
+        cmd_find_best_client(ctx.core(), session)
     } else {
-        c = ptr::null_mut();
-    }
+        None
+    };
     let flags = if arguments.flag_count(b'v') != 0 {
         FORMAT_VERBOSE
     } else {
         0
     };
-    let mut ft = FormatTree::new(ctx.core_handle(), ctx.client(), ctx.item_id(), FORMAT_NONE, flags);
-    ft.defaults(c, s, wl, wp);
+    let mut ft = FormatTree::new_for_keys(
+        ctx.core(),
+        FormatContext::Jobs,
+        ctx.client_key(),
+        ctx.item_id(),
+        FORMAT_NONE,
+        flags,
+    );
+    ft.defaults(client, target.session_key(), target.winlink_key(), target.pane_key());
     let tree = &mut *ft;
     if arguments.flag_count(b'a') != 0 && arguments.flag_count(b'j') == 0 {
         tree.each(|key, value| {
@@ -164,22 +159,29 @@ unsafe fn cmd_display_message_exec(
         msg = json::to_string(&node);
     }
     if ctx
-        .client()
-        .is_null()
+        .client_key()
+        .is_none()
     {
         ctx.error_fmt(|message| message.bytes(&msg));
     } else if arguments.flag_count(b'p') != 0 {
         ctx.print_data(&msg);
-    } else if !tc.is_null()
-        && (*tc)
-            .flags
-            .intersects(crate::app::server_client::ClientFlags::CONTROL)
+    } else if ctx
+        .core()
+        .with_registry(|registry| {
+            target_client
+                .and_then(|key| registry.client(key))
+                .is_some_and(|client| {
+                    client
+                        .flags
+                        .contains(crate::app::server_client::ClientFlags::CONTROL)
+                })
+        })
     {
         let mut output = b"%message ".to_vec();
         output.extend_from_slice(&msg);
-        server_client_print(tc, false, &output);
-    } else if !tc.is_null() {
-        status_message_set(tc, delay, 0 as i32, Nflag, Cflag, |message| message.bytes(&msg));
+        server_client_print(ctx.core(), target_client, false, &output);
+    } else if target_client.is_some() {
+        status_message_set(ctx.core(), target_client, delay, 0, Nflag, Cflag, |message| message.bytes(&msg));
     }
     Ok(CmdFlow::Normal)
 }

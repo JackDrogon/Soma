@@ -44,7 +44,6 @@ pub(crate) enum JobTerminalCause {
 pub(crate) enum JobControl {
     Running,
     Close,
-    Handoff,
 }
 
 pub(crate) enum JobDriverEvent {
@@ -56,7 +55,6 @@ pub(crate) enum JobDriverEvent {
     },
     WriteProgress {
         source: ResourceEpoch,
-        bytes: usize,
     },
     Terminal {
         source: ResourceEpoch,
@@ -110,7 +108,6 @@ pub(crate) struct JobTransport {
     /// bytes out of the census.
     pending_output: Option<TransitBytes>,
     write_closed: bool,
-    handoff_drained: bool,
 }
 
 enum JobWake {
@@ -167,7 +164,6 @@ impl JobTransport {
             write_probe: false,
             pending_output: None,
             write_closed: false,
-            handoff_drained: false,
         }
     }
 
@@ -238,7 +234,7 @@ impl JobTransport {
             self.producer
                 .read_fence(terminal),
             self.producer
-                .write_fence(if self.write_closed || self.handoff_drained {
+                .write_fence(if self.write_closed {
                     TerminalCause::Drained
                 } else {
                     terminal
@@ -255,11 +251,6 @@ impl JobTransport {
             match control {
                 JobControl::Running => {}
                 JobControl::Close => return JobTerminalCause::Cancelled,
-                JobControl::Handoff => {
-                    return self
-                        .drain_for_handoff()
-                        .await;
-                }
             }
             if self
                 .current_write
@@ -299,7 +290,6 @@ impl JobTransport {
                                 .events
                                 .send(JobDriverEvent::WriteProgress {
                                     source: self.source,
-                                    bytes: written,
                                 })
                                 .await
                                 .is_err()
@@ -347,11 +337,6 @@ impl JobTransport {
             match wake {
                 JobWake::Control(JobControl::Running) => {}
                 JobWake::Control(JobControl::Close) => return JobTerminalCause::Cancelled,
-                JobWake::Control(JobControl::Handoff) => {
-                    return self
-                        .drain_for_handoff()
-                        .await;
-                }
                 JobWake::OutputPermit(Ok(permit)) => {
                     permit.send(JobDriverEvent::Output {
                         source: self.source,
@@ -425,7 +410,6 @@ impl JobTransport {
                                 .events
                                 .send(JobDriverEvent::WriteProgress {
                                     source: self.source,
-                                    bytes: written,
                                 })
                                 .await
                                 .is_err()
@@ -438,100 +422,6 @@ impl JobTransport {
                     Err(error) => return terminal_from_error(&error),
                 },
                 JobWake::Write(Err(error)) => return terminal_from_error(&error),
-            }
-        }
-    }
-
-    async fn drain_for_handoff(&mut self) -> JobTerminalCause {
-        if let Some(bytes) = self
-            .pending_output
-            .take()
-            && self
-                .events
-                .send(JobDriverEvent::Output {
-                    source: self.source,
-                    bytes,
-                })
-                .await
-                .is_err()
-        {
-            return JobTerminalCause::Failed(io::ErrorKind::BrokenPipe, None);
-        }
-
-        loop {
-            if self
-                .current_write
-                .as_ref()
-                .is_some_and(PendingWrite::is_drained)
-            {
-                self.current_write = None;
-                self.write_probe = false;
-            }
-            self.collect_queued_output();
-            if self
-                .current_write
-                .is_none()
-            {
-                self.handoff_drained = true;
-                return JobTerminalCause::Cancelled;
-            }
-
-            if self.write_probe {
-                self.write_probe = false;
-                match self.probe_write_once() {
-                    Ok(written) => {
-                        self.write_probe = true;
-                        if self
-                            .producer
-                            .report_write(written)
-                            .await
-                            .is_err()
-                            || self
-                                .events
-                                .send(JobDriverEvent::WriteProgress {
-                                    source: self.source,
-                                    bytes: written,
-                                })
-                                .await
-                                .is_err()
-                        {
-                            return JobTerminalCause::Failed(io::ErrorKind::BrokenPipe, None);
-                        }
-                        continue;
-                    }
-                    Err(error)
-                        if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
-                    Err(error) => return terminal_from_error(&error),
-                }
-            }
-
-            if let Err(error) = endpoint_writable(&self.endpoint).await {
-                return terminal_from_error(&error);
-            }
-            match self.write_once() {
-                Ok(0) => {}
-                Ok(written) => {
-                    self.write_probe = true;
-                    if self
-                        .producer
-                        .report_write(written)
-                        .await
-                        .is_err()
-                        || self
-                            .events
-                            .send(JobDriverEvent::WriteProgress {
-                                source: self.source,
-                                bytes: written,
-                            })
-                            .await
-                            .is_err()
-                    {
-                        return JobTerminalCause::Failed(io::ErrorKind::BrokenPipe, None);
-                    }
-                }
-                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
-                }
-                Err(error) => return terminal_from_error(&error),
             }
         }
     }
@@ -678,7 +568,6 @@ mod tests {
     use crate::runtime::build_current_thread;
     use crate::runtime::flow::{DataEntryReceiver, data_entry};
     use crate::runtime::io::{IoResources, ModelLink, UnregisteredResource};
-    use crate::runtime::witness::live_counts;
 
     const CHILD_ENV: &str = "SOMA_WP7_JOB_TRANSPORT_CHILD";
     const TEST_TIMEOUT: Duration = Duration::from_secs(1);
@@ -799,24 +688,19 @@ mod tests {
         }
     }
 
-    async fn next_write_progress(events: &mut JobEventReceiver) -> usize {
+    async fn next_write_progress(data: &mut DataEntryReceiver) -> usize {
         timeout(TEST_TIMEOUT, async {
             loop {
-                match events
-                    .recv()
+                let fact = std::future::poll_fn(|context| data.poll_recv(context))
                     .await
-                    .expect("JobTransport event channel closed")
-                {
-                    JobDriverEvent::WriteProgress {
-                        bytes,
-                        ..
-                    } => return bytes,
-                    JobDriverEvent::Output {
-                        ..
-                    }
-                    | JobDriverEvent::Terminal {
-                        ..
-                    } => {}
+                    .expect("JobTransport data route closed");
+                if let crate::runtime::flow::DataFact::Write(progress) = fact {
+                    return usize::try_from(
+                        progress
+                            .physical_offset()
+                            .get(),
+                    )
+                    .expect("test write offset");
                 }
             }
         })
@@ -933,7 +817,7 @@ mod tests {
                     .run(),
             );
 
-            let written = next_write_progress(&mut harness.events).await;
+            let written = next_write_progress(&mut harness.data).await;
             assert!(written > 0);
             assert!(
                 !producer_finished.load(Ordering::Acquire),
@@ -955,7 +839,10 @@ mod tests {
     /// Run the task until the payload it holds is both nonzero and no longer
     /// changing, so an assertion sees a writer parked on backpressure rather
     /// than one caught mid-syscall.
+    #[cfg(soma_internal_resource_probe)]
     async fn settle_held_payload(baseline: usize) -> usize {
+        use crate::runtime::witness::live_counts;
+
         let mut previous = usize::MAX;
         for _ in 0..256 {
             let held = live_counts().payload_bytes - baseline;
@@ -976,6 +863,8 @@ mod tests {
     #[cfg(soma_internal_resource_probe)]
     #[test]
     fn a_blocked_job_write_stays_counted_until_the_task_is_closed() {
+        use crate::runtime::witness::live_counts;
+
         let runtime = build_current_thread().expect("failed to build JobTransport test runtime");
         let local = LocalSet::new();
         runtime.block_on(local.run_until(async {
@@ -1063,7 +952,7 @@ mod tests {
                     .run(),
             );
 
-            let mut write_progress = next_write_progress(&mut harness.events).await;
+            let mut write_progress = next_write_progress(&mut harness.data).await;
             let marker = b"reverse-while-blocked";
             timeout(TEST_TIMEOUT, async {
                 let mut cursor = 0;
@@ -1091,15 +980,16 @@ mod tests {
                             JobDriverEvent::Output { bytes, .. } => {
                                 reverse.extend_from_slice(&bytes);
                             }
-                            JobDriverEvent::WriteProgress { bytes, .. } => {
-                                write_progress += bytes;
-                            }
+                            JobDriverEvent::WriteProgress { .. } => {}
                             JobDriverEvent::Terminal { cause, .. } => {
                                 panic!("JobTransport terminated during duplex progress: {cause:?}");
                             }
                         },
                         fact = std::future::poll_fn(|context| harness.data.poll_recv(context)) => {
-                            assert!(fact.is_some(), "JobTransport data route closed");
+                            let fact = fact.expect("JobTransport data route closed");
+                            if let crate::runtime::flow::DataFact::Write(progress) = fact {
+                                write_progress = usize::try_from(progress.physical_offset().get()).expect("test write offset");
+                            }
                         }
                     }
                 }
@@ -1132,9 +1022,7 @@ mod tests {
                         }
                         event = harness.events.recv(), if write_progress < payload.len() => {
                             match event.expect("JobTransport owner-event route closed") {
-                                JobDriverEvent::WriteProgress { bytes, .. } => {
-                                    write_progress += bytes;
-                                }
+                                JobDriverEvent::WriteProgress { .. } => {}
                                 JobDriverEvent::Output { bytes, .. } => {
                                     panic!("unexpected extra reverse bytes: {bytes:?}");
                                 }
@@ -1144,7 +1032,10 @@ mod tests {
                             }
                         }
                         fact = std::future::poll_fn(|context| harness.data.poll_recv(context)) => {
-                            assert!(fact.is_some(), "JobTransport data route closed");
+                            let fact = fact.expect("JobTransport data route closed");
+                            if let crate::runtime::flow::DataFact::Write(progress) = fact {
+                                write_progress = usize::try_from(progress.physical_offset().get()).expect("test write offset");
+                            }
                         }
                     }
                 }
@@ -1203,7 +1094,7 @@ mod tests {
             );
             assert_eq!(held[0], b'x');
 
-            let written = next_write_progress(&mut harness.events).await;
+            let written = next_write_progress(&mut harness.data).await;
             assert_eq!(written, 4096, "a freed slot takes one whole page");
             let mut actual = vec![0; written + 1];
             assert_eq!(nix::unistd::read(&reader, &mut actual).expect("failed to read pipe output"), written);

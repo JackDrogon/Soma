@@ -1,24 +1,16 @@
-use crate::app::server::server_proc;
-pub use crate::app::server_client::Client;
-use crate::app::server_client::{server_client_set_key_table, server_client_set_session};
-use crate::app::server_fn::server_redraw_window;
-pub use crate::command::cmd_find::FindState;
-use crate::environment::environ_update;
-use crate::platform::bytes::build_c_string_or_fatal;
-use crate::platform::libc_bindings::getuid;
-use std::ptr;
+use crate::app::server_actions::ServerActions;
+use crate::app::server_client::ClientFlags;
+use crate::app::server_client::{ClientView, server_client_set_key_table};
+use crate::config::options::OptionOwner;
+use nix::unistd::Uid;
 
-use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::command::cmd_find::{cmd_find_from_session, find_target};
+use crate::command::cmd_find::find_target_bytes;
 use crate::command::cmd_queue::QueueStateFlags;
 use crate::config::key_bindings::KeyTableRef;
-pub use crate::mux::session::Session;
-use crate::mux::session::{session_alive, session_next_session, session_previous_session, session_set_current};
-pub use crate::mux::window::{Pane, WinLink, Window};
+use crate::mux::session::session_adjacent;
 use crate::mux::window::{
-    window_pane_is_visible, window_pop_zoom, window_push_zoom, window_redraw_active_switch,
-    window_set_active_pane,
+    window_pop_zoom, window_push_zoom, window_redraw_active_switch, window_set_active_pane,
 };
 use crate::process::proc::proc_get_peer_uid;
 use crate::ui::sort::{SortCriteria, SortOrder, sort_order_from_string};
@@ -44,28 +36,16 @@ pub static cmd_switch_client_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::READ_ONLY.union(CmdEntryFlags::CLIENT_C_FLAG),
     exec: cmd_switch_client_exec,
 };
-unsafe fn cmd_switch_client_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
-    let current = ctx.current();
-    let mut target = FindState::default();
+fn cmd_switch_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
+    let core = ctx.core();
+    let mut current = ctx.current_target();
     let target_name = arguments.get(b't');
-    let mut visible: i32 = 0;
-    let zoom_flag = i32::from(arguments.flag_count(b'Z') != 0);
-    let mut c: *mut Client = ctx.client();
-    let mut tc: *mut Client = ctx.target_client();
-    let mut s: *mut Session = ptr::null_mut();
-    let mut wl: *mut WinLink = ptr::null_mut();
-    let mut w: *mut Window = ptr::null_mut();
-    let mut wp: *mut Pane = ptr::null_mut();
-    let mut sort_crit: SortCriteria = SortCriteria {
-        order: SortOrder::SORT_ACTIVITY,
-        reversed: 0,
-        order_seq: ptr::null_mut(),
-    };
-    let mut uid: u32 = 0;
+    let zoom = arguments.flag_count(b'Z') != 0;
+    let client = ctx.client_key();
+    let target_client = ctx
+        .target_client_key()
+        .expect("switch-client requires a client");
     let pane_target = match target_name {
         Some(name) => name.contains(&b':') || name.contains(&b'.') || name.contains(&b'%') || name == b"=",
         None => false,
@@ -75,54 +55,62 @@ unsafe fn cmd_switch_client_exec(
     } else {
         (TargetKind::Session, FindFlags::PREFER_UNATTACHED)
     };
-    let find_target =
-        |target_name| find_target(ctx.core(), ctx.item_id(), *current, target_name, target_type, find_flags);
-    let found = match target_name {
-        Some(name) => {
-            let name = build_c_string_or_fatal(|value| value.bytes(name));
-            find_target(name.as_ptr())
-        }
-        None => find_target(ptr::null()),
-    };
-    target = found?;
-    s = target.session();
-    wl = target.winlink();
-    wp = target.pane();
+    let found = find_target_bytes(
+        ctx.core(),
+        ctx.item_id(),
+        current,
+        target_name.map(AsRef::as_ref),
+        target_type,
+        find_flags,
+    );
+    let target = found?;
+    let mut session = target
+        .session_key()
+        .expect("switch target session key");
     if arguments.flag_count(b'r') != 0 {
-        if (*tc)
-            .flags
-            .intersects(crate::app::server_client::ClientFlags::READ_ONLY)
-        {
-            let peer_id = (*c)
-                .peer_id()
-                .expect("live client is missing its peer");
-            uid = proc_get_peer_uid(&*server_proc(), peer_id);
-            if uid != getuid() {
+        let read_only = core.with_registry(|registry| {
+            registry
+                .client(target_client)
+                .expect("switch client is live")
+                .flags
+                .contains(ClientFlags::READ_ONLY)
+        });
+        if read_only {
+            let peer_id = core.with_registry(|registry| {
+                let client = registry
+                    .client(client.expect("read-only switch has an invoking client"))
+                    .expect("invoking client is live");
+                client
+                    .peer_id()
+                    .expect("live client is missing its peer")
+            });
+            let uid = ctx
+                .core()
+                .server_state()
+                .with_process(|process| proc_get_peer_uid(process, peer_id));
+            if uid != Uid::current().as_raw() {
                 ctx.error_fmt(|message| message.bytes(b"client is read-only"));
                 return Err(CmdError);
             }
         }
-        if (*tc)
-            .flags
-            .intersects(crate::app::server_client::ClientFlags::READ_ONLY)
-        {
-            (*tc)
-                .flags
-                .remove(
-                    crate::app::server_client::ClientFlags::READ_ONLY
-                        | crate::app::server_client::ClientFlags::IGNORE_SIZE,
-                );
-        } else {
-            (*tc)
-                .flags
-                .insert(
-                    crate::app::server_client::ClientFlags::READ_ONLY
-                        | crate::app::server_client::ClientFlags::IGNORE_SIZE,
-                );
-        }
+        core.with_registry_mut(|registry| {
+            let client = registry
+                .client_mut(target_client)
+                .expect("switch client is live");
+            let flags = ClientFlags::READ_ONLY | ClientFlags::IGNORE_SIZE;
+            if read_only {
+                client
+                    .flags
+                    .remove(flags);
+            } else {
+                client
+                    .flags
+                    .insert(flags);
+            }
+        });
     }
     if let Some(table_name) = arguments.get(b'T') {
-        let Some(key_table) = KeyTableRef::lookup(table_name, false) else {
+        let Some(key_table) = KeyTableRef::lookup(ctx.core(), table_name, false) else {
             ctx.error_fmt(|message| {
                 message.bytes(b"table ");
                 message.bytes(table_name);
@@ -130,94 +118,145 @@ unsafe fn cmd_switch_client_exec(
             });
             return Err(CmdError);
         };
-        (&mut *tc).set_key_table(key_table);
+        core.with_registry_mut(|registry| {
+            registry
+                .client_mut(target_client)
+                .expect("switch client is live")
+                .set_key_table(key_table);
+        });
         return Ok(CmdFlow::Normal);
     }
-    sort_crit.order = match arguments.get(b'O') {
-        Some(order) => sort_order_from_string(build_c_string_or_fatal(|value| value.bytes(order)).as_ptr()),
-        None => sort_order_from_string(ptr::null()),
+    let order = match arguments.get(b'O') {
+        Some(order) => sort_order_from_string(order),
+        None => sort_order_from_string(b""),
     };
-    if sort_crit.order == SortOrder::SORT_END && arguments.flag_count(b'O') != 0 {
+    if order == SortOrder::SORT_END && arguments.flag_count(b'O') != 0 {
         ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
         return Err(CmdError);
     }
-    sort_crit.reversed = i32::from(arguments.flag_count(b'r') != 0);
-    if arguments.flag_count(b'n') != 0 {
-        s = session_next_session((*tc).session(), &raw mut sort_crit);
-        if s.is_null() {
-            ctx.error_fmt(|message| message.bytes(b"can't find next session"));
+    let criteria = SortCriteria {
+        order,
+        reversed: i32::from(arguments.flag_count(b'r') != 0),
+        order_seq: &[],
+    };
+    if arguments.flag_count(b'n') != 0 || arguments.flag_count(b'p') != 0 {
+        let forward = arguments.flag_count(b'n') != 0;
+        let current_session = ctx
+            .core()
+            .with_registry(|registry| {
+                registry
+                    .client(target_client)
+                    .expect("switch client is registered")
+                    .session_key()
+            });
+        // Session cycling follows C's selected sort criteria, not registry name order.
+        let adjacent =
+            current_session.and_then(|session| session_adjacent(ctx.core(), session, &criteria, forward));
+        let Some(adjacent) = adjacent else {
+            let message: &[u8] = if forward {
+                b"can't find next session"
+            } else {
+                b"can't find previous session"
+            };
+            ctx.error_fmt(|output| output.bytes(message));
             return Err(CmdError);
-        }
-    } else if arguments.flag_count(b'p') != 0 {
-        s = session_previous_session((*tc).session(), &raw mut sort_crit);
-        if s.is_null() {
-            ctx.error_fmt(|message| message.bytes(b"can't find previous session"));
-            return Err(CmdError);
-        }
+        };
+        session = adjacent;
     } else if arguments.flag_count(b'l') != 0 {
-        if !(*tc)
-            .last_session()
-            .is_null()
-            && session_alive((*tc).last_session()) != 0
-        {
-            s = (*tc).last_session();
-        } else {
-            s = ptr::null_mut();
-        }
-        if s.is_null() {
+        let last_session = ctx
+            .core()
+            .with_registry(|registry| {
+                let client = registry
+                    .client(target_client)
+                    .expect("switch client is registered");
+                client
+                    .last_session_key()
+                    .filter(|&session| {
+                        registry
+                            .session_records()
+                            .is_alive(session)
+                    })
+            });
+        let Some(last_session) = last_session else {
             ctx.error_fmt(|message| message.bytes(b"can't find last session"));
             return Err(CmdError);
-        }
+        };
+        session = last_session;
     } else {
-        if ctx
-            .client()
-            .is_null()
-        {
+        if client.is_none() {
             return Ok(CmdFlow::Normal);
         }
-        if !wl.is_null() && !wp.is_null() {
-            let winlink = &*wl;
-            w = winlink.window();
-            let (active_pane, modal_pane) = {
-                let window = &*w;
-                (window.active(), window.modal())
-            };
-            if wp != active_pane {
-                if !modal_pane.is_null() && wp != modal_pane {
-                    visible = 1 as i32;
-                } else {
-                    visible = window_pane_is_visible(wp);
+        if let (Some(winlink), Some(pane)) = (target.winlink_key(), target.pane_key()) {
+            let (window, active, visible) = core.with_registry(|registry| {
+                let winlink = registry
+                    .winlink(winlink)
+                    .expect("switch winlink is live");
+                let window_key = winlink
+                    .window_key()
+                    .expect("switch winlink has a window");
+                let window = registry
+                    .window(window_key)
+                    .expect("switch window is live");
+                let pane_state = registry
+                    .pane(pane)
+                    .expect("switch pane is live");
+                let visible = match window.modal_key() {
+                    Some(modal) if modal != pane => true,
+                    _ => pane_state.is_visible(window),
+                };
+                (window_key, window.active_key(), visible)
+            });
+            if Some(pane) != active {
+                if !visible && window_push_zoom(core, window, false, zoom) {
+                    ServerActions::new(core).redraw_window(window);
                 }
-                if visible == 0 && window_push_zoom(w, 0 as i32, zoom_flag) != 0 {
-                    server_redraw_window(w);
-                }
-                window_redraw_active_switch(w, wp);
-                window_set_active_pane(w, wp, 1 as i32);
-                if visible == 0 && window_pop_zoom(w) != 0 {
-                    server_redraw_window(w);
+                window_redraw_active_switch(core, window, pane);
+                window_set_active_pane(core, window, pane, true);
+                if !visible && window_pop_zoom(core, window) {
+                    ServerActions::new(core).redraw_window(window);
                 }
             }
         }
-        if !wl.is_null() {
-            session_set_current(s, wl);
-            cmd_find_from_session(&mut *current, s, FindFlags::empty());
+        if target
+            .winlink_key()
+            .is_some()
+        {
+            core.sessions()
+                .set_current(session, target.winlink_key());
+            current.fill_from_session(core, session, FindFlags::empty());
+            ctx.set_current_target(current);
         }
     }
     if arguments.flag_count(b'E') == 0 {
-        environ_update(
-            ctx.core()
-                .options((*s).option_owner()),
-            &(*tc).environ,
-            (*s).environ
-                .as_mut(),
-        );
+        // Option lookup re-enters the registry, so update an owned environment before committing it.
+        let (mut environment, client_environment) = core.with_registry(|registry| {
+            (
+                registry
+                    .session(session)
+                    .expect("switch session is live")
+                    .environ
+                    .clone(),
+                registry
+                    .client(target_client)
+                    .expect("switch client is live")
+                    .environ
+                    .clone(),
+            )
+        });
+        environment.update_from(core.options(OptionOwner::Session(session)), &client_environment);
+        core.with_registry_mut(|registry| {
+            registry
+                .session_mut(session)
+                .expect("switch session is live")
+                .environ = environment;
+        });
     }
-    server_client_set_session(tc, s);
+    ClientView::new(core, target_client).set_session(Some(session));
     if !ctx
         .flags()
         .contains(QueueStateFlags::REPEAT)
     {
-        server_client_set_key_table(tc, ptr::null());
+        server_client_set_key_table(core, target_client, None);
     }
     Ok(CmdFlow::Normal)
 }

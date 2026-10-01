@@ -3,6 +3,7 @@
 //! Every handler records its own delivery and then writes one byte to a
 //! nonblocking socket pair whose read end the role driver polls. One readiness
 //! check per driver wake replaces polling a Tokio listener per signal.
+#![allow(unsafe_code)]
 
 use std::collections::VecDeque;
 use std::io;

@@ -1,3 +1,5 @@
+#![allow(unsafe_code)]
+
 use std::cell::{Cell, OnceCell, RefCell, RefMut};
 use std::collections::{TryReserveError, VecDeque};
 use std::fs::File;
@@ -5,7 +7,7 @@ use std::marker::PhantomData;
 use std::num::NonZeroU64;
 use std::ptr::NonNull;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Waker};
 
 use bstr::BString;
@@ -229,7 +231,7 @@ impl CoreOwner {
     // until its interior cells are thread-safe it stays on its role thread.
     #[allow(clippy::arc_with_non_send_sync)]
     pub(super) fn new() -> Self {
-        let state = Arc::new(CoreState::new());
+        let state = CoreState::shared();
         let binding = CurrentCoreBinding::install(state.handle());
         Self {
             binding,
@@ -237,9 +239,9 @@ impl CoreOwner {
         }
     }
 
-    pub(crate) fn handle(&self) -> CoreHandle {
-        self.state
-            .handle()
+    /// Keeps the root alive for a role future that also mutably drives its owner.
+    pub(crate) fn shared_state(&self) -> Arc<CoreState> {
+        Arc::clone(&self.state)
     }
 
     pub(super) fn unbind_for_fork(&mut self) {
@@ -261,13 +263,25 @@ impl std::ops::Deref for CoreOwner {
     }
 }
 
+impl Drop for CoreOwner {
+    fn drop(&mut self) {
+        // Cleanup may re-enter the root, so it precedes the last strong release.
+        self.state
+            .release_event_cleanups();
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn test_core() -> CoreOwner {
     CoreOwner::new()
 }
 
 pub(crate) struct CoreState {
+    cleanup: Weak<CoreState>,
+    hook_monitor_cleanups: crate::events::hooks::HookMonitorCleanups,
     registry: RefCell<ModelRegistry>,
+    #[cfg(test)]
+    registry_accesses: Cell<u64>,
     deadlines: RefCell<Deadlines>,
     input_contexts: RefCell<InputContexts>,
     deferred_free: RefCell<DeferredFreeQueue>,
@@ -299,7 +313,7 @@ pub(crate) struct CoreState {
     terminal: TerminalState,
     event_registry: RefCell<crate::events::EventRegistry>,
     wait_for: RefCell<crate::command::cmd_wait_for::WaitForState>,
-    utf8_state: crate::terminal::utf8::Utf8State,
+    utf8_state: Rc<crate::terminal::utf8::Utf8State>,
     style_hyperlinks: crate::terminal::style::StyleHyperlinkStore,
     hyperlink_store: Rc<RefCell<crate::terminal::hyperlinks::HyperlinkStore>>,
     command_state: crate::command::cmd_queue::CommandState,
@@ -312,7 +326,11 @@ impl CoreState {
         let style_hyperlinks =
             crate::terminal::style::StyleHyperlinkStore::with_store(Rc::clone(&hyperlink_store));
         Self {
+            cleanup: Weak::new(),
+            hook_monitor_cleanups: crate::events::hooks::HookMonitorCleanups::default(),
             registry: RefCell::new(ModelRegistry::new()),
+            #[cfg(test)]
+            registry_accesses: Cell::new(0),
             deadlines: RefCell::new(Deadlines::default()),
             input_contexts: RefCell::new(InputContexts::default()),
             deferred_free: RefCell::new(DeferredFreeQueue::default()),
@@ -347,12 +365,40 @@ impl CoreState {
             terminal: TerminalState::new(),
             event_registry: RefCell::new(crate::events::EventRegistry::default()),
             wait_for: RefCell::new(crate::command::cmd_wait_for::WaitForState::default()),
-            utf8_state: crate::terminal::utf8::Utf8State::new(),
+            utf8_state: Rc::default(),
             style_hyperlinks,
             hyperlink_store,
             command_state: crate::command::cmd_queue::CommandState::new(),
             prompt_history: crate::ui::prompt_history::PromptHistory::new(),
         }
+    }
+
+    /// Owns a stable root whose independent cleanup tokens can detect its final release.
+    #[allow(clippy::arc_with_non_send_sync)]
+    pub(crate) fn shared() -> Arc<Self> {
+        Arc::new_cyclic(|cleanup| {
+            let mut state = Self::new();
+            state.cleanup = cleanup.clone();
+            state
+        })
+    }
+
+    /// A non-owning token for destructors, never a substitute for a borrowed root.
+    pub(crate) fn cleanup_token(&self) -> Weak<Self> {
+        self.cleanup
+            .clone()
+    }
+
+    pub(super) fn release_event_cleanups(&self) {
+        self.hook_monitor_cleanups
+            .release(self);
+        // Captured payloads drop outside the registry borrow while the owner is strong.
+        let registry = self.with_event_registry(std::mem::take);
+        drop(registry);
+    }
+
+    pub(crate) fn hook_monitor_cleanups(&self) -> &crate::events::hooks::HookMonitorCleanups {
+        &self.hook_monitor_cleanups
     }
 
     pub(crate) fn handle(&self) -> CoreHandle {
@@ -468,6 +514,10 @@ impl CoreState {
         )
     }
 
+    pub(crate) fn server_state(&self) -> &crate::app::server::ServerState {
+        &self.server
+    }
+
     pub(crate) fn with_server_state<R>(
         &self,
         use_state: impl FnOnce(&crate::app::server::ServerState) -> R,
@@ -497,6 +547,11 @@ impl CoreState {
         use_bindings: impl FnOnce(&crate::config::key_bindings::KeyBindings) -> R,
     ) -> R {
         use_bindings(&self.key_bindings)
+    }
+
+    /// Borrows this role's key tables without an implicit thread root.
+    pub(crate) fn key_bindings(&self) -> &crate::config::key_bindings::KeyBindings {
+        &self.key_bindings
     }
 
     pub(crate) fn register_term(&self, term: NonNull<TermCaps>) {
@@ -530,12 +585,12 @@ impl CoreState {
             .borrow_mut() = log;
     }
 
-    pub(crate) fn with_tty_log<R>(&self, use_log: impl FnOnce(Option<&mut File>) -> R) -> R {
-        let mut log = self
+    /// The tty debug log cell, for output contexts that must borrow it only after the queue/discard
+    /// decision (blocked bytes never touch the log).
+    pub(crate) fn tty_log(&self) -> &RefCell<Option<File>> {
+        &self
             .terminal
             .tty_log
-            .borrow_mut();
-        use_log(log.as_mut())
     }
 
     pub(crate) fn input_buffer_size(&self) -> usize {
@@ -550,11 +605,9 @@ impl CoreState {
             .set(buffer_size);
     }
 
-    pub(crate) fn with_utf8_state<R>(
-        &self,
-        use_state: impl FnOnce(&crate::terminal::utf8::Utf8State) -> R,
-    ) -> R {
-        use_state(&self.utf8_state)
+    /// The role-local character registry shared by terminal grids and text helpers.
+    pub(crate) fn utf8(&self) -> &Rc<crate::terminal::utf8::Utf8State> {
+        &self.utf8_state
     }
 
     pub(crate) fn hyperlink_store(&self) -> Rc<RefCell<crate::terminal::hyperlinks::HyperlinkStore>> {
@@ -588,6 +641,13 @@ impl CoreState {
 
     /// Runs one short shared registry operation.
     pub(crate) fn with_registry<R>(&self, use_registry: impl FnOnce(&ModelRegistry) -> R) -> R {
+        #[cfg(test)]
+        self.registry_accesses
+            .set(
+                self.registry_accesses
+                    .get()
+                    + 1,
+            );
         // A nested read hides a lookup that can later become a write.
         debug_assert!(
             self.registry
@@ -603,10 +663,75 @@ impl CoreState {
 
     /// Runs one short exclusive registry operation.
     pub(crate) fn with_registry_mut<R>(&self, use_registry: impl FnOnce(&mut ModelRegistry) -> R) -> R {
+        #[cfg(test)]
+        self.registry_accesses
+            .set(
+                self.registry_accesses
+                    .get()
+                    + 1,
+            );
         let mut registry = self
             .registry
             .borrow_mut();
         use_registry(&mut registry)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn registry_accesses(&self) -> u64 {
+        self.registry_accesses
+            .get()
+    }
+
+    pub(crate) fn sessions(&self) -> crate::mux::session::Sessions<'_> {
+        crate::mux::session::Sessions::new(self)
+    }
+
+    pub(crate) fn session_groups(&self) -> crate::mux::session::SessionGroups<'_> {
+        crate::mux::session::SessionGroups::new(self)
+    }
+
+    pub(crate) fn windows(&self) -> crate::mux::window::Windows<'_> {
+        crate::mux::window::Windows::new(self)
+    }
+
+    pub(crate) fn panes(&self) -> crate::mux::window::Panes<'_> {
+        crate::mux::window::Panes::new(self)
+    }
+
+    pub(crate) fn modes(&self) -> crate::mux::window::Modes<'_> {
+        crate::mux::window::Modes::new(self)
+    }
+
+    pub(crate) fn client_files(&self) -> crate::app::file::ClientFiles<'_> {
+        crate::app::file::ClientFiles::new(self)
+    }
+
+    pub(crate) fn control_clients(&self) -> crate::control::ControlClients<'_> {
+        crate::control::ControlClients::new(self)
+    }
+
+    pub(crate) fn events(&self) -> crate::events::Events<'_> {
+        crate::events::Events::new(self)
+    }
+
+    pub(crate) fn server_acl(&self) -> crate::app::server_acl::ServerAcl<'_> {
+        crate::app::server_acl::ServerAcl::new(self)
+    }
+
+    pub(crate) fn command_queues(&self) -> crate::command::command_queues::CommandQueues<'_> {
+        crate::command::command_queues::CommandQueues::new(self)
+    }
+
+    pub(crate) fn wait_channels(&self) -> crate::command::wait_channels::WaitChannels<'_> {
+        crate::command::wait_channels::WaitChannels::new(self)
+    }
+
+    pub(crate) fn prompt_history(&self) -> crate::ui::prompt_history_view::PromptHistoryView<'_> {
+        crate::ui::prompt_history_view::PromptHistoryView::new(self)
+    }
+
+    pub(crate) fn status_line(&self) -> crate::ui::status_view::StatusView<'_> {
+        crate::ui::status_view::StatusView::new(self)
     }
 
     /// Reports whether shutdown has drained both registry-owned async domains.
@@ -705,11 +830,22 @@ impl CoreState {
         Ok((owner, orders))
     }
 
-    /// Resolves a live parser without retaining an input-context borrow.
-    pub(crate) fn input_context(&self, owner: InputDeadlineOwner) -> Option<NonNull<InputParser>> {
-        self.input_contexts
+    /// Borrows one live parser exclusively without retaining the input registry borrow.
+    pub(crate) fn with_input_parser<R>(
+        &self,
+        owner: InputDeadlineOwner,
+        access: impl FnOnce(&mut InputParser) -> R,
+    ) -> Option<R> {
+        let context = self
+            .input_contexts
             .borrow()
-            .context(owner)
+            .context(owner)?;
+        let mut context = context
+            .try_borrow_mut()
+            .expect("input parser already borrowed");
+        // SAFETY: registration pins the parser's address until removal, which rejects an active
+        // access. The per-parser borrow excludes nested dispatch and the reference cannot escape.
+        Some(access(unsafe { context.as_mut() }))
     }
 
     /// Disarms and unregisters a parser before its allocation is freed.
@@ -720,6 +856,29 @@ impl CoreState {
         self.input_contexts
             .borrow_mut()
             .remove(owner)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn input_context_count(&self) -> usize {
+        self.input_contexts
+            .borrow()
+            .len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deadline_count(&self) -> usize {
+        self.deadlines
+            .borrow()
+            .len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pop_due_for_test(&self, now: Instant) -> Option<crate::runtime::deadline::DueDeadline> {
+        let mut deadlines = self
+            .deadlines
+            .borrow_mut();
+        let cutoff = deadlines.revision_cutoff();
+        deadlines.pop_due(now, cutoff)
     }
 
     pub(super) fn deadlines_mut(&self) -> RefMut<'_, Deadlines> {
@@ -783,19 +942,19 @@ impl CoreState {
             .pop_before_cutoff(remaining)
     }
 
-    pub(super) fn has_file_done(&self) -> bool {
+    pub(crate) fn has_file_done(&self) -> bool {
         self.file_done
             .borrow()
             .has_pending()
     }
 
-    pub(super) fn has_format_start(&self) -> bool {
+    pub(crate) fn has_format_start(&self) -> bool {
         self.format_start
             .borrow()
             .has_pending()
     }
 
-    pub(super) fn has_job_request(&self) -> bool {
+    pub(crate) fn has_job_request(&self) -> bool {
         self.job_requests
             .borrow()
             .has_pending()
@@ -951,135 +1110,6 @@ impl CoreHandle {
         self.state
             .as_ref()
     }
-
-    pub(crate) unsafe fn allocate_file_stream(self) -> Result<i32, FileStreamAllocationError> {
-        CoreState::allocate_file_stream(self.state())
-    }
-
-    pub(crate) unsafe fn allocate_mode_instance(
-        self,
-    ) -> Result<crate::runtime::deadline::ModeInstance, DeadlineRegistrationError> {
-        CoreState::allocate_mode_instance(self.state())
-    }
-
-    pub(crate) unsafe fn role_deadline_order(
-        self,
-        kind: DeadlineKind,
-    ) -> Result<DeadlineDispatchOrder, DeadlineRegistrationError> {
-        CoreState::role_deadline_order(self.state(), kind)
-    }
-
-    pub(crate) unsafe fn allocate_deadline_order(
-        self,
-    ) -> Result<DeadlineDispatchOrder, DeadlineRegistrationError> {
-        CoreState::allocate_deadline_order(self.state())
-    }
-
-    pub(crate) unsafe fn try_register_input_context(
-        self,
-        context: NonNull<InputParser>,
-    ) -> Result<(InputDeadlineOwner, [DeadlineDispatchOrder; 2]), DeadlineRegistrationError> {
-        CoreState::try_register_input_context(self.state(), context)
-    }
-
-    pub(crate) unsafe fn input_context(self, owner: InputDeadlineOwner) -> Option<NonNull<InputParser>> {
-        CoreState::input_context(self.state(), owner)
-    }
-
-    pub(crate) unsafe fn remove_input_context(self, owner: InputDeadlineOwner) -> bool {
-        CoreState::remove_input_context(self.state(), owner)
-    }
-
-    #[cfg(test)]
-    pub(crate) unsafe fn input_context_count(self) -> usize {
-        self.state()
-            .input_contexts
-            .borrow()
-            .len()
-    }
-
-    #[cfg(test)]
-    pub(crate) unsafe fn deadline_count(self) -> usize {
-        self.state()
-            .deadlines
-            .borrow()
-            .len()
-    }
-
-    #[cfg(test)]
-    pub(crate) unsafe fn pop_due_for_test(self, now: Instant) -> Option<crate::runtime::deadline::DueDeadline> {
-        let mut deadlines = self
-            .state()
-            .deadlines
-            .borrow_mut();
-        let cutoff = deadlines.revision_cutoff();
-        deadlines.pop_due(now, cutoff)
-    }
-
-    pub(crate) unsafe fn try_defer_free(self, deferred: DeferredFree) -> Result<(), TryReserveError> {
-        CoreState::try_defer_free(self.state(), deferred)
-    }
-
-    pub(crate) unsafe fn try_enqueue_file_done(self, file: ClientFileKey) -> Result<(), PendingEnqueueError> {
-        CoreState::try_enqueue_file_done(self.state(), file)
-    }
-
-    pub(crate) unsafe fn try_enqueue_format_start(
-        self,
-        job: FormatJobKey,
-    ) -> Result<StartRequestId, PendingEnqueueError> {
-        CoreState::try_enqueue_format_start(self.state(), job)
-    }
-
-    pub(crate) unsafe fn try_enqueue_job_request(self, request: JobRequest) -> Result<(), PendingEnqueueError> {
-        CoreState::try_enqueue_job_request(self.state(), request)
-    }
-
-    pub(crate) unsafe fn has_pending_file_done(self) -> bool {
-        CoreState::has_file_done(self.state())
-    }
-
-    pub(crate) unsafe fn has_pending_format_start(self) -> bool {
-        CoreState::has_format_start(self.state())
-    }
-
-    pub(crate) unsafe fn has_pending_job_request(self) -> bool {
-        CoreState::has_job_request(self.state())
-    }
-
-    pub(crate) unsafe fn begin_shutdown(self) {
-        CoreState::begin_shutdown(self.state())
-    }
-
-    pub(crate) unsafe fn is_shutting_down(self) -> bool {
-        CoreState::is_shutting_down(self.state())
-    }
-
-    pub(crate) unsafe fn with_registry<R>(self, use_registry: impl FnOnce(&mut ModelRegistry) -> R) -> R {
-        CoreState::with_registry_mut(self.state(), use_registry)
-    }
-
-    pub(crate) unsafe fn try_arm(
-        self,
-        owner: DeadlineOwner,
-        kind: DeadlineKind,
-        order: DeadlineDispatchOrder,
-        at: Instant,
-    ) -> Result<DeadlineRevision, DeadlineRegistrationError> {
-        CoreState::try_arm(self.state(), owner, kind, order, at)
-    }
-
-    pub(crate) unsafe fn disarm(self, owner: DeadlineOwner, kind: DeadlineKind) -> bool {
-        CoreState::disarm(self.state(), owner, kind)
-    }
-
-    pub(crate) unsafe fn remove_deadline_owner(self, owner: DeadlineOwner) -> usize {
-        CoreState::remove_deadline_owner(self.state(), owner)
-    }
-
-    pub(crate) unsafe fn is_armed(self, owner: DeadlineOwner, kind: DeadlineKind) -> bool {
-        CoreState::is_armed(self.state(), owner, kind)
-    }
 }
 
 impl StartRequestId {
@@ -1134,50 +1164,142 @@ mod tests {
         DeadlineDispatchOrder::new(rank).expect("test dispatch rank is nonzero")
     }
 
-    #[test]
-    fn current_core_requires_an_installed_owner() {
-        let panic = catch_unwind(current_core).expect_err("uninstalled current core did not panic");
-        let message = panic
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| {
-                panic
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-            });
+    mod cleanup_tokens {
+        use super::*;
 
-        assert_eq!(message, Some("current role core is not installed on this thread"));
+        /// Given an explicitly shared root, when its role owner drops, then the shared root remains usable.
+        #[test]
+        fn shared_root_outlives_the_role_owner_without_a_thread_binding() {
+            // Given
+            let owner = test_core();
+            let root = owner.shared_state();
+            let handle = owner.handle();
+            let cleanup = owner.cleanup_token();
+
+            // When
+            drop(owner);
+
+            // Then
+            assert_eq!(root.handle(), handle);
+            assert!(
+                cleanup
+                    .upgrade()
+                    .is_some(),
+                "shared root lost its cleanup token"
+            );
+            drop(root);
+            assert!(
+                cleanup
+                    .upgrade()
+                    .is_none(),
+                "cleanup token retained the root"
+            );
+        }
+
+        /// Given a role root, when fork unbinds it, then cleanup still upgrades until owner release.
+        #[test]
+        fn fork_unbinding_does_not_invalidate_cleanup_tokens() {
+            // Given
+            let mut owner = test_core();
+            let token = owner.cleanup_token();
+
+            // When
+            owner.unbind_for_fork();
+
+            // Then
+            let root = token
+                .upgrade()
+                .expect("fork unbinding invalidated the root");
+            assert_eq!(root.handle(), owner.handle());
+            drop(root);
+            owner.rebind_after_fork();
+            drop(owner);
+            assert!(
+                token
+                    .upgrade()
+                    .is_none(),
+                "token kept the root alive"
+            );
+        }
     }
 
+    /// Given a role owner, when its explicit root is read twice, then the stable handle is unchanged.
     #[test]
-    fn test_core_installs_the_stable_owner_for_its_scope() {
+    fn test_core_keeps_the_stable_owner_for_its_scope() {
+        // Given
         let owner = test_core();
+        let root = owner.shared_state();
 
-        assert_eq!(current_core(), owner.handle());
-        assert_eq!(current_core(), owner.handle());
+        // When / Then
+        assert_eq!(root.handle(), owner.handle());
+        assert_eq!(root.handle(), owner.handle());
     }
 
+    /// Given a non-owning cleanup token, when its last root owner drops, then it no longer upgrades.
     #[test]
-    fn current_core_is_unavailable_after_role_owner_shutdown() {
+    fn cleanup_is_unavailable_after_role_owner_shutdown() {
+        // Given
         let owner = test_core();
-        assert_eq!(current_core(), owner.handle());
+        let cleanup = owner.cleanup_token();
+        assert_eq!(
+            cleanup
+                .upgrade()
+                .unwrap()
+                .handle(),
+            owner.handle()
+        );
 
+        // When
         drop(owner);
 
-        assert!(catch_unwind(current_core).is_err());
+        // Then
+        assert!(
+            cleanup
+                .upgrade()
+                .is_none(),
+            "cleanup kept a shutdown root alive"
+        );
     }
 
+    /// Given a role scope that unwinds, when a replacement root is created, then the former root was released.
     #[test]
-    fn test_core_unbinds_during_unwind() {
+    fn test_core_releases_its_root_during_unwind() {
+        // Given
+        let cleanup = RefCell::new(None);
+
+        // When
         let unwind = catch_unwind(AssertUnwindSafe(|| {
             let owner = test_core();
-            assert_eq!(current_core(), owner.handle());
+            let token = owner.cleanup_token();
+            assert_eq!(
+                token
+                    .upgrade()
+                    .unwrap()
+                    .handle(),
+                owner.handle()
+            );
+            *cleanup.borrow_mut() = Some(token);
             panic!("finish fixture scope through unwind");
         }));
+
+        // Then
         assert!(unwind.is_err());
+        let cleanup = cleanup
+            .into_inner()
+            .expect("unwinding role created a cleanup token");
+        assert!(
+            cleanup
+                .upgrade()
+                .is_none(),
+            "unwind retained its root"
+        );
 
         let replacement = test_core();
-        assert_eq!(current_core(), replacement.handle());
+        let replacement_root = replacement
+            .cleanup_token()
+            .upgrade()
+            .expect("replacement root is live");
+        assert_eq!(replacement_root.handle(), replacement.handle());
     }
 
     #[test]
@@ -1194,10 +1316,17 @@ mod tests {
         let expected = owner.handle();
 
         owner.unbind_for_fork();
-        assert!(catch_unwind(current_core).is_err());
+        assert_eq!(
+            owner
+                .cleanup_token()
+                .upgrade()
+                .unwrap()
+                .handle(),
+            expected
+        );
         owner.rebind_after_fork();
 
-        assert_eq!(current_core(), expected);
+        assert_eq!(owner.handle(), expected);
     }
 
     #[test]
@@ -1207,9 +1336,9 @@ mod tests {
 
         let owner = Box::new(CoreState::new());
         let handle = owner.handle();
-        let before = unsafe { handle.with_registry(|registry| std::ptr::from_mut(registry)) };
+        let before = owner.with_registry_mut(std::ptr::from_mut);
         let moved_owner = owner;
-        let after = unsafe { handle.with_registry(|registry| std::ptr::from_mut(registry)) };
+        let after = moved_owner.with_registry_mut(std::ptr::from_mut);
 
         assert_eq!(before, after);
         assert_eq!(handle, moved_owner.handle());
@@ -1246,27 +1375,24 @@ mod tests {
     }
 
     #[test]
-    fn handle_removes_owner_deadlines_immediately() {
+    fn borrowed_root_removes_owner_deadlines_immediately() {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let owner = Box::new(CoreState::new());
-        let handle = owner.handle();
         let deadline_owner = DeadlineOwner::Client(client(1));
         let now = Instant::now();
 
-        unsafe {
-            handle
-                .try_arm(deadline_owner, DeadlineKind::ClientStatus, order(1), now)
-                .unwrap();
-            handle
-                .try_arm(deadline_owner, DeadlineKind::ClientMessage, order(2), now)
-                .unwrap();
-            assert!(handle.is_armed(deadline_owner, DeadlineKind::ClientStatus));
-            assert!(handle.disarm(deadline_owner, DeadlineKind::ClientStatus));
-            assert!(!handle.is_armed(deadline_owner, DeadlineKind::ClientStatus));
-            assert_eq!(handle.remove_deadline_owner(deadline_owner), 1);
-            assert!(!handle.is_armed(deadline_owner, DeadlineKind::ClientMessage));
-        }
+        owner
+            .try_arm(deadline_owner, DeadlineKind::ClientStatus, order(1), now)
+            .unwrap();
+        owner
+            .try_arm(deadline_owner, DeadlineKind::ClientMessage, order(2), now)
+            .unwrap();
+        assert!(owner.is_armed(deadline_owner, DeadlineKind::ClientStatus));
+        assert!(owner.disarm(deadline_owner, DeadlineKind::ClientStatus));
+        assert!(!owner.is_armed(deadline_owner, DeadlineKind::ClientStatus));
+        assert_eq!(owner.remove_deadline_owner(deadline_owner), 1);
+        assert!(!owner.is_armed(deadline_owner, DeadlineKind::ClientMessage));
     }
 
     #[test]
@@ -1274,27 +1400,24 @@ mod tests {
         let runtime = crate::runtime::build_current_thread().unwrap();
         let _entered = runtime.enter();
         let owner = Box::new(CoreState::new());
-        let handle = owner.handle();
-        unsafe {
-            let redraw = handle
-                .role_deadline_order(DeadlineKind::Redraw)
-                .unwrap();
-            handle
-                .try_arm(DeadlineOwner::Role, DeadlineKind::Redraw, redraw, Instant::now())
-                .unwrap();
-            assert!(handle.disarm(DeadlineOwner::Role, DeadlineKind::Redraw));
-            assert_eq!(handle.role_deadline_order(DeadlineKind::Redraw), Ok(redraw));
-            assert_ne!(
-                handle
-                    .allocate_deadline_order()
-                    .unwrap(),
-                redraw
-            );
-            assert_eq!(
-                handle.role_deadline_order(DeadlineKind::WindowName),
-                Err(DeadlineRegistrationError::InvalidOwner)
-            );
-        }
+        let redraw = owner
+            .role_deadline_order(DeadlineKind::Redraw)
+            .unwrap();
+        owner
+            .try_arm(DeadlineOwner::Role, DeadlineKind::Redraw, redraw, Instant::now())
+            .unwrap();
+        assert!(owner.disarm(DeadlineOwner::Role, DeadlineKind::Redraw));
+        assert_eq!(owner.role_deadline_order(DeadlineKind::Redraw), Ok(redraw));
+        assert_ne!(
+            owner
+                .allocate_deadline_order()
+                .unwrap(),
+            redraw
+        );
+        assert_eq!(
+            owner.role_deadline_order(DeadlineKind::WindowName),
+            Err(DeadlineRegistrationError::InvalidOwner)
+        );
     }
 
     #[test]
@@ -1310,7 +1433,7 @@ mod tests {
 
     #[test]
     fn deferred_free_cutoff_is_bounded_and_defers_new_entries() {
-        let mut core = CoreState::new();
+        let core = CoreState::new();
         core.try_defer_free(DeferredFree::Client(client(1)))
             .unwrap();
         core.try_defer_free(DeferredFree::Pane(pane(1)))
@@ -1333,7 +1456,7 @@ mod tests {
 
     #[test]
     fn pending_queues_are_fifo_bounded_and_defer_reentrant_entries() {
-        let mut core = CoreState::new();
+        let core = CoreState::new();
         core.try_enqueue_file_done(file(1, 1))
             .unwrap();
         core.try_enqueue_file_done(file(2, 1))
@@ -1353,7 +1476,7 @@ mod tests {
 
     #[test]
     fn stale_pending_key_consumes_the_snapshotted_budget() {
-        let mut core = CoreState::new();
+        let core = CoreState::new();
         let stale = file(1, 1);
         let replacement = file(1, 2);
         core.try_enqueue_file_done(stale)
@@ -1369,7 +1492,7 @@ mod tests {
 
     #[test]
     fn cross_queue_reentry_waits_when_both_cutoffs_were_frozen_at_turn_start() {
-        let mut core = CoreState::new();
+        let core = CoreState::new();
         core.try_enqueue_format_start(format_job(1))
             .unwrap();
 
@@ -1389,8 +1512,8 @@ mod tests {
 
     #[test]
     fn role_local_allocators_are_independent_and_preserve_identity() {
-        let mut first = CoreState::new();
-        let mut second = CoreState::new();
+        let first = CoreState::new();
+        let second = CoreState::new();
         assert_eq!(first.allocate_file_stream(), Ok(3));
         assert_eq!(first.allocate_file_stream(), Ok(4));
         assert_eq!(second.allocate_file_stream(), Ok(3));

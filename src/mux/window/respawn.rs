@@ -1,144 +1,144 @@
 use super::*;
 
-pub(crate) unsafe fn window_pane_request_respawn(
-    pane_pointer: *mut Pane,
+pub(crate) fn window_pane_request_respawn(
+    core: &CoreState,
+    key: PaneKey,
     request: OwnedRespawnRequest,
 ) -> PaneLifecycleResult {
-    let action = PaneCloseAction::Respawn(request);
-    let (window, pane_key) = {
-        let pane = &*pane_pointer;
-        (
-            pane.window(),
-            pane.key
-                .expect("registered pane must have a key"),
-        )
-    };
-    if let Some(pending) = window_pending_lifecycle(window) {
-        pending
-            .queued
-            .push_back(WindowQueuedAction::Pane {
-                pane: pane_key,
-                action,
-            });
-        return PaneLifecycleResult::Pending;
-    }
-    (&mut *pane_pointer).enqueue_lifecycle(action)
+    Panes::new(core).enqueue_pane_lifecycle(key, PaneCloseAction::Respawn(request))
 }
 
-pub(crate) unsafe fn window_pane_respawn_needs_close(pane_pointer: *mut Pane) -> bool {
-    let pane = &*pane_pointer;
-    if pane
-        .pending_lifecycle
-        .is_some()
-        || !pane
-            .endpoint
-            .get()
-            .is_null()
-        || !pane
-            .pipe_endpoint
-            .get()
-            .is_null()
-    {
-        return true;
-    }
-    let window_pointer = pane.window();
-    if window_pointer.is_null() {
-        return false;
-    }
-    (&*window_pointer)
-        .pending_lifecycle
-        .is_some()
+pub(crate) fn window_pane_respawn_needs_close(core: &CoreState, key: PaneKey) -> bool {
+    core.with_registry(|registry| PaneRecords::new(registry).pane_respawn_needs_close(key))
 }
 
-pub(crate) unsafe fn window_respawn_needs_close(window_pointer: *mut Window) -> bool {
-    if (*window_pointer)
-        .pending_lifecycle
-        .is_some()
-    {
-        return true;
-    }
-    let mut pane_pointer = window_pane_first(window_pointer);
-    while !pane_pointer.is_null() {
-        if (*pane_pointer)
-            .pending_lifecycle
-            .is_some()
-            || !(*pane_pointer)
-                .endpoint
-                .get()
-                .is_null()
-            || !(*pane_pointer)
-                .pipe_endpoint
-                .get()
-                .is_null()
-        {
-            return true;
+pub(crate) fn window_respawn_needs_close(core: &CoreState, key: WindowKey) -> bool {
+    core.with_registry(|registry| PaneRecords::new(registry).window_respawn_needs_close(key))
+}
+
+pub(crate) fn window_request_respawn(core: &CoreState, key: WindowKey, request: OwnedRespawnRequest) {
+    core.request_window_respawn(key, request);
+}
+
+impl CoreState {
+    pub(super) fn request_window_respawn(&self, key: WindowKey, request: OwnedRespawnRequest) {
+        let already_pending = self.with_registry(|registry| {
+            registry
+                .window(key)
+                .expect("respawn window disappeared")
+                .pending_lifecycle
+                .is_some()
+        });
+        if !already_pending {
+            self.windows()
+                .retain_window(key, b"window lifecycle");
         }
-        pane_pointer = window_pane_next(window_pointer, pane_pointer);
+        self.with_registry_mut(|registry| {
+            let window = registry
+                .window_mut(key)
+                .expect("respawn window disappeared");
+            if let Some(pending) = window
+                .pending_lifecycle
+                .as_mut()
+            {
+                pending
+                    .queued
+                    .push_back(WindowQueuedAction::Respawn(request));
+                return;
+            }
+            window.pending_lifecycle = Some(Box::new(WindowPendingLifecycle {
+                window: key,
+                close: None,
+                respawn: Some(request),
+                queued: VecDeque::new(),
+            }));
+        });
     }
-    false
+
+    pub(super) fn step_window_respawn(&self, key: WindowKey, io: &mut IoContext<'_>) {
+        let Some(mut close) =
+            self.with_registry_mut(|registry| PaneRecordsMut::new(registry).take_window_respawn_close(key))
+        else {
+            return;
+        };
+        if !matches!(close.step(io), Ok(CoreStep::Complete)) {
+            self.with_registry_mut(|registry| {
+                let window = registry
+                    .window_mut(key)
+                    .expect("closing window disappeared");
+                let pending = window
+                    .pending_lifecycle
+                    .as_mut()
+                    .expect("closing window lifecycle disappeared");
+                pending.close = Some(close);
+            });
+            return;
+        }
+        let request = self.with_registry_mut(|registry| {
+            let window = registry
+                .window_mut(key)
+                .expect("respawn window disappeared");
+            let pending = window
+                .pending_lifecycle
+                .as_mut()
+                .expect("window lifecycle disappeared");
+            pending
+                .respawn
+                .take()
+                .expect("completed window lifecycle lost its respawn request")
+        });
+        self.finish_window_close_set(close);
+        let _ = commit_respawn_request(request, io);
+        self.advance_window_lifecycle(key, io);
+    }
 }
 
-pub(crate) unsafe fn window_request_respawn(window_pointer: *mut Window, request: OwnedRespawnRequest) {
-    if let Some(pending) = window_pending_lifecycle(window_pointer) {
-        pending
-            .queued
-            .push_back(WindowQueuedAction::Respawn(request));
-        return;
-    }
-    window_add_ref(window_pointer, c"window lifecycle".as_ptr());
-    (*window_pointer).pending_lifecycle = Some(Box::new(WindowPendingLifecycle {
-        window: (*window_pointer)
-            .key
-            .expect("registered window must have a key"),
-        close: None,
-        respawn: Some(request),
-        queued: VecDeque::new(),
-    }));
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mux::model::ModelRegistry;
 
-pub(super) unsafe fn window_respawn_lifecycle_step(window_pointer: *mut Window, io: &mut IoContext<'_>) {
-    let Some(pending) = window_pending_lifecycle(window_pointer) else {
-        return;
-    };
-    if (*window_pointer).key != Some(pending.window) {
-        crate::fatalx!("window lifecycle key mismatch");
+    mod close_requirements {
+        use super::*;
+
+        /// Given a pane without endpoints, when its parent starts closing, then respawn waits for that barrier.
+        #[test]
+        fn a_parent_barrier_requires_close_even_without_endpoints() {
+            // Given
+            let mut registry = ModelRegistry::new();
+            let window = registry
+                .window_registry_mut()
+                .create_window(Box::new(window_empty()));
+            let mut owner = Box::new(Pane::empty());
+            owner.window = Some(window);
+            let pane = PaneRecordsMut::new(&mut registry).create_pane(owner);
+            registry
+                .window_mut(window)
+                .unwrap()
+                .panes
+                .push(pane);
+            assert!(!PaneRecords::new(&registry).pane_respawn_needs_close(pane));
+            assert!(!PaneRecords::new(&registry).window_respawn_needs_close(window));
+
+            // When
+            registry
+                .window_mut(window)
+                .unwrap()
+                .pending_lifecycle = Some(Box::new(WindowPendingLifecycle {
+                window,
+                close: None,
+                respawn: None,
+                queued: VecDeque::new(),
+            }));
+
+            // Then
+            assert!(PaneRecords::new(&registry).pane_respawn_needs_close(pane));
+            assert!(PaneRecords::new(&registry).window_respawn_needs_close(window));
+            assert!(
+                PaneRecordsMut::new(&mut registry)
+                    .take_window_respawn_close(window)
+                    .is_none()
+            );
+        }
     }
-    if pending
-        .respawn
-        .is_none()
-        || window_has_pending_pane_lifecycle(window_pointer)
-    {
-        return;
-    }
-    if pending
-        .close
-        .is_none()
-    {
-        pending.close = Some(window_close_set(window_pointer));
-    }
-    let close = pending
-        .close
-        .as_mut()
-        .expect("window respawn must retain its close set");
-    let endpoints = close.pointers();
-    let step = if close.started {
-        poll_close_set(io, &endpoints)
-    } else {
-        close.started = true;
-        begin_close_set(io, &endpoints)
-    };
-    let Ok(CoreStep::Complete) = step else {
-        return;
-    };
-    let close = pending
-        .close
-        .take()
-        .expect("completed window lifecycle lost its close set");
-    let request = pending
-        .respawn
-        .take()
-        .expect("completed window lifecycle lost its respawn request");
-    window_finish_close_set(window_pointer, close);
-    let _ = commit_respawn_request(request, io);
-    window_advance_lifecycle(window_pointer, io);
 }

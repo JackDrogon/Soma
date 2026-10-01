@@ -1,6 +1,9 @@
+mod clients;
+mod context;
 mod input;
 mod notification;
 mod output;
+mod pane_output;
 mod reply;
 mod state;
 mod subscription;
@@ -8,109 +11,86 @@ mod transport;
 
 pub mod notify;
 
-use crate::app::core::CoreState;
-use crate::mux::model::ClientKey;
+pub(crate) use clients::ControlClients;
+pub(crate) use context::ControlCtx;
 
-/// Borrowed orchestration context for one control client.
-#[derive(Clone, Copy)]
-pub(crate) struct ControlCtx<'a> {
-    core: &'a CoreState,
-    client: ClientKey,
-}
-
-impl CoreState {
-    /// Borrows control orchestration for one registered client.
-    pub(crate) fn control(&self, client: ClientKey) -> ControlCtx<'_> {
-        ControlCtx {
-            core: self,
-            client,
-        }
-    }
-}
-
-pub use output::control_write_output;
 pub(crate) use reply::ControlGuard;
+pub use state::ControlState;
 pub(crate) use state::ControlWindowSize;
-pub use state::{ControlState, control_reset_pane};
 pub use transport::control_wait_exit;
 pub(crate) use transport::{control_dispatch, control_endpoint_event, control_lifecycle_dispatch};
 
 #[cfg(test)]
-pub(super) mod tests {
-    use std::mem::{ManuallyDrop, MaybeUninit};
-    use std::ptr;
-
+pub(crate) mod test_support {
+    use crate::app::core::CoreState;
     use crate::app::server_client::Client;
-    use crate::platform::libc_bindings::setenv;
+    use crate::mux::model::ClientKey;
 
-    use super::reply::ControlLine;
     use super::state::{ControlBlockKind, ControlState};
 
-    pub(super) struct OwnedControlState(pub(super) *mut ControlState);
-
-    impl OwnedControlState {
-        pub(super) fn new() -> Self {
-            Self(Box::into_raw(ControlState::new()))
-        }
-
-        pub(super) unsafe fn push_reply(&self, line: Vec<u8>) -> u64 {
-            let line = ControlLine::new(|writer| writer.bytes(&line));
-            self.push_control_line(line)
-        }
-
-        pub(super) unsafe fn push_control_line(&self, line: ControlLine) -> u64 {
-            let state = self.0;
-            let charge = line.charge();
-            let sequence = (&mut *state).append_block(ControlBlockKind::Reply(line));
-            (*state).queued_reply_bytes += charge;
-            sequence
-        }
+    /// A registered control client whose output waits behind one pane block.
+    pub(crate) fn queued_client(core: &CoreState) -> ClientKey {
+        let mut client = Box::new(Client::empty());
+        client.name = Some(bstr::BString::from(b"control-ordering"));
+        client.core_handle = Some(core.handle());
+        let mut state = ControlState::new();
+        state.append_block(ControlBlockKind::Output {
+            remaining: 1,
+        });
+        client.control_state = Some(state);
+        core.with_registry_mut(|registry| {
+            let key = registry
+                .try_insert_client(client)
+                .unwrap_or_else(|_| panic!("control fixture registry full"));
+            registry
+                .client_mut(key)
+                .expect("client just inserted")
+                .model_key = Some(key);
+            key
+        })
     }
 
-    impl Drop for OwnedControlState {
-        fn drop(&mut self) {
-            unsafe {
-                drop(Box::from_raw(self.0));
-            }
-        }
+    /// Reply bytes still owned by the client, in public protocol production order.
+    pub(crate) fn replies(core: &CoreState, client: ClientKey) -> Vec<Vec<u8>> {
+        core.with_registry(|registry| {
+            let state = registry
+                .client(client)
+                .and_then(Client::control_state)
+                .expect("control fixture state");
+            state
+                .blocks
+                .iter()
+                .filter_map(|(_, block)| match &block.kind {
+                    ControlBlockKind::Reply(line) => Some(
+                        line.as_bytes()
+                            .to_vec(),
+                    ),
+                    ControlBlockKind::Output {
+                        ..
+                    } => None,
+                })
+                .collect()
+        })
     }
+}
 
-    pub(super) fn control_client(state: *mut ControlState) -> *mut Client {
-        let mut storage = Box::new(MaybeUninit::<Client>::uninit());
-        let client = storage
-            .as_mut_ptr()
-            .cast::<Client>();
-        unsafe {
-            ptr::write(&raw mut (*client).name, Some(bstr::BString::from(b"control-alloc")));
-            ptr::write(&raw mut (*client).control_state, Some(Box::from_raw(state)));
-        }
-        let _ = ManuallyDrop::new(storage);
+#[cfg(test)]
+pub(super) mod tests {
+    use crate::app::server_client::Client;
+
+    use super::state::ControlState;
+
+    pub(super) fn control_client(state: Box<ControlState>) -> Box<Client> {
+        let mut client = Box::new(Client::empty());
+        client.name = Some(bstr::BString::from(b"control-alloc"));
+        client.control_state = Some(state);
         client
-    }
-
-    pub(super) unsafe fn release_control_client(client: *mut Client) {
-        let state = (*client)
-            .control_state
-            .take()
-            .expect("control test client lost its state");
-        let _ = Box::into_raw(state);
-        (*client).name = None;
     }
 
     pub(super) fn arm_deferred_reserve_fault() {
         if std::env::var("SOMA_CONTROL_ALLOC_SITE").as_deref() != Ok("reserve") {
             return;
         }
-        unsafe {
-            setenv(
-                b"SOMA_CONTROL_ALLOC_ARMED\0"
-                    .as_ptr()
-                    .cast(),
-                b"1\0"
-                    .as_ptr()
-                    .cast(),
-                1,
-            );
-        }
+        crate::platform::alloc_failure_harness::arm_interposer();
     }
 }

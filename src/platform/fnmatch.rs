@@ -1,5 +1,3 @@
-#![deny(unsafe_code)]
-
 const STAR: u32 = b'*' as u32;
 const QUESTION: u32 = b'?' as u32;
 const OPEN_BRACKET: u32 = b'[' as u32;
@@ -406,14 +404,11 @@ impl CharacterClass {
 
 #[cfg(test)]
 mod tests {
-    #![allow(unsafe_code)]
-
-    use std::ffi::CString;
-
     use super::matches;
 
     #[test]
     fn fixed_cases_cover_tmux_syntax() {
+        let _locale = crate::terminal::utf8::tests::utf8_ctype();
         let cases: &[(&[u8], &[u8], bool, bool)] = &[
             (b"", b"", false, true),
             (b"*", b"anything", false, true),
@@ -429,19 +424,44 @@ mod tests {
             (b"?", b"\xff", false, true),
             (b"?", "é".as_bytes(), false, true),
             (b"?", "é".as_bytes(), true, true),
+            (b"", b"a", false, false),
+            (b"a*", b"a", false, true),
+            (b"*a", b"ba", false, true),
+            (b"a?c", b"ac", false, false),
+            (b"\\", b"\\", false, false),
+            (b"[abc]", b"a", false, true),
+            (b"[abc]", b"z", false, false),
+            (b"[a-z]", b"A", true, true),
+            (b"[A-Z]", b"a", true, true),
+            (b"[]]", b"]", false, true),
+            (b"[!]]", b"]", false, false),
+            (b"[\\-]", b"-", false, true),
+            (b"[[:alnum:]]", b"7", false, true),
+            (b"[[:alpha:]]", "é".as_bytes(), false, true),
+            (b"[[:blank:]]", b"\t", false, true),
+            (b"[[:cntrl:]]", b"\n", false, true),
+            (b"[[:digit:]]", b"7", false, true),
+            (b"[[:graph:]]", b"/", false, true),
+            (b"[[:lower:]]", b"a", false, true),
+            (b"[[:lower:]]", b"A", true, false),
+            (b"[[:print:]]", b" ", false, true),
+            (b"[[:punct:]]", b"-", false, true),
+            (b"[[:space:]]", b"\n", false, true),
+            (b"[[:upper:]]", b"A", false, true),
+            (b"[[:upper:]]", b"a", true, false),
+            (b"[[:xdigit:]]", b"A", false, true),
+            ("é*".as_bytes(), "école".as_bytes(), false, true),
+            ("[é]".as_bytes(), "é".as_bytes(), false, true),
+            (b"[\x80-\xff]", b"\xff", false, true),
         ];
         for &(pattern, text, case_fold, expected) in cases {
             assert_eq!(matches(pattern, text, case_fold), expected, "{pattern:?} against {text:?}");
         }
     }
 
+    /// Given the original wildcard corpus, when matched in both case modes, then all 75,200 glibc results agree.
     #[test]
-    fn generated_corpus_matches_glibc() {
-        // tmux selects this before it can call fnmatch.
-        let locale = c"C.UTF-8";
-        let selected = unsafe { nix::libc::setlocale(nix::libc::LC_CTYPE, locale.as_ptr()) };
-        assert!(!selected.is_null(), "C.UTF-8 locale is required for the oracle");
-
+    fn generated_corpus_matches_frozen_glibc() {
         let atoms: &[&[u8]] = &[
             b"",
             b"a",
@@ -538,21 +558,17 @@ mod tests {
             }
         }
 
+        let mut digest = 0xcbf2_9ce4_8422_2325u64;
         for case_fold in [false, true] {
-            let flags = if case_fold { nix::libc::FNM_CASEFOLD } else { 0 };
             for pattern in &patterns {
-                let pattern_c = CString::new(pattern.as_slice()).unwrap();
                 for text in &texts {
-                    let text_c = CString::new(text.as_slice()).unwrap();
-                    let expected =
-                        unsafe { nix::libc::fnmatch(pattern_c.as_ptr(), text_c.as_ptr(), flags) == 0 };
-                    assert_eq!(
-                        matches(pattern, text, case_fold),
-                        expected,
-                        "pattern={pattern:?} text={text:?} case_fold={case_fold}",
-                    );
+                    let actual = matches(pattern, text, case_fold);
+                    digest = (digest ^ u64::from(actual)).wrapping_mul(0x100_0000_01b3);
                 }
             }
         }
+        assert_eq!(patterns.len() * texts.len() * 2, 75_200);
+        // One byte per boolean in case-fold, pattern, text order; captured from glibc in C.UTF-8.
+        assert_eq!(digest, 0xc79f_6aea_6ec8_191b);
     }
 }

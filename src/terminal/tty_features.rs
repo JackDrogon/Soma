@@ -1,5 +1,4 @@
 use crate::app::log::LogBytes;
-use crate::app::server_client::Client;
 use crate::terminal::tty_term::{TermCaps, TermFlags, tty_term_apply, tty_term_has_name};
 use std::ffi::{CStr, CString};
 
@@ -225,23 +224,6 @@ static DEFAULT_FEATURES: [DefaultFeatures; 9] = [
     },
 ];
 
-/// [`tty_parse_features`] into the client's features.
-///
-/// # Safety
-/// `client` must be a live client; `text` and `separators` must be C strings.
-pub unsafe fn tty_parse_client_features(
-    client: *mut Client,
-    text: *const ::core::ffi::c_char,
-    separators: *const ::core::ffi::c_char,
-) {
-    tty_parse_features(
-        CStr::from_ptr(text).to_bytes(),
-        CStr::from_ptr(separators).to_bytes(),
-        &mut (*client).term_features,
-        Some(&mut (*client).term_nofeatures),
-    );
-}
-
 /// Parses a feature list: names separated by any byte of `separators`, each
 /// added to `enabled` or, when it ends in `@`, removed from it and recorded in
 /// `disabled`. A feature already in `disabled` is not added again.
@@ -309,14 +291,16 @@ pub fn tty_get_features(features: TerminalFeatures) -> CString {
 }
 /// Whether the terminal has feature `name` (`#{client_termfeatures}` style
 /// queries): applied, or already given everything the feature would add.
-///
-/// # Safety
-/// `term` must belong to a live tty whose client is live.
-pub unsafe fn tty_feature_present(term: &TermCaps, name: &[u8]) -> bool {
+/// `utf8` is a client flag rather than a capability, so the caller passes the
+/// flags of the client it already holds (looking them up here would re-enter
+/// the registry borrow format lookups run under).
+pub fn tty_feature_present(
+    term: &TermCaps,
+    client_flags: crate::app::server_client::ClientFlags,
+    name: &[u8],
+) -> bool {
     if name == b"utf8" {
-        return (&*term.tty)
-            .client_flags()
-            .contains(crate::app::server_client::ClientFlags::UTF8);
+        return client_flags.contains(crate::app::server_client::ClientFlags::UTF8);
     }
     let Some(index) = TERM_FEATURES
         .iter()
@@ -415,24 +399,30 @@ pub fn tty_apply_features(term: &mut TermCaps, features: TerminalFeatures) -> (b
     (true, enable_utf8)
 }
 
-/// Adds the features terminal `name` is known to support at `version` (0
-/// for any version).
-///
-/// # Safety
-/// `client` must be a live client; `name` must be a C string.
-pub unsafe fn tty_default_features(client: *mut Client, name: *const ::core::ffi::c_char, version: u32) {
-    let name = CStr::from_ptr(name);
+/// Adds the features terminal `name` is known to support at `version` (0 for any version).
+pub(crate) fn default_features(
+    name: &[u8],
+    version: u32,
+    enabled: &mut TerminalFeatures,
+    disabled: &mut TerminalFeatures,
+) {
     for entry in DEFAULT_FEATURES
         .iter()
-        .filter(|entry| entry.name == name)
+        .filter(|entry| {
+            entry
+                .name
+                .to_bytes()
+                == name
+        })
     {
         if version == 0 || version >= entry.version {
-            tty_parse_client_features(
-                client,
+            tty_parse_features(
                 entry
                     .features
-                    .as_ptr(),
-                c",".as_ptr(),
+                    .to_bytes(),
+                b",",
+                enabled,
+                Some(disabled),
             );
         }
     }

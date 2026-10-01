@@ -457,8 +457,11 @@ mod ledger {
     };
 }
 
-#[cfg(all(test, soma_internal_resource_probe))]
+#[cfg(test)]
 mod tests {
+    //! Every test here reads the ledger back, and only the probe build counts.
+    #![cfg(soma_internal_resource_probe)]
+
     use std::future::pending;
     use std::io::{ErrorKind, Read, Write};
     use std::os::fd::OwnedFd;

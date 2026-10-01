@@ -1,4 +1,4 @@
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct TtyCode(pub u32);
 
@@ -39,7 +39,6 @@ impl TtyCode {
     pub const TTYC_DSEKS: Self = Self(33);
     pub const TTYC_DSFCS: Self = Self(34);
     pub const TTYC_DSMG: Self = Self(35);
-    pub const TTYC_E3: Self = Self(36);
     pub const TTYC_ECH: Self = Self(37);
     pub const TTYC_ED: Self = Self(38);
     pub const TTYC_EL: Self = Self(39);
@@ -200,7 +199,6 @@ impl TtyCode {
     pub const TTYC_MS: Self = Self(194);
     pub const TTYC_NOBR: Self = Self(195);
     pub const TTYC_OL: Self = Self(196);
-    pub const TTYC_OP: Self = Self(197);
     pub const TTYC_RECT: Self = Self(198);
     pub const TTYC_REV: Self = Self(199);
     pub const TTYC_RGB: Self = Self(200);
@@ -228,7 +226,6 @@ impl TtyCode {
     pub const TTYC_SMULX: Self = Self(222);
     pub const TTYC_SMXX: Self = Self(223);
     pub const TTYC_SPB: Self = Self(224);
-    pub const TTYC_SXL: Self = Self(225);
     pub const TTYC_SS: Self = Self(226);
     pub const TTYC_SWD: Self = Self(227);
     pub const TTYC_SYNC: Self = Self(228);

@@ -1,17 +1,16 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ffi::CString;
-use std::ptr;
 
 use bstr::{BStr, BString};
 
 use crate::app::core::CoreState;
-use crate::events::{Notification, NotificationData, events_fire};
+use crate::events::{Events, Notification, NotificationData};
 
-use crate::app::tmux::{c_bytes, clean_name};
+use crate::app::tmux::clean_name;
 use crate::platform::bytes::c_string_bytes;
-use crate::platform::libc_bindings::{free, time};
 use crate::terminal::utf8::strvis_bytes;
+use rustix::time::{ClockId, clock_gettime};
 
 /// An owned paste buffer snapshot.
 #[derive(Clone)]
@@ -232,8 +231,7 @@ impl PasteError {
 }
 
 fn paste_created_now() -> i64 {
-    // SAFETY: a null argument asks libc to return the current timestamp only.
-    unsafe { time(ptr::null_mut()) }
+    clock_gettime(ClockId::Realtime).tv_sec
 }
 
 enum PasteNotification {
@@ -241,15 +239,14 @@ enum PasteNotification {
     Deleted,
 }
 
-fn paste_fire_event(kind: PasteNotification, buffer_name: &[u8]) {
+fn paste_fire_event(core: &CoreState, kind: PasteNotification, buffer_name: &[u8]) {
     let mut payload = NotificationData::new();
     payload.set(b"paste_buffer", buffer_name);
     let notification = match kind {
         PasteNotification::Changed => Notification::PasteBufferChanged(payload),
         PasteNotification::Deleted => Notification::PasteBufferDeleted(payload),
     };
-    // SAFETY: paste operations run on the role thread, which owns the event sinks.
-    unsafe { events_fire(notification) };
+    Events::new(core).fire(notification);
 }
 
 pub(crate) fn paste_buffers(core: &CoreState) -> Vec<PasteBuffer> {
@@ -284,7 +281,7 @@ pub(crate) fn paste_free_bytes(core: &CoreState, name: &[u8], expected_order: u3
     }
     // C fires deletion while the old buffer is still indexed. End the store
     // borrow first so event callbacks may safely look it up.
-    paste_fire_event(PasteNotification::Deleted, name);
+    paste_fire_event(core, PasteNotification::Deleted, name);
     core.with_paste_store(|store| {
         store
             .remove(name, expected_order)
@@ -324,24 +321,9 @@ pub(crate) fn paste_add_bytes(core: &CoreState, prefix: Option<&[u8]>, data: Vec
         store.insert(buffer);
         changed_name
     });
-    paste_fire_event(PasteNotification::Changed, &buffer_name);
+    paste_fire_event(core, PasteNotification::Changed, &buffer_name);
 }
 
-pub unsafe fn paste_add(
-    core: &CoreState,
-    prefix: *const ::core::ffi::c_char,
-    data: *mut ::core::ffi::c_char,
-    size: usize,
-) {
-    let bytes = if size == 0 {
-        Vec::new()
-    } else {
-        std::slice::from_raw_parts(data.cast(), size).to_vec()
-    };
-    free(data.cast());
-    let prefix = (!prefix.is_null()).then(|| c_bytes!(prefix));
-    paste_add_bytes(core, prefix, bytes);
-}
 pub(crate) fn paste_rename_bytes(core: &CoreState, old_name: &[u8], new_name: &[u8]) -> Result<(), PasteError> {
     let old_name = c_string_bytes(old_name);
     let new_name = c_string_bytes(new_name);
@@ -367,8 +349,8 @@ pub(crate) fn paste_rename_bytes(core: &CoreState, old_name: &[u8], new_name: &[
     if !renamed {
         return Err(PasteError::NoNamedBuffer(old_name.into()));
     }
-    paste_fire_event(PasteNotification::Deleted, old_name);
-    paste_fire_event(PasteNotification::Changed, &cleaned_name);
+    paste_fire_event(core, PasteNotification::Deleted, old_name);
+    paste_fire_event(core, PasteNotification::Changed, &cleaned_name);
     Ok(())
 }
 
@@ -397,14 +379,14 @@ pub(crate) fn paste_set_bytes(core: &CoreState, data: Vec<u8>, name: Option<&[u8
         paste_free_bytes(core, old.name(), old.order());
     }
     core.with_paste_store(|store| store.insert(buffer));
-    paste_fire_event(PasteNotification::Changed, &cleaned_name);
+    paste_fire_event(core, PasteNotification::Changed, &cleaned_name);
     Ok(())
 }
 
 pub(crate) fn paste_replace_bytes(core: &CoreState, name: &[u8], expected_order: u32, data: Vec<u8>) -> bool {
     let replaced = core.with_paste_store(|store| store.replace(name, expected_order, data));
     if replaced {
-        paste_fire_event(PasteNotification::Changed, name);
+        paste_fire_event(core, PasteNotification::Changed, name);
     }
     replaced
 }
@@ -484,6 +466,22 @@ pub(crate) fn paste_make_sample(buffer: &PasteBuffer) -> CString {
 
 #[cfg(test)]
 mod tests {
+    mod clock {
+        use super::super::*;
+
+        /// Given the wall clock, when a paste timestamp is created, then it retains whole epoch seconds.
+        #[test]
+        fn creation_time_uses_wall_clock_seconds() {
+            // Given
+            let before = rustix::time::clock_gettime(rustix::time::ClockId::Realtime).tv_sec;
+            // When
+            let sampled = paste_created_now();
+            let after = rustix::time::clock_gettime(rustix::time::ClockId::Realtime).tv_sec;
+            // Then
+            assert!((before..=after).contains(&sampled), "timestamp {sampled} outside {before}..={after}");
+        }
+    }
+
     mod store {
         use super::super::*;
 
@@ -584,18 +582,14 @@ mod tests {
         //! including where a long or heavily escaped sample is cut, so the change of
         //! owner cannot quietly change the escaped text or the cut position.
 
-        use std::ffi::CStr;
         use std::path::Path;
 
         use crate::app::log::{log_add_level, log_open};
         use crate::platform::alloc_failure_harness::{
             arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
         };
-        use crate::platform::libc_bindings::strlcpy;
 
         use super::super::*;
-
-        use crate::platform::xmalloc::xreallocarray;
 
         /// A standalone paste buffer; no buffer has to be registered with the server.
         fn buffer_over(data: &[u8]) -> PasteBuffer {
@@ -608,38 +602,24 @@ mod tests {
             }
         }
 
-        /// The C body of `paste_make_sample`: one `xreallocarray` of eight bytes per
-        /// source byte, one `utf8_strvis`, and `strlcpy` of the mark at the width.
-        ///
-        /// # Safety
-        /// `pb` must hold at least one byte; `xreallocarray` ends the process on a zero
-        /// size, which is what made the empty case worth stating separately.
-        unsafe fn reference_sample(buffer: &PasteBuffer) -> Vec<u8> {
-            let width: usize = 200 as usize;
-            let mut len = buffer
+        /// Models C's escaping and byte-width cut independently of production's allocation path.
+        fn reference_sample(buffer: &PasteBuffer) -> Vec<u8> {
+            let width = 200;
+            let len = buffer
                 .data
-                .len();
-            if len > width {
-                len = width;
-            }
-            let buf = xreallocarray(ptr::null_mut(), len, 8 as usize) as *mut ::core::ffi::c_char;
-            let escaped = strvis_bytes(&buffer.data[..len], VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL);
-            let used = escaped.len();
-            ptr::copy_nonoverlapping(escaped.as_ptr(), buf.cast(), used);
-            *buf.add(used) = 0;
+                .len()
+                .min(width);
+            let mut escaped = strvis_bytes(&buffer.data[..len], VIS_OCTAL | VIS_CSTYLE | VIS_TAB | VIS_NL);
             if buffer
                 .data
                 .len()
                 > width
-                || used > width
+                || escaped.len() > width
             {
-                strlcpy(buf.offset(width as isize), c"...".as_ptr(), 4 as usize);
+                escaped.truncate(width);
+                escaped.extend_from_slice(b"...");
             }
-            let bytes = CStr::from_ptr(buf)
-                .to_bytes()
-                .to_vec();
-            free(buf as *mut ::core::ffi::c_void);
-            bytes
+            escaped
         }
 
         fn sample_of(data: &[u8]) -> Vec<u8> {
@@ -648,7 +628,7 @@ mod tests {
 
         fn assert_matches_reference(case: &str, data: &[u8]) {
             let buffer = buffer_over(data);
-            let reference = unsafe { reference_sample(&buffer) };
+            let reference = reference_sample(&buffer);
             assert_eq!(sample_of(data), reference, "{case}: the sample no longer matches the C reference",);
         }
 
@@ -700,7 +680,7 @@ mod tests {
         /// bytes become four octal digits each.
         #[test]
         fn an_escape_past_the_width_is_cut_at_the_same_place() {
-            let sample = sample_of(&vec![0xff; 60]);
+            let sample = sample_of(&[0xff; 60]);
             let mut expected = b"\\377".repeat(50);
             expected.truncate(200);
             expected.extend_from_slice(b"...");

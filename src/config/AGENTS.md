@@ -14,7 +14,7 @@
 | 单个选项条目 | `options/entry.rs`（`OptionEntry`） |
 | 选项值、数组与文本转换 | `options/value.rs`（`OptionValue`、`OptionArrayItem`） |
 | 选项名解析与匹配 | `options/name.rs` |
-| 按所有者读取选项 | `options/owner.rs`（`OptionOwner`） |
+| 按所有者读取选项、名字查找与继承样式 | `options/owner.rs`（`OptionOwner`、`OptionView`，完整 impl） |
 | 选项错误 | `options/error.rs`（`OptionError`、`OptionMatchError`） |
 | 按键表、绑定、默认绑定 | `key_bindings.rs`（`KeyTable`、`KeyBinding`、默认 `bind` 脚本） |
 | 按键名与键码互转 | `key_string.rs` |

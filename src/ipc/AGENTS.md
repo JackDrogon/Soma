@@ -10,6 +10,7 @@ client 与 server 之间的**私有** imsg 线协议：编解码、socket 收发
 | --- | --- |
 | 已接受连接 `AcceptedConnection`、对端凭据 `PeerCredentials`、`PeerMessage` 所有权类型 | `owned.rs` |
 | imsg 帧编解码：`WIRE_HEADER_LEN`、`MAX_IMSGSIZE`、`IMSG_FD_MARK`、`PeerMessageCodec` | `codec.rs` |
+| identify payload 与 command argv 的 typed 编解码 | `messages.rs` |
 | 受监管的 `run_listener` task 与 `accepted_input_channel`；融合进 core 的 `PeerLink`（`recvmsg`/`sendmsg` + SCM_RIGHTS） | `transport.rs` |
 
 peer 上层的消息类型与 peer 状态在 `src/process/proc.rs`。

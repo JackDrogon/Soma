@@ -1,197 +1,187 @@
 use super::*;
 
-pub unsafe fn window_set_active_pane(window_pointer: *mut Window, pane_pointer: *mut Pane, notify: i32) -> i32 {
-    crate::log_debug!(
-        "window_set_active_pane: pane %{}",
-        (*pane_pointer)
-            .id
-            .get()
-    );
-    let window = &mut *window_pointer;
-    if pane_pointer == window.active() {
-        return 0;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CoordinateTarget {
+    Top,
+    Bottom,
+    Left,
+    Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+pub fn window_set_active_pane(core: &CoreState, window_key: WindowKey, pane_key: PaneKey, notify: bool) -> bool {
+    let selection = core.with_registry(|registry| {
+        let window = registry
+            .window(window_key)
+            .expect("selected window disappeared");
+        let pane = registry
+            .pane(pane_key)
+            .expect("selected pane disappeared");
+        crate::log_debug!(
+            "window_set_active_pane: pane %{}",
+            pane.id
+                .get()
+        );
+        window
+            .allows_selection(pane_key)
+            .then_some(window.flags & WINDOW_ZOOMED != 0 && !pane.is_visible(window))
+    });
+    let Some(unzoom) = selection else { return false };
+    if unzoom {
+        window_unzoom(core, window_key, true);
     }
-    let modal = window.modal();
-    if !modal.is_null() && pane_pointer != modal {
-        return 0;
-    }
-    let zoomed = window.flags & WINDOW_ZOOMED != 0;
-    if zoomed && window_pane_is_visible(pane_pointer) == 0 {
-        window_unzoom(window_pointer, 1);
-    }
-    let window = &mut *window_pointer;
-    let previous_active = window.active();
-    window_pane_stack_remove(&raw mut window.last_panes, pane_pointer);
-    window_pane_stack_push(&raw mut window.last_panes, previous_active);
-    window.set_active(pane_pointer.as_ref());
-    let model = window.model();
-    let active_point = model.with_registry(|registry| registry.allocate_active_point());
-    let active_pointer = window.active();
-    let active_pane = &mut *active_pointer;
-    active_pane.active_point = active_point;
-    active_pane
-        .flags
-        .insert(PaneFlags::CHANGED);
-    let core = window.model();
+    let previous_key = core.with_registry_mut(|registry| {
+        let window = registry
+            .window_mut(window_key)
+            .expect("selected window disappeared");
+        let previous_key = window.active_key();
+        let mut history = mem::take(&mut window.last_panes);
+        let mut windows = WindowRegistryMut::new(registry);
+        windows.remove_pane_from_history(&mut history, pane_key);
+        if let Some(previous) = previous_key {
+            windows.push_pane_history(&mut history, previous);
+        }
+        windows.commit_active_pane(window_key, pane_key, history);
+        previous_key
+    });
     if core
-        .state()
         .options(OptionOwner::Global)
         .number(b"focus-events")
         != 0
     {
-        window_pane_update_focus(previous_active);
-        window_pane_update_focus(active_pointer);
+        window_pane_update_focus(core, previous_key);
+        window_pane_update_focus(core, Some(pane_key));
     }
-    tty_update_window_offset(window_pointer);
-    server_redraw_window(window_pointer);
-    if notify != 0 {
-        window_fire_pane_changed(window_pointer, active_pointer, previous_active);
+    core.windows()
+        .update_offset(window_key);
+    crate::app::server_actions::ServerActions::new(core).redraw_window(window_key);
+    if notify {
+        window_fire_pane_changed(core, window_key, pane_key, previous_key);
     }
-    1
+    true
 }
 
-pub unsafe fn window_get_active_at(window_pointer: *mut Window, x: u32, y: u32) -> *mut Pane {
-    let mut xoff = 0;
-    let mut yoff = 0;
-    let mut sx = 0;
-    let mut sy = 0;
-    let pane_status = window_get_pane_status(window_pointer);
-    let window = &*window_pointer;
-    let modal = window.modal();
-    if !modal.is_null() {
-        if window_pane_contains(modal, x, y) != 0 {
-            return modal;
-        }
-        return ptr::null_mut();
-    }
-    if pane_status == PANE_STATUS_TOP {
-        let mut pane_pointer = window_pane_zfirst(window_pointer);
-        while !pane_pointer.is_null() {
-            if window_pane_is_visible(pane_pointer) != 0 && window_pane_is_floating(pane_pointer) == 0 {
-                window_pane_full_size_offset(pane_pointer, &mut xoff, &mut yoff, &mut sx, &mut sy);
-                if !((x as i32) < xoff || x > (xoff + sx as i32) as u32) && y as i32 == yoff - 1 {
-                    return pane_pointer;
-                }
-            }
-            pane_pointer = window_pane_znext(window_pointer, pane_pointer);
-        }
-    }
-    let mut pane_pointer = window_pane_zfirst(window_pointer);
-    while !pane_pointer.is_null() {
-        'candidate: {
-            if window_pane_is_visible(pane_pointer) != 0 {
-                window_pane_full_size_offset(pane_pointer, &mut xoff, &mut yoff, &mut sx, &mut sy);
-                if window_pane_is_floating(pane_pointer) == 0 {
-                    if (x as i32) < xoff || x > (xoff + sx as i32) as u32 {
-                        break 'candidate;
-                    } else if pane_status == PANE_STATUS_TOP {
-                        if (y as i32) < yoff - 1 || y > (yoff + sy as i32) as u32 {
-                            break 'candidate;
-                        }
-                    } else if (y as i32) < yoff || y > (yoff + sy as i32) as u32 {
-                        break 'candidate;
-                    }
-                } else if window_pane_get_pane_lines(pane_pointer).0 == PaneBorderLines::PANE_LINES_NONE.0 {
-                    if (x as i32) < xoff || x as i32 >= xoff + sx as i32 {
-                        break 'candidate;
-                    } else if (y as i32) < yoff || y as i32 >= yoff + sy as i32 {
-                        break 'candidate;
-                    }
-                } else if (x as i32) < xoff - 1 || x > (xoff + sx as i32) as u32 {
-                    break 'candidate;
-                } else if (y as i32) < yoff - 1 || y > (yoff + sy as i32) as u32 {
-                    break 'candidate;
-                }
-                return pane_pointer;
-            }
-        }
-        pane_pointer = window_pane_znext(window_pointer, pane_pointer);
-    }
-    ptr::null_mut()
+pub(crate) fn window_find_string(core: &CoreState, window: WindowKey, value: &[u8]) -> Option<PaneKey> {
+    let value = crate::platform::bytes::c_string_bytes(value);
+    const TARGETS: [(&[u8], CoordinateTarget); 8] = [
+        (b"top".as_slice(), CoordinateTarget::Top),
+        (b"bottom".as_slice(), CoordinateTarget::Bottom),
+        (b"left".as_slice(), CoordinateTarget::Left),
+        (b"right".as_slice(), CoordinateTarget::Right),
+        (b"top-left".as_slice(), CoordinateTarget::TopLeft),
+        (b"top-right".as_slice(), CoordinateTarget::TopRight),
+        (b"bottom-left".as_slice(), CoordinateTarget::BottomLeft),
+        (b"bottom-right".as_slice(), CoordinateTarget::BottomRight),
+    ];
+    let (_, target) = TARGETS
+        .iter()
+        .find(|(name, _)| value.eq_ignore_ascii_case(name))?;
+    let status = core.window_pane_status(window);
+    let (x, y) = core.with_registry(|registry| {
+        registry
+            .window_storage(window)
+            .expect("target window is live")
+            .target_coordinates(*target, status)
+    });
+    core.windows()
+        .pane_at(window, x, y)
 }
 
-pub unsafe fn window_find_string(window_pointer: *mut Window, value: *const i8) -> *mut Pane {
-    let mut x = (*window_pointer).sx / 2;
-    let mut y = (*window_pointer).sy / 2;
-    let mut top = 0;
-    let mut bottom = (*window_pointer).sy - 1;
-    let status = window_get_pane_status(window_pointer);
-    if status == PANE_STATUS_TOP {
-        top += 1;
-    } else if status == PANE_STATUS_BOTTOM {
-        // A one-row window with a bottom pane border has no interior row.
-        bottom = bottom.wrapping_sub(1);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::slots::GenerationalKey;
+
+    mod named_targets {
+        use super::*;
+
+        /// A split with initialized pane screens so the real layout-fix phase can resize them safely.
+        fn split_with_screens(core: &CoreState) -> (WindowKey, PaneKey, PaneKey) {
+            let (window, left, right) = crate::mux::layout::test_support::split_window(core, 81, 24);
+            core.global_options()
+                .borrow_mut()
+                .set_default(core, crate::config::options::OptionDef::find(b"extended-keys").unwrap());
+            for key in [left, right] {
+                let mut screen = Screen::default();
+                screen.init(core, 40, 24, 0);
+                core.with_registry_mut(|registry| {
+                    *registry
+                        .pane_mut(key)
+                        .unwrap()
+                        .base_mut() = screen
+                });
+            }
+            layout_fix_panes(core, window, None);
+            (window, left, right)
+        }
+
+        /// Given a horizontal split, when named coordinates are resolved, then pane keys follow screen geometry.
+        #[test]
+        fn named_targets_hit_panes_by_key() {
+            // Given
+            let core = crate::app::core::test_core();
+            let (window, left, right) = split_with_screens(&core);
+
+            // When / Then
+            assert_eq!(window_find_string(&core, window, b"top-right"), Some(right));
+            assert_eq!(window_find_string(&core, window, b"left"), Some(left));
+            assert_eq!(window_find_string(&core, window, b"middle"), None);
+            assert_eq!(window_find_string(&core, window, b"TOP-RIGHT\0ignored"), Some(right));
+        }
+
+        /// Given a modal pane, when coordinates hit another pane, then the modal pane keeps exclusive selection.
+        #[test]
+        fn modal_panes_reject_hits_on_other_panes() {
+            // Given
+            let core = crate::app::core::test_core();
+            let (window, left, _) = split_with_screens(&core);
+            core.with_registry_mut(|registry| {
+                registry
+                    .window_mut(window)
+                    .unwrap()
+                    .modal = Some(left)
+            });
+
+            // When / Then
+            assert_eq!(
+                core.windows()
+                    .pane_at(window, 0, 0),
+                Some(left)
+            );
+            assert_eq!(
+                core.windows()
+                    .pane_at(window, 80, 0),
+                None
+            );
+        }
     }
-    if strcasecmp(
-        value,
-        b"top\0"
-            .as_ptr()
-            .cast(),
-    ) == 0
-    {
-        y = top;
-    } else if strcasecmp(
-        value,
-        b"bottom\0"
-            .as_ptr()
-            .cast(),
-    ) == 0
-    {
-        y = bottom;
-    } else if strcasecmp(
-        value,
-        b"left\0"
-            .as_ptr()
-            .cast(),
-    ) == 0
-    {
-        x = 0;
-    } else if strcasecmp(
-        value,
-        b"right\0"
-            .as_ptr()
-            .cast(),
-    ) == 0
-    {
-        x = (*window_pointer).sx - 1;
-    } else if strcasecmp(
-        value,
-        b"top-left\0"
-            .as_ptr()
-            .cast(),
-    ) == 0
-    {
-        x = 0;
-        y = top;
-    } else if strcasecmp(
-        value,
-        b"top-right\0"
-            .as_ptr()
-            .cast(),
-    ) == 0
-    {
-        x = (*window_pointer).sx - 1;
-        y = top;
-    } else if strcasecmp(
-        value,
-        b"bottom-left\0"
-            .as_ptr()
-            .cast(),
-    ) == 0
-    {
-        x = 0;
-        y = bottom;
-    } else if strcasecmp(
-        value,
-        b"bottom-right\0"
-            .as_ptr()
-            .cast(),
-    ) == 0
-    {
-        x = (*window_pointer).sx - 1;
-        y = bottom;
-    } else {
-        return ptr::null_mut();
+
+    #[test]
+    fn coordinate_targets_respect_status_rows_and_the_one_row_bottom_sentinel() {
+        let mut window = window_empty();
+        window.sx = 80;
+        window.sy = 24;
+        assert_eq!(window.target_coordinates(CoordinateTarget::TopLeft, PaneStatus::Top), (0, 1));
+        assert_eq!(window.target_coordinates(CoordinateTarget::BottomRight, PaneStatus::Bottom), (79, 22));
+        assert_eq!(window.target_coordinates(CoordinateTarget::Left, PaneStatus::Off), (0, 12));
+        window.sy = 1;
+        assert_eq!(window.target_coordinates(CoordinateTarget::Bottom, PaneStatus::Bottom), (40, u32::MAX));
     }
-    window_get_active_at(window_pointer, x, y)
+
+    #[test]
+    fn modal_selection_and_unchanged_active_panes_are_rejected() {
+        let first = PaneKey::from_parts(1, 1).unwrap();
+        let second = PaneKey::from_parts(2, 1).unwrap();
+        let mut window = window_empty();
+        window.active = Some(first);
+        assert!(!window.allows_selection(first));
+        assert!(window.allows_selection(second));
+        window.modal = Some(first);
+        assert!(!window.allows_selection(second));
+        window.modal = Some(second);
+        assert!(window.allows_selection(second));
+    }
 }

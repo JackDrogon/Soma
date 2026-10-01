@@ -11,27 +11,20 @@
 //! Boxed sinks keep stable handles. Hook-event membership is the registry's own
 //! [`SinkRole::HookEvent`] entry rather than a second list.
 
+mod events;
+mod hook_actions;
 pub mod hooks;
 pub mod monitor;
 pub mod payload;
 
 use crate::app::core::CoreState;
-use crate::app::log::log_get_level;
-use crate::app::server_client::Client;
-use crate::command::cmd_find::{
-    FindFlags, FindState, cmd_find_from_client, cmd_find_from_pane, cmd_find_from_session, cmd_find_from_window,
-    cmd_find_from_winlink,
-};
-use crate::mux::session::{Session, session_alive};
-use crate::mux::window::{Pane, WinLink, Window};
 use bstr::BString;
 
-use core::ffi::c_char;
-use std::ffi::CStr;
 use std::ops::Deref;
-use std::ptr;
+use std::sync::Arc;
 
 pub(crate) use crate::events::payload::{Notification, NotificationData};
+pub(crate) use events::Events;
 
 /// One synchronous notification together with the role root that owns its typed keys.
 pub(crate) struct EventContext<'a> {
@@ -50,106 +43,6 @@ impl Deref for EventContext<'_> {
 
     fn deref(&self) -> &Self::Target {
         self.notification
-    }
-}
-
-impl NotificationData {
-    pub(crate) fn for_client(client: &mut Client) -> Box<Self> {
-        let mut data = Self::new();
-        let client_pointer = ptr::from_mut(client);
-        let mut state = FindState::default();
-        // SAFETY: the exclusive client borrow keeps every object copied into the event target live.
-        unsafe {
-            cmd_find_from_client(&mut state, client_pointer, FindFlags::empty());
-            data.set_target(&state);
-        }
-        data.set_client(b"client", client);
-        data.add_find_state_items(&state);
-        data
-    }
-
-    pub(crate) fn for_session(session: &mut Session) -> Box<Self> {
-        let session_pointer = ptr::from_mut(session);
-        let mut data = Self::new();
-        // SAFETY: the exclusive session borrow stays live through target construction.
-        if unsafe { session_alive(session_pointer) } != 0 {
-            let mut state = FindState::default();
-            // SAFETY: the find state borrows only from the live session, and the payload pins its target.
-            unsafe {
-                cmd_find_from_session(&mut state, session_pointer, FindFlags::empty());
-                data.set_target(&state);
-            }
-        }
-        data.set_session(b"session", session);
-        data
-    }
-
-    pub(crate) fn for_window(window: &mut Window) -> Box<Self> {
-        let mut data = Self::new();
-        let window_pointer = ptr::from_mut(window);
-        let mut state = FindState::default();
-        // SAFETY: the exclusive window borrow stays live until the payload pins the target.
-        unsafe {
-            cmd_find_from_window(&mut state, window_pointer, FindFlags::empty());
-            data.set_target(&state);
-        }
-        data.set_window(b"window", window);
-        data
-    }
-
-    pub(crate) fn for_pane(pane: &mut Pane) -> Box<Self> {
-        let mut data = Self::new();
-        let pane_pointer = ptr::from_mut(pane);
-        let mut state = FindState::default();
-        // SAFETY: the exclusive pane borrow keeps its window live while both are retained.
-        unsafe {
-            cmd_find_from_pane(&mut state, pane_pointer, FindFlags::empty());
-            data.set_target(&state);
-        }
-        data.set_pane(b"pane", pane);
-        // SAFETY: a live pane belongs to a live window.
-        data.set_window(b"window", unsafe { &*pane.window() });
-        data
-    }
-
-    pub(crate) fn for_winlink(winlink: &mut WinLink) -> Box<Self> {
-        let mut data = Self::new();
-        let winlink_pointer = ptr::from_mut(winlink);
-        let mut state = FindState::default();
-        // SAFETY: the exclusive winlink borrow keeps its session and window live while they are retained.
-        unsafe {
-            cmd_find_from_winlink(&mut state, winlink_pointer, FindFlags::empty());
-            data.set_target(&state);
-            data.set_session(b"session", &*winlink.session());
-            data.set_window(b"window", &*winlink.window());
-        }
-        data.set_int(b"window_index", winlink.idx);
-        data
-    }
-
-    fn add_find_state_items(&mut self, state: &FindState) {
-        let session = state.session();
-        if !session.is_null() {
-            // SAFETY: a valid find state keeps the selected session live.
-            self.set_session(b"session", unsafe { &*session });
-        }
-        let window = state.window();
-        if !window.is_null() {
-            // SAFETY: a valid find state keeps the selected window live.
-            self.set_window(b"window", unsafe { &*window });
-        }
-        let winlink = state.winlink();
-        if !winlink.is_null() {
-            // SAFETY: a valid find state keeps the selected winlink live.
-            self.set_int(b"window_index", unsafe { (*winlink).idx });
-        } else if state.index != -1 {
-            self.set_int(b"window_index", state.index);
-        }
-        let pane = state.pane();
-        if !pane.is_null() {
-            // SAFETY: a valid find state keeps the selected pane exclusively available here.
-            self.set_pane(b"pane", unsafe { &mut *pane });
-        }
     }
 }
 
@@ -184,11 +77,10 @@ enum SinkRole {
 
 /// One registered sink: the event it waits for and what to call.
 ///
-/// A caller reaches its sink through the `*mut EventSink` [`events_add_sink`]
-/// returned, and nothing else: the fields are the registry's business.
+/// A caller reaches its sink through an [`EventSinkKey`]; the fields are the registry's business.
 pub struct EventSink {
     name: BString,
-    cb: Box<dyn for<'a> Fn(&EventContext<'a>)>,
+    cb: Arc<dyn for<'a> Fn(&EventContext<'a>)>,
     role: SinkRole,
     /// Set by a removal that arrived while a fire was running. The sink is
     /// skipped from then on and dropped once the outermost fire returns.
@@ -199,6 +91,10 @@ pub struct EventSink {
     #[cfg(test)]
     drop_witness: Option<&'static DropWitness>,
 }
+
+/// Registry-local identity of a sink, independent of its allocation address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EventSinkKey(u32);
 
 impl EventSink {
     /// Whether a fire of `name` must call this sink. `generation` is the
@@ -272,197 +168,76 @@ pub(crate) struct EventRegistry {
     dispatch_depth: u32,
 }
 
-/// The registry, borrowed for one step.
-///
-/// # Safety
-/// A sink callback may add or remove sinks, so no borrow may be held across a
-/// call into one. Every caller below takes the borrow, finishes its step, and
-/// has dropped it again before any callback runs.
-unsafe fn events_registry<R>(use_registry: impl FnOnce(&mut EventRegistry) -> R) -> R {
-    crate::app::core::current_core()
-        .state()
-        .with_event_registry(use_registry)
-}
-
-/// Registers a repeatable callback for `name`; captured raw pointers remain the caller's.
-pub(crate) unsafe fn events_add_sink(
-    name: *const c_char,
-    cb: impl for<'a> Fn(&EventContext<'a>) + 'static,
-) -> *mut EventSink {
-    events_insert_sink(name, cb, SinkRole::Ordinary)
-}
-
-/// Whether `name` is one of the hook events this registry dispatches.
-///
-/// Only the registry's own hook sink answers for the name. An ordinary sink
-/// registered for the same name is somebody's subscription to it, which says
-/// nothing about whether the name is a hook.
-pub(crate) unsafe fn events_is_hook_event(name: *const c_char) -> bool {
-    let wanted = CStr::from_ptr(name).to_bytes();
-    events_registry(|registry| {
-        registry
-            .sinks
-            .iter()
-            .any(|sink| sink.is_hook_event(wanted))
-    })
-}
-
-/// Makes `name` a hook event dispatched by `cb`, if it is not one already.
-///
-/// Callers register the same hook name again whenever a user hook is set, so
-/// this has to be repeatable: a name that is already a hook event is left
-/// exactly as it stands, with nothing allocated, the generation where it was
-/// and the order a fire walks its sinks in unchanged.
-pub(crate) unsafe fn events_add_hook_event(
-    name: *const c_char,
-    cb: impl for<'a> Fn(&EventContext<'a>) + 'static,
-) {
-    if events_is_hook_event(name) {
-        return;
+impl EventRegistry {
+    fn add_hook_event(&mut self, name: &[u8], callback: impl for<'a> Fn(&EventContext<'a>) + 'static) {
+        let name = crate::platform::bytes::c_string_bytes(name);
+        if !self.is_hook_event(name) {
+            self.insert_sink(name, callback, SinkRole::HookEvent);
+        }
     }
-    events_insert_sink(name, cb, SinkRole::HookEvent);
-}
 
-/// Puts one sink in the registry, whichever role it is there in. Every sink
-/// this domain has is allocated and appended here, so the order a fire sees and
-/// the failure policy do not depend on who asked.
-unsafe fn events_insert_sink(
-    name: *const c_char,
-    cb: impl for<'a> Fn(&EventContext<'a>) + 'static,
-    role: SinkRole,
-) -> *mut EventSink {
-    // Everything that can fail happens before the registry changes, so a
-    // refused allocation cannot leave a half-registered sink behind.
-    let name = events_own(CStr::from_ptr(name).to_bytes());
-    let generation = events_registry(|registry| {
-        registry
-            .sinks
+    fn is_hook_event(&self, name: &[u8]) -> bool {
+        self.sinks
+            .iter()
+            .any(|sink| sink.is_hook_event(name))
+    }
+
+    fn insert_sink(
+        &mut self,
+        name: &[u8],
+        cb: impl for<'a> Fn(&EventContext<'a>) + 'static,
+        role: SinkRole,
+    ) -> EventSinkKey {
+        // Finish fallible allocations before publishing the new generation.
+        let name = events_own(name);
+        self.sinks
             .try_reserve(1)
             .unwrap_or_else(|_| events_out_of_memory(size_of::<Box<EventSink>>()));
-        registry.generation + 1
-    });
-    let callback_size = size_of_val(&cb);
-    let cb: Box<dyn for<'a> Fn(&EventContext<'a>)> =
-        Box::try_new(cb).unwrap_or_else(|_| events_out_of_memory(callback_size));
-    let mut sink = Box::try_new(EventSink {
-        name,
-        cb,
-        role,
-        dead: false,
-        generation,
-        #[cfg(test)]
-        drop_witness: None,
-    })
-    .unwrap_or_else(|_| events_out_of_memory(size_of::<EventSink>()));
-
-    let handle: *mut EventSink = &raw mut *sink;
-    events_registry(|registry| {
-        registry.generation = generation;
-        registry
-            .sinks
+        let generation = self.generation + 1;
+        let callback_size = size_of_val(&cb);
+        let cb: Arc<dyn for<'a> Fn(&EventContext<'a>)> =
+            Arc::try_new(cb).unwrap_or_else(|_| events_out_of_memory(callback_size));
+        let sink = Box::try_new(EventSink {
+            name,
+            cb,
+            role,
+            dead: false,
+            generation,
+            #[cfg(test)]
+            drop_witness: None,
+        })
+        .unwrap_or_else(|_| events_out_of_memory(size_of::<EventSink>()));
+        self.generation = generation;
+        self.sinks
             .push(sink);
-    });
-    handle
-}
+        EventSinkKey(generation)
+    }
 
-/// Unregisters a sink, which may be one that is running or already removed.
-pub(crate) unsafe fn events_remove_sink(es: *mut EventSink) {
-    let removed = events_registry(|registry| {
-        let index = registry
+    /// Takes an idle sink out, or marks it until the outer dispatch finishes.
+    fn remove_sink(&mut self, key: EventSinkKey) -> Option<Box<EventSink>> {
+        let index = self
             .sinks
             .iter()
-            .position(|sink| ptr::eq(&raw const **sink, es))?;
-        if registry.dispatch_depth != 0 {
-            // A fire is still walking the sinks and may hold this one's address,
-            // so it only stops being called now and is dropped later.
-            registry.sinks[index].dead = true;
+            .position(|sink| sink.generation == key.0)?;
+        if self.dispatch_depth != 0 {
+            self.sinks[index].dead = true;
             return None;
         }
         Some(
-            registry
-                .sinks
+            self.sinks
                 .remove(index),
         )
-    });
-    drop(removed);
-}
-
-pub(crate) unsafe fn events_fire(mut notification: Notification) {
-    let core = crate::app::core::current_core().state();
-    notification.prepare();
-    let name = notification.name();
-    let generation = events_registry(|registry| registry.generation);
-    if log_get_level() != 0 {
-        let values = notification
-            .data()
-            .log_bytes();
-        crate::log_debug!(
-            "events_fire: {}: {}",
-            crate::app::log::LogBytes::new(name),
-            crate::app::log::LogBytes::new(crate::platform::bytes::c_string_bytes(&values)),
-        );
     }
 
-    events_registry(|registry| registry.dispatch_depth += 1);
-    events_call_sinks(core, name, &notification, generation);
-
-    let outermost = events_registry(|registry| {
-        registry.dispatch_depth -= 1;
-        registry.dispatch_depth == 0
-    });
-    if outermost {
-        // No fire can still be holding a removed sink's address, so this is
-        // the first moment the sinks removed during one can be dropped.
-        loop {
-            let removed = events_registry(|registry| {
-                let index = registry
-                    .sinks
-                    .iter()
-                    .position(|sink| sink.dead)?;
-                Some(
-                    registry
-                        .sinks
-                        .remove(index),
-                )
-            });
-            let Some(removed) = removed else {
-                break;
-            };
-            drop(removed);
-        }
-    }
-}
-
-/// Calls the sinks of `name` that this fire owns, in registration order.
-///
-/// A callback may register or unregister sinks, so the registry is borrowed
-/// only to pick the next sink out and is free again for the call itself. That
-/// leaves the walk on an index, which is sound because nothing is dropped or
-/// reordered while a fire is running: a removal only marks, and a registration
-/// appends a sink the generation stamp then excludes.
-unsafe fn events_call_sinks(core: &CoreState, name: &[u8], notification: &Notification, generation: u32) {
-    let context = EventContext {
-        core,
-        notification,
-    };
-    let mut index = 0;
-    loop {
-        let call = events_registry(|registry| {
-            let sink = registry
-                .sinks
-                .get(index)?;
-            Some(
-                sink.wants(name, generation)
-                    .then_some(&raw const *sink.cb),
-            )
-        });
-        let Some(call) = call else {
-            return;
-        };
-        index += 1;
-        if let Some(cb) = call {
-            (*cb)(&context);
-        }
+    fn take_dead_sink(&mut self) -> Option<Box<EventSink>> {
+        let index = self
+            .sinks
+            .iter()
+            .position(|sink| sink.dead)?;
+        Some(
+            self.sinks
+                .remove(index),
+        )
     }
 }
 
@@ -472,8 +247,8 @@ unsafe fn events_call_sinks(core: &CoreState, name: &[u8], notification: &Notifi
 /// what lets a test tell a removal that reclaimed a sink from one that only
 /// stopped calling it.
 #[cfg(test)]
-unsafe fn events_sink_count(name: &CStr) -> usize {
-    events_registry(|registry| {
+fn events_sink_count(core: &CoreState, name: &std::ffi::CStr) -> usize {
+    core.with_event_registry(|registry| {
         registry
             .sinks
             .iter()
@@ -489,23 +264,33 @@ unsafe fn events_sink_count(name: &CStr) -> usize {
 /// The registration counter, which a test reads to tell a registration that
 /// allocated a sink from one that decided there was nothing to do.
 #[cfg(test)]
-unsafe fn events_generation() -> u32 {
-    events_registry(|registry| registry.generation)
+fn events_generation(core: &CoreState) -> u32 {
+    core.with_event_registry(|registry| registry.generation)
 }
 
 /// Arms `witness` on a registered sink, so a test can see the registry drop
 /// that very sink.
 #[cfg(test)]
-unsafe fn events_watch_sink_drop(es: *mut EventSink, witness: &'static DropWitness) {
+fn events_watch_sink_drop(core: &CoreState, key: EventSinkKey, witness: &'static DropWitness) {
     witness.reset();
-    (*es).drop_witness = Some(witness);
+    core.with_event_registry(|registry| {
+        let sink = registry
+            .sinks
+            .iter_mut()
+            .find(|sink| sink.generation == key.0)
+            .expect("registered sink");
+        sink.drop_witness = Some(witness);
+    });
 }
 /// What one fire owes its sinks, now that a sink is an ordinary Rust callback.
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     use crate::app::core::{CoreOwner, test_core};
+    use std::ffi::CStr;
     const EVENT: &CStr = c"events-dispatch-test";
 
     pub(crate) struct RegistryTurn {
@@ -519,26 +304,22 @@ pub(crate) mod tests {
         }
     }
 
-    unsafe fn fire(name: &CStr) {
-        events_fire(Notification::custom(name.to_bytes(), NotificationData::new()));
+    fn fire(core: &CoreState, name: &CStr) {
+        Events::new(core).fire(Notification::custom(name.to_bytes(), NotificationData::new()));
     }
 
-    /// A sink that records that it ran. Every sink of one test is registered
-    /// with a `Tagged` pointing at the same log, so a whole fire reads as the
-    /// order the tags appear in.
-    struct Tagged {
+    /// A sink sharing the test's dispatch log, without lending stack storage to a callback.
+    fn add_tagged(
+        core: &CoreState,
+        name: &CStr,
         tag: &'static str,
-        log: *mut Vec<&'static str>,
-    }
-
-    unsafe fn record_cb(_notification: &Notification, tagged: *const Tagged) {
-        let tagged = &*tagged;
-        (*tagged.log).push(tagged.tag);
-    }
-
-    unsafe fn add_tagged(name: &CStr, tagged: &Tagged) -> *mut EventSink {
-        let tagged = &raw const *tagged;
-        events_add_sink(name.as_ptr(), move |notification| record_cb(notification, tagged))
+        log: &Rc<RefCell<Vec<&'static str>>>,
+    ) -> EventSinkKey {
+        let log = Rc::clone(log);
+        Events::new(core).add_sink(name.to_bytes(), move |_| {
+            log.borrow_mut()
+                .push(tag)
+        })
     }
 
     #[test]
@@ -550,51 +331,38 @@ pub(crate) mod tests {
         let expected_core = turn
             ._core
             .handle();
-        let mut log = Vec::new();
-        let log = &raw mut log;
-        unsafe {
-            let first = Tagged {
-                tag: "first",
-                log,
-            };
-            let second = Tagged {
-                tag: "second",
-                log,
-            };
-            let elsewhere = Tagged {
-                tag: "elsewhere",
-                log,
-            };
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let events = Events::new(&turn._core);
 
-            // Registered out of alphabetical order so the result cannot be
-            // read as a sorted one.
-            let second_sink = add_tagged(event, &second);
-            let first_sink = add_tagged(event, &first);
-            let other_sink = add_tagged(OTHER, &elsewhere);
-            let root_sink = events_add_sink(event.as_ptr(), move |context| {
-                assert_eq!(
-                    context
-                        .core()
-                        .handle(),
-                    expected_core
-                );
-            });
+        // Registered out of alphabetical order so the result cannot be
+        // read as a sorted one.
+        let second_sink = add_tagged(&turn._core, event, "second", &log);
+        let first_sink = add_tagged(&turn._core, event, "first", &log);
+        let other_sink = add_tagged(&turn._core, OTHER, "elsewhere", &log);
+        let root_sink = events.add_sink(event.to_bytes(), move |context| {
+            assert_eq!(
+                context
+                    .core()
+                    .handle(),
+                expected_core
+            );
+        });
 
-            fire(event);
-            assert_eq!(*log, ["second", "first"]);
+        fire(&turn._core, event);
+        assert_eq!(*log.borrow(), ["second", "first"]);
 
-            // An event nobody registered for reaches nobody, and neither does
-            // one whose name only shares a prefix.
-            (*log).clear();
-            fire(c"events-order-test-unregistered");
-            fire(c"events-order-tes");
-            assert_eq!(*log, [] as [&str; 0]);
+        // An event nobody registered for reaches nobody, and neither does
+        // one whose name only shares a prefix.
+        log.borrow_mut()
+            .clear();
+        fire(&turn._core, c"events-order-test-unregistered");
+        fire(&turn._core, c"events-order-tes");
+        assert_eq!(*log.borrow(), [] as [&str; 0]);
 
-            events_remove_sink(second_sink);
-            events_remove_sink(first_sink);
-            events_remove_sink(other_sink);
-            events_remove_sink(root_sink);
-        }
+        events.remove_sink(second_sink);
+        events.remove_sink(first_sink);
+        events.remove_sink(other_sink);
+        events.remove_sink(root_sink);
     }
 
     /// A sink name is bytes up to its first NUL, not text, so it keeps whatever
@@ -606,35 +374,24 @@ pub(crate) mod tests {
         const OTHER_BYTE: &[u8] = b"events-name-test-\xfe\0";
 
         let _turn = registry_turn();
-        let mut log = Vec::new();
-        let log = &raw mut log;
-        unsafe {
-            let high_byte = CStr::from_bytes_with_nul(HIGH_BYTE).expect("one trailing NUL");
-            let other_byte = CStr::from_bytes_with_nul(OTHER_BYTE).expect("one trailing NUL");
-            let high_tag = Tagged {
-                tag: "high",
-                log,
-            };
-            let empty_tag = Tagged {
-                tag: "empty",
-                log,
-            };
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let high_byte = CStr::from_bytes_with_nul(HIGH_BYTE).expect("one trailing NUL");
+        let other_byte = CStr::from_bytes_with_nul(OTHER_BYTE).expect("one trailing NUL");
+        let high_sink = add_tagged(&_turn._core, high_byte, "high", &log);
+        let empty_sink = add_tagged(&_turn._core, EMPTY, "empty", &log);
 
-            let high_sink = add_tagged(high_byte, &high_tag);
-            let empty_sink = add_tagged(EMPTY, &empty_tag);
+        fire(&_turn._core, high_byte);
+        fire(&_turn._core, EMPTY);
+        assert_eq!(*log.borrow(), ["high", "empty"]);
 
-            fire(high_byte);
-            fire(EMPTY);
-            assert_eq!(*log, ["high", "empty"]);
+        // The same name with a different final byte is a different event.
+        log.borrow_mut()
+            .clear();
+        fire(&_turn._core, other_byte);
+        assert_eq!(*log.borrow(), [] as [&str; 0]);
 
-            // The same name with a different final byte is a different event.
-            (*log).clear();
-            fire(other_byte);
-            assert_eq!(*log, [] as [&str; 0]);
-
-            events_remove_sink(high_sink);
-            events_remove_sink(empty_sink);
-        }
+        Events::new(&_turn._core).remove_sink(high_sink);
+        Events::new(&_turn._core).remove_sink(empty_sink);
     }
 
     /// An event fired from inside a sink is a fire of its own: it takes its own
@@ -645,56 +402,40 @@ pub(crate) mod tests {
         const OUTER: &CStr = c"events-nested-test-outer";
         const INNER: &CStr = c"events-nested-test-inner";
 
-        struct Nested {
-            log: *mut Vec<&'static str>,
-            late: *mut EventSink,
-            late_tag: Tagged,
-        }
-
-        unsafe fn outer_cb(_notification: &Notification, state: *mut Nested) {
-            let state = &mut *state;
-            (*state.log).push("outer");
-            state.late = add_tagged(INNER, &state.late_tag);
-            fire(INNER);
-        }
-
         let _turn = registry_turn();
-        let mut log = Vec::new();
-        let log = &raw mut log;
-        unsafe {
-            let early = Tagged {
-                tag: "early",
-                log,
-            };
-            let mut state = Nested {
-                log,
-                late: ptr::null_mut(),
-                late_tag: Tagged {
-                    tag: "late",
-                    log,
-                },
-            };
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let late = Rc::new(Cell::new(None));
+        let early_sink = add_tagged(&_turn._core, INNER, "early", &log);
+        let outer_sink = Events::new(&_turn._core).add_sink(OUTER.to_bytes(), {
+            let log = Rc::clone(&log);
+            let late = Rc::clone(&late);
+            move |context| {
+                log.borrow_mut()
+                    .push("outer");
+                late.set(Some(add_tagged(context.core(), INNER, "late", &log)));
+                fire(context.core(), INNER);
+            }
+        });
 
-            let early_sink = add_tagged(INNER, &early);
-            let state_ptr = &raw mut state;
-            let outer_sink =
-                events_add_sink(OUTER.as_ptr(), move |notification| outer_cb(notification, state_ptr));
+        fire(&_turn._core, OUTER);
+        assert_eq!(*log.borrow(), ["outer", "early", "late"]);
 
-            fire(OUTER);
-            assert_eq!(*log, ["outer", "early", "late"]);
-
-            events_remove_sink(state.late);
-            events_remove_sink(early_sink);
-            events_remove_sink(outer_sink);
-        }
+        let events = Events::new(&_turn._core);
+        events.remove_sink(
+            late.get()
+                .expect("nested sink registered"),
+        );
+        events.remove_sink(early_sink);
+        events.remove_sink(outer_sink);
     }
 
     /// What the sinks of one test event did. Every sink is registered with a
     /// pointer to the same record, so a whole fire can be checked at once.
+    #[derive(Default)]
     struct Dispatch {
         /// The sink `driver_cb` removes from inside the fire it is called in,
         /// cleared once `checker_cb` has looked at it.
-        victim: *mut EventSink,
+        victim: Option<EventSinkKey>,
         /// Whether the removed sink was still readable and marked dead later
         /// in the same fire, which is what defers the drop.
         victim_dead_mid_fire: bool,
@@ -706,51 +447,10 @@ pub(crate) mod tests {
         sinks_mid_fire: usize,
         /// The sink `driver_cb` adds from inside a fire, which must not see
         /// the event already in flight.
-        late: *mut EventSink,
+        late: Option<EventSinkKey>,
         driver_calls: u32,
         victim_calls: u32,
         late_calls: u32,
-    }
-
-    unsafe fn dispatch_of(data: *mut Dispatch) -> &'static mut Dispatch {
-        &mut *data
-    }
-
-    /// Removes one sink and adds another, both while the event is dispatching.
-    unsafe fn driver_cb(_notification: &Notification, data: *mut Dispatch) {
-        let state = dispatch_of(data);
-        state.driver_calls += 1;
-        if state
-            .late
-            .is_null()
-        {
-            events_remove_sink(state.victim);
-            // Removing an already-dead sink is a no-op, not a second drop.
-            events_remove_sink(state.victim);
-            state.late = events_add_sink(EVENT.as_ptr(), move |notification| late_cb(notification, data));
-        }
-    }
-
-    unsafe fn checker_cb(_notification: &Notification, data: *mut Dispatch) {
-        let state = dispatch_of(data);
-        if state
-            .victim
-            .is_null()
-        {
-            return;
-        }
-        state.victim_dead_mid_fire = (*state.victim).dead;
-        state.victim_held_mid_fire = !VICTIM_DROPPED.dropped();
-        state.sinks_mid_fire = events_sink_count(EVENT);
-        state.victim = ptr::null_mut();
-    }
-
-    unsafe fn victim_cb(_notification: &Notification, data: *mut Dispatch) {
-        dispatch_of(data).victim_calls += 1;
-    }
-
-    unsafe fn late_cb(_notification: &Notification, data: *mut Dispatch) {
-        dispatch_of(data).late_calls += 1;
     }
 
     /// Armed on the sinks below so the test sees the registry drop those very
@@ -761,61 +461,165 @@ pub(crate) mod tests {
     #[test]
     fn a_fire_skips_sinks_removed_or_added_during_it_and_defers_the_removed_drop() {
         let _turn = registry_turn();
-        unsafe {
-            let mut state = Dispatch {
-                victim: ptr::null_mut(),
-                victim_dead_mid_fire: false,
-                victim_held_mid_fire: false,
-                sinks_mid_fire: 0,
-                late: ptr::null_mut(),
-                driver_calls: 0,
-                victim_calls: 0,
-                late_calls: 0,
-            };
-            let data = &raw mut state;
+        let state = Rc::new(RefCell::new(Dispatch::default()));
+        let events = Events::new(&_turn._core);
 
-            // Sinks are called in the order they were added, so the driver
-            // runs before the sink it removes and before the checker that
-            // observes the removal.
-            let driver = events_add_sink(EVENT.as_ptr(), move |notification| driver_cb(notification, data));
-            let checker = events_add_sink(EVENT.as_ptr(), move |notification| checker_cb(notification, data));
-            state.victim = events_add_sink(EVENT.as_ptr(), move |notification| victim_cb(notification, data));
-            events_watch_sink_drop(driver, &DRIVER_DROPPED);
-            events_watch_sink_drop(state.victim, &VICTIM_DROPPED);
+        // Sinks are called in the order they were added, so the driver
+        // runs before the sink it removes and before the checker that
+        // observes the removal.
+        let driver = events.add_sink(EVENT.to_bytes(), {
+            let state = Rc::clone(&state);
+            move |context| {
+                let victim = {
+                    let mut state = state.borrow_mut();
+                    state.driver_calls += 1;
+                    if state
+                        .late
+                        .is_some()
+                    {
+                        return;
+                    }
+                    state
+                        .victim
+                        .expect("victim registered")
+                };
+                let events = Events::new(context.core());
+                events.remove_sink(victim);
+                // Removing an already-dead sink is a no-op, not a second drop.
+                events.remove_sink(victim);
+                let late = events.add_sink(EVENT.to_bytes(), {
+                    let state = Rc::clone(&state);
+                    move |_| {
+                        state
+                            .borrow_mut()
+                            .late_calls += 1
+                    }
+                });
+                state
+                    .borrow_mut()
+                    .late = Some(late);
+            }
+        });
+        let checker = events.add_sink(EVENT.to_bytes(), {
+            let state = Rc::clone(&state);
+            move |context| {
+                let Some(victim) = state
+                    .borrow_mut()
+                    .victim
+                    .take()
+                else {
+                    return;
+                };
+                let dead = context
+                    .core()
+                    .with_event_registry(|registry| {
+                        registry
+                            .sinks
+                            .iter()
+                            .find(|sink| sink.generation == victim.0)
+                            .expect("deferred sink")
+                            .dead
+                    });
+                let count = events_sink_count(context.core(), EVENT);
+                let mut state = state.borrow_mut();
+                state.victim_dead_mid_fire = dead;
+                state.victim_held_mid_fire = !VICTIM_DROPPED.dropped();
+                state.sinks_mid_fire = count;
+            }
+        });
+        let victim = events.add_sink(EVENT.to_bytes(), {
+            let state = Rc::clone(&state);
+            move |_| {
+                state
+                    .borrow_mut()
+                    .victim_calls += 1
+            }
+        });
+        state
+            .borrow_mut()
+            .victim = Some(victim);
+        events_watch_sink_drop(&_turn._core, driver, &DRIVER_DROPPED);
+        events_watch_sink_drop(&_turn._core, victim, &VICTIM_DROPPED);
 
-            fire(EVENT);
+        fire(&_turn._core, EVENT);
 
-            assert_eq!(state.driver_calls, 1);
-            assert_eq!(state.victim_calls, 0, "a removed sink was still called");
-            assert_eq!(state.late_calls, 0, "a sink added mid-fire saw that fire");
-            assert!(state.victim_dead_mid_fire, "the removed sink was dropped before the fire finished",);
-            assert!(state.victim_held_mid_fire, "the registry dropped a sink the fire was still walking",);
-            assert_eq!(
-                state.sinks_mid_fire, 4,
-                "a removal mid-fire reclaimed a sink the fire was still walking",
-            );
-            assert!(VICTIM_DROPPED.dropped(), "the sink removed mid-fire was not dropped when the fire ended",);
-            assert_eq!(
-                events_sink_count(EVENT),
-                3,
-                "the sink removed mid-fire was not reclaimed when the fire ended",
-            );
+        assert_eq!(
+            state
+                .borrow()
+                .driver_calls,
+            1
+        );
+        assert_eq!(
+            state
+                .borrow()
+                .victim_calls,
+            0,
+            "a removed sink was still called"
+        );
+        assert_eq!(
+            state
+                .borrow()
+                .late_calls,
+            0,
+            "a sink added mid-fire saw that fire"
+        );
+        assert!(
+            state
+                .borrow()
+                .victim_dead_mid_fire,
+            "the removed sink was dropped before the fire finished",
+        );
+        assert!(
+            state
+                .borrow()
+                .victim_held_mid_fire,
+            "the registry dropped a sink the fire was still walking",
+        );
+        assert_eq!(
+            state
+                .borrow()
+                .sinks_mid_fire,
+            4,
+            "a removal mid-fire reclaimed a sink the fire was still walking",
+        );
+        assert!(VICTIM_DROPPED.dropped(), "the sink removed mid-fire was not dropped when the fire ended",);
+        assert_eq!(
+            events_sink_count(&_turn._core, EVENT),
+            3,
+            "the sink removed mid-fire was not reclaimed when the fire ended",
+        );
 
-            fire(EVENT);
+        fire(&_turn._core, EVENT);
 
-            assert_eq!(state.driver_calls, 2);
-            assert_eq!(state.late_calls, 1, "a sink added mid-fire missed the next");
-            assert_eq!(state.victim_calls, 0);
+        assert_eq!(
+            state
+                .borrow()
+                .driver_calls,
+            2
+        );
+        assert_eq!(
+            state
+                .borrow()
+                .late_calls,
+            1,
+            "a sink added mid-fire missed the next"
+        );
+        assert_eq!(
+            state
+                .borrow()
+                .victim_calls,
+            0
+        );
 
-            events_remove_sink(state.late);
-            events_remove_sink(checker);
-            events_remove_sink(driver);
-            assert!(
-                DRIVER_DROPPED.dropped(),
-                "a sink removed outside a fire outlived the removal of its handle",
-            );
-            assert_eq!(events_sink_count(EVENT), 0, "a sink outlived the removal of its handle",);
-        }
+        let late = state
+            .borrow()
+            .late
+            .expect("late sink registered");
+        events.remove_sink(late);
+        events.remove_sink(checker);
+        events.remove_sink(driver);
+        assert!(DRIVER_DROPPED.dropped(), "a sink removed outside a fire outlived the removal of its handle",);
+        assert_eq!(events_sink_count(&_turn._core, EVENT), 0, "a sink outlived the removal of its handle",);
     }
 
     mod hooks_event {
@@ -832,14 +636,20 @@ pub(crate) mod tests {
         use super::super::tests::{fire, registry_turn};
         use super::super::*;
 
-        use crate::events::hooks::{hooks_add_event, hooks_build_events, hooks_is_event};
+        use std::cell::Cell;
+        use std::ffi::CStr;
+        use std::rc::Rc;
         /// A hook name from the options table, so `hooks_build_events` is checked
         /// against a name it really registers.
         const TABLE_HOOK: &CStr = c"alert-bell";
 
         /// Membership, count and generation in the isolated registry.
-        unsafe fn hook_state(name: &CStr) -> (bool, usize, u32) {
-            (events_is_hook_event(name.as_ptr()), events_sink_count(name), events_generation())
+        fn hook_state(core: &CoreState, name: &CStr) -> (bool, usize, u32) {
+            (
+                Events::new(core).is_hook_event(name.to_bytes()),
+                events_sink_count(core, name),
+                events_generation(core),
+            )
         }
 
         /// A hook event already known is left exactly as it stands: tmux walked its
@@ -850,20 +660,19 @@ pub(crate) mod tests {
             const NAME: &CStr = c"hooks-event-test-twice";
 
             let _registry = registry_turn();
-            unsafe {
-                hooks_add_event(NAME.as_ptr());
-                let after_first = hook_state(NAME);
-                assert_eq!(after_first.0, true, "a registered hook is not an event");
-                assert_eq!(after_first.1, 1, "one registration left more than one sink");
+            let events = Events::new(&_registry._core);
+            events.add_hook(NAME.to_bytes());
+            let after_first = hook_state(&_registry._core, NAME);
+            assert!(after_first.0, "a registered hook is not an event");
+            assert_eq!(after_first.1, 1, "one registration left more than one sink");
 
-                hooks_add_event(NAME.as_ptr());
-                assert_eq!(
-                    hook_state(NAME),
-                    after_first,
-                    "registering a known hook event allocated or renumbered something",
-                );
-                assert_eq!(hooks_is_event(NAME.as_ptr()), 1);
-            }
+            events.add_hook(NAME.to_bytes());
+            assert_eq!(
+                hook_state(&_registry._core, NAME),
+                after_first,
+                "registering a known hook event allocated or renumbered something",
+            );
+            assert!(events.is_hook_event(NAME.to_bytes()));
         }
 
         /// A name nobody registered is not a hook event, and neither is one that only
@@ -875,19 +684,12 @@ pub(crate) mod tests {
             const LONGER: &CStr = c"hooks-event-test-bytes-more";
 
             let _registry = registry_turn();
-            unsafe {
-                assert_eq!(hooks_is_event(NAME.as_ptr()), 0);
-
-                hooks_add_event(NAME.as_ptr());
-
-                assert_eq!(hooks_is_event(NAME.as_ptr()), 1);
-                assert_eq!(hooks_is_event(PREFIX.as_ptr()), 0);
-                assert_eq!(hooks_is_event(LONGER.as_ptr()), 0);
-            }
-        }
-
-        unsafe fn borrowed_cb(_notification: &Notification, calls: *mut u32) {
-            *calls += 1;
+            let events = Events::new(&_registry._core);
+            assert!(!events.is_hook_event(NAME.to_bytes()));
+            events.add_hook(NAME.to_bytes());
+            assert!(events.is_hook_event(NAME.to_bytes()));
+            assert!(!events.is_hook_event(PREFIX.to_bytes()));
+            assert!(!events.is_hook_event(LONGER.to_bytes()));
         }
 
         /// Somebody subscribing to a name says nothing about the name. The subscriber
@@ -898,34 +700,33 @@ pub(crate) mod tests {
             const NAME: &CStr = c"hooks-event-test-ordinary";
 
             let _registry = registry_turn();
-            unsafe {
-                let mut calls: u32 = 0;
-                let calls_ptr = &raw mut calls;
-                let ordinary =
-                    events_add_sink(NAME.as_ptr(), move |notification| borrowed_cb(notification, calls_ptr));
-                assert_eq!(
-                    hooks_is_event(NAME.as_ptr()),
-                    0,
-                    "a subscriber to a name was read as the name being a hook",
-                );
+            let calls = Rc::new(Cell::new(0));
+            let events = Events::new(&_registry._core);
+            let ordinary = events.add_sink(NAME.to_bytes(), {
+                let calls = Rc::clone(&calls);
+                move |_| calls.set(calls.get() + 1)
+            });
+            assert!(
+                !events.is_hook_event(NAME.to_bytes()),
+                "a subscriber to a name was read as the name being a hook",
+            );
 
-                // Fired before the name is a hook event, because the hook sink is the
-                // real one and would go looking for the options of a running server.
-                fire(NAME);
+            // Fired before the name is a hook event, because the hook sink is the
+            // real one and would go looking for the options of a running server.
+            fire(&_registry._core, NAME);
 
-                hooks_add_event(NAME.as_ptr());
-                assert_eq!(hooks_is_event(NAME.as_ptr()), 1);
-                assert_eq!(
-                    events_sink_count(NAME),
-                    2,
-                    "the subscriber and the hook event did not both stay registered",
-                );
+            events.add_hook(NAME.to_bytes());
+            assert!(events.is_hook_event(NAME.to_bytes()));
+            assert_eq!(
+                events_sink_count(&_registry._core, NAME),
+                2,
+                "the subscriber and the hook event did not both stay registered",
+            );
 
-                events_remove_sink(ordinary);
-                assert_eq!(hooks_is_event(NAME.as_ptr()), 1, "removing a subscriber unmade the hook event",);
-                // The registry only borrowed this, so it is still the test's to read.
-                assert_eq!(calls, 1, "the subscriber's own data did not survive");
-            }
+            events.remove_sink(ordinary);
+            assert!(events.is_hook_event(NAME.to_bytes()), "removing a subscriber unmade the hook event");
+            // The registry only borrowed this, so it is still the test's to read.
+            assert_eq!(calls.get(), 1, "the subscriber's own data did not survive");
         }
 
         /// Every hook sink is appended like any other, so one registered while its own
@@ -934,11 +735,6 @@ pub(crate) mod tests {
         #[test]
         fn a_hook_registered_during_its_own_fire_waits_for_the_next_one() {
             const NAME: &CStr = c"hooks-event-test-during-fire";
-
-            struct Late {
-                registered: bool,
-                known_when_registered: bool,
-            }
 
             /// A hook sink is the registry's own, so it is registered with no data of
             /// its own and has nowhere but here to report from.
@@ -952,54 +748,49 @@ pub(crate) mod tests {
                 HOOK_CALLS.load(::core::sync::atomic::Ordering::Relaxed)
             }
 
-            unsafe fn driver_cb(_notification: &Notification, state: *mut Late) {
-                let state = &mut *state;
-                if state.registered {
-                    return;
-                }
-                state.registered = true;
-                events_add_hook_event(NAME.as_ptr(), |context| hook_cb(context));
-                state.known_when_registered = events_is_hook_event(NAME.as_ptr());
-            }
-
             let _registry = registry_turn();
             HOOK_CALLS.store(0, ::core::sync::atomic::Ordering::Relaxed);
-            unsafe {
-                let mut state = Late {
-                    registered: false,
-                    known_when_registered: false,
-                };
-                let data = &raw mut state;
-                let driver = events_add_sink(NAME.as_ptr(), move |notification| driver_cb(notification, data));
+            let registered = Rc::new(Cell::new(false));
+            let known = Rc::new(Cell::new(false));
+            let driver = Events::new(&_registry._core).add_sink(NAME.to_bytes(), {
+                let registered = Rc::clone(&registered);
+                let known = Rc::clone(&known);
+                move |context| {
+                    if registered.replace(true) {
+                        return;
+                    }
+                    let events = Events::new(context.core());
+                    events.add_hook_event(NAME.to_bytes(), |context| hook_cb(context));
+                    known.set(events.is_hook_event(NAME.to_bytes()));
+                }
+            });
 
-                fire(NAME);
-                assert!(state.known_when_registered, "a hook event was not answerable for until the fire ended",);
-                assert_eq!(hook_calls(), 0, "a hook registered mid-fire was called by that fire",);
+            fire(&_registry._core, NAME);
+            assert!(known.get(), "a hook event was not answerable for until the fire ended",);
+            assert_eq!(hook_calls(), 0, "a hook registered mid-fire was called by that fire",);
 
-                fire(NAME);
-                assert_eq!(hook_calls(), 1, "a hook registered mid-fire missed the next fire",);
+            fire(&_registry._core, NAME);
+            assert_eq!(hook_calls(), 1, "a hook registered mid-fire missed the next fire",);
 
-                events_remove_sink(driver);
-            }
+            Events::new(&_registry._core).remove_sink(driver);
         }
 
         /// A repeated startup registration must not add sinks a second time.
         #[test]
         fn building_the_table_hooks_again_adds_nothing() {
             let _registry = registry_turn();
-            unsafe {
-                hooks_build_events();
-                let after_first = hook_state(TABLE_HOOK);
-                assert_eq!(after_first.0, true, "a table hook is not a hook event");
-                assert_eq!(after_first.1, 1, "a table hook was registered twice");
+            let events = Events::new(&_registry._core);
+            events.build_hooks();
+            let after_first = hook_state(&_registry._core, TABLE_HOOK);
+            assert!(after_first.0, "a table hook is not a hook event");
+            assert_eq!(after_first.1, 1, "a table hook was registered twice");
 
-                hooks_build_events();
-                assert_eq!(
-                    hook_state(TABLE_HOOK),
-                    after_first,
-                    "rebuilding the table hooks registered them again",
-                );
-            }
+            events.build_hooks();
+            assert_eq!(
+                hook_state(&_registry._core, TABLE_HOOK),
+                after_first,
+                "rebuilding the table hooks registered them again",
+            );
         }
 
         #[test]
@@ -1009,16 +800,18 @@ pub(crate) mod tests {
             let registry = registry_turn();
             HELD.reset();
             OWNED.reset();
-            let held = unsafe {
-                hooks_add_event(c"held-hook".as_ptr());
-                hooks_add_event(c"owned-hook".as_ptr());
-                events_registry(|registry| {
-                    registry.sinks[0].drop_witness = Some(&HELD);
-                    registry.sinks[1].drop_witness = Some(&OWNED);
-                    registry
-                        .sinks
-                        .remove(0)
-                })
+            let held = {
+                Events::new(&registry._core).add_hook(b"held-hook");
+                Events::new(&registry._core).add_hook(b"owned-hook");
+                registry
+                    ._core
+                    .with_event_registry(|registry| {
+                        registry.sinks[0].drop_witness = Some(&HELD);
+                        registry.sinks[1].drop_witness = Some(&OWNED);
+                        registry
+                            .sinks
+                            .remove(0)
+                    })
             };
             assert!(!HELD.dropped());
             drop(registry);
@@ -1047,13 +840,12 @@ pub(crate) mod tests {
         //! child under the shared allocation interposer, which refuses exactly the one
         //! reservation under test.
 
-        use std::ffi::CString;
+        use std::ffi::{CStr, CString};
         use std::mem::size_of;
         use std::path::Path;
         use std::process::Output;
 
         use crate::app::log::{log_add_level, log_open};
-        use crate::events::hooks::hooks_add_event;
         use crate::platform::alloc_failure_harness::{
             arm_interposer, assert_timestamped_fatal, child_log, compile_interposer, new_run_root, run_child,
         };
@@ -1309,21 +1101,19 @@ pub(crate) mod tests {
                 Site::Room | Site::Sink => SHORT_NAME,
             };
 
-            unsafe {
-                arm_interposer();
-                match entry {
-                    Entry::AddSink => {
-                        let sink = events_add_sink(name.as_ptr(), |context| idle_cb(context));
-                        std::fs::write(PROCEEDED, b"1").expect("failed to record sink allocation progress");
-                        events_remove_sink(sink);
-                    }
-                    Entry::AddHookEvent => {
-                        // A hook event is the registry's own, so there is no handle to
-                        // give back and nothing else was allocated to account for.
-                        hooks_add_event(name.as_ptr());
-                        std::fs::write(PROCEEDED, b"1")
-                            .expect("failed to record hook event allocation progress");
-                    }
+            arm_interposer();
+            match entry {
+                Entry::AddSink => {
+                    let sink =
+                        Events::new(&_registry._core).add_sink(name.to_bytes(), |context| idle_cb(context));
+                    std::fs::write(PROCEEDED, b"1").expect("failed to record sink allocation progress");
+                    Events::new(&_registry._core).remove_sink(sink);
+                }
+                Entry::AddHookEvent => {
+                    // A hook event is the registry's own, so there is no handle to
+                    // give back and nothing else was allocated to account for.
+                    Events::new(&_registry._core).add_hook(name.to_bytes());
+                    std::fs::write(PROCEEDED, b"1").expect("failed to record hook event allocation progress");
                 }
             }
         }

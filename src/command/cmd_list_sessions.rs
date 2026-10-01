@@ -1,8 +1,6 @@
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_get_args};
-use crate::format::{FormatTree, format_true};
-use crate::platform::bytes::build_c_string_or_fatal;
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::format::{FormatContext, FormatTree, format_true};
 use crate::ui::sort::{SortCriteria, SortOrder, sort_get_sessions, sort_order_from_string};
-use std::ptr;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::{CommandEntry, CommandTargetSpec};
@@ -24,28 +22,22 @@ pub static cmd_list_sessions_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_list_sessions_exec,
 };
-unsafe fn cmd_list_sessions_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain alive and immutable for this synchronous handler.
-    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
-    let mut sort_crit = SortCriteria {
+fn cmd_list_sessions_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
+    let criteria = SortCriteria {
         order: match arguments.get(b'O') {
-            Some(value) => {
-                sort_order_from_string(build_c_string_or_fatal(|output| output.bytes(value)).as_ptr())
-            }
-            None => sort_order_from_string(ptr::null()),
+            Some(value) => sort_order_from_string(value),
+            None => sort_order_from_string(b""),
         },
         reversed: arguments.flag_count(b'r') as i32,
-        order_seq: ptr::null_mut(),
+        order_seq: &[],
     };
     let template: &[u8] = match arguments.get(b'F') {
         Some(template) => template,
         None => LIST_SESSIONS_TEMPLATE,
     };
     let filter = arguments.get(b'f');
-    if sort_crit
+    if criteria
         .order
         .0
         == SortOrder::SORT_END.0
@@ -55,22 +47,23 @@ unsafe fn cmd_list_sessions_exec(
         return Err(CmdError);
     }
     let core = ctx.core();
-    let sessions = sort_get_sessions(&raw mut sort_crit);
-    for (i, session) in sessions
+    let sessions = sort_get_sessions(core, &criteria);
+    for (line_number, key) in sessions
         .into_iter()
         .enumerate()
     {
-        // Confirm the key after the previous expand; format_defaults still takes the sort address.
-        let Some(key) = (*session).key else { continue };
-        let live = core.with_registry(|registry| matches!(registry.session(key), Some(_)));
+        let live = core.with_registry(|registry| {
+            registry
+                .session(key)
+                .is_some()
+        });
         if !live {
             continue;
         }
-        let mut ft = FormatTree::new(ctx.core_handle(), ctx.client(), ctx.item_id(), 0, 0);
-        ft.add(b"line", |value| write!(value, "{i}"));
-        ft.defaults(ctx.client(), session, ptr::null_mut(), ptr::null_mut());
-        // SAFETY: format_defaults has returned, so this is the only live tree reference.
-        let tree = &mut *ft;
+        let mut tree =
+            FormatTree::new_for_keys(core, FormatContext::Jobs, ctx.client_key(), ctx.item_id(), 0, 0);
+        tree.add(b"line", |value| write!(value, "{line_number}"));
+        tree.defaults_by_key(ctx.client_key(), Some(key), None, None);
         let visible = if let Some(filter) = filter {
             format_true(&tree.expand(filter))
         } else {

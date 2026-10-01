@@ -1,28 +1,26 @@
+use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
-pub use crate::app::server_client::Client;
 use crate::command::arguments::ArgValue;
-use crate::command::cmd::{CmdList, cmd_get_alias, cmd_parse};
+use crate::command::cmd::{CmdList, Command, cmd_get_alias};
+use crate::command::cmd_find::FindFlags;
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_find::{FindFlags, cmd_find_from_client, cmd_find_valid_state};
 use crate::command::cmd_queue::{QueueItemId, QueueState, cmdq_get_command};
+use crate::command::command_queues::CommandQueues;
 use crate::format::{FormatTree, format_true};
+use crate::platform::account;
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes};
-pub use crate::platform::libc_bindings::{EOF, wchar_t};
-use crate::platform::libc_bindings::{getpwnam, getpwuid, getuid, wctomb};
+use crate::platform::ctype;
+pub use crate::platform::libc_bindings::EOF;
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
+use std::mem;
 use std::rc::Rc;
-use std::{mem, ptr};
 
+use crate::mux::model::ClientKey;
 use bstr::BString;
-
-macro_rules! borrowed_c_str {
-    ($pointer:expr $(,)?) => {
-        CStr::from_ptr($pointer)
-    };
-}
+use smallvec::SmallVec;
 
 /// Why a parse failed: its first diagnostic, `file:line: message` when the
 /// input names a file. The text ends at its first NUL, as the C string the
@@ -35,6 +33,18 @@ impl ParseError {
     pub fn message(&self) -> &CStr {
         &self.0
     }
+
+    /// Status-line diagnostics capitalize only the first ASCII byte, as tmux did.
+    pub(crate) fn capitalized_message(&self) -> Vec<u8> {
+        let mut message = self
+            .0
+            .as_bytes()
+            .to_vec();
+        if let Some(first) = message.first_mut() {
+            *first = first.to_ascii_uppercase();
+        }
+        message
+    }
 }
 
 impl From<ParseError> for CString {
@@ -44,28 +54,50 @@ impl From<ParseError> for CString {
     }
 }
 
-#[derive(Copy, Clone)]
-#[repr(C)]
+#[derive(Clone, Default)]
 pub struct CommandParseInput {
     pub flags: i32,
-    pub file: *const ::core::ffi::c_char,
+    pub file: Option<BString>,
     pub line: u32,
     pub queue_item: Option<(crate::app::core::CoreHandle, QueueItemId)>,
-    pub c: *mut Client,
+    pub client: Option<ClientKey>,
+    pub core: Option<crate::app::core::CoreHandle>,
     pub fs: FindState,
 }
 
-/// No flags, file, item, client or target: what callers passing no input get.
-impl Default for CommandParseInput {
-    fn default() -> Self {
-        CommandParseInput {
-            flags: 0,
-            file: ptr::null(),
-            line: 0,
-            queue_item: None,
-            c: ptr::null_mut(),
-            fs: FindState::default(),
+/// Borrowed parser context over owned source bytes and registry keys.
+/// Only flags and the source line are written back to that public input.
+struct ParserInput<'a> {
+    flags: i32,
+    file: Option<&'a [u8]>,
+    line: u32,
+    queue_item: Option<QueueItemId>,
+    client: Option<ClientKey>,
+    target: FindState,
+    core: &'a CoreState,
+}
+
+impl<'a> ParserInput<'a> {
+    fn new(core: &'a CoreState, input: &'a CommandParseInput) -> Self {
+        let file = input
+            .file
+            .as_ref()
+            .map(|file| c_string_bytes(file));
+        Self {
+            flags: input.flags,
+            file,
+            line: input.line,
+            queue_item: input
+                .queue_item
+                .map(|(_, item)| item),
+            client: input.client,
+            target: input.fs,
+            core,
         }
+    }
+
+    fn core(&self) -> &'a CoreState {
+        self.core
     }
 }
 /// One command as the grammar read it, before its name is looked up: the
@@ -87,7 +119,7 @@ impl ParseCommand {
 
 /// One word of a [`ParseCommand`].
 enum ParseArgument {
-    String(CString),
+    String(BString),
     /// A `{ }` block, built into a command list along with its command.
     Commands(Vec<ParseCommand>),
     /// A command list an argv already held (`cmd_parse_from_arguments`).
@@ -167,11 +199,12 @@ enum ParseSource<'a> {
 }
 
 /// The state of one parse, owned by the call that runs it.
-struct ParseContext<'a> {
+struct ParseContext<'a, 'input> {
     source: ParseSource<'a>,
+    file: Option<&'input [u8]>,
     /// The caller's input: the lexer advances its line, the actions read the
     /// flags, client, item and target.
-    input: &'a mut CommandParseInput,
+    input: &'a mut ParserInput<'input>,
     /// The last token was a `%` keyword, so `#{` starts a format.
     condition: bool,
     /// The last token ended a line; the line count moves on at the next.
@@ -194,7 +227,7 @@ enum ParseValue {
     /// A symbol that carries no value.
     #[default]
     None,
-    Token(CString),
+    Token(BString),
     /// Built right to left: the grammar's `arguments` rule is right-recursive.
     Arguments(VecDeque<ParseArgument>),
     Argument(ParseArgument),
@@ -236,45 +269,9 @@ pub type yytype_int8 = i8;
 #[allow(non_camel_case_types)]
 pub struct yysymbol_kind_t(pub i32);
 impl yysymbol_kind_t {
-    pub const YYSYMBOL_YYEMPTY: Self = Self(-2);
     pub const YYSYMBOL_YYEOF: Self = Self(0);
     pub const YYSYMBOL_YYerror: Self = Self(1);
     pub const YYSYMBOL_YYUNDEF: Self = Self(2);
-    pub const YYSYMBOL_ERROR: Self = Self(3);
-    pub const YYSYMBOL_HIDDEN: Self = Self(4);
-    pub const YYSYMBOL_IF: Self = Self(5);
-    pub const YYSYMBOL_ELSE: Self = Self(6);
-    pub const YYSYMBOL_ELIF: Self = Self(7);
-    pub const YYSYMBOL_ENDIF: Self = Self(8);
-    pub const YYSYMBOL_FORMAT: Self = Self(9);
-    pub const YYSYMBOL_TOKEN: Self = Self(10);
-    pub const YYSYMBOL_EQUALS: Self = Self(11);
-    pub const YYSYMBOL_12_n_: Self = Self(12);
-    pub const YYSYMBOL_13_: Self = Self(13);
-    pub const YYSYMBOL_14_: Self = Self(14);
-    pub const YYSYMBOL_15_: Self = Self(15);
-    pub const YYSYMBOL_YYACCEPT: Self = Self(16);
-    pub const YYSYMBOL_lines: Self = Self(17);
-    pub const YYSYMBOL_statements: Self = Self(18);
-    pub const YYSYMBOL_statement: Self = Self(19);
-    pub const YYSYMBOL_format: Self = Self(20);
-    pub const YYSYMBOL_expanded: Self = Self(21);
-    pub const YYSYMBOL_optional_assignment: Self = Self(22);
-    pub const YYSYMBOL_assignment: Self = Self(23);
-    pub const YYSYMBOL_hidden_assignment: Self = Self(24);
-    pub const YYSYMBOL_if_open: Self = Self(25);
-    pub const YYSYMBOL_if_else: Self = Self(26);
-    pub const YYSYMBOL_if_elif: Self = Self(27);
-    pub const YYSYMBOL_if_close: Self = Self(28);
-    pub const YYSYMBOL_condition: Self = Self(29);
-    pub const YYSYMBOL_elif: Self = Self(30);
-    pub const YYSYMBOL_commands: Self = Self(31);
-    pub const YYSYMBOL_command: Self = Self(32);
-    pub const YYSYMBOL_condition1: Self = Self(33);
-    pub const YYSYMBOL_elif1: Self = Self(34);
-    pub const YYSYMBOL_arguments: Self = Self(35);
-    pub const YYSYMBOL_argument: Self = Self(36);
-    pub const YYSYMBOL_argument_statements: Self = Self(37);
 }
 #[allow(non_camel_case_types)]
 pub type yy_state_fast_t = i32;
@@ -301,14 +298,10 @@ pub const EQUALS: i32 = 266;
 /// Builds one parser diagnostic: `file:line: message` with a file, otherwise
 /// just `message`, the bytes the C `xasprintf` path produced (see
 /// [`build_c_string_or_fatal`] for the NUL cut and the fatal allocation).
-unsafe fn cmd_parse_get_error(
-    file: *const ::core::ffi::c_char,
-    line: u32,
-    build: impl FnOnce(&mut ByteWriter),
-) -> ParseError {
+fn cmd_parse_get_error(file: Option<&[u8]>, line: u32, build: impl FnOnce(&mut ByteWriter)) -> ParseError {
     ParseError(build_c_string_or_fatal(|writer| {
-        if !file.is_null() {
-            writer.bytes(borrowed_c_str!(file).to_bytes());
+        if let Some(file) = file {
+            writer.bytes(c_string_bytes(file));
             write!(writer, ":{line}: ");
         }
         build(writer);
@@ -317,27 +310,26 @@ unsafe fn cmd_parse_get_error(
 
 /// Under `CMD_PARSE_VERBOSE`, prints one line's commands to the item that
 /// asked for the parse.
-unsafe fn cmd_parse_print_commands(input: &CommandParseInput, list: &CmdList) {
-    let Some((core, item)) = input.queue_item else {
-        return;
-    };
-    if input.flags & CMD_PARSE_VERBOSE == 0 {
-        return;
+impl ParserInput<'_> {
+    fn print_commands(&self, list: &CmdList) {
+        let Some(item) = self.queue_item else {
+            return;
+        };
+        if self.flags & CMD_PARSE_VERBOSE == 0 {
+            return;
+        }
+        let printed = list.print(0);
+        CommandQueues::new(self.core())
+            .item(item)
+            .print_fmt(|message| {
+                if let Some(file) = self.file {
+                    message.bytes(file);
+                    message.bytes(b":");
+                }
+                write!(message, "{}: ", self.line);
+                message.bytes(c_string_bytes(&printed));
+            });
     }
-    let printed = list.print(0);
-    core.state()
-        .queue_item(item)
-        .print_fmt(|message| {
-            if !input
-                .file
-                .is_null()
-            {
-                message.bytes(borrowed_c_str!(input.file).to_bytes());
-                message.bytes(b":");
-            }
-            write!(message, "{}: ", input.line);
-            message.bytes(c_string_bytes(&printed));
-        });
 }
 pub const YYFINAL: i32 = 20;
 pub const YYLAST: i32 = 104;
@@ -613,40 +605,24 @@ static yytranslate: [yytype_int8; 267] = [
     11 as yytype_int8,
 ];
 /// Parses `source` into commands, or gives the first diagnostic.
-unsafe fn cmd_parse_run_parser(
-    source: ParseSource,
-    input: &mut CommandParseInput,
-) -> Result<Vec<ParseCommand>, ParseError> {
-    let mut context = ParseContext::new(source, input);
-    if !context.yyparse() {
-        // Every path that rejects the input records a diagnostic first.
-        return Err(context
-            .error
-            .expect("a rejected parse has a diagnostic"));
+impl<'a, 'input> ParseContext<'a, 'input> {
+    fn parse(
+        source: ParseSource<'a>,
+        input: &'a mut ParserInput<'input>,
+    ) -> Result<Vec<ParseCommand>, ParseError> {
+        let mut context = Self::new(source, input);
+        if !context.parse_tokens() {
+            // Every path that rejects the input records a diagnostic first.
+            return Err(context
+                .error
+                .expect("a rejected parse has a diagnostic"));
+        }
+        Ok(context
+            .commands
+            .unwrap_or_default())
     }
-    Ok(context
-        .commands
-        .unwrap_or_default())
-}
-unsafe fn cmd_parse_do_file(
-    file: &mut FileInput,
-    input: &mut CommandParseInput,
-) -> Result<Vec<ParseCommand>, ParseError> {
-    cmd_parse_run_parser(ParseSource::File(file), input)
 }
 pub const YYPACT_NINF: i32 = -32;
-unsafe fn cmd_parse_do_buffer(
-    bytes: &[u8],
-    input: &mut CommandParseInput,
-) -> Result<Vec<ParseCommand>, ParseError> {
-    cmd_parse_run_parser(
-        ParseSource::Buffer {
-            bytes,
-            offset: 0,
-        },
-        input,
-    )
-}
 static yypact: [yytype_int8; 75] = [
     49 as yytype_int8,
     3 as yytype_int8,
@@ -741,7 +717,7 @@ fn cmd_parse_log_commands(commands: &[ParseCommand], prefix: &[u8]) {
                     crate::log_debug!(
                         "{} {command_index}:{argument_index}: {}",
                         LogBytes(prefix),
-                        LogBytes(string.as_bytes())
+                        LogBytes(string)
                     );
                 }
                 ParseArgument::Commands(block) => {
@@ -866,46 +842,50 @@ static yypgoto: [yytype_int8; 22] = [
 ///
 /// The alias is parsed on its own; the command's other words are added to
 /// its last command, and aliases are not expanded again inside it.
-unsafe fn cmd_parse_expand_alias(
-    command: &mut ParseCommand,
-    input: &mut CommandParseInput,
-) -> Option<Result<CmdList, ParseError>> {
-    if input.flags & CMD_PARSE_NOALIAS != 0 {
-        return None;
-    }
-    // A command without a name word builds to nothing.
-    let Some(ParseArgument::String(name)) = command
-        .arguments
-        .first()
-    else {
-        return Some(Ok(CmdList::new()));
-    };
-    let alias_text = cmd_get_alias(name.as_bytes())?;
-    crate::log_debug!(
-        "cmd_parse_expand_alias: {} alias {} = {}",
-        input.line,
-        LogBytes(name.as_bytes()),
-        LogBytes(alias_text.to_bytes())
-    );
-    let parsed = cmd_parse_do_buffer(alias_text.to_bytes(), input);
-    let mut commands = match parsed {
-        Ok(commands) => commands,
-        Err(error) => return Some(Err(error)),
-    };
-    let Some(last) = commands.last_mut() else {
-        return Some(Ok(CmdList::new()));
-    };
-    last.arguments
-        .extend(
-            command
-                .arguments
-                .drain(1..),
+impl ParseCommand {
+    fn expand_alias(&mut self, input: &mut ParserInput<'_>) -> Option<Result<CmdList, ParseError>> {
+        if input.flags & CMD_PARSE_NOALIAS != 0 {
+            return None;
+        }
+        // A command without a name word builds to nothing.
+        let Some(ParseArgument::String(name)) = self
+            .arguments
+            .first()
+        else {
+            return Some(Ok(CmdList::new(input.core())));
+        };
+        let alias_text = cmd_get_alias(input.core(), name)?;
+        crate::log_debug!(
+            "cmd_parse_expand_alias: {} alias {} = {}",
+            input.line,
+            LogBytes(name),
+            LogBytes(&alias_text)
         );
-    cmd_parse_log_commands(&commands, b"cmd_parse_expand_alias");
-    input.flags |= CMD_PARSE_NOALIAS;
-    let built = cmd_parse_build_commands(commands, input);
-    input.flags &= !CMD_PARSE_NOALIAS;
-    Some(built)
+        let parsed = ParseContext::parse(
+            ParseSource::Buffer {
+                bytes: &alias_text,
+                offset: 0,
+            },
+            input,
+        );
+        let mut commands = match parsed {
+            Ok(commands) => commands,
+            Err(error) => return Some(Err(error)),
+        };
+        let Some(last) = commands.last_mut() else {
+            return Some(Ok(CmdList::new(input.core())));
+        };
+        last.arguments
+            .extend(
+                self.arguments
+                    .drain(1..),
+            );
+        cmd_parse_log_commands(&commands, b"cmd_parse_expand_alias");
+        input.flags |= CMD_PARSE_NOALIAS;
+        let built = input.build_commands(commands);
+        input.flags &= !CMD_PARSE_NOALIAS;
+        Some(built)
+    }
 }
 static yydefgoto: [yytype_int8; 22] = [
     0 as yytype_int8,
@@ -1197,34 +1177,33 @@ static yyr1: [yytype_int8; 48] = [
 ];
 /// The list holding `command` (or what its alias expands to), with each
 /// `{ }` argument built into a list of its own.
-unsafe fn cmd_parse_build_command(
-    mut command: ParseCommand,
-    input: &mut CommandParseInput,
-) -> Result<CmdList, ParseError> {
-    if let Some(expanded) = cmd_parse_expand_alias(&mut command, input) {
-        return expanded;
-    }
-    let mut values = Vec::with_capacity(
-        command
-            .arguments
-            .len(),
-    );
-    for argument in command.arguments {
-        values.push(match argument {
-            ParseArgument::String(string) => ArgValue::String(BString::from(string.into_bytes())),
-            ParseArgument::Commands(block) => ArgValue::from(Rc::new(cmd_parse_build_commands(block, input)?)),
-            ParseArgument::ParsedCommands(list) => ArgValue::from(list),
-        });
-    }
-    let parsed = match cmd_parse(&values, input.file, input.line, input.flags) {
-        Ok(parsed) => parsed,
-        Err(cause) => {
-            return Err(cmd_parse_get_error(input.file, input.line, |message| message.bytes(&cause)));
+impl ParseCommand {
+    fn build(mut self, input: &mut ParserInput<'_>) -> Result<CmdList, ParseError> {
+        if let Some(expanded) = self.expand_alias(input) {
+            return expanded;
         }
-    };
-    let mut list = CmdList::new();
-    list.append(parsed);
-    Ok(list)
+        let mut values = Vec::with_capacity(
+            self.arguments
+                .len(),
+        );
+        for argument in self.arguments {
+            values.push(match argument {
+                ParseArgument::String(string) => ArgValue::String(string),
+                ParseArgument::Commands(block) => ArgValue::from(Rc::new(input.build_commands(block)?)),
+                ParseArgument::ParsedCommands(list) => ArgValue::from(list),
+            });
+        }
+        let file = input.file;
+        let parsed = match Command::parse(&values, file, input.line, input.flags) {
+            Ok(parsed) => parsed,
+            Err(cause) => {
+                return Err(cmd_parse_get_error(file, input.line, |message| message.bytes(&cause)));
+            }
+        };
+        let mut list = CmdList::new(input.core());
+        list.append(parsed);
+        Ok(list)
+    }
 }
 static yyr2: [yytype_int8; 48] = [
     0 as yytype_int8,
@@ -1278,110 +1257,126 @@ static yyr2: [yytype_int8; 48] = [
 ];
 /// Builds the parsed commands into one list. Unless `CMD_PARSE_ONEGROUP` is
 /// set, each source line's commands form a group of their own.
-unsafe fn cmd_parse_build_commands(
-    commands: Vec<ParseCommand>,
-    input: &mut CommandParseInput,
-) -> Result<CmdList, ParseError> {
-    if commands.is_empty() {
-        return Ok(CmdList::new());
-    }
-    cmd_parse_log_commands(&commands, b"cmd_parse_build_commands");
-    let mut result = CmdList::new();
-    // The line being built and the commands read from it so far.
-    let mut line = None;
-    let mut current: Option<CmdList> = None;
-    for command in commands {
-        if input.flags & CMD_PARSE_ONEGROUP == 0
-            && line != Some(command.line)
-            && let Some(mut finished) = current.take()
-        {
-            cmd_parse_print_commands(input, &finished);
-            result.move_from(&mut finished);
+impl ParserInput<'_> {
+    fn build_commands(&mut self, commands: Vec<ParseCommand>) -> Result<CmdList, ParseError> {
+        if commands.is_empty() {
+            return Ok(CmdList::new(self.core()));
         }
-        let group = current.get_or_insert_with(CmdList::new);
-        input.line = command.line;
-        line = Some(command.line);
-        group.append_all(&mut cmd_parse_build_command(command, input)?);
+        cmd_parse_log_commands(&commands, b"cmd_parse_build_commands");
+        let mut result = CmdList::new(self.core());
+        // The line being built and the commands read from it so far.
+        let mut line = None;
+        let mut current: Option<CmdList> = None;
+        for command in commands {
+            if self.flags & CMD_PARSE_ONEGROUP == 0
+                && line != Some(command.line)
+                && let Some(mut finished) = current.take()
+            {
+                self.print_commands(&finished);
+                result.move_from(self.core(), &mut finished);
+            }
+            let group = current.get_or_insert_with(|| CmdList::new(self.core()));
+            self.line = command.line;
+            line = Some(command.line);
+            group.append_all(&mut command.build(self)?);
+        }
+        if let Some(mut finished) = current {
+            self.print_commands(&finished);
+            result.move_from(self.core(), &mut finished);
+        }
+        crate::log_debug!("cmd_parse_build_commands: {}", LogBytes(c_string_bytes(&result.print(0))));
+        Ok(result)
     }
-    if let Some(mut finished) = current {
-        cmd_parse_print_commands(input, &finished);
-        result.move_from(&mut finished);
-    }
-    crate::log_debug!("cmd_parse_build_commands: {}", LogBytes(c_string_bytes(&result.print(0))));
-    Ok(result)
 }
 /// Parses a whole config file, reading it as `getc` read a `FILE` (see
 /// [`FileInput`]). The file is closed when the parse is done.
-pub unsafe fn cmd_parse_from_file(file: File, pi: *mut CommandParseInput) -> Result<Rc<CmdList>, ParseError> {
-    with_input(pi.as_mut(), |input| {
-        let commands = cmd_parse_do_file(&mut FileInput::new(file), input)?;
-        Ok(Rc::new(cmd_parse_build_commands(commands, input)?))
+pub fn cmd_parse_from_file(
+    core: &CoreState,
+    file: File,
+    input: &mut CommandParseInput,
+) -> Result<Rc<CmdList>, ParseError> {
+    with_input(core, Some(input), |input| {
+        let commands = ParseContext::parse(ParseSource::File(&mut FileInput::new(file)), input)?;
+        Ok(Rc::new(input.build_commands(commands)?))
     })
 }
 
 /// Runs `parse` on the caller's input, or on a default one when there is none.
-fn with_input<T>(input: Option<&mut CommandParseInput>, parse: impl FnOnce(&mut CommandParseInput) -> T) -> T {
-    match input {
-        Some(input) => parse(input),
-        None => parse(&mut CommandParseInput::default()),
-    }
+fn with_input<T>(
+    core: &CoreState,
+    input: Option<&mut CommandParseInput>,
+    parse: impl FnOnce(&mut ParserInput<'_>) -> T,
+) -> T {
+    let mut default_input = CommandParseInput::default();
+    let input = input.unwrap_or(&mut default_input);
+    let (result, flags, line) = {
+        let mut parser_input = ParserInput::new(core, input);
+        let result = parse(&mut parser_input);
+        (result, parser_input.flags, parser_input.line)
+    };
+    input.flags = flags;
+    input.line = line;
+    result
 }
 
 impl CmdList {
     /// Parses command text as one group, using a default input when none is supplied.
-    pub fn parse(text: &[u8], input: Option<&mut CommandParseInput>) -> Result<Rc<Self>, ParseError> {
+    pub fn parse(
+        core: &CoreState,
+        text: &[u8],
+        input: Option<&mut CommandParseInput>,
+    ) -> Result<Rc<Self>, ParseError> {
         let text = c_string_bytes(text);
-        with_input(input, |input| {
+        with_input(core, input, |input| {
             input.flags |= CMD_PARSE_ONEGROUP;
-            // SAFETY: the translated parser still reaches raw fields owned by
-            // `CommandParseInput`; `text` and `input` stay live for this call.
-            unsafe { cmd_parse_buffer(text, input) }
+            input.parse_buffer(text)
         })
     }
 }
 
-/// Parses `s` and queues its commands after `after`.
-pub unsafe fn cmd_parse_and_insert(
-    s: *const ::core::ffi::c_char,
-    pi: *mut CommandParseInput,
-    after: QueueItemId,
-    state: Option<Rc<QueueState>>,
-) -> Result<(), ParseError> {
-    let list = CmdList::parse(borrowed_c_str!(s).to_bytes(), pi.as_mut())?;
-    let core = crate::app::core::current_core().state();
-    core.insert_after(after, cmdq_get_command(list, state));
-    Ok(())
-}
 pub const YYINITDEPTH: i32 = 200;
 
 /// Parses `s` and queues its commands at the end of `c`'s queue.
-pub unsafe fn cmd_parse_and_append(
-    s: *const ::core::ffi::c_char,
-    pi: *mut CommandParseInput,
-    c: *mut Client,
+pub fn cmd_parse_and_append(
+    core: &CoreState,
+    text: &[u8],
+    input: Option<&mut CommandParseInput>,
+    client: Option<ClientKey>,
     state: Option<Rc<QueueState>>,
 ) -> Result<(), ParseError> {
-    let list = CmdList::parse(borrowed_c_str!(s).to_bytes(), pi.as_mut())?;
-    let core = crate::app::core::current_core().state();
-    core.append(c, cmdq_get_command(list, state));
-    Ok(())
+    let text = c_string_bytes(text);
+    with_input(core, input, |input| {
+        input.flags |= CMD_PARSE_ONEGROUP;
+        let list = input.parse_buffer(text)?;
+        CommandQueues::new(input.core()).append(client, cmdq_get_command(list, state));
+        Ok(())
+    })
 }
 pub const YYMAXDEPTH: i32 = 10000;
 
 /// Parses config text held in memory.
-pub unsafe fn cmd_parse_from_buffer(
+pub fn cmd_parse_from_buffer(
+    core: &CoreState,
     bytes: &[u8],
-    pi: *mut CommandParseInput,
+    input: &mut CommandParseInput,
 ) -> Result<Rc<CmdList>, ParseError> {
-    with_input(pi.as_mut(), |input| cmd_parse_buffer(bytes, input))
+    with_input(core, Some(input), |input| input.parse_buffer(bytes))
 }
 
-unsafe fn cmd_parse_buffer(bytes: &[u8], input: &mut CommandParseInput) -> Result<Rc<CmdList>, ParseError> {
-    if bytes.is_empty() {
-        return Ok(Rc::new(CmdList::new()));
+impl ParserInput<'_> {
+    fn parse_buffer(&mut self, bytes: &[u8]) -> Result<Rc<CmdList>, ParseError> {
+        if bytes.is_empty() {
+            return Ok(Rc::new(CmdList::new(self.core())));
+        }
+        let commands = ParseContext::parse(
+            ParseSource::Buffer {
+                bytes,
+                offset: 0,
+            },
+            self,
+        )?;
+        Ok(Rc::new(self.build_commands(commands)?))
     }
-    let commands = cmd_parse_do_buffer(bytes, input)?;
-    Ok(Rc::new(cmd_parse_build_commands(commands, input)?))
 }
 /// What the parser does in a state with the current lookahead.
 enum ParserAction {
@@ -1398,7 +1393,7 @@ impl ParseValue {
         unreachable!("the grammar gives this symbol a {wanted} value")
     }
 
-    fn into_token(self) -> CString {
+    fn into_token(self) -> BString {
         match self {
             Self::Token(token) => token,
             _ => Self::wrong_kind("token"),
@@ -1449,11 +1444,14 @@ impl ParseValue {
 }
 
 /// The right-hand side values of a rule of length `N`, in grammar order.
-fn symbols<const N: usize>(right_hand_side: Vec<ParseValue>) -> [ParseValue; N] {
-    let Ok(symbols) = right_hand_side.try_into() else {
-        unreachable!("the rule length comes from yyr2");
-    };
-    symbols
+fn symbols<const N: usize>(right_hand_side: SmallVec<[ParseValue; 8]>) -> [ParseValue; N] {
+    assert_eq!(right_hand_side.len(), N, "the rule length comes from yyr2");
+    let mut values = right_hand_side.into_iter();
+    std::array::from_fn(|_| {
+        values
+            .next()
+            .expect("grammar rule has N symbols")
+    })
 }
 
 /// The commands of an `%if` chain: the `%if` branch if it held, else the
@@ -1493,10 +1491,12 @@ impl ElifBranch {
     }
 }
 
-impl<'a> ParseContext<'a> {
-    fn new(source: ParseSource<'a>, input: &'a mut CommandParseInput) -> Self {
+impl<'a, 'input> ParseContext<'a, 'input> {
+    fn new(source: ParseSource<'a>, input: &'a mut ParserInput<'input>) -> Self {
+        let file = input.file;
         ParseContext {
             source,
+            file,
             input,
             condition: false,
             end_of_line: false,
@@ -1510,7 +1510,7 @@ impl<'a> ParseContext<'a> {
 
     /// Records the first diagnostic. Later calls are ignored so the first
     /// error wins, matching the fixed tmux `yyerror`.
-    unsafe fn yyerror(&mut self, build: impl FnOnce(&mut ByteWriter)) {
+    fn record_error(&mut self, build: impl FnOnce(&mut ByteWriter)) {
         if self
             .error
             .is_some()
@@ -1518,8 +1518,7 @@ impl<'a> ParseContext<'a> {
             return;
         }
         self.error = Some(cmd_parse_get_error(
-            self.input
-                .file,
+            self.file,
             self.input
                 .line,
             build,
@@ -1538,7 +1537,7 @@ impl<'a> ParseContext<'a> {
     /// The `yyparse` skeleton bison generated, driven by its tables (D3).
     /// Returns whether the input was accepted; if not, the diagnostic is in
     /// `self.error`.
-    unsafe fn yyparse(&mut self) -> bool {
+    fn parse_tokens(&mut self) -> bool {
         // The state stack and, in step with it, the semantic values; state 0
         // has no symbol, so its value slot is empty.
         let mut states: Vec<yy_state_t> = Vec::with_capacity(YYINITDEPTH as usize);
@@ -1557,7 +1556,7 @@ impl<'a> ParseContext<'a> {
             states.push(state as yy_state_t);
             if states.len() >= stack_size {
                 if stack_size >= YYMAXDEPTH as usize {
-                    self.yyerror(|message| message.bytes(b"memory exhausted"));
+                    self.record_error(|message| message.bytes(b"memory exhausted"));
                     return false;
                 }
                 stack_size = (stack_size * 2).min(YYMAXDEPTH as usize);
@@ -1571,7 +1570,7 @@ impl<'a> ParseContext<'a> {
                 let base = yypact[state as usize] as i32;
                 if base != YYPACT_NINF {
                     if lookahead == YYEMPTY {
-                        (lookahead, lookahead_value) = self.yylex();
+                        (lookahead, lookahead_value) = self.next_token();
                     }
                     let token = if lookahead <= YYEOF {
                         lookahead = YYEOF;
@@ -1580,7 +1579,7 @@ impl<'a> ParseContext<'a> {
                         lookahead = YYUNDEF;
                         break 'decide ParserAction::Recover;
                     } else {
-                        yytranslate_token(lookahead)
+                        grammar_symbol(lookahead)
                     };
                     let index = base + token.0;
                     if (0..=YYLAST).contains(&index) && yycheck[index as usize] as i32 == token.0 {
@@ -1611,7 +1610,11 @@ impl<'a> ParseContext<'a> {
                 }
                 ParserAction::Reduce(rule) => {
                     let length = yyr2[rule] as usize;
-                    let right_hand_side = values.split_off(values.len() - length);
+                    // Grammar rules have at most eight symbols. Draining keeps the
+                    // semantic stack's allocation instead of splitting off a new Vec.
+                    let right_hand_side = values
+                        .drain(values.len() - length..)
+                        .collect();
                     states.truncate(states.len() - length);
                     let Ok(value) = self.reduce(rule, right_hand_side) else {
                         return false;
@@ -1631,7 +1634,7 @@ impl<'a> ParseContext<'a> {
                 }
                 ParserAction::SyntaxError => {
                     if error_status == 0 {
-                        self.yyerror(|message| message.bytes(b"syntax error"));
+                        self.record_error(|message| message.bytes(b"syntax error"));
                     }
                     if error_status == 3 {
                         // The lookahead after an error could not be used either.
@@ -1679,10 +1682,10 @@ impl<'a> ParseContext<'a> {
 
     /// Runs the semantic action of `rule` on its right-hand side, giving the
     /// value of its left-hand side. `Err` is the action's `YYABORT`.
-    unsafe fn reduce(
+    fn reduce(
         &mut self,
         rule: usize,
-        right_hand_side: Vec<ParseValue>,
+        right_hand_side: SmallVec<[ParseValue; 8]>,
     ) -> Result<ParseValue, GrammarAbort> {
         use ParseValue::{Argument, Arguments, Command, Commands, Elif, Flag, Token};
         let value = match rule {
@@ -1743,7 +1746,7 @@ impl<'a> ParseContext<'a> {
             17 => {
                 let [_, expanded] = symbols(right_hand_side);
                 let expanded = expanded.into_token();
-                let flag = format_true(expanded.as_bytes());
+                let flag = format_true(&expanded);
                 self.scopes
                     .push(flag);
                 Flag(flag)
@@ -1761,7 +1764,7 @@ impl<'a> ParseContext<'a> {
             19 => {
                 let [_, expanded] = symbols(right_hand_side);
                 let expanded = expanded.into_token();
-                let flag = format_true(expanded.as_bytes());
+                let flag = format_true(&expanded);
                 *self
                     .scopes
                     .last_mut()
@@ -1964,47 +1967,45 @@ impl<'a> ParseContext<'a> {
 
     /// Expands an `%if`/`%elif` format against the input's target, or the
     /// client's current one.
-    unsafe fn expand_format(&mut self, format: &CStr) -> CString {
+    fn expand_format(&mut self, format: &[u8]) -> BString {
+        let core = self
+            .input
+            .core();
         let client = self
             .input
-            .c;
+            .client;
         let mut found = FindState::default();
         let input_target = &self
             .input
-            .fs;
-        let target = if cmd_find_valid_state(input_target) != 0 {
+            .target;
+        let target = if input_target.is_valid(core) {
             input_target
         } else {
-            cmd_find_from_client(&mut found, client, FindFlags::empty());
+            found.fill_from_client(
+                core,
+                self.input
+                    .client,
+                FindFlags::empty(),
+            );
             &found
         };
-        let mut ft = match self
+        let mut tree = match self
             .input
             .queue_item
         {
-            Some((core, item)) => FormatTree::new(core, client, item, FORMAT_NONE, FORMAT_NOJOBS),
-            None => FormatTree::new_no_jobs(
-                crate::app::core::current_core(),
-                client,
-                None,
-                FORMAT_NONE,
-                FORMAT_NOJOBS,
-            ),
+            Some(item) => FormatTree::new(core, client, item, FORMAT_NONE, FORMAT_NOJOBS),
+            None => FormatTree::new_no_jobs(core, client, None, FORMAT_NONE, FORMAT_NOJOBS),
         };
-        ft.defaults(client, target.session(), target.winlink(), target.pane());
-        let expanded = ft.expand(format.to_bytes());
-        build_c_string_or_fatal(|output| output.bytes(&expanded))
+        tree.defaults(client, target.session_key(), target.winlink_key(), target.pane_key());
+        let expanded = tree.expand(format);
+        token_from_bytes(expanded.into())
     }
 
     /// Sets `NAME=value` in the global environment unless parsing only or
     /// inside an `%if` that is not taken at every level.
-    unsafe fn assign(&mut self, variable: CString, hidden: bool) -> Result<(), GrammarAbort> {
-        if variable
-            .as_bytes()
-            .len()
-            > CMD_PARSE_MAX_ENVIRON_LEN as usize
-        {
-            self.yyerror(|message| message.bytes(b"environment variable is too long"));
+    fn assign(&mut self, variable: BString, hidden: bool) -> Result<(), GrammarAbort> {
+        if variable.len() > CMD_PARSE_MAX_ENVIRON_LEN as usize {
+            self.record_error(|message| message.bytes(b"environment variable is too long"));
             return Err(GrammarAbort);
         }
         let parse_only = self
@@ -2018,18 +2019,20 @@ impl<'a> ParseContext<'a> {
                 .iter()
                 .all(|&taken| taken)
         {
-            let state = crate::app::core::current_core().state();
+            let state = self
+                .input
+                .core();
             state
                 .global_environment()
                 .borrow_mut()
-                .put(variable.as_bytes(), hidden);
+                .put(&variable, hidden);
         }
         Ok(())
     }
 }
 
 /// The grammar symbol of a lexer token code.
-fn yytranslate_token(code: i32) -> yysymbol_kind_t {
+fn grammar_symbol(code: i32) -> yysymbol_kind_t {
     if (0..=YYMAXUTOK).contains(&code) {
         yysymbol_kind_t(yytranslate[code as usize] as i32)
     } else {
@@ -2037,13 +2040,14 @@ fn yytranslate_token(code: i32) -> yysymbol_kind_t {
     }
 }
 /// Builds the commands an argv spells, as the client and `bind-key` pass them.
-pub unsafe fn cmd_parse_from_arguments(
+pub fn cmd_parse_from_arguments(
+    core: &CoreState,
     values: &[ArgValue],
-    pi: *mut CommandParseInput,
+    input: Option<&mut CommandParseInput>,
 ) -> Result<Rc<CmdList>, ParseError> {
-    with_input(pi.as_mut(), |input| {
+    with_input(core, input, |input| {
         let commands = cmd_parse_split_arguments(values, input.line);
-        Ok(Rc::new(cmd_parse_build_commands(commands, input)?))
+        Ok(Rc::new(input.build_commands(commands)?))
     })
 }
 
@@ -2065,7 +2069,7 @@ fn cmd_parse_split_arguments(values: &[ArgValue], line: u32) -> Vec<ParseCommand
                     }
                 }
                 if !end || !word.is_empty() {
-                    let word = CString::new(word).expect("a C string's bytes hold no NUL");
+                    let word = BString::from(word);
                     command
                         .arguments
                         .push(ParseArgument::String(word));
@@ -2099,7 +2103,7 @@ fn cmd_parse_split_arguments(values: &[ArgValue], line: u32) -> Vec<ParseCommand
 ///
 /// C asked `isdigit`/`isalnum`, which in the C locale and the UTF-8 locales
 /// tmux requires hold for ASCII bytes only.
-fn yylex_is_var(byte: u8, first: bool) -> bool {
+fn is_variable_byte(byte: u8, first: bool) -> bool {
     if first && byte.is_ascii_digit() {
         return false;
     }
@@ -2114,10 +2118,10 @@ fn is_delimiter(set: &[u8], character: i32) -> bool {
 }
 
 /// A lexed word as the C string the parser keeps: its bytes up to the first NUL.
-fn token_from_bytes(mut bytes: Vec<u8>) -> CString {
+fn token_from_bytes(mut bytes: Vec<u8>) -> BString {
     let length = c_string_bytes(&bytes).len();
     bytes.truncate(length);
-    CString::new(bytes).expect("cut before the first NUL")
+    BString::from(bytes)
 }
 
 /// Whether a word is `NAME=value` with a valid variable name.
@@ -2128,10 +2132,10 @@ fn is_assignment(word: &[u8]) -> bool {
     else {
         return false;
     };
-    yylex_is_var(word[0], true)
+    is_variable_byte(word[0], true)
         && word[1..equals]
             .iter()
-            .all(|&byte| yylex_is_var(byte, false))
+            .all(|&byte| is_variable_byte(byte, false))
 }
 
 const BACKSLASH: i32 = b'\\' as i32;
@@ -2148,9 +2152,9 @@ const SEMICOLON: i32 = b';' as i32;
 /// less the terminator and one spare byte.
 const NAME_LIMIT: usize = 1024 - 2;
 
-impl ParseContext<'_> {
+impl ParseContext<'_, '_> {
     /// The next input character, or `EOF`.
-    fn yylex_getc1(&mut self) -> i32 {
+    fn read_character(&mut self) -> i32 {
         match &mut self.source {
             ParseSource::File(file) => file.next_character(),
             ParseSource::Buffer {
@@ -2161,14 +2165,14 @@ impl ParseContext<'_> {
                     return EOF;
                 };
                 *offset += 1;
-                i32::from(byte as ::core::ffi::c_char)
+                i32::from(byte as i8)
             }
         }
     }
 
     /// Returns `character` to the input. A buffer steps back over whatever
     /// byte was there, but not before its start or for `EOF`.
-    fn yylex_ungetc(&mut self, character: i32) {
+    fn push_back(&mut self, character: i32) {
         match &mut self.source {
             ParseSource::File(file) => file.push_back(character),
             ParseSource::Buffer {
@@ -2185,13 +2189,13 @@ impl ParseContext<'_> {
     /// The next character with line continuations removed: a newline after
     /// an odd run of backslashes is dropped with one of them, and still
     /// counts as a line.
-    fn yylex_getc(&mut self) -> i32 {
+    fn read_continued_character(&mut self) -> i32 {
         if self.escapes != 0 {
             self.escapes -= 1;
             return BACKSLASH;
         }
         loop {
-            let character = self.yylex_getc1();
+            let character = self.read_character();
             if character == BACKSLASH {
                 self.escapes += 1;
             } else if character == NEWLINE && self.escapes % 2 == 1 {
@@ -2200,7 +2204,7 @@ impl ParseContext<'_> {
                 self.escapes -= 1;
             } else {
                 if self.escapes != 0 {
-                    self.yylex_ungetc(character);
+                    self.push_back(character);
                     self.escapes -= 1;
                     return BACKSLASH;
                 }
@@ -2210,7 +2214,7 @@ impl ParseContext<'_> {
     }
 
     /// The next token's code and, for `FORMAT`, `TOKEN` and `EQUALS`, its text.
-    unsafe fn yylex(&mut self) -> (i32, ParseValue) {
+    fn next_token(&mut self) -> (i32, ParseValue) {
         if self.end_of_line {
             self.input
                 .line += 1;
@@ -2218,7 +2222,7 @@ impl ParseContext<'_> {
         self.end_of_line = false;
         let condition = mem::take(&mut self.condition);
         loop {
-            let mut character = self.yylex_getc();
+            let mut character = self.read_continued_character();
             if character == EOF {
                 // The end of input is first reported as a newline.
                 if self.end_of_file {
@@ -2231,9 +2235,9 @@ impl ParseContext<'_> {
                 continue;
             }
             if character == CARRIAGE_RETURN {
-                character = self.yylex_getc();
+                character = self.read_continued_character();
                 if character != NEWLINE {
-                    self.yylex_ungetc(character);
+                    self.push_back(character);
                     character = CARRIAGE_RETURN;
                 }
             }
@@ -2246,15 +2250,15 @@ impl ParseContext<'_> {
             }
             if character == HASH {
                 // A comment, unless it starts a `%if` format.
-                let mut next = self.yylex_getc();
+                let mut next = self.read_continued_character();
                 if condition && next == OPEN_BRACE {
-                    return match self.yylex_format() {
+                    return match self.read_format() {
                         Ok(format) => (FORMAT, ParseValue::Token(format)),
                         Err(RejectedToken) => (ERROR, ParseValue::None),
                     };
                 }
                 while next != NEWLINE && next != EOF {
-                    next = self.yylex_getc();
+                    next = self.read_continued_character();
                 }
                 if next == NEWLINE {
                     self.input
@@ -2264,16 +2268,15 @@ impl ParseContext<'_> {
                 continue;
             }
             if character == b'%' as i32 {
-                let word = self.yylex_get_word(character);
+                let word = self.read_keyword(character);
                 let is_number = word
-                    .as_bytes()
                     .iter()
                     .all(|&byte| byte == b'%' || byte.is_ascii_digit());
                 if is_number {
                     return (TOKEN, ParseValue::Token(word));
                 }
                 self.condition = true;
-                let keyword = match word.as_bytes() {
+                let keyword = match word.as_slice() {
                     b"%hidden" => HIDDEN,
                     b"%if" => IF,
                     b"%else" => ELSE,
@@ -2283,42 +2286,42 @@ impl ParseContext<'_> {
                 };
                 return (keyword, ParseValue::None);
             }
-            let Ok(token) = self.yylex_token(character) else {
+            let Ok(token) = self.read_word(character) else {
                 return (ERROR, ParseValue::None);
             };
-            let code = if is_assignment(token.as_bytes()) { EQUALS } else { TOKEN };
+            let code = if is_assignment(&token) { EQUALS } else { TOKEN };
             return (code, ParseValue::Token(token));
         }
     }
 
     /// A `%` word: everything up to whitespace.
-    fn yylex_get_word(&mut self, first: i32) -> CString {
+    fn read_keyword(&mut self, first: i32) -> BString {
         let mut word = Vec::new();
         let mut character = first;
         loop {
             word.push(character as u8);
-            character = self.yylex_getc();
+            character = self.read_continued_character();
             if character == EOF || is_delimiter(b" \t\n", character) {
                 break;
             }
         }
-        self.yylex_ungetc(character);
+        self.push_back(character);
         let word = token_from_bytes(word);
-        crate::log_debug!("yylex_get_word: {}", LogBytes(word.as_bytes()));
+        crate::log_debug!("yylex_get_word: {}", LogBytes(&word));
         word
     }
 
     /// The rest of a `#{` format, braces balanced; it may not span lines.
-    fn yylex_format(&mut self) -> Result<CString, RejectedToken> {
+    fn read_format(&mut self) -> Result<BString, RejectedToken> {
         let mut format = b"#{".to_vec();
         let mut brackets = 1;
         loop {
-            let mut character = self.yylex_getc();
+            let mut character = self.read_continued_character();
             if character == EOF || character == NEWLINE {
                 return Err(RejectedToken);
             }
             if character == HASH {
-                character = self.yylex_getc();
+                character = self.read_continued_character();
                 if character == EOF || character == NEWLINE {
                     return Err(RejectedToken);
                 }
@@ -2336,20 +2339,20 @@ impl ParseContext<'_> {
             format.push(character as u8);
         }
         let format = token_from_bytes(format);
-        crate::log_debug!("yylex_format: {}", LogBytes(format.as_bytes()));
+        crate::log_debug!("yylex_format: {}", LogBytes(&format));
         Ok(format)
     }
 
     /// The character after a `\` in a word, appended to `token`.
-    unsafe fn yylex_token_escape(&mut self, token: &mut Vec<u8>) -> Result<(), RejectedToken> {
-        let character = self.yylex_getc();
+    fn read_escape(&mut self, token: &mut Vec<u8>) -> Result<(), RejectedToken> {
+        let character = self.read_continued_character();
         let digit = |character: i32, highest: u8| (b'0' as i32..=highest as i32).contains(&character);
         if digit(character, b'7') {
             // Octal: exactly three digits, at most \377.
             if digit(character, b'3') {
-                let second = self.yylex_getc();
+                let second = self.read_continued_character();
                 if digit(second, b'7') {
-                    let third = self.yylex_getc();
+                    let third = self.read_continued_character();
                     if digit(third, b'7') {
                         let zero = b'0' as i32;
                         let value = 64 * (character - zero) + 8 * (second - zero) + (third - zero);
@@ -2358,7 +2361,7 @@ impl ParseContext<'_> {
                     }
                 }
             }
-            self.yyerror(|message| message.bytes(b"invalid octal escape"));
+            self.record_error(|message| message.bytes(b"invalid octal escape"));
             return Err(RejectedToken);
         }
         if character == EOF {
@@ -2386,7 +2389,7 @@ impl ParseContext<'_> {
 
         // \uXXXX or \UXXXXXXXX: the code point, written in the locale's encoding.
         let invalid_argument = |context: &mut Self| {
-            context.yyerror(|message| {
+            context.record_error(|message| {
                 message.bytes(b"invalid \\");
                 message.bytes(&[kind]);
                 message.bytes(b" argument");
@@ -2398,7 +2401,7 @@ impl ParseContext<'_> {
         // fail on such digits. Eight digits at most, so the value fits.
         let mut code_point: u32 = 0;
         for _ in 0..size {
-            let character = self.yylex_getc();
+            let character = self.read_continued_character();
             if character == EOF || character == NEWLINE {
                 return Err(RejectedToken);
             }
@@ -2408,58 +2411,56 @@ impl ParseContext<'_> {
             code_point = code_point << 4 | digit;
         }
         // The encoding depends on the locale, so the conversion stays with libc.
-        let mut encoded: [::core::ffi::c_char; 16] = [0; 16];
-        let length = wctomb(encoded.as_mut_ptr(), code_point as wchar_t);
-        if length <= 0 || length as usize > encoded.len() {
+        let mut encoded = [0; 16];
+        // Eight hexadecimal digits are reinterpreted as signed wchar_t, as in C; errors retain conversion state.
+        let Ok(length) = ctype::encode(code_point as i32, &mut encoded, false) else {
             return invalid_argument(self);
-        }
-        token.extend(
-            encoded[..length as usize]
-                .iter()
-                .map(|&byte| byte as u8),
-        );
+        };
+        token.extend_from_slice(&encoded[..length]);
         Ok(())
     }
 
     /// A `$NAME` or `${NAME}` in a word: the variable's value from the
     /// global environment is appended to `token`, or nothing if it is unset.
     /// A `$` not followed by a name stays as it is.
-    unsafe fn yylex_token_variable(&mut self, token: &mut Vec<u8>) -> Result<(), RejectedToken> {
-        let first = self.yylex_getc();
+    fn read_variable(&mut self, token: &mut Vec<u8>) -> Result<(), RejectedToken> {
+        let first = self.read_continued_character();
         if first == EOF {
             return Err(RejectedToken);
         }
         let braced = first == OPEN_BRACE;
-        let mut name = Vec::new();
+        let mut name = SmallVec::<[u8; 64]>::new();
         if !braced {
-            if !yylex_is_var(first as u8, true) {
+            if !is_variable_byte(first as u8, true) {
                 token.push(b'$');
-                self.yylex_ungetc(first);
+                self.push_back(first);
                 return Ok(());
             }
             name.push(first as u8);
         }
         loop {
-            let character = self.yylex_getc();
+            let character = self.read_continued_character();
             if braced && character == CLOSE_BRACE {
                 break;
             }
-            if character == EOF || !yylex_is_var(character as u8, false) {
+            if character == EOF || !is_variable_byte(character as u8, false) {
                 if !braced {
-                    self.yylex_ungetc(character);
+                    self.push_back(character);
                     break;
                 }
-                self.yyerror(|message| message.bytes(b"invalid environment variable"));
+                self.record_error(|message| message.bytes(b"invalid environment variable"));
                 return Err(RejectedToken);
             }
             if name.len() == NAME_LIMIT {
-                self.yyerror(|message| message.bytes(b"environment variable is too long"));
+                self.record_error(|message| message.bytes(b"environment variable is too long"));
                 return Err(RejectedToken);
             }
             name.push(character as u8);
         }
         let value = {
-            let state = crate::app::core::current_core().state();
+            let state = self
+                .input
+                .core();
             let environment = state
                 .global_environment()
                 .borrow();
@@ -2477,49 +2478,46 @@ impl ParseContext<'_> {
     /// A `~` or `~user` at the start of a word: the home directory is
     /// appended to `token`. `~` alone takes `HOME` from the global
     /// environment, then the password entry.
-    unsafe fn yylex_token_tilde(&mut self, token: &mut Vec<u8>) -> Result<(), RejectedToken> {
-        let mut name = Vec::new();
+    fn read_home(&mut self, token: &mut Vec<u8>) -> Result<(), RejectedToken> {
+        let mut name = SmallVec::<[u8; 64]>::new();
         loop {
-            let character = self.yylex_getc();
+            let character = self.read_continued_character();
             if character == EOF || is_delimiter(b"/ \t\n\"'", character) {
-                self.yylex_ungetc(character);
+                self.push_back(character);
                 break;
             }
             if name.len() == NAME_LIMIT {
-                self.yyerror(|message| message.bytes(b"user name is too long"));
+                self.record_error(|message| message.bytes(b"user name is too long"));
                 return Err(RejectedToken);
             }
             name.push(character as u8);
         }
-        let name = CString::new(name).expect("a NUL ends the user name");
         let home = if name.is_empty() {
-            let home = {
-                let state = crate::app::core::current_core().state();
-                let environment = state
-                    .global_environment()
-                    .borrow();
-                environment
-                    .find(b"HOME")
-                    .and_then(|entry| entry.value())
-            };
-            match home {
-                Some(home) if !home.is_empty() => home,
-                _ => {
-                    let password = getpwuid(getuid());
-                    if password.is_null() {
-                        return Err(RejectedToken);
-                    }
-                    BString::from(borrowed_c_str!((*password).pw_dir).to_bytes())
-                }
-            }
+            let core = self
+                .input
+                .core();
+            let environment = core
+                .global_environment()
+                .borrow();
+            environment
+                .find(b"HOME")
+                .and_then(|entry| entry.value())
         } else {
-            let password = getpwnam(name.as_ptr());
-            if password.is_null() {
-                return Err(RejectedToken);
-            }
-            BString::from(borrowed_c_str!((*password).pw_dir).to_bytes())
+            None
         };
-        crate::log_debug!("yylex_token_tilde: ~{} -> {}", LogBytes(name.as_bytes()), LogBytes(&home));
+        let home = match home {
+            Some(home) if !home.is_empty() => home,
+            _ => {
+                let home = if name.is_empty() {
+                    account::user_home(nix::unistd::getuid())
+                } else {
+                    account::user_home_by_name(&name)
+                };
+                let Some(home) = home else { return Err(RejectedToken) };
+                home
+            }
+        };
+        crate::log_debug!("yylex_token_tilde: ~{} -> {}", LogBytes(&name), LogBytes(&home));
         token.extend_from_slice(&home);
         Ok(())
     }
@@ -2528,7 +2526,7 @@ impl ParseContext<'_> {
     /// escapes, `~` and `$` expanded. An unquoted blank, newline, `;` or `}`
     /// ends it; inside quotes a newline is kept and a following comment line
     /// is skipped.
-    unsafe fn yylex_token(&mut self, first: i32) -> Result<CString, RejectedToken> {
+    fn read_word(&mut self, first: i32) -> Result<BString, RejectedToken> {
         let mut token = Vec::new();
         let mut state = QuoteState::None;
         // The state when the last character was taken: `~` expands only at
@@ -2541,9 +2539,9 @@ impl ParseContext<'_> {
                 break;
             }
             if state == QuoteState::None && character == CARRIAGE_RETURN {
-                character = self.yylex_getc();
+                character = self.read_continued_character();
                 if character != NEWLINE {
-                    self.yylex_ungetc(character);
+                    self.push_back(character);
                     character = CARRIAGE_RETURN;
                 }
             }
@@ -2568,7 +2566,7 @@ impl ParseContext<'_> {
                 // indent and, if it is a comment rather than a format, the line.
                 token.push(b'\n');
                 loop {
-                    character = self.yylex_getc();
+                    character = self.read_continued_character();
                     if character != SPACE && character != TAB {
                         break;
                     }
@@ -2576,13 +2574,13 @@ impl ParseContext<'_> {
                 if character != HASH {
                     continue;
                 }
-                character = self.yylex_getc();
+                character = self.read_continued_character();
                 if is_delimiter(b",#{}:", character) {
-                    self.yylex_ungetc(character);
+                    self.push_back(character);
                     character = HASH;
                 } else {
                     loop {
-                        character = self.yylex_getc();
+                        character = self.read_continued_character();
                         if character == NEWLINE || character == EOF {
                             break;
                         }
@@ -2593,11 +2591,11 @@ impl ParseContext<'_> {
             'next: {
                 let unquoted_or_double = state != QuoteState::SingleQuotes;
                 if character == BACKSLASH && unquoted_or_double {
-                    self.yylex_token_escape(&mut token)?;
+                    self.read_escape(&mut token)?;
                 } else if character == b'~' as i32 && last != state && unquoted_or_double {
-                    self.yylex_token_tilde(&mut token)?;
+                    self.read_home(&mut token)?;
                 } else if character == b'$' as i32 && unquoted_or_double {
-                    self.yylex_token_variable(&mut token)?;
+                    self.read_variable(&mut token)?;
                 } else {
                     // A quote that opens or closes is dropped, and does not
                     // count as the last character taken.
@@ -2616,28 +2614,117 @@ impl ParseContext<'_> {
                 }
                 last = state;
             }
-            character = self.yylex_getc();
+            character = self.read_continued_character();
         }
-        self.yylex_ungetc(character);
+        self.push_back(character);
         let token = token_from_bytes(token);
-        crate::log_debug!("yylex_token: {}", LogBytes(token.as_bytes()));
+        crate::log_debug!("yylex_token: {}", LogBytes(&token));
         Ok(token)
     }
 }
 
 #[cfg(test)]
-mod parser_error_tests {
+mod tests {
     use super::*;
 
-    unsafe fn parse_error(source: &[u8], file: *const ::core::ffi::c_char, line: u32) -> Vec<u8> {
-        let mut input = source.to_vec();
-        input.push(0);
+    mod account_homes {
+        use super::*;
+
+        /// Given a real named account, when tilde expands, then its directory ignores HOME and keeps NSS bytes.
+        #[test]
+        fn named_home_matches_the_password_database() {
+            // Given
+            let output = std::process::Command::new("/usr/bin/timeout")
+                .args(["2", "/usr/bin/getent", "passwd", "0"])
+                .output()
+                .expect("password database oracle starts");
+            assert!(
+                output
+                    .status
+                    .success(),
+                "{output:?}"
+            );
+            let fields: Vec<_> = output
+                .stdout
+                .split(|byte| *byte == b':')
+                .collect();
+            let core = crate::app::core::test_core();
+            core.global_environment()
+                .borrow_mut()
+                .set(b"HOME", b"/not-the-account-home", false);
+            let source = [b"send-keys ~".as_slice(), fields[0], b"/suffix"].concat();
+            // When
+            let list =
+                CmdList::parse(&core, &source, None).unwrap_or_else(|error| panic!("{:?}", error.message()));
+            // Then
+            let expected = [fields[5], b"/suffix"].concat();
+            assert_eq!(
+                list.commands()[0]
+                    .args()
+                    .string(0)
+                    .expect("expanded argument"),
+                expected.as_slice()
+            );
+        }
+
+        /// Given absent or non-UTF-8 account names, when tilde expands, then both are rejected as syntax errors.
+        #[test]
+        fn unknown_raw_names_are_rejected() {
+            // Given
+            for source in [b"send-keys ~soma-no-such-account-libc-str/x".as_slice(), b"send-keys ~\xfe/x"] {
+                // When / Then
+                assert_eq!(parse_error(source, None, 0), b"syntax error", "{source:?}");
+            }
+        }
+    }
+
+    mod input_contract {
+        use super::*;
+
+        /// Given a named parse input, when parsing fails, then source bytes survive and one-group is written back.
+        #[test]
+        fn errors_keep_owned_source_and_write_back_flags() {
+            // Given
+            let core = crate::app::core::test_core();
+            let mut input = CommandParseInput {
+                flags: CMD_PARSE_NOALIAS,
+                file: Some(BString::from(b"raw\xff\0hidden")),
+                line: 17,
+                ..Default::default()
+            };
+
+            // When
+            let Err(error) = CmdList::parse(&core, b"}", Some(&mut input)) else {
+                panic!("invalid command parsed successfully");
+            };
+
+            // Then
+            assert_eq!(
+                error
+                    .message()
+                    .to_bytes(),
+                b"raw\xff:17: syntax error"
+            );
+            assert_eq!(input.flags, CMD_PARSE_NOALIAS | CMD_PARSE_ONEGROUP);
+            assert_eq!(input.line, 17);
+            assert_eq!(
+                input
+                    .file
+                    .as_ref()
+                    .map(|file| file.as_slice()),
+                Some(b"raw\xff\0hidden".as_slice())
+            );
+        }
+    }
+
+    fn parse_error(source: &[u8], file: Option<&[u8]>, line: u32) -> Vec<u8> {
+        let core = crate::app::core::test_core();
         let mut pi = CommandParseInput {
-            file,
+            file: file.map(BString::from),
             line,
             ..CommandParseInput::default()
         };
-        let Err(error) = CmdList::parse(source, Some(&mut pi)) else {
+        let Err(error) = CmdList::parse(&core, source, Some(&mut pi)) else {
             panic!("parser did not fail");
         };
         error
@@ -2648,108 +2735,83 @@ mod parser_error_tests {
 
     #[test]
     fn first_error_is_kept_and_later_errors_are_ignored() {
-        unsafe {
-            let mut pi = CommandParseInput {
-                line: 4,
-                ..CommandParseInput::default()
-            };
-            let source = ParseSource::Buffer {
-                bytes: b"",
-                offset: 0,
-            };
-            let mut context = ParseContext::new(source, &mut pi);
+        let core = crate::app::core::test_core();
+        let input = CommandParseInput {
+            line: 4,
+            ..CommandParseInput::default()
+        };
+        let source = ParseSource::Buffer {
+            bytes: b"",
+            offset: 0,
+        };
+        let mut parser_input = ParserInput::new(&core, &input);
+        let mut context = ParseContext::new(source, &mut parser_input);
 
-            context.yyerror(|message| {
-                message.bytes(b"invalid octal escape");
-            });
-            context.yyerror(|message| {
-                message.bytes(b"syntax error");
-            });
+        context.record_error(|message| {
+            message.bytes(b"invalid octal escape");
+        });
+        context.record_error(|message| {
+            message.bytes(b"syntax error");
+        });
 
-            let error = context
-                .error
-                .expect("the first error is recorded");
-            assert_eq!(
-                error
-                    .message()
-                    .to_bytes(),
-                b"invalid octal escape"
-            );
-        }
+        let error = context
+            .error
+            .expect("the first error is recorded");
+        assert_eq!(
+            error
+                .message()
+                .to_bytes(),
+            b"invalid octal escape"
+        );
     }
 
     #[test]
     fn first_lexer_error_wins_over_the_later_syntax_error() {
-        unsafe {
-            assert_eq!(parse_error(br"\400", ptr::null(), 0), b"invalid octal escape");
-        }
+        assert_eq!(parse_error(br"\400", None, 0), b"invalid octal escape");
     }
 
     #[test]
     fn missing_file_omits_the_location_prefix() {
-        unsafe {
-            assert_eq!(parse_error(b"}", ptr::null(), 99), b"syntax error");
-        }
+        assert_eq!(parse_error(b"}", None, 99), b"syntax error");
     }
 
     #[test]
     fn location_prefix_keeps_raw_file_bytes() {
-        unsafe {
-            let file = b"caf\xe9.conf\0";
-            assert_eq!(
-                parse_error(
-                    b"}",
-                    file.as_ptr()
-                        .cast(),
-                    17
-                ),
-                b"caf\xe9.conf:17: syntax error"
-            );
-        }
+        let file = b"caf\xe9.conf\0";
+        assert_eq!(parse_error(b"}", Some(file), 17), b"caf\xe9.conf:17: syntax error");
     }
 
     #[test]
     fn unicode_escape_narrows_the_type_character() {
-        unsafe {
-            assert_eq!(parse_error(br"\uGGGG", ptr::null(), 0), b"invalid \\u argument");
-            assert_eq!(parse_error(br"\UGGGGGGGG", ptr::null(), 0), b"invalid \\U argument");
-        }
+        assert_eq!(parse_error(br"\uGGGG", None, 0), b"invalid \\u argument");
+        assert_eq!(parse_error(br"\UGGGGGGGG", None, 0), b"invalid \\U argument");
     }
 
     #[test]
     fn located_error_ends_the_file_name_at_embedded_nul() {
-        unsafe {
-            let file = b"head\0tail.conf\0";
-            let error = cmd_parse_get_error(
-                file.as_ptr()
-                    .cast(),
-                u32::MAX,
-                |message| {
-                    message.bytes(b"syntax error");
-                },
-            );
-            assert_eq!(
-                error
-                    .message()
-                    .to_bytes(),
-                b"head:4294967295: syntax error"
-            );
-        }
+        let file = b"head\0tail.conf\0";
+        let error = cmd_parse_get_error(Some(file), u32::MAX, |message| {
+            message.bytes(b"syntax error");
+        });
+        assert_eq!(
+            error
+                .message()
+                .to_bytes(),
+            b"head:4294967295: syntax error"
+        );
     }
 
     #[test]
     fn diagnostic_ends_at_an_embedded_nul() {
-        unsafe {
-            let error = cmd_parse_get_error(ptr::null(), 0, |message| {
-                message.bytes(b"bad\0hidden");
-            });
-            assert_eq!(
-                error
-                    .message()
-                    .to_bytes(),
-                b"bad"
-            );
-        }
+        let error = cmd_parse_get_error(None, 0, |message| {
+            message.bytes(b"bad\0hidden");
+        });
+        assert_eq!(
+            error
+                .message()
+                .to_bytes(),
+            b"bad"
+        );
     }
 
     /// [`FileInput`] keeps the `getc`/`ungetc` behaviour the lexer relied on.
@@ -2874,13 +2936,13 @@ mod parser_error_tests {
 
         #[test]
         fn variable_names_are_ascii_letters_digits_and_underscores() {
-            for byte in [b'A', b'z', b'_'] {
-                assert!(yylex_is_var(byte, true), "{byte:#x}");
+            for byte in *b"Az_" {
+                assert!(is_variable_byte(byte, true), "{byte:#x}");
             }
-            assert!(!yylex_is_var(b'7', true));
-            assert!(yylex_is_var(b'7', false));
+            assert!(!is_variable_byte(b'7', true));
+            assert!(is_variable_byte(b'7', false));
             for byte in [b'=', b'-', b'.', b'$', 0x80, 0xe9, 0xff] {
-                assert!(!yylex_is_var(byte, false), "{byte:#x}");
+                assert!(!is_variable_byte(byte, false), "{byte:#x}");
             }
             assert!(is_assignment(b"A_1=x"));
             for word in [&b"1A=x"[..], b"=x", b"A-B=x", b"caf\xe9=x", b"NAME"] {
@@ -2890,15 +2952,16 @@ mod parser_error_tests {
 
         /// The digits after `\u` or `\U`, read by the lexer; `Err` when it
         /// rejects them.
-        unsafe fn unicode_escape(source: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
-            let mut input = CommandParseInput::default();
+        fn unicode_escape(core: &CoreState, source: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
+            let input = CommandParseInput::default();
             let source = ParseSource::Buffer {
                 bytes: source,
                 offset: 0,
             };
-            let mut context = ParseContext::new(source, &mut input);
+            let mut parser_input = ParserInput::new(core, &input);
+            let mut context = ParseContext::new(source, &mut parser_input);
             let mut token = Vec::new();
-            match context.yylex_token_escape(&mut token) {
+            match context.read_escape(&mut token) {
                 Ok(()) => Ok(token),
                 Err(RejectedToken) => Err(context
                     .error
@@ -2912,18 +2975,47 @@ mod parser_error_tests {
             }
         }
 
+        /// Given a UTF-8 role locale, Unicode escapes keep glibc's extended encodings and invalid arguments.
+        #[test]
+        fn unicode_escapes_keep_locale_encoding_beyond_unicode() {
+            // Given
+            let _ctype = crate::terminal::utf8::tests::utf8_ctype();
+            let cases: &[(&[u8], &[u8])] = &[
+                (b"u0000", b"\0"),
+                (b"u00e9", b"\xc3\xa9"),
+                (b"u0301", b"\xcc\x81"),
+                (b"u4e16", b"\xe4\xb8\x96"),
+                (b"U0001F600", b"\xf0\x9f\x98\x80"),
+                (b"U0010FFFF", b"\xf4\x8f\xbf\xbf"),
+                (b"U00110000", b"\xf4\x90\x80\x80"),
+                (b"U00200000", b"\xf8\x88\x80\x80\x80"),
+                (b"U04000000", b"\xfc\x84\x80\x80\x80\x80"),
+                (b"U7FFFFFFF", b"\xfd\xbf\xbf\xbf\xbf\xbf"),
+            ];
+            for &(source, expected) in cases {
+                // When / Then
+                assert_eq!(unicode_escape(_ctype.core(), source), Ok(expected.to_vec()), "{source:?}");
+            }
+            for source in [b"uD800".as_slice(), b"uDFFF", b"U0000D800", b"U80000000", b"UFFFFFFFF"] {
+                // When / Then
+                let kind = source[0];
+                let expected = [b"invalid \\".as_slice(), &[kind], b" argument"].concat();
+                assert_eq!(unicode_escape(_ctype.core(), source), Err(expected), "{source:?}");
+                assert_eq!(unicode_escape(_ctype.core(), b"u0041"), Ok(b"A".to_vec()), "after {source:?}");
+            }
+        }
+
         #[test]
         fn unicode_escapes_take_hex_digits_in_either_case() {
-            unsafe {
-                assert_eq!(unicode_escape(b"u0041"), Ok(b"A".to_vec()));
-                assert_eq!(unicode_escape(b"u004a"), Ok(b"J".to_vec()));
-                assert_eq!(unicode_escape(b"U0000004B"), Ok(b"K".to_vec()));
-                assert_eq!(unicode_escape(b"u004G"), Err(b"invalid \\u argument".to_vec()));
-                assert_eq!(unicode_escape(b"U0000\xe941"), Err(b"invalid \\U argument".to_vec()));
-                // A newline or the end of input rejects the word silently.
-                assert_eq!(unicode_escape(b"u00\n1"), Err(Vec::new()));
-                assert_eq!(unicode_escape(b"u00"), Err(Vec::new()));
-            }
+            let core = crate::app::core::test_core();
+            assert_eq!(unicode_escape(&core, b"u0041"), Ok(b"A".to_vec()));
+            assert_eq!(unicode_escape(&core, b"u004a"), Ok(b"J".to_vec()));
+            assert_eq!(unicode_escape(&core, b"U0000004B"), Ok(b"K".to_vec()));
+            assert_eq!(unicode_escape(&core, b"u004G"), Err(b"invalid \\u argument".to_vec()));
+            assert_eq!(unicode_escape(&core, b"U0000\xe941"), Err(b"invalid \\U argument".to_vec()));
+            // A newline or the end of input rejects the word silently.
+            assert_eq!(unicode_escape(&core, b"u00\n1"), Err(Vec::new()));
+            assert_eq!(unicode_escape(&core, b"u00"), Err(Vec::new()));
         }
     }
 
@@ -2947,7 +3039,6 @@ mod parser_error_tests {
         use crate::command::cmd::CMD_LIST_PRINT_ESCAPED;
         use crate::config::options::{OPTIONS_TABLE, OptionStore};
         use crate::environment::Environment;
-        use crate::platform::libc_bindings::free;
 
         /// Recorded from the union/TAILQ parser with its global state.
         const SNAPSHOT_HASH: u64 = 18_000_823_724_087_814_064;
@@ -3102,25 +3193,15 @@ mod parser_error_tests {
                 .to_string()
         }
 
-        /// A C-heap string handed over by the code under test, released here.
-        unsafe fn take(text: *mut ::core::ffi::c_char) -> String {
-            if text.is_null() {
-                return "(null)".to_owned();
-            }
-            let text_shown = shown(borrowed_c_str!(text).to_bytes());
-            free(text as *mut ::core::ffi::c_void);
-            text_shown
-        }
-
         /// Server options holding the default `command-alias` plus aliases
         /// that expand to several commands, add arguments, fail to parse,
         /// expand to nothing and nest another alias in a block.
-        unsafe fn alias_options(options: &mut OptionStore) {
+        fn alias_options(core: &CoreState, options: &mut OptionStore) {
             let table = OPTIONS_TABLE
                 .iter()
                 .find(|entry| entry.name == "command-alias")
                 .expect("command-alias is in the options table");
-            let aliases = options.set_default(table);
+            let aliases = options.set_default(core, table);
             let added: [(&CStr, &CStr); 5] = [
                 (c"100", c"multi=send-keys m1 ; send-keys m2"),
                 (c"101", c"dm=send-keys -X"),
@@ -3130,16 +3211,14 @@ mod parser_error_tests {
             ];
             for (index, alias) in added {
                 aliases
-                    .array_set(index.to_bytes(), alias.to_bytes(), false)
+                    .array_set(core, index.to_bytes(), alias.to_bytes(), false)
                     .expect("the test alias is accepted");
             }
         }
 
         /// The environment every case starts from. The borrow ends before parsing.
-        fn prepare_environment() {
-            // SAFETY: parser tests install a role root before reading the environment.
-            let state = unsafe { crate::app::core::current_core().state() };
-            let mut environment = state
+        fn prepare_environment(core: &CoreState) {
+            let mut environment = core
                 .global_environment()
                 .borrow_mut();
             *environment = Environment::default();
@@ -3148,10 +3227,8 @@ mod parser_error_tests {
             environment.set(b"EMPTY", b"", false);
         }
 
-        fn record_environment(out: &mut String) {
-            // SAFETY: parser tests install a role root before reading the environment.
-            let state = unsafe { crate::app::core::current_core().state() };
-            let environment = state
+        fn record_environment(core: &CoreState, out: &mut String) {
+            let environment = core
                 .global_environment()
                 .borrow();
             let mut line = String::from(" environment:");
@@ -3166,7 +3243,7 @@ mod parser_error_tests {
             writeln!(out, "{line}").unwrap();
         }
 
-        unsafe fn record_result(out: &mut String, result: Result<Rc<CmdList>, ParseError>) {
+        fn record_result(out: &mut String, result: Result<Rc<CmdList>, ParseError>) {
             let list = match result {
                 Ok(list) => list,
                 Err(error) => {
@@ -3202,17 +3279,17 @@ mod parser_error_tests {
         }
 
         /// Runs one parse against a fresh environment and records it.
-        unsafe fn record_case(
+        fn record_case(
+            core: &CoreState,
             out: &mut String,
             label: &str,
             parse: impl FnOnce() -> Result<Rc<CmdList>, ParseError>,
         ) {
-            prepare_environment();
+            prepare_environment(core);
             writeln!(out, "{label}").unwrap();
             record_result(out, parse());
-            record_environment(out);
-            let state = crate::app::core::current_core().state();
-            *state
+            record_environment(core, out);
+            *core
                 .global_environment()
                 .borrow_mut() = Environment::default();
         }
@@ -3220,35 +3297,35 @@ mod parser_error_tests {
         fn input(flags: i32, file: Option<&CStr>, line: u32) -> CommandParseInput {
             CommandParseInput {
                 flags,
-                file: file.map_or(ptr::null(), CStr::as_ptr),
+                file: file.map(|file| BString::from(file.to_bytes())),
                 line,
                 ..CommandParseInput::default()
             }
         }
 
-        unsafe fn record_source(out: &mut String, source: &[u8], scratch: &Path) {
+        fn record_source(core: &CoreState, out: &mut String, source: &[u8], scratch: &Path) {
             let text = shown(source);
-            record_case(out, &format!("string {text}"), || {
+            record_case(core, out, &format!("string {text}"), || {
                 let mut pi = input(0, None, 0);
-                CmdList::parse(source, Some(&mut pi))
+                CmdList::parse(core, source, Some(&mut pi))
             });
-            record_case(out, &format!("buffer {text}"), || {
+            record_case(core, out, &format!("buffer {text}"), || {
                 let mut pi = input(0, Some(c"b.conf"), 10);
-                cmd_parse_from_buffer(source, &raw mut pi)
+                cmd_parse_from_buffer(core, source, &mut pi)
             });
-            record_case(out, &format!("parse-only buffer {text}"), || {
+            record_case(core, out, &format!("parse-only buffer {text}"), || {
                 let mut pi = input(CMD_PARSE_PARSEONLY | CMD_PARSE_NOALIAS, None, 5);
-                cmd_parse_from_buffer(source, &raw mut pi)
+                cmd_parse_from_buffer(core, source, &mut pi)
             });
             std::fs::write(scratch, source).expect("failed to write scratch file");
-            record_case(out, &format!("file {text}"), || {
+            record_case(core, out, &format!("file {text}"), || {
                 let mut pi = input(0, Some(c"f.conf"), 0);
                 let file = File::open(scratch).expect("failed to open scratch file");
-                cmd_parse_from_file(file, &raw mut pi)
+                cmd_parse_from_file(core, file, &mut pi)
             });
         }
 
-        unsafe fn record_argv(out: &mut String, argv: &[Word]) {
+        fn record_argv(core: &CoreState, out: &mut String, argv: &[Word]) {
             let mut words = Vec::new();
             let mut values = Vec::new();
             for word in argv {
@@ -3264,16 +3341,16 @@ mod parser_error_tests {
                                 .to_str()
                                 .unwrap()
                         ));
-                        let Ok(list) = CmdList::parse(source.to_bytes(), None) else {
+                        let Ok(list) = CmdList::parse(core, source.to_bytes(), None) else {
                             panic!("the block parses");
                         };
                         values.push(ArgValue::from(list));
                     }
                 }
             }
-            record_case(out, &format!("argv {words:?}"), || {
+            record_case(core, out, &format!("argv {words:?}"), || {
                 let mut pi = input(0, Some(c"a.conf"), 3);
-                cmd_parse_from_arguments(&values, &raw mut pi)
+                cmd_parse_from_arguments(core, &values, Some(&mut pi))
             });
         }
 
@@ -3293,14 +3370,15 @@ mod parser_error_tests {
             }
         }
 
-        /// The queueing entry points report a parse error to the caller.
-        unsafe fn record_queueing_errors(out: &mut String) {
-            let result = cmd_parse_and_append(c"send-keys {".as_ptr(), ptr::null_mut(), ptr::null_mut(), None);
+        /// Parsing and the production queueing entry point report the same diagnostics.
+        fn record_queueing_errors(core: &CoreState, out: &mut String) {
+            let result = cmd_parse_and_append(core, b"send-keys {", None, None, None);
             writeln!(out, "append: {}", queueing_outcome(result)).unwrap();
-            let result = cmd_parse_and_insert(c"}".as_ptr(), ptr::null_mut(), QueueItemId::from_raw(1), None);
+            // Keep the original transcript labels for byte-for-byte diagnostic comparison.
+            let result = CmdList::parse(core, b"}", None).map(|_| ());
             writeln!(out, "insert: {}", queueing_outcome(result)).unwrap();
             // Recorded when the error could be dropped with a null out-parameter.
-            let result = cmd_parse_and_insert(c"'".as_ptr(), ptr::null_mut(), QueueItemId::from_raw(1), None);
+            let result = CmdList::parse(core, b"'", None);
             writeln!(out, "insert without error: {}", u8::from(result.is_ok())).unwrap();
         }
 
@@ -3309,26 +3387,22 @@ mod parser_error_tests {
             let core = crate::app::core::test_core();
             let mut out = String::new();
             let scratch = scratch_file();
-            unsafe {
-                {
-                    let mut options = core
-                        .handle()
-                        .state()
-                        .global_options()
-                        .borrow_mut();
-                    alias_options(&mut options);
-                }
-                for source in SOURCES {
-                    record_source(&mut out, source, &scratch);
-                }
-                for source in generated_sources() {
-                    record_source(&mut out, &source, &scratch);
-                }
-                for argv in ARGVS {
-                    record_argv(&mut out, argv);
-                }
-                record_queueing_errors(&mut out);
+            {
+                let mut options = core
+                    .global_options()
+                    .borrow_mut();
+                alias_options(&core, &mut options);
             }
+            for source in SOURCES {
+                record_source(&core, &mut out, source, &scratch);
+            }
+            for source in generated_sources() {
+                record_source(&core, &mut out, &source, &scratch);
+            }
+            for argv in ARGVS {
+                record_argv(&core, &mut out, argv);
+            }
+            record_queueing_errors(&core, &mut out);
             std::fs::remove_dir_all(
                 scratch
                     .parent()

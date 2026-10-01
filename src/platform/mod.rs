@@ -1,15 +1,19 @@
 use std::io::{self, Write};
 
+pub(crate) mod account;
 #[cfg(test)]
 pub(crate) mod alloc_failure_harness;
 pub(crate) mod base64;
 pub(crate) mod bytes;
 pub mod compat;
-pub(crate) mod cstr_key;
+pub(crate) mod ctype;
 pub(crate) mod fnmatch;
 pub mod libc_bindings;
+pub(crate) mod libc_str;
 pub mod opaque;
 pub mod osdep_linux;
+pub(crate) mod posix_regex;
+pub(crate) mod time;
 pub mod xmalloc;
 
 /// C `isspace` in the C and UTF-8 locales tmux runs under. Unlike

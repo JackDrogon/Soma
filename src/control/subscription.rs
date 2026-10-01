@@ -1,11 +1,12 @@
 use crate::app::core::CoreState;
 use crate::events::monitor::{MonitorChange, MonitorSubscription, monitor_add, monitor_remove};
+use crate::mux::model::ClientKey;
 
-use super::ControlCtx;
+use super::reply::ControlReplies;
 
 pub const MONITOR_NOTIFY_INITIAL: i32 = 0x1;
 
-pub(super) unsafe fn control_sub_change(core: &CoreState, change: &MonitorChange) {
+pub(super) fn control_sub_change(core: &CoreState, change: &MonitorChange) {
     let Some((client, session_id, target)) = core.with_registry(|registry| {
         let client = change.client_key()?;
         registry.client(client)?;
@@ -28,26 +29,40 @@ pub(super) unsafe fn control_sub_change(core: &CoreState, change: &MonitorChange
     }) else {
         return;
     };
-    core.control(client)
-        .notify_fmt(|line| {
-            line.bytes(b"%subscription-changed ");
-            line.bytes(change.name());
-            write!(line, " {session_id} ");
-            // The target is reported as far as it is known; the unknown parts of a
-            // window/pane triple are held open with "-".
-            match target {
-                Some((window, index, Some(pane))) => write!(line, "{window} {index} {pane}"),
-                Some((window, index, None)) => write!(line, "{window} {index} -"),
-                None => {
-                    line.bytes(b"- - -");
-                }
+    ControlReplies::new(core, client).notify_fmt(|line| {
+        line.bytes(b"%subscription-changed ");
+        line.bytes(change.name());
+        write!(line, " {session_id} ");
+        // The target is reported as far as it is known; the unknown parts of a
+        // window/pane triple are held open with "-".
+        match target {
+            Some((window, index, Some(pane))) => write!(line, "{window} {index} {pane}"),
+            Some((window, index, None)) => write!(line, "{window} {index} -"),
+            None => {
+                line.bytes(b"- - -");
             }
-            line.bytes(b" : ");
-            line.bytes(change.value());
-        });
+        }
+        line.bytes(b" : ");
+        line.bytes(change.value());
+    });
 }
 
-impl ControlCtx<'_> {
+/// Subscription operations over one control client's monitor set.
+#[derive(Clone, Copy)]
+pub(super) struct ControlSubscriptions<'a> {
+    core: &'a CoreState,
+    client: ClientKey,
+}
+
+impl<'a> ControlSubscriptions<'a> {
+    /// Borrows the client's subscriptions without retaining its monitor.
+    pub(super) fn new(core: &'a CoreState, client: ClientKey) -> Self {
+        Self {
+            core,
+            client,
+        }
+    }
+
     /// Adds or replaces a monitor subscription for this control client.
     pub(crate) fn subscribe(&self, subscription: MonitorSubscription) {
         let monitor = self
@@ -60,8 +75,7 @@ impl ControlCtx<'_> {
             });
         if let Some(monitor) = monitor {
             monitor_add(
-                self.core
-                    .handle(),
+                self.core,
                 monitor,
                 &subscription.name,
                 subscription.r#type,
@@ -83,12 +97,7 @@ impl ControlCtx<'_> {
                     .subs
             });
         if let Some(monitor) = monitor {
-            monitor_remove(
-                self.core
-                    .handle(),
-                monitor,
-                name,
-            );
+            monitor_remove(self.core, monitor, name);
         }
     }
 }
@@ -112,17 +121,72 @@ mod tests {
         owner.name = Some(BString::from(b"control-subs"));
         owner.core_handle = Some(model);
         owner.control_state = Some(ControlState::new());
-        let client = owner.as_mut() as *mut Client;
-        unsafe {
-            let key = model
-                .with_registry(|registry| registry.try_insert_client(owner))
+        let key = core.with_registry_mut(|registry| {
+            let key = registry
+                .try_insert_client(owner)
                 .unwrap_or_else(|_| panic!("control subscription client registry is full"));
-            (*client).model_key = Some(key);
-            let state = (*client)
+            registry
+                .client_mut(key)
+                .expect("new subscription client")
+                .model_key = Some(key);
+            key
+        });
+        let monitor = monitor_create_client(core, key, control_sub_change);
+        core.with_registry_mut(|registry| {
+            let client = registry
+                .client_mut(key)
+                .expect("subscription client");
+            let state = client
                 .control_state_mut()
                 .expect("subscription test client lost its control state");
-            state.subs = Some(monitor_create_client(client, |core, change| control_sub_change(core, change)));
-            key
+            state.subs = Some(monitor);
+        });
+        key
+    }
+
+    mod timing {
+        use super::*;
+
+        /// Given a subscribed client, when its final named subscription is removed, then its periodic scan is canceled.
+        #[test]
+        fn removing_the_last_subscription_cancels_the_scan() {
+            // Given
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("monitor runtime");
+            let _entered = runtime.enter();
+            let core = Box::new(CoreState::new());
+            let client = subscribing_client(&core);
+            let monitor = core.with_registry(|registry| {
+                registry
+                    .client(client)
+                    .unwrap()
+                    .control_state()
+                    .unwrap()
+                    .subs
+                    .unwrap()
+            });
+            core.control_clients()
+                .context(client)
+                .subscribe(MonitorSubscription {
+                    name: BString::from(b"@value"),
+                    format: BString::from(b"value\xff"),
+                    r#type: MonitorTargetKind::MONITOR_SESSION,
+                    id: -1,
+                });
+            assert!(core.is_armed(DeadlineOwner::Monitor(monitor), DeadlineKind::MonitorSubscriptions));
+
+            // When
+            core.control_clients()
+                .context(client)
+                .unsubscribe(b"@value");
+
+            // Then
+            assert!(!core.is_armed(DeadlineOwner::Monitor(monitor), DeadlineKind::MonitorSubscriptions));
+            core.control_clients()
+                .context(client)
+                .stop();
         }
     }
 
@@ -142,14 +206,12 @@ mod tests {
                     .subs
             })
             .expect("the client was given a subscription set");
-        let armed = || unsafe {
-            core.handle()
-                .is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions)
-        };
+        let armed = || core.is_armed(DeadlineOwner::Monitor(key), DeadlineKind::MonitorSubscriptions);
 
         {
             let _entered = runtime.enter();
-            core.control(client)
+            core.control_clients()
+                .context(client)
                 .subscribe(MonitorSubscription {
                     name: BString::from(b"@live"),
                     format: BString::from(b"#{session_name}"),
@@ -158,7 +220,8 @@ mod tests {
                 });
         }
         assert!(armed(), "a subscribed set arms its own check");
-        core.control(client)
+        core.control_clients()
+            .context(client)
             .stop();
 
         core.with_registry(|registry| {

@@ -1,27 +1,25 @@
+#![allow(unsafe_code)]
+
 use bstr::{BString, ByteSlice};
 use nix::unistd::{AccessFlags, access as nix_access};
-use std::ffi::{CStr, OsStr};
+use rustix::time::{ClockId, DynamicClockId, clock_gettime_dynamic};
+use std::ffi::{CStr, CString, OsStr};
 use std::fs::{self, DirBuilder};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
-use std::ptr;
 
 use crate::app::client::client_main;
-use crate::app::core::{CoreHandle, CoreOwner, current_core};
+use crate::app::core::{CoreOwner, CoreState};
 use crate::app::log::{LogBytes, log_add_level};
 use crate::app::server_client::ClientFlags;
 use crate::environment::Environment;
+use crate::platform::account;
 use crate::platform::bytes::{ByteWriter, build_c_string_or_fatal, c_string_bytes};
 use crate::platform::libc_bindings::LanginfoItem;
-use crate::platform::libc_bindings::{
-    __errno_location, clock_gettime, fcntl, getprogname, getpwuid, getuid, nl_langinfo, setlocale, strcasecmp,
-    strerror, tzset,
-};
-use crate::platform::libc_bindings::{
-    CLOCK_MONOTONIC, CLOCK_REALTIME, EINVAL, F_GETFL, F_SETFL, LC_CTYPE, LC_TIME, O_NONBLOCK, X_OK, nl_item,
-    timespec,
-};
+use crate::platform::libc_bindings::{EINVAL, F_GETFL, F_SETFL, LC_CTYPE, LC_TIME, O_NONBLOCK, X_OK, nl_item};
+use crate::platform::libc_bindings::{fcntl, getprogname, nl_langinfo, setlocale, strcasecmp, tzset};
+use crate::platform::libc_str::strerror;
 use crate::platform::{write_stderr, write_stdout};
 use crate::terminal::tty_features::{TerminalFeatures, tty_parse_features};
 use crate::terminal::utf8::strvis_bytes;
@@ -76,18 +74,9 @@ fn get_shell() -> BString {
         }
     }
 
-    // SAFETY: the password entry is copied before another lookup can replace libc's storage.
-    unsafe {
-        let password_entry = getpwuid(getuid());
-        if !password_entry.is_null()
-            && !(*password_entry)
-                .pw_shell
-                .is_null()
-        {
-            let shell = c_bytes!((*password_entry).pw_shell);
-            if checkshell(shell) {
-                return shell.into();
-            }
+    if let Some(shell) = account::user_shell(nix::unistd::getuid()) {
+        if checkshell(&shell) {
+            return shell;
         }
     }
     b"/bin/sh"
@@ -213,12 +202,10 @@ fn socket_error(parts: &[&[u8]]) -> SocketPathError {
 }
 
 fn error_text(error: &std::io::Error) -> BString {
-    let errno = match error.raw_os_error() {
+    strerror(match error.raw_os_error() {
         Some(errno) => errno,
         None => EINVAL,
-    };
-    // SAFETY: `strerror` returns a NUL-terminated diagnostic for this immediate copy.
-    unsafe { c_bytes!(strerror(errno)).into() }
+    })
 }
 
 fn make_label(
@@ -315,16 +302,13 @@ pub fn setblocking(fd: i32, state: i32) {
     }
 }
 pub fn get_timer() -> u64 {
-    let mut ts: timespec = timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
+    let ts = match clock_gettime_dynamic(DynamicClockId::Known(ClockId::Monotonic)) {
+        Ok(ts) => ts,
+        Err(_) => match clock_gettime_dynamic(DynamicClockId::Known(ClockId::Realtime)) {
+            Ok(ts) => ts,
+            Err(_) => return 0,
+        },
     };
-    // SAFETY: `ts` is a valid out-parameter for both clock calls.
-    unsafe {
-        if clock_gettime(CLOCK_MONOTONIC, &raw mut ts) != 0 {
-            clock_gettime(CLOCK_REALTIME, &raw mut ts);
-        }
-    }
     ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000
 }
 /// Cleans a valid name and blocks format commands in untrusted input.
@@ -396,36 +380,23 @@ pub(crate) fn find_cwd() -> Option<BString> {
     }
 }
 
-/// Returns the role-cached home directory bytes as an owned value.
-///
-/// # Safety
-/// This must run on the role thread because the cache and password entry are role-local borrows.
-pub(crate) unsafe fn find_home() -> Option<BString> {
-    find_home_for_core(current_core())
-}
-
 /// Returns the home directory through an explicit role root.
-pub(crate) unsafe fn find_home_for_core(core: CoreHandle) -> Option<BString> {
-    let state = core.state();
-    if let Some(home) = state.cached_home() {
+pub(crate) fn find_home_for_core(core: &CoreState) -> Option<BString> {
+    if let Some(home) = core.cached_home() {
         return Some(home);
     }
 
     let home = if let Some(environment_home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
         BString::from(environment_home.into_vec())
     } else {
-        let password_entry = getpwuid(getuid());
-        if password_entry.is_null() {
-            return None;
-        }
-        BString::from(c_bytes!((*password_entry).pw_dir).to_vec())
+        account::user_home(nix::unistd::getuid())?
     };
-    state.cache_home(home.clone());
+    core.cache_home(home.clone());
     Some(home)
 }
 
-pub fn getversion() -> *const ::core::ffi::c_char {
-    c"next-3.9".as_ptr()
+pub fn getversion() -> &'static [u8] {
+    b"next-3.9"
 }
 
 #[derive(Debug)]
@@ -563,32 +534,36 @@ fn environment_uses_utf8() -> bool {
             .any(|part| part.eq_ignore_ascii_case(b"UTF8"))
 }
 
-unsafe fn main_0(mut argc: i32, mut argv: *mut *mut ::core::ffi::c_char) -> i32 {
-    let mut locale_name: *const ::core::ffi::c_char;
-    if setlocale(LC_CTYPE, b"en_US.UTF-8\0".as_ptr() as *const ::core::ffi::c_char).is_null()
-        && setlocale(LC_CTYPE, b"C.UTF-8\0".as_ptr() as *const ::core::ffi::c_char).is_null()
-    {
-        if setlocale(LC_CTYPE, b"\0".as_ptr() as *const ::core::ffi::c_char).is_null() {
-            exit_error(1, b"invalid LC_ALL, LC_CTYPE or LANG", None, None);
-        }
-        locale_name = nl_langinfo(LanginfoItem::CODESET.0 as nl_item);
-        if strcasecmp(locale_name, b"UTF-8\0".as_ptr() as *const ::core::ffi::c_char) != 0
-            && strcasecmp(locale_name, b"UTF8\0".as_ptr() as *const ::core::ffi::c_char) != 0
+fn start(arguments: &[&CStr]) -> i32 {
+    // SAFETY: locale setup runs once before role tasks start; each argument is a static C string.
+    let user_id = unsafe {
+        if setlocale(LC_CTYPE, c"en_US.UTF-8".as_ptr()).is_null()
+            && setlocale(LC_CTYPE, c"C.UTF-8".as_ptr()).is_null()
         {
-            exit_error(1, b"need UTF-8 locale (LC_CTYPE) but have ", Some(c_bytes!(locale_name)), None);
+            if setlocale(LC_CTYPE, c"".as_ptr()).is_null() {
+                exit_error(1, b"invalid LC_ALL, LC_CTYPE or LANG", None, None);
+            }
+            let locale_name = nl_langinfo(LanginfoItem::CODESET.0 as nl_item);
+            if strcasecmp(locale_name, c"UTF-8".as_ptr()) != 0 && strcasecmp(locale_name, c"UTF8".as_ptr()) != 0
+            {
+                exit_error(1, b"need UTF-8 locale (LC_CTYPE) but have ", Some(c_bytes!(locale_name)), None);
+            }
         }
-    }
-    setlocale(LC_TIME, b"\0".as_ptr() as *const ::core::ffi::c_char);
-    tzset();
+        setlocale(LC_TIME, c"".as_ptr());
+        tzset();
+        nix::unistd::getuid().as_raw()
+    };
 
     let core = CoreOwner::new();
-    let core_handle = core.handle();
-    let state = core_handle.state();
+    let state = &*core;
     let mut flags = ClientFlags::empty();
-    if **argv as i32 == '-' as i32 {
+    if arguments[0]
+        .to_bytes()
+        .starts_with(b"-")
+    {
         flags.insert(ClientFlags::LOGIN);
     }
-    let home = find_home_for_core(core_handle);
+    let home = find_home_for_core(state);
     let config_files = {
         let mut environment = state
             .global_environment()
@@ -606,21 +581,18 @@ unsafe fn main_0(mut argc: i32, mut argv: *mut *mut ::core::ffi::c_char) -> i32 
             TMUX_CONF,
             home.as_ref()
                 .map(|value| &value[..]),
-            &mut environment,
+            &environment,
             false,
         )
     };
-    let args: Vec<&CStr> = (0..argc as usize)
-        .map(|index| CStr::from_ptr(*argv.add(index)))
-        .collect();
-    let options = match StartupOptions::parse(&args, flags, config_files) {
+    let options = match StartupOptions::parse(arguments, flags, config_files) {
         Ok(options) => options,
         Err(StartupExit::Usage(status)) => {
             print_usage(status);
             return status;
         }
         Err(StartupExit::Version) => {
-            write_stdout(&[b"tmux ", c_bytes!(getversion()), b"\n"]);
+            write_stdout(&[b"tmux ", getversion(), b"\n"]);
             return 0;
         }
     };
@@ -632,11 +604,7 @@ unsafe fn main_0(mut argc: i32, mut argv: *mut *mut ::core::ffi::c_char) -> i32 
         state.set_quiet(options.config_quiet);
     });
     flags = options.flags;
-    argc -= options.arguments_index as i32;
-    argv = argv.add(options.arguments_index);
-    if 0 as i32 != 0 as i32 {
-        exit_error(1, b"pledge", None, Some(c_bytes!(strerror(*__errno_location()))));
-    }
+    let command_arguments = &arguments[options.arguments_index..];
     if environment_uses_utf8() {
         flags.insert(ClientFlags::UTF8);
     }
@@ -645,31 +613,31 @@ unsafe fn main_0(mut argc: i32, mut argv: *mut *mut ::core::ffi::c_char) -> i32 
             .scope
             .contains(OptionScope::SERVER)
         {
-            let prepared = option.default_command();
+            let prepared = option.default_command(&state);
             let mut options = state
                 .global_options()
                 .borrow_mut();
-            options.set_default_prepared(option, prepared);
+            options.set_default_prepared(&state, option, prepared);
         }
         if option
             .scope
             .contains(OptionScope::SESSION)
         {
-            let prepared = option.default_command();
+            let prepared = option.default_command(&state);
             let mut options = state
                 .global_session_options()
                 .borrow_mut();
-            options.set_default_prepared(option, prepared);
+            options.set_default_prepared(&state, option, prepared);
         }
         if option
             .scope
             .contains(OptionScope::WINDOW)
         {
-            let prepared = option.default_command();
+            let prepared = option.default_command(&state);
             let mut options = state
                 .global_window_options()
                 .borrow_mut();
-            options.set_default_prepared(option, prepared);
+            options.set_default_prepared(&state, option, prepared);
         }
     }
     let shell = get_shell();
@@ -718,7 +686,7 @@ unsafe fn main_0(mut argc: i32, mut argv: *mut *mut ::core::ffi::c_char) -> i32 
                 .as_ref()
                 .map(|value| &value[..]),
             tmux.as_deref(),
-            getuid(),
+            user_id,
             home.as_ref()
                 .map(|value| &value[..]),
             &environment,
@@ -735,35 +703,78 @@ unsafe fn main_0(mut argc: i32, mut argv: *mut *mut ::core::ffi::c_char) -> i32 
         flags.insert(ClientFlags::DEFAULT_SOCKET);
     }
     state.set_socket_path(socket.path);
-    client_main(core, argc, argv, options.shell_command, flags, options.terminal_features)
+    client_main(core, command_arguments, options.shell_command, flags, options.terminal_features)
 }
 pub fn main() {
-    use ::std::os::unix::ffi::OsStringExt;
-
-    let mut args_strings: Vec<Vec<u8>> = ::std::env::args_os()
-        .map(|arg| {
-            ::std::ffi::CString::new(arg.into_vec())
-                .expect("Failed to convert argument into CString.")
-                .into_bytes_with_nul()
-        })
+    let arguments: Vec<CString> = std::env::args_os()
+        .map(|argument| CString::new(argument.into_vec()).expect("process argument contains NUL"))
         .collect();
-    let mut args_ptrs: Vec<*mut ::core::ffi::c_char> = args_strings
-        .iter_mut()
-        .map(|arg| arg.as_mut_ptr() as *mut ::core::ffi::c_char)
-        .chain(::core::iter::once(ptr::null_mut()))
+    let arguments: Vec<&CStr> = arguments
+        .iter()
+        .map(CString::as_c_str)
         .collect();
-    unsafe {
-        ::std::process::exit(main_0(
-            (args_ptrs.len() - 1) as i32,
-            args_ptrs.as_mut_ptr() as *mut *mut ::core::ffi::c_char,
-        ) as i32)
-    }
+    std::process::exit(start(&arguments))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::CString;
+
+    mod error_messages {
+        use super::*;
+
+        /// Given known and unknown errno values, when formatted, then glibc's exact bytes are retained.
+        #[test]
+        fn known_and_unknown_errors_keep_libc_wording() {
+            // Given
+            let cases: &[(i32, &[u8])] = &[
+                (nix::libc::ELOOP, b"Too many levels of symbolic links"),
+                (nix::libc::ENOENT, b"No such file or directory"),
+                (0, b"Success"),
+                (-1, b"Unknown error -1"),
+                (4096, b"Unknown error 4096"),
+                (i32::MIN, b"Unknown error -2147483648"),
+                (i32::MAX, b"Unknown error 2147483647"),
+            ];
+            for &(errno, expected) in cases {
+                // When
+                let message = error_text(&std::io::Error::from_raw_os_error(errno));
+                // Then
+                assert_eq!(&message[..], expected, "errno {errno}");
+            }
+        }
+
+        /// Given a retained unknown error, when another is formatted, then the first message stays intact.
+        #[test]
+        fn messages_outlive_later_error_queries() {
+            // Given
+            let first = error_text(&std::io::Error::from_raw_os_error(-1));
+            // When
+            let second = error_text(&std::io::Error::from_raw_os_error(4096));
+            // Then
+            assert_eq!(&first[..], b"Unknown error -1");
+            assert_eq!(&second[..], b"Unknown error 4096");
+        }
+    }
+
+    mod clock {
+        use super::*;
+
+        /// Given Linux's monotonic clock, when the timer is sampled, then it reports milliseconds of that clock.
+        #[test]
+        fn timer_uses_monotonic_milliseconds() {
+            // Given
+            let before = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+            // When
+            let sampled = get_timer();
+            let after = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+            // Then
+            let lower = before.tv_sec as u64 * 1000 + before.tv_nsec as u64 / 1_000_000;
+            let upper = after.tv_sec as u64 * 1000 + after.tv_nsec as u64 / 1_000_000;
+            assert!((lower..=upper).contains(&sampled), "timer {sampled} outside {lower}..={upper}");
+        }
+    }
 
     fn parse_options(arguments: &[&[u8]], defaults: Vec<BString>) -> StartupOptions {
         let arguments = arguments
@@ -883,13 +894,13 @@ mod tests {
 
     #[test]
     fn shell_check_and_directory_copies_cover_byte_inputs() {
-        let _core = crate::app::core::test_core();
+        let core = crate::app::core::test_core();
         assert!(!checkshell(b""));
         assert!(!checkshell(b"bin/sh"));
         assert!(!checkshell(b"/definitely/missing/\xff"));
         assert_eq!(checkshell(b"/bin/sh\0ignored"), checkshell(b"/bin/sh"));
 
         assert!(find_cwd().is_none_or(|cwd| !cwd.contains(&0)));
-        assert!(unsafe { find_home() }.is_none_or(|home| !home.contains(&0)));
+        assert!(find_home_for_core(&core).is_none_or(|home| !home.contains(&0)));
     }
 }

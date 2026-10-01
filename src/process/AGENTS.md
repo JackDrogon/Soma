@@ -6,7 +6,7 @@
 | --- | --- |
 | exec 预备与执行：argv/envp、PATH 候选、执行失败分类、ENOEXEC 回退 | `exec.rs` |
 | job 生命周期：环境变体、shell 选择、`fork`/`fdforkpty`、回收 | `job.rs` |
-| job I/O 驱动：读写配额、`JobControl`（Running/Close/Handoff）、背压与终止原因 | `job_driver.rs` |
+| job I/O 驱动：读写配额、`JobControl`（Running/Close）、背压与终止原因 | `job_driver.rs` |
 | pane 子进程：termios 继承、`closefrom`、exec 或 `_exit` | `pane.rs` |
 | peer 进程与信号掩码：`Process`、`Peer`、`Peer::send`、census | `proc.rs` |
 | exec 一致性、OOM 矩阵、多线程 fork 测试 | `mod.rs` 的 `tests` |
@@ -22,5 +22,5 @@
 ## 生命周期与驱动
 
 - job 输出按 `JOB_READ_QUANTUM` 分块，经有界 channel 交付；写端受背压暂停时不能丢字节，也不能饿死反向流。
-- `Handoff` 要先排空再交出描述符；`Close` 记为 `Cancelled`。终止原因来自真实 I/O 错误，不做合并或吞掉。
+- `Close` 记为 `Cancelled`。终止原因来自真实 I/O 错误，不做合并或吞掉。
 - 子进程回收与 job/PTY 描述符生命周期跨越本目录与 `src/app/driver.rs`；pane/window 之间的共享关系在 `src/mux/`，改动时追踪两侧清理顺序。

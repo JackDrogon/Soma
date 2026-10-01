@@ -1,15 +1,15 @@
+use crate::geometry::Point;
 use crate::terminal::colour::Colour;
 use crate::terminal::grid::Cell;
 use crate::terminal::screen::{Hyperlinks, Screen, Selection};
 use crate::terminal::tty::{
-    Tty, TtyCode, TtyFlags, TtyScreenMode, TtyStyleContext, tty_attributes, tty_check_codeset, tty_cursor,
-    tty_default_attributes, tty_fake_bce, tty_margin_off, tty_putc, tty_putcode, tty_putcode_i, tty_putn,
-    tty_region_off, tty_repeat_space, tty_update_mode_with_screen,
+    Tty, TtyCellStyle, TtyCode, TtyFlags, TtyOutputCommand, TtyOutputContext, TtyScreenMode,
 };
 use smallvec::SmallVec;
-use std::ptr;
+use std::rc::Rc;
 
 use crate::terminal::grid::{CellAttributes, CellFlags, Line, LineFlags, grid_default_cell};
+use crate::terminal::utf8::Utf8State;
 
 /// Where [`tty_draw_line`] is in a run of cells it draws the same way.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,6 +37,7 @@ struct DrawingLine {
 
 #[derive(Default)]
 pub(crate) struct TtyDrawingScreen {
+    utf8: Option<Rc<Utf8State>>,
     width: u32,
     cursor_x: u32,
     cursor_y: u32,
@@ -63,6 +64,7 @@ impl TtyDrawingScreen {
             });
         }
         Self {
+            utf8: Some(Rc::clone(grid.utf8())),
             width: grid.width,
             cursor_x: source.cursor_x,
             cursor_y: source.cursor_y,
@@ -141,8 +143,12 @@ impl DrawingSource for TtyDrawingScreen {
     }
 
     fn cell(&self, column: u32, row: u32) -> Cell {
+        let utf8 = self
+            .utf8
+            .as_ref()
+            .expect("tty drawing row was not captured");
         self.line(row)
-            .cell_at(column)
+            .cell_at(utf8, column)
     }
 
     fn stored_cell_count(&self, row: u32) -> u32 {
@@ -246,45 +252,32 @@ fn empty_cells(cell: &Cell, last: &Cell, available: u32) -> u32 {
 /// Draws `count` cells of line `py` of screen `s`, from column `px`, at
 /// terminal position `atx`,`aty`. Runs of alike cells are written together
 /// and runs of blank cells cleared.
-///
-/// # Safety
-/// `tty` must be an open tty and `s` a live screen; `style_ctx` is null or
-/// valid for the call.
-pub unsafe fn tty_draw_line(
-    tty: *mut Tty,
-    s: *mut Screen,
-    px: u32,
-    py: u32,
-    count: u32,
-    atx: u32,
-    aty: u32,
-    style_ctx: *const TtyStyleContext,
-) {
-    tty_draw_line_from(&mut *tty, &*s, px, py, count, atx, aty, style_ctx.as_ref());
-}
-
-pub(crate) unsafe fn tty_draw_line_from(
+pub(crate) fn tty_draw_line(
     tty: &mut Tty,
-    screen: &impl DrawingSource,
-    mut px: u32,
-    py: u32,
+    out: &mut TtyOutputContext<'_>,
+    screen: &dyn DrawingSource,
+    source: Point,
     mut count: u32,
-    mut atx: u32,
-    aty: u32,
-    style: Option<&TtyStyleContext>,
+    destination: Point,
+    style: Option<TtyCellStyle<'_>>,
 ) {
-    let default_style = TtyStyleContext {
-        defaults: &raw const grid_default_cell,
-        palette: ptr::null_mut(),
-        dim: 0,
-        hyperlinks: screen
-            .hyperlinks()
-            .map_or(ptr::null(), ptr::from_ref),
-    };
-    let style = style.unwrap_or(&default_style);
-    let style_context = ptr::from_ref(style);
-    let defaults = &*style.defaults;
-    let draw_clear = |tty: &mut Tty, x: u32, y: u32, count: u32, background: Colour, wrapped: bool| {
+    let Point {
+        x: mut px,
+        y: py,
+    } = source;
+    let Point {
+        x: mut atx,
+        y: aty,
+    } = destination;
+    let style = style.unwrap_or_else(|| TtyCellStyle::default().with_hyperlinks(screen.hyperlinks()));
+    let defaults = style.defaults();
+    let draw_clear = |tty: &mut Tty,
+                      out: &mut TtyOutputContext<'_>,
+                      x: u32,
+                      y: u32,
+                      count: u32,
+                      background: Colour,
+                      wrapped: bool| {
         if count == 0 {
             return;
         }
@@ -292,41 +285,30 @@ pub(crate) unsafe fn tty_draw_line_from(
             let term = tty.term();
             (term.has(TtyCode::TTYC_EL), term.has(TtyCode::TTYC_EL1), term.has(TtyCode::TTYC_ECH))
         };
-        if !tty.overlay_checks_content()
-            && !wrapped
-            && count >= 10
-            && tty_fake_bce(tty, defaults, background) == 0
-        {
+        if !out.overlay_checks_content() && !wrapped && count >= 10 && !tty.fake_bce(defaults, background) {
             if (x >= tty.width || count >= tty.width - x) && has_clear_to_end {
-                tty_cursor(tty, x, y);
-                tty_putcode(tty, TtyCode::TTYC_EL);
+                tty.execute_output(out, TtyOutputCommand::Cursor(x, y));
+                tty.put_code(out, TtyCode::TTYC_EL);
                 return;
             }
             if x == 0 && has_clear_to_start {
-                tty_cursor(tty, x + count - 1, y);
-                tty_putcode(tty, TtyCode::TTYC_EL1);
+                tty.execute_output(out, TtyOutputCommand::Cursor(x + count - 1, y));
+                tty.put_code(out, TtyCode::TTYC_EL1);
                 return;
             }
             if has_clear_characters {
-                tty_cursor(tty, x, y);
-                tty_putcode_i(tty, TtyCode::TTYC_ECH, count as i32);
+                tty.execute_output(out, TtyOutputCommand::Cursor(x, y));
+                tty.put_code_i(out, TtyCode::TTYC_ECH, count as i32);
                 return;
             }
         }
         if x != 0 || !wrapped {
-            tty_cursor(tty, x, y);
+            tty.execute_output(out, TtyOutputCommand::Cursor(x, y));
         }
         match count {
-            1 => tty_putc(tty, b' '),
-            2 => tty_putn(
-                tty,
-                b"  "
-                    .as_ptr()
-                    .cast(),
-                2,
-                2,
-            ),
-            _ => tty_repeat_space(tty, count),
+            1 => tty.put_byte(out, b' '),
+            2 => tty.put_text(out, b"  ", 2),
+            _ => tty.repeat_space(out, count),
         }
     };
     crate::log_debug!("tty_draw_line: px={px} py={py} nx={count} atx={atx} aty={aty}");
@@ -354,20 +336,19 @@ pub(crate) unsafe fn tty_draw_line_from(
     let saved_no_cursor = tty.flags & TtyFlags::NO_CURSOR;
     tty.flags |= TtyFlags::NO_CURSOR;
     let mode = tty.mode;
-    tty_update_mode_with_screen(tty, mode, screen.mode());
-    tty_region_off(tty);
-    tty_margin_off(tty);
+    tty.execute_output(out, TtyOutputCommand::Mode(mode, screen.mode()));
+    tty.execute_output(out, TtyOutputCommand::RegionOff);
+    tty.execute_output(out, TtyOutputCommand::MarginOff);
     let mut last = grid_default_cell;
     last.background = defaults.background;
-    tty_default_attributes(tty, Colour::Default, style_context);
+    tty.default_attributes(out, Colour::Default, style);
 
     'draw: {
         // Step 2: padding cells at the start belong to a wide character left
         // of `px`; clear them in that character's background.
-        let mut cell = Cell::default();
         let mut padding = 0;
         for x in px..px + count {
-            cell = screen.cell(x, py);
+            let cell = screen.cell(x, py);
             if !cell
                 .flags
                 .contains(CellFlags::PADDING)
@@ -379,7 +360,7 @@ pub(crate) unsafe fn tty_draw_line_from(
         if padding != 0 {
             let mut owner = None;
             for x in (0..=px).rev() {
-                cell = screen.cell(x, py);
+                let cell = screen.cell(x, py);
                 if !cell
                     .flags
                     .contains(CellFlags::PADDING)
@@ -402,9 +383,9 @@ pub(crate) unsafe fn tty_draw_line_from(
                     }
                 }
             };
-            tty_attributes(tty, &last, style_context);
+            tty.execute_output(out, TtyOutputCommand::Attributes(&last, style));
             crate::log_debug!("tty_draw_line: clearing {padding} padding cells");
-            draw_clear(tty, atx, aty, padding, background, false);
+            draw_clear(tty, out, atx, aty, padding, background, false);
             if padding == end {
                 break 'draw;
             }
@@ -453,12 +434,12 @@ pub(crate) unsafe fn tty_draw_line_from(
                     empty = count - i;
                     drawn = grid_default_cell;
                 } else {
-                    cell = screen.cell(px + i, py);
+                    let cell = screen.cell(px + i, py);
                     empty = empty_cells(&cell, &last, count - i);
                     if empty != 0 {
                         drawn = cell;
                     } else {
-                        let shown = tty_check_codeset(tty, &cell);
+                        let shown = tty.check_codeset_for(&cell, out.flags());
                         drawn = if shown
                             .flags
                             .contains(CellFlags::SELECTED)
@@ -501,30 +482,23 @@ pub(crate) unsafe fn tty_draw_line_from(
 
             if next_state != current_state {
                 if current_state == DrawState::Empty {
-                    tty_attributes(tty, &last, style_context);
-                    draw_clear(tty, atx + run_start, aty, i - run_start, last.background, wrapped);
+                    tty.execute_output(out, TtyOutputCommand::Attributes(&last, style));
+                    draw_clear(tty, out, atx + run_start, aty, i - run_start, last.background, wrapped);
                     wrapped = false;
                 } else if next_state != DrawState::Same && !pending.is_empty() {
-                    tty_attributes(tty, &last, style_context);
+                    tty.execute_output(out, TtyOutputCommand::Attributes(&last, style));
                     let run_x = atx + i - pending_width;
                     if run_x != 0 || !wrapped {
-                        tty_cursor(tty, run_x, aty);
+                        tty.execute_output(out, TtyOutputCommand::Cursor(run_x, aty));
                     }
                     if !last
                         .attributes
                         .contains(CellAttributes::CHARSET)
                     {
-                        tty_putn(
-                            tty,
-                            pending
-                                .as_ptr()
-                                .cast(),
-                            pending.len(),
-                            pending_width,
-                        );
+                        tty.put_text(out, &pending, pending_width);
                     } else {
                         for &byte in &pending {
-                            tty_putc(tty, byte);
+                            tty.put_byte(out, byte);
                         }
                     }
                     pending.clear();
@@ -564,5 +538,216 @@ pub(crate) unsafe fn tty_draw_line_from(
 
     tty.flags = tty.flags & !TtyFlags::NO_CURSOR | saved_no_cursor;
     let mode = tty.mode;
-    tty_update_mode_with_screen(tty, mode, screen.mode());
+    tty.execute_output(out, TtyOutputCommand::Mode(mode, screen.mode()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::server_client::{ClientFlags, dispatch_client_tty_output};
+    use crate::terminal::colour::AnsiColour;
+    use crate::terminal::tty::tests::Fixture;
+    use crate::terminal::tty_term::{TermCaps, tty_term_apply};
+    use crate::terminal::utf8::Utf8Char;
+
+    /// Given a linked status cell, when drawn from a capture, then its OSC 8 bytes match the live screen.
+    #[test]
+    fn status_capture_draws_like_the_live_screen() {
+        // Given
+        let fixture = Fixture::new();
+        let core = fixture.core();
+        let extended_keys = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
+        core.global_options()
+            .borrow_mut()
+            .set_default(core, extended_keys);
+        let mut screen = Screen::default();
+        screen.init(core, 20, 1, 0);
+        let links = screen
+            .hyperlinks
+            .as_ref()
+            .unwrap();
+        let link = links
+            .put(b"https://example.test/status", Some(b"status"))
+            .unwrap();
+        screen
+            .grid_mut()
+            .view_set_cell(
+                0,
+                0,
+                &Cell {
+                    character: Utf8Char::from_byte(b'S'),
+                    link: Some(link),
+                    ..grid_default_cell
+                },
+            );
+        let drawing = TtyDrawingScreen::capture(&screen, 0, 0);
+        let hyperlinks = screen
+            .hyperlinks
+            .clone();
+        let style = TtyCellStyle::default().with_hyperlinks(hyperlinks.as_ref());
+        let key = fixture
+            .tty()
+            .client_key();
+        let mut outputs = Vec::new();
+
+        // When
+        for (source, style) in [(&screen as &dyn DrawingSource, None), (&drawing, Some(style))] {
+            fixture.with_registered_tty(|tty| {
+                *tty = Tty::new();
+                tty.set_client_identity(core.handle(), key);
+                let mut term = TermCaps::unregistered_for_test();
+                for capability in [
+                    b"cup=\x1b[%i%p1%d;%p2%dH".as_slice(),
+                    b"sgr0=\x1b[0m",
+                    b"el=\x1b[K",
+                    b"Hls=\x1b]8;id=%p1%s;%p2%s\x1b\\\\",
+                ] {
+                    tty_term_apply(&mut term, capability, false);
+                }
+                tty.term = Some(term);
+                tty.width = 20;
+                tty.height = 3;
+            });
+            dispatch_client_tty_output(
+                core,
+                key,
+                TtyOutputCommand::DrawLine {
+                    screen: source,
+                    source: Point {
+                        x: 0,
+                        y: 0,
+                    },
+                    count: 20,
+                    destination: Point {
+                        x: 0,
+                        y: 2,
+                    },
+                    style,
+                },
+            );
+            outputs.push(fixture.with_registered_tty(|tty| tty.output_bytes()));
+        }
+
+        // Then
+        assert_eq!(outputs[0], outputs[1], "status capture changed the terminal bytes");
+        let open_link = b"\x1b]8;id=tmux1;https://example.test/status\x1b\\";
+        assert!(
+            outputs[0]
+                .windows(open_link.len())
+                .any(|bytes| bytes == open_link),
+            "live status drawing did not emit its hyperlink: {:?}",
+            outputs[0]
+        );
+    }
+
+    /// Given a line with ASCII, a wide character and colour, when captured, then drawing emits the live bytes.
+    #[test]
+    fn capture_draws_like_the_live_screen() {
+        // Given
+        let fixture = Fixture::new();
+        let extended_keys = crate::config::options::OptionDef::find(b"extended-keys").unwrap();
+        let options = fixture
+            .core()
+            .global_options();
+        options
+            .borrow_mut()
+            .set_default(fixture.core(), extended_keys);
+        let mut screen = Screen::default();
+        screen.init(fixture.core(), 20, 3, 0);
+        let grid = screen.grid_mut();
+        grid.view_set_cells(0, 1, &grid_default_cell, b"a");
+        grid.view_set_cell(
+            1,
+            1,
+            &Cell {
+                character: Utf8Char::from_parts("世".as_bytes(), 2),
+                ..grid_default_cell
+            },
+        );
+        grid.view_set_padding(2, 1, Colour::Default);
+        grid.view_set_cell(
+            3,
+            1,
+            &Cell {
+                character: Utf8Char::from_byte(b'R'),
+                foreground: Colour::Basic(AnsiColour::Red),
+                ..grid_default_cell
+            },
+        );
+        let drawing = TtyDrawingScreen::capture(&screen, 1, 1);
+        let mut outputs = Vec::new();
+
+        // When
+        for source in [&screen as &dyn DrawingSource, &drawing] {
+            let key = fixture
+                .tty()
+                .client_key();
+            fixture
+                .core()
+                .with_registry_mut(|registry| {
+                    registry
+                        .client_mut(key)
+                        .unwrap()
+                        .flags
+                        .insert(ClientFlags::UTF8);
+                });
+            fixture.with_registered_tty(|tty| {
+                *tty = Tty::new();
+                tty.set_client_identity(
+                    fixture
+                        .core()
+                        .handle(),
+                    key,
+                );
+                let mut term = TermCaps::unregistered_for_test();
+                for capability in [
+                    b"cup=\x1b[%i%p1%d;%p2%dH".as_slice(),
+                    b"setaf=\x1b[3%p1%dm",
+                    b"sgr0=\x1b[0m",
+                    b"el=\x1b[K",
+                    b"colors=8",
+                ] {
+                    tty_term_apply(&mut term, capability, false);
+                }
+                tty.term = Some(term);
+                tty.width = 20;
+                tty.height = 3;
+            });
+            dispatch_client_tty_output(
+                fixture.core(),
+                key,
+                TtyOutputCommand::DrawLine {
+                    screen: source,
+                    source: Point {
+                        x: 0,
+                        y: 1,
+                    },
+                    count: 20,
+                    destination: Point {
+                        x: 0,
+                        y: 1,
+                    },
+                    style: None,
+                },
+            );
+            outputs.push(fixture.with_registered_tty(|tty| tty.output_bytes()));
+        }
+
+        // Then
+        assert_eq!(outputs[0], outputs[1], "captured drawing changed the terminal bytes");
+        assert!(
+            outputs[0]
+                .windows("a世".len())
+                .any(|bytes| bytes == "a世".as_bytes()),
+            "live drawing did not emit the wide character: {:?}",
+            outputs[0]
+        );
+        assert!(
+            outputs[0]
+                .windows(5)
+                .any(|bytes| bytes == b"\x1b[31m"),
+            "live drawing did not emit red: {:?}",
+            outputs[0]
+        );
+    }
 }

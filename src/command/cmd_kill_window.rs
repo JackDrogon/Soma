@@ -1,13 +1,12 @@
-use crate::app::server_fn::{server_kill_window, server_renumber_all, server_unlink_window};
+use crate::app::server_actions::ServerActions;
+use crate::app::server_sessions::ServerSessions;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
 pub use crate::format::FormatTree;
-use crate::format::format_true;
+use crate::format::{FormatContext, format_true};
+use crate::mux::model::{SessionKey, WinLinkKey};
 use crate::mux::resize::recalculate_sizes;
-pub use crate::mux::session::Session;
-use crate::mux::session::session_is_linked;
-pub use crate::mux::window::{WinLink, Window};
-use crate::mux::window::{winlinks_first, winlinks_next, winlinks_prev};
+pub use crate::mux::window::WinLink;
 use std::ptr;
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -55,105 +54,166 @@ pub static cmd_unlink_window_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_kill_window_exec,
 };
-unsafe fn cmd_kill_window_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain alive and immutable for this synchronous handler.
-    let arguments = &*crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
+fn cmd_kill_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
     let target = ctx.target();
-    let mut wl: *mut WinLink = target.winlink();
-    let winlink = &*wl;
-    let mut w: *mut Window = winlink.window();
-    let mut s: *mut Session = target.session();
+    let window = target
+        .window_key()
+        .expect("kill-window target has no window key");
+    let session = target
+        .session_key()
+        .expect("kill-window target has no session key");
     let filter = arguments.get(b'f');
     if filter.is_some() && arguments.flag_count(b'a') == 0 {
         ctx.error_fmt(|message| message.bytes(b"-f only valid with -a"));
         return Err(CmdError);
     }
     if ptr::eq(command.entry(), &cmd_unlink_window_entry) {
-        if arguments.flag_count(b'k') == 0 && session_is_linked(s, w) == 0 {
+        let linked = ctx
+            .core()
+            .with_registry(|registry| {
+                registry
+                    .session_records()
+                    .window_is_linked(session, window)
+            });
+        if arguments.flag_count(b'k') == 0 && !linked {
             ctx.error_fmt(|message| message.bytes(b"window only linked to one session"));
             return Err(CmdError);
         }
-        server_unlink_window(s, wl);
-        recalculate_sizes();
+        crate::app::server_actions::ServerActions::new(ctx.core()).unlink_window(
+            target
+                .session_key()
+                .expect("unlink session key"),
+            target
+                .winlink_key()
+                .expect("unlink link key"),
+        );
+        recalculate_sizes(ctx.core());
         return Ok(CmdFlow::Normal);
     }
     if arguments.flag_count(b'a') != 0 {
         return cmd_kill_window_all(ctx, filter);
     }
-    server_kill_window(w, true);
+    cmd_kill_window_link(
+        ctx,
+        target
+            .winlink_key()
+            .expect("target link has no key"),
+        true,
+    );
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_kill_window_all(ctx: &CmdCtx<'_, '_>, filter: Option<&BStr>) -> CmdResult {
+fn cmd_kill_window_all(ctx: &CmdCtx<'_, '_>, filter: Option<&BStr>) -> CmdResult {
     let target = ctx.target();
-    let mut s: *mut Session = target.session();
-    let mut wl: *mut WinLink = target.winlink();
-    let mut r#loop: *mut WinLink = ptr::null_mut();
-    let mut found: u32 = 0;
-    let mut kill_current: u32 = 0;
-    let target_window = {
-        let target_winlink = &*wl;
-        target_winlink.window()
-    };
-    if winlinks_prev(wl).is_null() && winlinks_next(wl).is_null() {
+    let core = ctx.core();
+    let session = target
+        .session_key()
+        .expect("kill-window target has no session key");
+    let target_window = target
+        .window_key()
+        .expect("kill-window target has no window key");
+    let links = core.with_registry(|registry| {
+        registry
+            .session_winlink_keys(session)
+            .expect("target session disappeared")
+    });
+    if links.len() == 1 {
         return Ok(CmdFlow::Normal);
     }
+    // Each kill may remove several links; restart in index order, as the C loop does.
     loop {
-        found = 0 as u32;
-        r#loop = winlinks_first(&raw mut (*s).windows);
-        while !r#loop.is_null() {
-            let loop_window = {
-                let loop_winlink = &*r#loop;
-                loop_winlink.window()
-            };
-            if loop_window != target_window && cmd_kill_window_filter(ctx, s, r#loop, filter) != 0 {
-                server_kill_window(loop_window, false);
-                found += 1;
-                break;
-            } else {
-                r#loop = winlinks_next(r#loop);
+        let links = core.with_registry(|registry| {
+            registry
+                .session_winlink_keys(session)
+                .expect("target session disappeared")
+        });
+        let mut killed = false;
+        for link in links {
+            let window = core.with_registry(|registry| {
+                registry
+                    .winlink(link)
+                    .and_then(WinLink::window_key)
+            });
+            if window.is_none()
+                || window == Some(target_window)
+                || !cmd_kill_window_filter(ctx, session, link, filter)
+            {
+                continue;
             }
+            cmd_kill_window_link(ctx, link, false);
+            killed = true;
+            break;
         }
-        if found == 0 as u32 {
+        if !killed {
             break;
         }
     }
-    kill_current = 0 as u32;
-    found = kill_current;
-    r#loop = winlinks_first(&raw mut (*s).windows);
-    while !r#loop.is_null() {
-        let loop_window = {
-            let loop_winlink = &*r#loop;
-            loop_winlink.window()
-        };
-        if loop_window == target_window {
+    let mut found = 0;
+    let mut kill_current = false;
+    let links = core.with_registry(|registry| {
+        registry
+            .session_winlink_keys(session)
+            .expect("target session disappeared")
+    });
+    for link in links {
+        let window = core.with_registry(|registry| {
+            registry
+                .winlink(link)
+                .and_then(WinLink::window_key)
+        });
+        if window == Some(target_window) {
             found += 1;
-            if cmd_kill_window_filter(ctx, s, r#loop, filter) != 0 {
-                kill_current = 1 as u32;
+            if cmd_kill_window_filter(ctx, session, link, filter) {
+                kill_current = true;
             }
         }
-        r#loop = winlinks_next(r#loop);
     }
-    if kill_current != 0 && found > 1 as u32 {
-        server_kill_window(target_window, false);
+    if kill_current && found > 1 {
+        cmd_kill_window_link(
+            ctx,
+            target
+                .winlink_key()
+                .expect("target link has no key"),
+            false,
+        );
     }
-    server_renumber_all();
+    let sessions = core.with_registry(|registry| ServerSessions::new(registry).keys());
+    for session in sessions {
+        ServerActions::new(core).renumber_session(session);
+    }
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_kill_window_filter(
+fn cmd_kill_window_link(ctx: &CmdCtx<'_, '_>, link: WinLinkKey, renumber: bool) {
+    let core = ctx.core();
+    let window = core.with_registry(|registry| {
+        let link = registry.winlink(link)?;
+        Some(
+            link.window_key()
+                .expect("killed window key"),
+        )
+    });
+    if let Some(window) = window {
+        ServerActions::new(core).kill_window(window, renumber);
+    }
+}
+fn cmd_kill_window_filter(
     ctx: &CmdCtx<'_, '_>,
-    mut s: *mut Session,
-    mut wl: *mut WinLink,
+    session: SessionKey,
+    winlink: WinLinkKey,
     filter: Option<&BStr>,
-) -> i32 {
+) -> bool {
     let Some(filter) = filter else {
-        return 1 as i32;
+        return true;
     };
-    let mut tree = FormatTree::new(ctx.core_handle(), ctx.client(), ctx.item_id(), FORMAT_NONE, 0 as i32);
-    tree.defaults(ptr::null_mut(), s, wl, ptr::null_mut());
+    let mut tree = FormatTree::new_for_keys(
+        ctx.core(),
+        FormatContext::Jobs,
+        ctx.client_key(),
+        ctx.item_id(),
+        FORMAT_NONE,
+        0,
+    );
+    tree.defaults_by_key(None, Some(session), Some(winlink), None);
     let expanded = tree.expand(filter);
-    let flag = format_true(&expanded) as i32;
-    flag
+    format_true(&expanded)
 }

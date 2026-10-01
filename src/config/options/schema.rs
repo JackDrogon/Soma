@@ -13,6 +13,7 @@ use crate::platform::fnmatch;
 use crate::terminal::colour::Colour;
 use crate::terminal::grid::grid_default_cell;
 use crate::terminal::style::{Style, StyleHyperlinkStore, style_parse_colour};
+use crate::terminal::utf8::Utf8State;
 use bstr::BString;
 use std::rc::Rc;
 
@@ -161,12 +162,12 @@ impl OptionDef {
     }
 
     /// Renders a number-backed value according to this definition's kind.
-    pub fn format_number(&self, number: i64) -> BString {
+    pub(crate) fn format_number(&self, utf8: &Utf8State, number: i64) -> BString {
         match self.kind {
             OptionKind::Number => {
                 text_or_fatal(try_build_bytes(|message| write!(message, "{number}")), "xvasprintf")
             }
-            OptionKind::Key => Key::from(number as u64).name(false),
+            OptionKind::Key => Key::from(number as u64).name(utf8, false),
             OptionKind::Colour => match Colour::try_from(number as i32) {
                 Ok(colour) => BString::from(colour.to_string()),
                 Err(_) => BString::from("invalid"),
@@ -237,15 +238,15 @@ impl OptionDef {
     }
 
     /// Renders this schema default as owned option text.
-    pub(crate) fn default_to_string(&self) -> BString {
+    pub(crate) fn default_to_string(&self, utf8: &Utf8State) -> BString {
         match self.kind {
             OptionKind::String | OptionKind::Command => BString::from(self.default_text()),
-            _ => self.format_number(self.default_number),
+            _ => self.format_number(utf8, self.default_number),
         }
     }
 
     /// Parses this scalar command option's default before its store is borrowed.
-    pub(crate) fn default_command(&self) -> Option<Rc<CmdList>> {
+    pub(crate) fn default_command(&self, core: &crate::app::core::CoreState) -> Option<Rc<CmdList>> {
         if self.kind != OptionKind::Command
             || self
                 .flags
@@ -254,6 +255,7 @@ impl OptionDef {
             return None;
         }
         CmdList::parse(
+            core,
             self.default_text()
                 .as_bytes(),
             None,
@@ -279,11 +281,12 @@ mod tests {
     #[test]
     fn defaults_render_every_type() {
         let _guard = global_options_guard();
+        let utf8 = Utf8State::default();
         let mut string = table_entry("d-string", OptionKind::String);
         string.default_string = Some("a default");
         assert_eq!(
             string
-                .default_to_string()
+                .default_to_string(&utf8)
                 .as_slice(),
             b"a default"
         );
@@ -293,7 +296,7 @@ mod tests {
         command.default_string = Some("display-message hi");
         assert_eq!(
             command
-                .default_to_string()
+                .default_to_string(&utf8)
                 .as_slice(),
             b"display-message hi"
         );
@@ -302,7 +305,7 @@ mod tests {
         number.default_number = i64::MIN;
         assert_eq!(
             number
-                .default_to_string()
+                .default_to_string(&utf8)
                 .as_slice(),
             i64::MIN
                 .to_string()
@@ -312,13 +315,13 @@ mod tests {
         let mut flag = table_entry("d-flag", OptionKind::Flag);
         flag.default_number = 1;
         assert_eq!(
-            flag.default_to_string()
+            flag.default_to_string(&utf8)
                 .as_slice(),
             b"on"
         );
         flag.default_number = 0;
         assert_eq!(
-            flag.default_to_string()
+            flag.default_to_string(&utf8)
                 .as_slice(),
             b"off"
         );
@@ -327,7 +330,7 @@ mod tests {
         colour.default_number = 1;
         assert_eq!(
             colour
-                .default_to_string()
+                .default_to_string(&utf8)
                 .as_slice(),
             b"red"
         );
@@ -337,7 +340,7 @@ mod tests {
         choice.default_number = 0;
         assert_eq!(
             choice
-                .default_to_string()
+                .default_to_string(&utf8)
                 .as_slice(),
             b"first"
         );
@@ -345,9 +348,9 @@ mod tests {
         let mut key = table_entry("d-key", OptionKind::Key);
         key.default_number = 'a' as i64;
         assert_eq!(
-            key.default_to_string()
+            key.default_to_string(&utf8)
                 .as_slice(),
-            &Key::from_char('a').name(false)[..]
+            &Key::from_char('a').name(&utf8, false)[..]
         );
     }
 

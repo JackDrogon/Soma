@@ -1,12 +1,12 @@
-use std::mem;
+use crate::app::core::CoreState;
+use std::{mem, rc::Rc};
 
 use smallvec::{SmallVec, smallvec};
 
-use crate::app::server::current_time;
 use crate::terminal::colour::{AnsiColour, Colour};
 use crate::terminal::hyperlinks::LinkId;
 pub use crate::terminal::screen::Screen;
-use crate::terminal::utf8::{Utf8Char, utf8_build_one, utf8_contains, utf8_from_data, utf8_to_data};
+use crate::terminal::utf8::{Utf8Char, Utf8State, utf8_build_one};
 bitflags::bitflags! {
     /// Character attributes of a cell (tmux `GRID_ATTR_*`), set by SGR sequences and styles.
     ///
@@ -103,8 +103,18 @@ impl std::fmt::Debug for Cell {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Cell")
-            .field("character", &self.character.as_bytes())
-            .field("width", &self.character.width())
+            .field(
+                "character",
+                &self
+                    .character
+                    .as_bytes(),
+            )
+            .field(
+                "width",
+                &self
+                    .character
+                    .width(),
+            )
             .field("attributes", &self.attributes)
             .field("flags", &self.flags)
             .field("foreground", &self.foreground)
@@ -152,6 +162,26 @@ impl Cell {
         self.character =
             Utf8Char::from_parts(&[b' '; Utf8Char::CAPACITY][..width as usize], u8::try_from(width).unwrap());
     }
+
+    /// Whether this is one plain printable byte, which a terminal can draw
+    /// without redrawing the rest of its line.
+    pub(crate) fn is_single_width_printable(&self) -> bool {
+        let byte = self
+            .character
+            .first_byte();
+        self.character
+            .width()
+            == 1
+            && self
+                .character
+                .len()
+                == 1
+            && byte >= 0x20
+            && byte != 0x7f
+            && !self
+                .flags
+                .intersects(CellFlags::CLEARED | CellFlags::PADDING | CellFlags::TAB)
+    }
 }
 /// Cell equality ignores `CLEARED` and the underline colour, matching tmux.
 impl PartialEq for Cell {
@@ -190,8 +220,8 @@ bitflags::bitflags! {
 }
 /// A pane's lines (tmux `struct grid`): `history_size` history lines, oldest
 /// first, then the `height` visible ones.
-#[derive(Default)]
 pub struct Grid {
+    utf8: Rc<Utf8State>,
     pub flags: GridFlags,
     pub width: u32,
     pub height: u32,
@@ -201,19 +231,13 @@ pub struct Grid {
     pub scroll_added: u32,
     pub scroll_collected: u32,
     pub scroll_generation: u32,
-    /// Every line, history first. A `Vec` rather than a `VecDeque`: callers
-    /// still hold `*mut Line` across grid calls, which `Vec` keeps valid until it
-    /// reallocates, exactly as tmux's `linedata` array did; history is trimmed
-    /// in batches of a tenth of the limit, as tmux's `memmove` does.
-    ///
-    /// Like tmux's allocation it can run past `history_size + height`: history
-    /// removal empties lines without shrinking it. Lines past the end are always
-    /// empty.
+    /// History first; lines beyond `history_size + height` stay allocated but empty after trimming.
     lines: Vec<Line>,
 }
 impl Grid {
-    pub(crate) fn new(width: u32, height: u32, history_limit: u32) -> Self {
+    pub(crate) fn new(utf8: Rc<Utf8State>, width: u32, height: u32, history_limit: u32) -> Self {
         Self {
+            utf8,
             width,
             height,
             flags: if history_limit != 0 {
@@ -223,8 +247,26 @@ impl Grid {
             },
             history_limit,
             lines: vec![Line::default(); height as usize],
-            ..Self::default()
+            history_scrolled: 0,
+            history_size: 0,
+            scroll_added: 0,
+            scroll_collected: 0,
+            scroll_generation: 0,
         }
+    }
+
+    /// The role-local character registry shared by copied lines and drawing snapshots.
+    pub(crate) fn utf8(&self) -> &Rc<Utf8State> {
+        &self.utf8
+    }
+
+    /// Blanks one visible cell while preserving its background colour.
+    pub(crate) fn clear_cell_keeping_background(&mut self, x: u32, y: u32) {
+        let mut cell = grid_default_cell;
+        cell.background = self
+            .view_cell(x, y)
+            .background;
+        self.view_set_cell(x, y, &cell);
     }
 
     /// Line `y`, counting from the oldest history line.
@@ -278,6 +320,45 @@ impl Line {
     #[inline]
     pub fn packed_cell(&self, x: u32) -> &PackedCell {
         &self.cells[x as usize]
+    }
+
+    /// Whether column `x` already holds `cell`, using the packed-cell fast
+    /// path so the terminal can skip drawing it again.
+    pub(crate) fn holds_cell(&self, x: u32, cell: &Cell) -> bool {
+        if x >= self.stored_cell_count() {
+            return cell == &grid_default_cell;
+        }
+        let stored = self.packed_cell(x);
+        // The packed entry holds the low byte of the C colour encoding.
+        stored
+            .flags()
+            .bits()
+            & CellFlags::EXTENDED.bits()
+            == 0
+            && cell
+                .flags
+                .bits()
+                == stored
+                    .flags()
+                    .bits()
+            && cell
+                .attributes
+                .bits()
+                == stored.attributes() as u16
+            && i32::from(cell.foreground) == stored.foreground() as i32
+            && i32::from(cell.background) == stored.background() as i32
+            && cell
+                .character
+                .width()
+                == 1
+            && cell
+                .character
+                .len()
+                == 1
+            && *stored.character()
+                == cell
+                    .character
+                    .first_byte()
     }
     /// The character of an extended `cell` as a `PackedUtf8Char`, or its width for a
     /// tab cell.
@@ -532,10 +613,11 @@ impl Line {
     }
     /// Stores `cell` whole in the extended cell of column `x`, which gets one
     /// if it has none, and returns it for the caller to adjust.
-    fn store_extended_cell(&mut self, x: usize, cell: &Cell) -> &mut ExtendedCell {
+    fn store_extended_cell(&mut self, utf8: &Utf8State, x: usize, cell: &Cell) -> &mut ExtendedCell {
         let flags = cell
             .flags
             .difference(CellFlags::CLEARED);
+        let link = cell.link;
         if !self.cells[x].is_extended() {
             self.new_extended_cell(x, flags);
         } else if self.cells[x].extended_index()
@@ -547,10 +629,7 @@ impl Line {
         }
         self.flags
             .insert(LineFlags::EXTENDED);
-        if cell
-            .link
-            .is_some()
-        {
+        if link.is_some() {
             self.flags
                 .insert(LineFlags::HYPERLINK);
         }
@@ -563,8 +642,8 @@ impl Line {
                     .width(),
             )
         } else {
-            let (_, packed) = utf8_from_data(&cell.character);
-            packed
+            utf8.pack_or_blank(&cell.character)
+                .1
         };
         let index = self.cells[x].extended_index();
         let extended = &mut self.extended[index];
@@ -575,14 +654,14 @@ impl Line {
             foreground: cell.foreground,
             background: cell.background,
             underline_colour: cell.underline_colour,
-            link: cell.link,
+            link,
         };
         extended
     }
     /// Clears column `x` to a space in `background`. The column keeps its
     /// extended cell for reuse unless it was `moved`: then another column now
     /// refers to that cell.
-    fn clear_cell(&mut self, x: usize, background: Colour, moved: bool) {
+    fn clear_cell(&mut self, utf8: &Utf8State, x: usize, background: Colour, moved: bool) {
         let old_index = self.cells[x].extended_index();
         let had_extended = self.cells[x].is_extended();
         self.cells[x] = PackedCell::CLEARED;
@@ -597,14 +676,14 @@ impl Line {
                 .flags
                 .insert(CellFlags::EXTENDED);
             self.cells[x].set_extended_index(old_index);
-            let extended = self.store_extended_cell(x, &CLEARED_CELL);
+            let extended = self.store_extended_cell(utf8, x, &CLEARED_CELL);
             if background != Colour::Default {
                 extended.background = background;
             }
         } else if background != Colour::Default {
             if colour_needs_extended_cell(background) {
                 self.new_extended_cell(x, self.cells[x].flags);
-                self.store_extended_cell(x, &CLEARED_CELL)
+                self.store_extended_cell(utf8, x, &CLEARED_CELL)
                     .background = background;
             } else {
                 let (byte, is_palette) = packed_colour(background);
@@ -625,14 +704,10 @@ impl Line {
         }
     }
     /// The cell at column `x`: the default cell past the stored columns.
-    pub(crate) fn cell_at(&self, x: u32) -> Cell {
+    pub(crate) fn cell_at(&self, utf8: &Utf8State, x: u32) -> Cell {
         if x >= self.stored_cell_count() {
             return DEFAULT_CELL;
         }
-        self.cell(x)
-    }
-    /// The cell at stored column `x`.
-    fn cell(&self, x: u32) -> Cell {
         let entry = self.cells[x as usize];
         if !entry.is_extended() {
             let flags = entry.flags();
@@ -667,35 +742,29 @@ impl Line {
         {
             cell.set_tab(extended.character);
         } else {
-            cell.character = utf8_to_data(extended.character);
+            cell.character = utf8.unpack(extended.character);
         }
         cell
     }
     /// Stamps the line with the current time: seconds since the server
     /// started, plus one so that zero can mean no time.
-    fn set_time(&mut self) {
-        // SAFETY: the clocks are only written by the single role thread.
-        let (now, started) = unsafe {
-            (
-                current_time(),
-                crate::app::core::current_core()
-                    .state()
-                    .start_time()
-                    .tv_sec,
-            )
-        };
+    fn set_time(&mut self, core: &CoreState) {
+        let (now, started) = (
+            core.server_state()
+                .current_time(),
+            core.start_time()
+                .tv_sec,
+        );
         self.time = if now == 0 { 0 } else { (now - started + 1) as u32 };
     }
 
     /// When this line was last written to the bottom of history, or zero if it
     /// never was.
-    pub(crate) fn time_seconds(&self) -> i64 {
+    pub(crate) fn time_seconds(&self, core: &CoreState) -> i64 {
         if self.time == 0 {
             return 0;
         }
-        let core = crate::app::core::current_core();
-        // SAFETY: an installed core outlives its role-thread binding.
-        let started = unsafe { core.state() }
+        let started = core
             .start_time()
             .tv_sec;
         started + i64::from(self.time) - 1
@@ -755,11 +824,11 @@ impl Grid {
         } else {
             width.max(self.width)
         };
-        let line = self.line_mut(y);
+        let line = &mut self.lines[y as usize];
         line.cells
             .resize(width as usize, PackedCell::default());
         for x in stored..width {
-            line.clear_cell(x as usize, background, false);
+            line.clear_cell(&self.utf8, x as usize, background, false);
         }
     }
     /// Empties line `y`, filling it with `background` unless that is the
@@ -777,7 +846,7 @@ impl Grid {
             return DEFAULT_CELL;
         }
         self.line(y)
-            .cell_at(x)
+            .cell_at(&self.utf8, x)
     }
     pub(crate) fn set_cell(&mut self, x: u32, y: u32, cell: &Cell) {
         if !self.has_line("grid_set_cell", y) {
@@ -785,11 +854,11 @@ impl Grid {
         }
         let end = x + 1;
         self.expand_line(y, end, Colour::Default);
-        let line = self.line_mut(y);
+        let line = &mut self.lines[y as usize];
         line.extend_used(end);
         let column = x as usize;
         if grid_need_extended_cell(&line.cells[column], cell) {
-            line.store_extended_cell(column, cell);
+            line.store_extended_cell(&self.utf8, column, cell);
         } else {
             grid_store_cell(
                 &mut line.cells[column],
@@ -896,14 +965,14 @@ impl Grid {
         };
         self.expand_line(y, source_end, Colour::Default);
         self.expand_line(y, destination_end, Colour::Default);
-        let line = self.line_mut(y);
+        let line = &mut self.lines[y as usize];
         line.cells
             .copy_within(source as usize..source_end as usize, destination as usize);
         line.extend_used(destination_end);
         let moved_to = destination..destination_end;
         for x in source..source_end {
             if !moved_to.contains(&x) {
-                line.clear_cell(x as usize, background, true);
+                line.clear_cell(&self.utf8, x as usize, background, true);
             }
         }
     }
@@ -935,7 +1004,7 @@ impl Grid {
     }
 
     /// Moves the top visible line into history, adding an empty line of `background` at the bottom.
-    pub(crate) fn scroll_history(&mut self, background: Colour) {
+    pub(crate) fn scroll_history(&mut self, core: &CoreState, background: Colour) {
         let new_line = self.history_size + self.height;
         self.set_line_count(new_line + 1);
         self.empty_line(new_line, background);
@@ -943,7 +1012,7 @@ impl Grid {
         let history = self.history_size;
         let history_line = self.line_mut(history);
         grid_compact_line(history_line);
-        history_line.set_time();
+        history_line.set_time(core);
         self.history_size += 1;
         // Wraps like C: copy mode diffs this counter with wrapping subtraction.
         self.scroll_added = self
@@ -952,7 +1021,13 @@ impl Grid {
     }
 
     /// Moves the top line of `upper..=lower` into history and the rest of the region up.
-    pub(crate) fn scroll_history_region(&mut self, upper: u32, lower: u32, background: Colour) {
+    pub(crate) fn scroll_history_region(
+        &mut self,
+        core: &CoreState,
+        upper: u32,
+        lower: u32,
+        background: Colour,
+    ) {
         let new_line = self.history_size + self.height;
         self.set_line_count(new_line + 1);
         let history = self.history_size as usize;
@@ -966,7 +1041,7 @@ impl Grid {
         let history_line = mem::take(&mut lines[upper as usize]);
         lines[upper as usize..=lower as usize].rotate_left(1);
         lines[history] = history_line;
-        lines[history].set_time();
+        lines[history].set_time(core);
         self.empty_line(lower, background);
         self.history_scrolled += 1;
         self.history_size += 1;
@@ -988,11 +1063,11 @@ impl Grid {
             return;
         };
         self.expand_line(y, end, Colour::Default);
-        let line = self.line_mut(y);
+        let line = &mut self.lines[y as usize];
         line.extend_used(end);
         for (x, &byte) in (x as usize..).zip(text) {
             if grid_need_extended_cell(&line.cells[x], cell) {
-                line.store_extended_cell(x, cell)
+                line.store_extended_cell(&self.utf8, x, cell)
                     .character = utf8_build_one(byte);
             } else {
                 grid_store_cell(&mut line.cells[x], cell, byte);
@@ -1038,9 +1113,9 @@ impl Grid {
                 continue;
             };
             self.expand_line(y, clear_end, Colour::Default);
-            let line = self.line_mut(y);
+            let line = &mut self.lines[y as usize];
             for x in x..clear_end {
-                line.clear_cell(x as usize, background, false);
+                line.clear_cell(&self.utf8, x as usize, background, false);
             }
         }
     }
@@ -1390,6 +1465,7 @@ impl Grid {
     /// Copies `count` lines from `source_y` of `source` over those from
     /// `destination_y`, fewer if either grid ends first.
     pub(crate) fn duplicate_lines(&mut self, destination_y: u32, source: &Grid, source_y: u32, count: u32) {
+        debug_assert!(Rc::ptr_eq(&self.utf8, &source.utf8), "copied lines must share their UTF-8 registry");
         let target_end = self.history_size + self.height;
         let source_end = source.history_size + source.height;
         let mut count = count;
@@ -1475,7 +1551,7 @@ fn grid_reflow_join(target: &mut Grid, source: &mut Grid, sx: u32, yy: u32, mut 
             lines += 1;
             continue;
         }
-        let cell = line.cell(0);
+        let cell = line.cell_at(&source.utf8, 0);
         if width + cell_width(&cell) > sx {
             break;
         }
@@ -1485,9 +1561,7 @@ fn grid_reflow_join(target: &mut Grid, source: &mut Grid, sx: u32, yy: u32, mut 
         from = Some(y);
         want = 1;
         while want < used {
-            let cell = source
-                .line(y)
-                .cell(want);
+            let cell = line.cell_at(&source.utf8, want);
             if width + cell_width(&cell) > sx {
                 break;
             }
@@ -1544,7 +1618,7 @@ fn grid_reflow_split(target: &mut Grid, source: &mut Grid, sx: u32, yy: u32, at:
         let mut lines = 2;
         let mut width = 0;
         for x in at..used {
-            let columns = cell_width(&line.cell(x));
+            let columns = cell_width(&line.cell_at(&source.utf8, x));
             if width + columns > sx {
                 lines += 1;
                 width = 0;
@@ -1561,9 +1635,7 @@ fn grid_reflow_split(target: &mut Grid, source: &mut Grid, sx: u32, yy: u32, at:
     let mut width = 0;
     let mut target_x = 0;
     for x in at..used {
-        let cell = source
-            .line(yy)
-            .cell(x);
+        let cell = line.cell_at(&source.utf8, x);
         if width + cell_width(&cell) > sx {
             target
                 .line_mut(target_y)
@@ -1600,10 +1672,7 @@ impl Grid {
     /// Rewraps every line to width `sx`: wider lines are split and wrapped lines
     /// joined, and history grows or shrinks to keep the visible lines last.
     pub(crate) fn reflow(&mut self, sx: u32) {
-        let mut target = Grid {
-            width: self.width,
-            ..Grid::default()
-        };
+        let mut target = Grid::new(Rc::clone(&self.utf8), self.width, 0, 0);
         for yy in 0..self.history_size + self.height {
             let line = self.line(yy);
             let flags = line.flags;
@@ -1618,7 +1687,7 @@ impl Grid {
                 let mut width = 0;
                 let mut at = 0;
                 for x in 0..line.used_cell_count() {
-                    let columns = cell_width(&line.cell(x));
+                    let columns = cell_width(&line.cell_at(&self.utf8, x));
                     if at == 0 && width + columns > sx {
                         at = x;
                     }
@@ -1824,7 +1893,8 @@ impl Grid {
                 .max(1)
                 .into();
         }
-        u32::from(utf8_contains(set, &cell.character))
+        let utf8 = &self.utf8;
+        u32::from(utf8.contains(set, &cell.character))
     }
 }
 
@@ -1884,9 +1954,42 @@ const ATTRIBUTE_NAMES: [(CellAttributes, &str); 14] = [
 mod tests {
     use super::*;
 
+    impl Grid {
+        /// Creates an isolated grid for tests without a role root.
+        pub(crate) fn standalone(width: u32, height: u32, history_limit: u32) -> Self {
+            Self::new(Rc::default(), width, height, history_limit)
+        }
+    }
+
+    /// Given two grids of one role, when lines are duplicated, then long character bytes survive.
+    #[test]
+    fn duplicate_lines_keeps_long_characters_of_one_role() {
+        // Given
+        let core = crate::app::core::test_core();
+        let mut source = Grid::new(Rc::clone(core.utf8()), 4, 1, 0);
+        let mut target = Grid::new(Rc::clone(source.utf8()), 4, 1, 0);
+        let cell = Cell {
+            character: Utf8Char::from_parts("😀".as_bytes(), 2),
+            ..grid_default_cell
+        };
+        source.set_cell(0, 0, &cell);
+
+        // When
+        target.duplicate_lines(0, &source, 0, 1);
+
+        // Then
+        assert_eq!(
+            target
+                .cell(0, 0)
+                .character
+                .as_bytes(),
+            "😀".as_bytes()
+        );
+    }
+
     #[test]
     fn empty_and_wrapped_grid_ranges_follow_c_loop_and_line_flags() {
-        let mut empty = Grid::new(0, 0, 0);
+        let mut empty = Grid::standalone(0, 0, 0);
         empty.clear_lines(0, u32::MAX, Colour::Default);
         empty.clear(0, 0, 1, 1, Colour::Default);
         empty.move_lines(1, 0, u32::MAX, Colour::Default);
@@ -1897,7 +2000,7 @@ mod tests {
             0
         );
 
-        let mut grid = Grid::new(4, 5, 0);
+        let mut grid = Grid::standalone(4, 5, 0);
         grid.line_mut(2)
             .flags
             .insert(LineFlags::WRAPPED);
@@ -1978,7 +2081,7 @@ mod tests {
     /// A cell read back after storing it at the start of a fresh grid, and
     /// whether the grid had to keep it as an extended entry.
     fn store_and_read(cell: &Cell) -> (Cell, bool) {
-        let mut grid = Grid::new(4, 1, 0);
+        let mut grid = Grid::standalone(4, 1, 0);
         grid.set_cell(0, 0, cell);
         let read = grid.cell(0, 0);
         let extended = grid
@@ -2066,7 +2169,7 @@ mod tests {
         cell.foreground = Colour::Unset;
         cell.background = Colour::Unset;
         cell.underline_colour = Colour::Unset;
-        let mut grid = Grid::new(4, 1, 0);
+        let mut grid = Grid::standalone(4, 1, 0);
         grid.set_cell(0, 0, &cell);
         let entry = grid
             .line(0)
@@ -2103,7 +2206,7 @@ mod tests {
     #[test]
     fn cleared_cells_keep_their_background() {
         for colour in sample_colours() {
-            let mut grid = Grid::new(4, 1, 0);
+            let mut grid = Grid::standalone(4, 1, 0);
             grid.set_cell(3, 0, &default_cell());
             grid.clear(1, 0, 1, 1, colour);
             let read = grid.cell(1, 0);
@@ -2178,7 +2281,7 @@ mod tests {
         let mut cell = default_cell();
         cell.link = LinkId::try_from(7).ok();
 
-        let mut grid = Grid::new(4, 1, 0);
+        let mut grid = Grid::standalone(4, 1, 0);
         grid.set_cell(0, 0, &cell);
         let line = grid
             .line(0)
@@ -2329,8 +2432,8 @@ mod tests {
             grid.height = sy;
         }
 
-        fn scenario(out: &mut String) {
-            let mut gd = Box::new(Grid::new(8, 4, 6));
+        fn scenario(core: &CoreState, out: &mut String) {
+            let mut gd = Box::new(Grid::standalone(8, 4, 6));
             let plain = grid_default_cell;
 
             // Step 1: every kind of cell.
@@ -2410,7 +2513,7 @@ mod tests {
                 if (*gd).history_size >= (*gd).history_limit {
                     (&mut *gd).collect_history(false);
                 }
-                (&mut *gd).scroll_history(bg);
+                (&mut *gd).scroll_history(core, bg);
             }
             assert_eq!(((*gd).history_size, (*gd).scroll_added, (*gd).scroll_collected), (6, 10, 4));
             record(out, "scrolled", &mut *gd);
@@ -2418,7 +2521,7 @@ mod tests {
             // Step 6: a scroll region moving its top line into history.
             let history_size = gd.history_size;
             write_text(&mut *gd, 0, history_size + 1, &basic, b"region");
-            (&mut *gd).scroll_history_region(history_size + 1, history_size + 3, Colour::Rgb(7, 7, 7));
+            (&mut *gd).scroll_history_region(core, history_size + 1, history_size + 3, Colour::Rgb(7, 7, 7));
             record(out, "scroll region", &mut *gd);
 
             // Step 7: collect everything above the limit.
@@ -2426,10 +2529,10 @@ mod tests {
             record(out, "collected", &mut *gd);
 
             // Step 8: duplicate the visible lines into another grid.
-            let mut copy = Box::new(Grid::new(8, 4, 0));
+            let mut copy = Box::new(Grid::new(Rc::clone(gd.utf8()), 8, 4, 0));
             (&mut *copy).duplicate_lines(0, &*gd, (*gd).history_size, 4);
             record(out, "duplicate", &mut *copy);
-            let mut again = Box::new(Grid::new(8, 4, 0));
+            let mut again = Box::new(Grid::new(Rc::clone(copy.utf8()), 8, 4, 0));
             (&mut *again).duplicate_lines(0, &*copy, 0, 4);
             assert!((&*copy).has_same_cells(&*again));
             writeln!(out, "compare: {}", i32::from(!(&*copy).has_same_cells(&*again))).unwrap();
@@ -2469,7 +2572,7 @@ mod tests {
             (&mut *gd).set_cell(0, y, &overline);
             (&mut *gd).set_cell(0, y, &plain);
             (&mut *gd).set_cell(1, y, &rgb);
-            (&mut *gd).scroll_history(Colour::Default);
+            (&mut *gd).scroll_history(core, Colour::Default);
             record(out, "compacted", &mut *gd);
 
             // Step 18: clear the history.
@@ -2477,7 +2580,7 @@ mod tests {
             record(out, "history cleared", &mut *gd);
 
             // Step 19: a zero-height grid grows lines through reflow.
-            let mut empty = Box::new(Grid::new(3, 0, 0));
+            let mut empty = Box::new(Grid::standalone(3, 0, 0));
             (&mut *empty).reflow(2);
             record(out, "empty reflow", &mut *empty);
             drop(empty);
@@ -2568,8 +2671,8 @@ mod tests {
         /// Lines that exercise every reflow path: plain, wrapped chains (with an
         /// empty wrapped line inside), wide characters and tabs (extended lines),
         /// and history with a scrolled-back position.
-        fn reflow_scenario(out: &mut String) {
-            let mut gd = Box::new(Grid::new(10, 6, 40));
+        fn reflow_scenario(core: &CoreState, out: &mut String) {
+            let mut gd = Box::new(Grid::standalone(10, 6, 40));
             let plain = grid_default_cell;
             let wide = cell_with("世".as_bytes(), 2);
             let rows: [&[u8]; 6] = [
@@ -2593,7 +2696,7 @@ mod tests {
                         .flags
                         .insert(LineFlags::WRAPPED);
                 }
-                (&mut *gd).scroll_history(Colour::Default);
+                (&mut *gd).scroll_history(core, Colour::Default);
             }
             for y in 0..3 {
                 let y = (*gd).history_size + y;
@@ -2729,7 +2832,7 @@ mod tests {
         fn reflow_corpus_matches_the_recorded_digest() {
             let _core = crate::app::core::test_core();
             let mut out = String::new();
-            reflow_scenario(&mut out);
+            reflow_scenario(&_core, &mut out);
             assert_eq!(sha256_hex(out.as_bytes()), REFLOW_SHA256);
         }
 
@@ -2742,7 +2845,7 @@ mod tests {
         fn storage_corpus_matches_the_c_layout_digest() {
             let _core = crate::app::core::test_core();
             let mut out = String::new();
-            scenario(&mut out);
+            scenario(&_core, &mut out);
             // A few results spelled out, so a digest change points somewhere.
             assert!(
                 out.contains("line 0: flags=0x2 time=0 used=7 size=8 extended=1 length=7 limit=5\n"),

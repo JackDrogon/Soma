@@ -1,17 +1,16 @@
+use crate::app::core::CoreState;
 use crate::app::paste::{paste_free_bytes, paste_get, paste_get_top};
-use crate::command::cmd::cmd_get_args;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-pub use crate::mux::window::Pane;
-use crate::mux::window::{window_pane_exited, window_pane_write, window_pane_write_raw};
+use crate::command::arguments::ArgumentParseSpec;
+use crate::command::cmd::{
+    CmdEntryFlags, CmdError, CmdFlow, CmdResult, Command, CommandEntry, CommandTargetSpec, FindFlags, TargetKind,
+};
+use crate::mux::model::PaneKey;
+use crate::mux::window::PaneFlags;
+use crate::platform::libc_bindings::{VIS_NOSLASH, VIS_SAFE};
 use crate::terminal::screen::ScreenMode;
 use crate::terminal::utf8::strvis_bytes;
+use std::borrow::Cow;
 
-pub use crate::command::arguments::ArgumentParseSpec;
-pub use crate::command::cmd::CommandEntry;
-pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
-
-use crate::command::cmd::CmdEntryFlags;
-pub use crate::platform::libc_bindings::{VIS_NOSLASH, VIS_SAFE};
 pub static cmd_paste_buffer_entry: CommandEntry = CommandEntry {
     name: c"paste-buffer",
     alias: Some(c"pasteb"),
@@ -31,121 +30,85 @@ pub static cmd_paste_buffer_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_paste_buffer_exec,
 };
-unsafe fn cmd_paste_buffer_paste(wp: *mut Pane, bytes: &[u8]) {
-    let escaped = strvis_bytes(bytes, VIS_SAFE | VIS_NOSLASH);
-    window_pane_write_raw(
-        wp,
-        escaped
-            .as_ptr()
-            .cast(),
-        escaped.len(),
-    );
+fn write_paste_bytes(core: &CoreState, key: PaneKey, bytes: &[u8], literal: bool) {
+    let bytes = if literal {
+        Cow::Borrowed(bytes)
+    } else {
+        Cow::Owned(strvis_bytes(bytes, VIS_SAFE | VIS_NOSLASH))
+    };
+    core.with_registry_mut(|registry| {
+        registry
+            .pane_mut(key)
+            .expect("paste pane disappeared")
+            .write(&bytes);
+    });
 }
-unsafe fn cmd_paste_buffer_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain live for the command execution.
-    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
-    let target = ctx.target();
+fn cmd_paste_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
     let core = ctx.core();
-    let mut wp: *mut Pane = target.pane();
-    let mut separator: &[u8];
-    let bracket = arguments.flag_count(b'p') != 0;
-    if window_pane_exited(wp) != 0 {
+    let key = ctx
+        .target()
+        .pane_key()
+        .expect("paste target has a pane");
+    let (exited, flags) = core.with_registry(|registry| {
+        let pane = registry
+            .pane(key)
+            .expect("paste pane disappeared");
+        (pane.has_exited(), pane.flags)
+    });
+    if exited {
         ctx.error_fmt(|message| message.bytes(b"target pane has exited"));
         return Err(CmdError);
     }
-    let buffer_name = arguments.get(b'b');
-    let buffer = if buffer_name.is_none() {
-        paste_get_top(core)
-    } else {
-        let buffer_name = buffer_name.expect("present buffer flag must have a value");
-        let buffer = paste_get(core, buffer_name);
-        if buffer.is_none() {
-            ctx.error_fmt(|message| {
-                message.bytes(b"no buffer ");
-                message.bytes(buffer_name);
-            });
-            return Err(CmdError);
+    let buffer = match arguments.get(b'b') {
+        None => paste_get_top(core),
+        Some(buffer_name) => {
+            let Some(buffer) = paste_get(core, buffer_name) else {
+                ctx.error_fmt(|message| {
+                    message.bytes(b"no buffer ");
+                    message.bytes(buffer_name);
+                });
+                return Err(CmdError);
+            };
+            Some(buffer)
         }
-        buffer
     };
-    if let Some(buffer) = &buffer
-        && !(*wp)
-            .flags
-            .contains(crate::mux::window::PaneFlags::INPUTOFF)
-    {
-        separator = match arguments.get(b's') {
+    let Some(buffer) = buffer else {
+        return Ok(CmdFlow::Normal);
+    };
+    if !flags.contains(PaneFlags::INPUTOFF) {
+        let separator: &[u8] = match arguments.get(b's') {
             Some(value) => value,
-            None => {
-                if arguments.flag_count(b'r') != 0 {
-                    b"\n"
-                } else {
-                    b"\r"
-                }
+            None if arguments.flag_count(b'r') != 0 => b"\n",
+            None => b"\r",
+        };
+        let literal = arguments.flag_count(b'S') != 0;
+        let bracket_paste = |marker: &[u8]| {
+            if arguments.flag_count(b'p') != 0
+                && core.with_registry(|registry| {
+                    let mode = registry
+                        .pane(key)
+                        .expect("paste pane disappeared")
+                        .with_screen(|screen| screen.mode);
+                    mode.contains(ScreenMode::BRACKET_PASTE)
+                })
+            {
+                write_paste_bytes(core, key, marker, true);
             }
         };
-        let pane = &*wp;
-        let screen = &*pane.screen();
-        if bracket
-            && screen
-                .mode
-                .contains(ScreenMode::BRACKET_PASTE)
-        {
-            window_pane_write(wp, b"\x1B[200~");
-        }
-        let mut remaining = buffer.data();
-        while let Some(line_end) = remaining
-            .iter()
-            .position(|byte| *byte == b'\n')
-        {
-            let line = &remaining[..line_end];
-            if arguments.flag_count(b'S') != 0 {
-                window_pane_write_raw(
-                    wp,
-                    line.as_ptr()
-                        .cast(),
-                    line.len(),
-                );
-            } else {
-                cmd_paste_buffer_paste(wp, line);
-            }
-            window_pane_write_raw(
-                wp,
-                separator
-                    .as_ptr()
-                    .cast(),
-                separator.len(),
-            );
-            remaining = &remaining[line_end + 1..];
-        }
-        if !remaining.is_empty() {
-            if arguments.flag_count(b'S') != 0 {
-                window_pane_write_raw(
-                    wp,
-                    remaining
-                        .as_ptr()
-                        .cast(),
-                    remaining.len(),
-                );
-            } else {
-                cmd_paste_buffer_paste(wp, remaining);
+        bracket_paste(b"\x1B[200~");
+        let data = buffer.data();
+        for line in data.split_inclusive(|byte| *byte == b'\n') {
+            let has_separator = line.ends_with(b"\n");
+            let text = if has_separator { &line[..line.len() - 1] } else { line };
+            write_paste_bytes(core, key, text, literal);
+            if has_separator {
+                write_paste_bytes(core, key, separator, true);
             }
         }
-        let pane = &*wp;
-        let screen = &*pane.screen();
-        if bracket
-            && screen
-                .mode
-                .contains(ScreenMode::BRACKET_PASTE)
-        {
-            window_pane_write(wp, b"\x1B[201~");
-        }
+        bracket_paste(b"\x1B[201~");
     }
-    if let Some(buffer) = buffer
-        && arguments.flag_count(b'd') != 0
-    {
+    if arguments.flag_count(b'd') != 0 {
         paste_free_bytes(core, buffer.name(), buffer.order());
     }
     Ok(CmdFlow::Normal)

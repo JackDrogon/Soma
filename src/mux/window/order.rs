@@ -1,420 +1,231 @@
-use super::*;
-
-/// Returns the first pane in index order.
-#[inline]
-pub unsafe fn window_pane_first(window: *mut Window) -> *mut Pane {
-    let window = &*window;
-    window.list_pane(
-        window
-            .panes
-            .first()
-            .copied(),
-    )
-}
-
-/// Returns the last pane in index order.
-#[inline]
-pub unsafe fn window_pane_last(window: *mut Window) -> *mut Pane {
-    let window = &*window;
-    window.list_pane(
-        window
-            .panes
-            .last()
-            .copied(),
-    )
-}
-
-/// Returns the next pane in index order before a callback changes membership.
-#[inline]
-pub unsafe fn window_pane_next(window: *mut Window, pane: *mut Pane) -> *mut Pane {
-    let window = &*window;
-    window.list_neighbor(&window.panes, &*pane, true)
-}
-
-/// Returns the preceding pane in index order.
-#[inline]
-pub unsafe fn window_pane_previous(window: *mut Window, pane: *mut Pane) -> *mut Pane {
-    let window = &*window;
-    window.list_neighbor(&window.panes, &*pane, false)
-}
-
-/// Returns the first pane in front-to-back z order.
-#[inline]
-pub unsafe fn window_pane_zfirst(window: *mut Window) -> *mut Pane {
-    let window = &*window;
-    window.list_pane(
-        window
-            .z_order
-            .first()
-            .copied(),
-    )
-}
-
-/// Returns the last pane in front-to-back z order.
-#[inline]
-pub unsafe fn window_pane_zlast(window: *mut Window) -> *mut Pane {
-    let window = &*window;
-    window.list_pane(
-        window
-            .z_order
-            .last()
-            .copied(),
-    )
-}
-
-/// Returns the next pane in front-to-back z order.
-#[inline]
-pub unsafe fn window_pane_znext(window: *mut Window, pane: *mut Pane) -> *mut Pane {
-    let window = &*window;
-    window.list_neighbor(&window.z_order, &*pane, true)
-}
-
-/// Returns the preceding pane in front-to-back z order.
-#[inline]
-pub unsafe fn window_pane_zprevious(window: *mut Window, pane: *mut Pane) -> *mut Pane {
-    let window = &*window;
-    window.list_neighbor(&window.z_order, &*pane, false)
-}
-
-/// Repositions an existing pane in the front-to-back order after removing it.
-pub unsafe fn window_pane_z_move(window: *mut Window, pane: *mut Pane, index: usize) {
-    let pane = &*pane;
-    let window = &mut *window;
-    let key = pane.model_key();
-    let order = &mut window.z_order;
-    let old_index = order
-        .iter()
-        .position(|candidate| *candidate == key)
-        .expect("pane not in z order");
-    order.remove(old_index);
-    order.insert(index.min(order.len()), key);
-}
-
-/// Moves a floating pane behind the other floating panes, ahead of tiled panes.
-pub unsafe fn window_pane_z_back(window: *mut Window, pane: *mut Pane) {
-    let mut index = 0;
-    let mut current = window_pane_zfirst(window);
-    while !current.is_null() {
-        if current != pane {
-            if window_pane_is_floating(current) == 0 {
-                break;
-            }
-            index += 1;
-        }
-        current = window_pane_znext(window, current);
-    }
-    window_pane_z_move(window, pane, index);
-}
-
-/// Returns the most recently active pane in the selection history.
-#[inline]
-pub unsafe fn window_pane_last_first(window: *mut Window) -> *mut Pane {
-    let window = &*window;
-    window.list_pane(
-        window
-            .last_panes
-            .first()
-            .copied(),
-    )
-}
-
-/// Returns the next pane in the selection history.
-#[inline]
-pub unsafe fn window_pane_last_next(window: *mut Window, pane: *mut Pane) -> *mut Pane {
-    let window = &*window;
-    window.list_neighbor(&window.last_panes, &*pane, true)
-}
-
-pub unsafe fn windows_clear(model: ModelHandle) {
-    model.with_registry(|registry| registry.clear_window_index());
-}
-
-pub unsafe fn all_window_panes_clear(model: ModelHandle) {
-    model.with_registry(|registry| registry.clear_pane_index());
-}
-
-pub unsafe fn windows_remove(window: *mut Window) -> *mut Window {
-    let window_ref = &*window;
-    let model = window_ref.model();
-    let key = window_ref
-        .key
-        .expect("registered window must have a model key");
-    model.with_registry(|registry| registry.detach_window_index(key));
-    window
-}
-
-pub unsafe fn windows_first() -> *mut Window {
-    current_core().with_registry(|registry| {
-        let Some(key) = registry.first_window_key() else {
-            return ptr::null_mut();
-        };
-        registry
-            .window(key)
-            .map_or(ptr::null_mut(), |window| ptr::from_ref(window).cast_mut())
-    })
-}
-
-pub unsafe fn windows_next(window: *mut Window) -> *mut Window {
-    let window_ref = &*window;
-    let model = window_ref.model();
-    model.with_registry(|registry| {
-        let Some(key) = registry.next_window_key(window_ref.id) else {
-            return ptr::null_mut();
-        };
-        registry
-            .window(key)
-            .map_or(ptr::null_mut(), |next| ptr::from_ref(next).cast_mut())
-    })
-}
-
-pub unsafe fn windows_insert(window: *mut Window) -> *mut Window {
-    let window_ref = &*window;
-    let model = window_ref.model();
-    let key = window_ref
-        .key
-        .expect("registered window must have a model key");
-    model.with_registry(|registry| {
-        let Some(existing_key) = registry.index_window(key) else {
-            return ptr::null_mut();
-        };
-        registry
-            .window(existing_key)
-            .map_or(ptr::null_mut(), |existing| ptr::from_ref(existing).cast_mut())
-    })
-}
-
-pub unsafe fn window_pane_tree_remove(pane: *mut Pane) -> *mut Pane {
-    let pane_ref = &*pane;
-    let model = pane_ref.model();
-    let key = pane_ref
-        .key
-        .expect("registered pane must have a model key");
-    model.with_registry(|registry| registry.detach_pane_index(key));
-    pane
-}
-
-pub unsafe fn window_pane_tree_insert(pane: *mut Pane) -> *mut Pane {
-    let pane_ref = &*pane;
-    let model = pane_ref.model();
-    let key = pane_ref
-        .key
-        .expect("registered pane must have a model key");
-    model.with_registry(|registry| {
-        let Some(existing_key) = registry.index_pane(key) else {
-            return ptr::null_mut();
-        };
-        registry
-            .pane(existing_key)
-            .map_or(ptr::null_mut(), |existing| ptr::from_ref(existing).cast_mut())
-    })
-}
-
-pub unsafe fn window_pane_tree_first() -> *mut Pane {
-    current_core().with_registry(|registry| {
-        let Some(key) = registry.first_pane_key() else {
-            return ptr::null_mut();
-        };
-        registry
-            .pane(key)
-            .map_or(ptr::null_mut(), |pane| ptr::from_ref(pane).cast_mut())
-    })
-}
-
-pub unsafe fn window_pane_tree_next(pane: *mut Pane) -> *mut Pane {
-    let pane_ref = &*pane;
-    let model = pane_ref.model();
-    model.with_registry(|registry| {
-        let Some(key) = registry.next_pane_key(pane_ref.id) else {
-            return ptr::null_mut();
-        };
-        registry
-            .pane(key)
-            .map_or(ptr::null_mut(), |next| ptr::from_ref(next).cast_mut())
-    })
-}
-
-pub unsafe fn window_cmp(first: *mut Window, second: *mut Window) -> i32 {
-    // Window ids are a wrapping u32 sequence in the C model.
-    (*first)
-        .id
-        .get()
-        .wrapping_sub(
-            (*second)
-                .id
-                .get(),
-        ) as i32
-}
-
-pub unsafe fn window_pane_cmp(first: *mut Pane, second: *mut Pane) -> i32 {
-    // Pane ids are a wrapping u32 sequence in the C model.
-    (*first)
-        .id
-        .get()
-        .wrapping_sub(
-            (*second)
-                .id
-                .get(),
-        ) as i32
-}
-
-pub unsafe fn window_pane_at_index(window_pointer: *mut Window, index: u32) -> *mut Pane {
-    let model = (*window_pointer).model();
-    let owner = (*window_pointer).option_owner();
-    let mut current_index = option_number(model.state(), owner, b"pane-base-index") as u32;
-    let mut pane_pointer = window_pane_first(window_pointer);
-    while !pane_pointer.is_null() {
-        if current_index == index {
-            return pane_pointer;
-        }
-        current_index += 1;
-        pane_pointer = window_pane_next(window_pointer, pane_pointer);
-    }
-    ptr::null_mut()
-}
-
-pub unsafe fn window_pane_next_by_number(
-    window_pointer: *mut Window,
-    mut pane_pointer: *mut Pane,
-    mut count: u32,
-) -> *mut Pane {
-    while count > 0 {
-        pane_pointer = window_pane_next(window_pointer, pane_pointer);
-        if pane_pointer.is_null() {
-            pane_pointer = window_pane_first(window_pointer);
-        }
-        count -= 1;
-    }
-    pane_pointer
-}
-
-pub unsafe fn window_pane_previous_by_number(
-    window_pointer: *mut Window,
-    mut pane_pointer: *mut Pane,
-    mut count: u32,
-) -> *mut Pane {
-    while count > 0 {
-        pane_pointer = window_pane_previous(window_pointer, pane_pointer);
-        if pane_pointer.is_null() {
-            pane_pointer = window_pane_last(window_pointer);
-        }
-        count -= 1;
-    }
-    pane_pointer
-}
-
-pub unsafe fn window_pane_index(pane_pointer: *mut Pane, index: *mut u32) -> i32 {
-    let pane = &*pane_pointer;
-    let window_pointer = pane.window();
-    let model = pane.model();
-    let owner = OptionOwner::Window(
-        pane.window_key()
-            .expect("registered pane has no parent window"),
-    );
-    *index = option_number(model.state(), owner, b"pane-base-index") as u32;
-    let mut candidate = window_pane_first(window_pointer);
-    while !candidate.is_null() {
-        if pane_pointer == candidate {
-            return 0;
-        }
-        *index += 1;
-        candidate = window_pane_next(window_pointer, candidate);
-    }
-    -1
-}
-
-pub unsafe fn window_pane_zindex(pane_pointer: *mut Pane, index: *mut u32) -> i32 {
-    let pane = &*pane_pointer;
-    let window_pointer = pane.window();
-    *index = 0;
-    let mut candidate = window_pane_zfirst(window_pointer);
-    while !candidate.is_null() {
-        if candidate == pane_pointer {
-            if window_pane_is_floating(pane_pointer) == 0 {
-                *index += 1;
-            }
-            return 0;
-        }
-        if window_pane_is_floating(candidate) != 0 {
-            *index += 1;
-        }
-        candidate = window_pane_znext(window_pointer, candidate);
-    }
-    -1
-}
-
-pub unsafe fn window_pane_last_index(pane_pointer: *mut Pane, index: *mut u32) -> i32 {
-    let pane = &*pane_pointer;
-    let window_pointer = pane.window();
-    *index = 0;
-    let mut candidate = window_pane_last_first(window_pointer);
-    while !candidate.is_null() {
-        if candidate == pane_pointer {
-            return 0;
-        }
-        *index += 1;
-        candidate = window_pane_last_next(window_pointer, candidate);
-    }
-    -1
-}
-
-pub unsafe fn window_count_panes(window_pointer: *mut Window, with_floating: i32) -> u32 {
-    let mut count = 0;
-    let mut pane_pointer = window_pane_first(window_pointer);
-    while !pane_pointer.is_null() {
-        if with_floating != 0 || window_pane_is_floating(pane_pointer) == 0 {
-            count += 1;
-        }
-        pane_pointer = window_pane_next(window_pointer, pane_pointer);
-    }
-    count
-}
-
-pub unsafe fn window_pane_stack_push(stack: *mut Vec<PaneKey>, pane_pointer: *mut Pane) {
-    if pane_pointer.is_null() {
-        return;
-    }
-    window_pane_stack_remove(stack, pane_pointer);
-    (*stack).insert(0, (*pane_pointer).model_key());
-    (*pane_pointer)
-        .flags
-        .insert(PaneFlags::VISITED);
-}
-
-pub unsafe fn window_pane_stack_remove(stack: *mut Vec<PaneKey>, pane_pointer: *mut Pane) {
-    if pane_pointer.is_null()
-        || !(*pane_pointer)
-            .flags
-            .contains(PaneFlags::VISITED)
-    {
-        return;
-    }
-
-    let pane_key = (*pane_pointer).model_key();
-    if (*stack).contains(&pane_key) {
-        (*stack).retain(|candidate| *candidate != pane_key);
-    } else {
-        // A cross-window swap can change the pane's parent before clearing its old history link.
-        let mut owner = windows_first();
-        while !owner.is_null() {
-            if (*owner)
-                .last_panes
-                .contains(&pane_key)
-            {
-                (*owner)
-                    .last_panes
-                    .retain(|candidate| *candidate != pane_key);
-                break;
-            }
-            owner = windows_next(owner);
-        }
-    }
-    (*pane_pointer)
-        .flags
-        .remove(PaneFlags::VISITED);
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::runtime::slots::GenerationalKey;
+
+    use super::super::*;
+
+    mod cycling {
+        use super::*;
+
+        /// Given distinct pane and z orders, when traversing and cycling, then each order and wrap is preserved.
+        #[test]
+        fn traversal_keeps_both_orders_and_wraps_at_each_end() {
+            // Given
+            let [first, middle, last] = [1, 2, 3].map(|slot| PaneKey::from_parts(slot, 1).unwrap());
+            let mut window = window_empty();
+            window.panes = vec![first, middle, last];
+            window.z_order = vec![last, first, middle];
+
+            // When / Then
+            assert_eq!(
+                window
+                    .pane_keys()
+                    .collect::<Vec<_>>(),
+                [first, middle, last]
+            );
+            assert_eq!(
+                window
+                    .z_order_keys()
+                    .rev()
+                    .collect::<Vec<_>>(),
+                [middle, first, last]
+            );
+            assert_eq!(window.ordered_pane_neighbor(&window.panes, first, false), None);
+            assert_eq!(window.ordered_pane_neighbor(&window.panes, last, true), None);
+            assert_eq!(window.advance_pane(last, 1, true), first);
+            assert_eq!(window.advance_pane(first, 1, false), last);
+            assert_eq!(window.advance_pane(middle, 3, true), middle);
+        }
+
+        /// Given one pane, when cycling in either direction, then its identity never changes.
+        #[test]
+        fn a_single_pane_wraps_to_itself() {
+            // Given
+            let key = PaneKey::from_parts(1, 1).unwrap();
+            let mut window = window_empty();
+            window
+                .panes
+                .push(key);
+
+            // When / Then
+            for forward in [false, true] {
+                assert_eq!(window.advance_pane(key, 7, forward), key, "forward={forward}");
+            }
+        }
+
+        /// Given an empty window, when resolving an index or history entry, then neither is present.
+        #[test]
+        fn empty_orders_have_no_index_or_history() {
+            // Given
+            let window = window_empty();
+            let key = PaneKey::from_parts(1, 1).unwrap();
+
+            // When / Then
+            assert_eq!(window.pane_at_index(0, 0), None, "empty pane order");
+            assert_eq!(window.pane_index(key, 0), None, "missing pane {key:?}");
+            assert_eq!(
+                window
+                    .history_keys()
+                    .position(|candidate| candidate == key),
+                None,
+                "empty pane history"
+            );
+        }
+    }
+
+    #[test]
+    fn pane_orders_indexes_and_cycles_use_keys_without_registry_reentry() {
+        let first = PaneKey::from_parts(1, 1).unwrap();
+        let second = PaneKey::from_parts(2, 1).unwrap();
+        let third = PaneKey::from_parts(3, 1).unwrap();
+        let missing = PaneKey::from_parts(4, 1).unwrap();
+        let mut window = window_empty();
+        assert_eq!(window.pane_at_index(7, 7), None);
+        window.panes = vec![first, second, third];
+        window.z_order = vec![third, first, second];
+        window.last_panes = vec![second, first];
+        assert_eq!(
+            window
+                .pane_keys()
+                .collect::<Vec<_>>(),
+            [first, second, third]
+        );
+        assert_eq!(
+            window
+                .z_order_keys()
+                .collect::<Vec<_>>(),
+            [third, first, second]
+        );
+        assert_eq!(
+            window
+                .history_keys()
+                .collect::<Vec<_>>(),
+            [second, first]
+        );
+        assert_eq!(window.pane_at_index(6, 7), None);
+        assert_eq!(window.pane_at_index(8, 7), Some(second));
+        assert_eq!(window.pane_at_index(10, 7), None);
+        assert_eq!(window.pane_index(third, 7), Some(9));
+        assert_eq!(window.pane_index(missing, 7), None);
+        assert_eq!(
+            window
+                .history_keys()
+                .position(|candidate| candidate == first),
+            Some(1)
+        );
+        assert_eq!(
+            window
+                .history_keys()
+                .position(|candidate| candidate == third),
+            None
+        );
+        assert_eq!(window.ordered_pane_neighbor(&window.panes, first, false), None);
+        assert_eq!(window.ordered_pane_neighbor(&window.z_order, third, true), Some(first));
+        assert_eq!(window.advance_pane(third, 1, true), first);
+        assert_eq!(window.advance_pane(first, 4, false), third);
+        assert_eq!(window.advance_pane(second, 0, false), second);
+    }
+
+    #[test]
+    fn zindex_and_count_read_retained_window_storage() {
+        let core = crate::app::core::test_core();
+        core.with_registry_mut(|registry| {
+            let mut window = Box::new(window_empty());
+            window.model = Some(core.handle());
+            let window_key = registry
+                .try_insert_window(window)
+                .unwrap_or_else(|_| panic!("window fixture"));
+            let window = registry
+                .window_mut(window_key)
+                .unwrap();
+            window.key = Some(window_key);
+            let mut pane = Box::new(Pane::empty());
+            pane.model = Some(core.handle());
+            pane.set_window(window);
+            let key = registry
+                .try_insert_pane(pane)
+                .unwrap_or_else(|_| panic!("pane fixture"));
+            registry
+                .pane_mut(key)
+                .unwrap()
+                .key = Some(key);
+            let window = registry
+                .window_mut(window_key)
+                .unwrap();
+            window
+                .panes
+                .push(key);
+            window
+                .z_order
+                .push(key);
+            assert_eq!(WindowRegistry::new(registry).pane_zindex(key), Some(1));
+            let window = registry
+                .window_storage(window_key)
+                .unwrap();
+            assert_eq!(window.count_panes(registry, false), 1);
+            assert_eq!(window.count_panes(registry, true), 1);
+            let mut floating = Vec::new();
+            for _ in 0..2 {
+                let window = registry
+                    .window_mut(window_key)
+                    .unwrap();
+                let cell = window
+                    .layout
+                    .create(None);
+                window
+                    .layout
+                    .set_floating(cell, true);
+                let mut pane = Box::new(Pane::empty());
+                pane.model = Some(core.handle());
+                pane.set_window(window);
+                pane.set_layout_cell(Some(cell));
+                let pane_key = registry
+                    .try_insert_pane(pane)
+                    .unwrap_or_else(|_| panic!("floating pane fixture"));
+                registry
+                    .pane_mut(pane_key)
+                    .unwrap()
+                    .key = Some(pane_key);
+                let window = registry
+                    .window_mut(window_key)
+                    .unwrap();
+                window
+                    .panes
+                    .push(pane_key);
+                window
+                    .z_order
+                    .insert(0, pane_key);
+                floating.push(pane_key);
+            }
+            assert_eq!(WindowRegistry::new(registry).pane_zindex(floating[1]), Some(0));
+            assert_eq!(WindowRegistry::new(registry).pane_zindex(floating[0]), Some(1));
+            assert_eq!(WindowRegistry::new(registry).pane_zindex(key), Some(3));
+            let window = registry
+                .window_storage(window_key)
+                .unwrap();
+            assert_eq!(window.count_panes(registry, false), 1);
+            assert_eq!(window.count_panes(registry, true), 3);
+            WindowRegistryMut::new(registry).move_floating_pane_back(window_key, floating[1]);
+            assert_eq!(
+                registry
+                    .window(window_key)
+                    .unwrap()
+                    .z_order,
+                [floating[0], floating[1], key]
+            );
+            registry
+                .window_mut(window_key)
+                .unwrap()
+                .destroyed = true;
+            assert!(
+                registry
+                    .window(window_key)
+                    .is_none()
+            );
+            assert_eq!(WindowRegistry::new(registry).pane_zindex(key), Some(3));
+        });
+    }
+
     #[test]
     fn public_indexes_keep_id_order_and_detach_before_storage() {
         crate::mux::window::tests::public_indexes_keep_id_order_and_detach_before_storage();

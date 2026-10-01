@@ -1,222 +1,229 @@
 use super::*;
+use crate::mux::model::ModelRegistry;
+use crate::terminal::screen::DefaultCursor;
 
-impl Pane {
-    pub(super) fn palette(&self, colour: Colour) -> Option<Colour> {
-        self.palette
-            .get(colour)
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaneStatus {
+    Off,
+    Top,
+    Bottom,
 }
 
-/// Returns the user-visible flags for a linked window.
-pub unsafe fn window_printable_flags(winlink_pointer: *mut WinLink, escape: i32) -> BString {
-    let winlink = &*winlink_pointer;
-    let session = &*winlink.session();
-    let mut flags = Vec::with_capacity(9);
-    if winlink.flags & WINLINK_ACTIVITY != 0 {
-        flags.push(b'#');
-        if escape != 0 {
-            flags.push(b'#');
+impl PaneStatus {
+    pub(super) fn from_option(value: i64, floating: bool) -> Self {
+        match value as i32 {
+            PANE_STATUS_TOP => Self::Top,
+            PANE_STATUS_BOTTOM => Self::Bottom,
+            PANE_STATUS_TOP_FLOATING if floating => Self::Top,
+            PANE_STATUS_BOTTOM_FLOATING if floating => Self::Bottom,
+            _ => Self::Off,
         }
     }
-    if winlink.flags & WINLINK_BELL != 0 {
-        flags.push(b'!');
-    }
-    if winlink.flags & WINLINK_SILENCE != 0 {
-        flags.push(b'~');
-    }
-    if winlink_pointer == session.current() {
-        flags.push(b'*');
-    }
-    if winlink_pointer == session.last_link() {
-        flags.push(b'-');
-    }
-    if server_check_marked() != 0 && winlink_pointer == marked_pane_state().winlink() {
-        flags.push(b'M');
-    }
-    let window = &*winlink.window();
-    if !window
-        .modal()
-        .is_null()
-    {
-        flags.push(b'O');
-    }
-    if window.flags & WINDOW_ZOOMED != 0 {
-        flags.push(b'Z');
-    }
-    flags.into()
 }
 
-/// Returns the user-visible flags for a pane.
-pub unsafe fn window_pane_printable_flags(pane_pointer: *mut Pane) -> BString {
-    let pane = &*pane_pointer;
-    let window_pointer = pane.window();
-    let window = &*window_pointer;
-    let mut flags = Vec::with_capacity(6);
-    if pane_pointer == window.active() {
-        flags.push(b'*');
+impl From<PaneStatus> for i32 {
+    fn from(status: PaneStatus) -> Self {
+        match status {
+            PaneStatus::Off => PANE_STATUS_OFF,
+            PaneStatus::Top => PANE_STATUS_TOP,
+            PaneStatus::Bottom => PANE_STATUS_BOTTOM,
+        }
     }
-    if pane_pointer == window_pane_last_first(window_pointer) {
-        flags.push(b'-');
-    }
-    if pane
-        .flags
-        .contains(PaneFlags::ZOOMED)
-    {
-        flags.push(b'Z');
-    }
-    if window_pane_is_floating(pane_pointer) != 0 {
-        flags.push(b'F');
-    }
-    if pane
-        .flags
-        .contains(PaneFlags::FLOATOVERZOOM)
-    {
-        flags.push(b'A');
-    }
-    if pane_pointer == window.modal() {
-        flags.push(b'O');
-    }
-    flags.into()
 }
 
-pub unsafe fn window_pane_is_visible(pane_pointer: *mut Pane) -> i32 {
-    let pane = &*pane_pointer;
-    let window = &*pane.window();
-    if window.flags & WINDOW_ZOOMED == 0 {
-        return 1;
+impl WinLink {
+    pub(crate) fn printable_flags(
+        &self,
+        registry: &ModelRegistry,
+        escape: bool,
+        marked: Option<WinLinkKey>,
+    ) -> BString {
+        let key = self
+            .key
+            .expect("registered link has no key");
+        let session = registry
+            .session(self.session)
+            .expect("link session disappeared");
+        let window = registry
+            .window_storage(
+                self.window_key()
+                    .expect("link has no window"),
+            )
+            .expect("link window disappeared");
+        let mut flags = Vec::with_capacity(9);
+        if self.flags & WINLINK_ACTIVITY != 0 {
+            flags.push(b'#');
+            if escape {
+                flags.push(b'#');
+            }
+        }
+        if self.flags & WINLINK_BELL != 0 {
+            flags.push(b'!');
+        }
+        if self.flags & WINLINK_SILENCE != 0 {
+            flags.push(b'~');
+        }
+        if session.current_key() == Some(key) {
+            flags.push(b'*');
+        }
+        if session.last_link_key() == Some(key) {
+            flags.push(b'-');
+        }
+        if marked == Some(key) {
+            flags.push(b'M');
+        }
+        if window
+            .modal_key()
+            .is_some()
+        {
+            flags.push(b'O');
+        }
+        if window.flags & WINDOW_ZOOMED != 0 {
+            flags.push(b'Z');
+        }
+        flags.into()
     }
-    pane.layout_cell()
-        .is_some() as i32
 }
 
-pub unsafe fn window_pane_exited(pane_pointer: *mut Pane) -> i32 {
-    (window_pane_fd(pane_pointer).is_none()
-        || (*pane_pointer)
-            .flags
-            .contains(PaneFlags::EXITED)) as i32
+impl CoreState {
+    pub(crate) fn window_pane_status(&self, key: WindowKey) -> PaneStatus {
+        PaneStatus::from_option(
+            self.options(OptionOwner::Window(key))
+                .number(b"pane-border-status"),
+            false,
+        )
+    }
 }
 
-pub unsafe fn window_pane_default_cursor(pane: *mut Pane) {
-    let pane = &mut *pane;
-    let view = pane
-        .model()
-        .state()
-        .options(OptionOwner::Pane(pane.model_key()));
-    (&mut *pane.screen()).set_default_cursor(view);
+pub(crate) fn window_pane_default_cursor(core: &CoreState, key: PaneKey) {
+    let cursor = DefaultCursor::read(core.options(OptionOwner::Pane(key)));
+    core.with_registry_mut(|registry| {
+        registry
+            .pane_mut(key)
+            .expect("cursor pane disappeared")
+            .with_screen_mut(|screen| screen.apply_default_cursor(cursor));
+    });
 }
 
 /// Copies the matching border range so a later redraw cannot invalidate it.
-pub unsafe fn window_pane_status_get_range(pane: *mut Pane, column: u32, row: u32) -> Option<StyleRange> {
-    if pane.is_null() {
-        return None;
-    }
-    let ranges = &(*pane)
-        .border_status_line
-        .ranges;
-    let pane_status = window_pane_get_pane_status(pane);
-    let status_row = match pane_status {
-        PANE_STATUS_TOP => ((*pane).yoff - 1) as u32,
-        PANE_STATUS_BOTTOM => ((*pane).yoff + (*pane).sy as i32) as u32,
-        _ => 0,
-    };
-    if pane_status == PANE_STATUS_OFF || status_row != row {
-        return None;
-    }
-    let range_column = column
-        .wrapping_sub((*pane).xoff as u32)
-        .wrapping_sub(2);
-    ranges
-        .get_range(range_column)
-        .copied()
+pub fn window_pane_status_get_range(
+    core: &CoreState,
+    key: Option<PaneKey>,
+    column: u32,
+    row: u32,
+) -> Option<StyleRange> {
+    let key = key?;
+    let status = core
+        .panes()
+        .pane_status(key);
+    core.with_registry(|registry| {
+        registry
+            .pane(key)?
+            .status_range(column, row, status)
+    })
 }
 
-pub unsafe fn window_get_pane_lines(window: *mut Window) -> PaneBorderLines {
-    let window = &*window;
-    PaneBorderLines(option_number(
-        window
-            .model()
-            .state(),
-        window.option_owner(),
-        b"pane-border-lines",
-    ) as u32)
+pub fn window_get_pane_lines(core: &CoreState, window: &Window) -> PaneBorderLines {
+    PaneBorderLines(option_number(core, window.option_owner(), b"pane-border-lines") as u32)
 }
 
-pub unsafe fn window_pane_get_pane_lines(pane: *mut Pane) -> PaneBorderLines {
-    let pane_ref = &*pane;
-    let owner = if window_pane_is_floating(pane) == 0 {
-        OptionOwner::Window(
-            pane_ref
-                .window_key()
-                .expect("registered pane has no parent window"),
-        )
+pub fn window_pane_get_pane_lines(core: &CoreState, pane: &Pane, window: &Window) -> PaneBorderLines {
+    let owner = if pane.is_floating(&window.layout) {
+        OptionOwner::Pane(pane.model_key())
     } else {
-        OptionOwner::Pane(pane_ref.model_key())
+        window.option_owner()
     };
-    PaneBorderLines(option_number(
-        pane_ref
-            .model()
-            .state(),
-        owner,
-        b"pane-border-lines",
-    ) as u32)
+    PaneBorderLines(option_number(core, owner, b"pane-border-lines") as u32)
 }
 
-pub unsafe fn window_get_pane_status(window: *mut Window) -> i32 {
-    let window = &*window;
-    let status = option_number(
-        window
-            .model()
-            .state(),
-        window.option_owner(),
-        b"pane-border-status",
-    ) as i32;
-    if status == PANE_STATUS_TOP_FLOATING || status == PANE_STATUS_BOTTOM_FLOATING {
-        return PANE_STATUS_OFF;
-    }
-    status
+pub fn window_pane_get_pane_status(core: &CoreState, key: PaneKey) -> i32 {
+    core.panes()
+        .pane_status(key)
+        .into()
 }
 
-pub unsafe fn window_pane_get_pane_status(pane: *mut Pane) -> i32 {
-    let pane_ref = &*pane;
-    let mode_hides_status = match pane_ref.current_mode_descriptor() {
-        Some(descriptor) => descriptor.flags & WINDOW_MODE_HIDE_PANE_STATUS != 0,
-        None => false,
-    };
-    if mode_hides_status
-        && pane_ref
-            .flags
-            .contains(PaneFlags::ZOOMED)
-    {
-        return PANE_STATUS_OFF;
-    }
-    if window_pane_is_floating(pane) == 0 {
-        return window_get_pane_status(pane_ref.window());
-    }
-    if window_pane_get_pane_lines(pane).0 == PaneBorderLines::PANE_LINES_NONE.0 {
-        return PANE_STATUS_OFF;
-    }
-    let status = option_number(
-        pane_ref
-            .model()
-            .state(),
-        OptionOwner::Pane(pane_ref.model_key()),
-        b"pane-border-status",
-    ) as i32;
-    if status == PANE_STATUS_TOP_FLOATING {
-        return PANE_STATUS_TOP;
-    }
-    if status == PANE_STATUS_BOTTOM_FLOATING {
-        return PANE_STATUS_BOTTOM;
-    }
-    status
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::options::OptionDef;
+    use crate::mux::window::test_support::install_mode_screen;
+    use crate::terminal::colour::AnsiColour;
+    use crate::terminal::input::test_support::PaneFixture;
+    use crate::terminal::screen::CursorStyle;
 
-pub unsafe fn window_pane_is_floating(pane: *mut Pane) -> i32 {
-    let pane = &*pane;
-    let Some(layout_cell) = pane.layout_cell() else {
-        return 0;
-    };
-    (&*pane.window())
-        .layout
-        .is_floating(layout_cell) as i32
+    /// Given pane cursor options and a visible mode, applying the defaults changes only the mode screen.
+    #[test]
+    fn default_cursor_reaches_the_visible_screen() {
+        // Given
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let fixture = PaneFixture::new(0);
+        let core = fixture.core();
+        let key = fixture.pane();
+        let base_cursor = core.with_registry_mut(|registry| {
+            let pane = registry
+                .pane_mut(key)
+                .unwrap();
+            for name in [b"cursor-style".as_slice(), b"cursor-colour"] {
+                pane.options
+                    .set_default(core, OptionDef::find(name).unwrap());
+            }
+            pane.options
+                .set_number(b"cursor-style", 5);
+            pane.options
+                .set_string(b"cursor-colour", b"red", false);
+            (
+                pane.base()
+                    .default_cursor_style,
+                pane.base()
+                    .default_mode,
+                pane.base()
+                    .default_cursor_colour,
+            )
+        });
+        install_mode_screen(core, key, Screen::default());
+
+        // When
+        window_pane_default_cursor(core, key);
+
+        // Then
+        core.with_registry(|registry| {
+            let pane = registry
+                .pane(key)
+                .unwrap();
+            pane.with_screen(|screen| {
+                assert_eq!(screen.default_cursor_style, CursorStyle::Bar);
+                assert!(
+                    screen
+                        .default_mode
+                        .contains(ScreenMode::CURSOR_BLINKING)
+                );
+                assert_eq!(screen.default_cursor_colour, Colour::Basic(AnsiColour::Red));
+            });
+            assert_eq!(
+                (
+                    pane.base()
+                        .default_cursor_style,
+                    pane.base()
+                        .default_mode,
+                    pane.base()
+                        .default_cursor_colour,
+                ),
+                base_cursor,
+                "the base screen keeps its defaults while a mode is visible"
+            );
+        });
+    }
+
+    #[test]
+    fn status_options_distinguish_floating_only_borders() {
+        assert_eq!(PaneStatus::from_option(PANE_STATUS_TOP.into(), false), PaneStatus::Top);
+        assert_eq!(PaneStatus::from_option(PANE_STATUS_BOTTOM.into(), false), PaneStatus::Bottom);
+        assert_eq!(PaneStatus::from_option(PANE_STATUS_TOP_FLOATING.into(), false), PaneStatus::Off);
+        assert_eq!(PaneStatus::from_option(PANE_STATUS_TOP_FLOATING.into(), true), PaneStatus::Top);
+        assert_eq!(PaneStatus::from_option(PANE_STATUS_BOTTOM_FLOATING.into(), true), PaneStatus::Bottom);
+    }
 }

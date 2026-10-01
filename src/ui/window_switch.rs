@@ -1,60 +1,45 @@
-use crate::app::core::CoreHandle;
-pub use crate::app::server_client::Client;
-use crate::app::server_fn::{server_redraw_window, server_unzoom_window};
-use crate::command::cmd::{cmd_mouse_at, cmd_template_replace};
+use crate::app::core::CoreState;
+use crate::command::cmd::template_replace;
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_find::{FindFlags, cmd_find_clear_state, cmd_find_from_session, cmd_find_from_winlink};
 use crate::command::cmd_parse::cmd_parse_and_append;
 use crate::command::cmd_queue::{QueueState, QueueStateFlags};
 pub use crate::format::FormatTree;
 use crate::format::draw::format_draw;
 use crate::format::fuzzy::fuzzy_match;
-use crate::mux::SessionId;
-pub use crate::mux::session::Session;
-use crate::mux::session::session_find_by_id;
+use crate::mux::model::{ClientKey, SessionKey, WinLinkKey};
 
 use crate::mux::window::{
     ModeCtx, ModeId, ModeInitArgs, ModeKeyArgs, ModeStateScreen, WindowModeDescriptor, window_pane_reset_mode,
-    window_zoom, winlink_find_by_index,
+    window_zoom,
 };
-pub use crate::mux::window::{Pane, WinLink};
-use crate::terminal::colour::{AnsiColour, Colour};
+use crate::terminal::colour::Colour;
 use crate::terminal::grid::{Cell, grid_default_cell};
+pub use crate::terminal::screen::Screen;
 use crate::terminal::screen::ScreenMode;
-pub use crate::terminal::screen::{CursorStyle, Screen};
 pub use crate::terminal::screen_write::ScreenWriter;
-use crate::terminal::screen_write::{
-    screen_write_cell, screen_write_clearendofline, screen_write_clearscreen, screen_write_cursormove,
-};
 use crate::terminal::style::style_apply;
-use crate::ui::mode_tree::ModePane;
 pub use crate::ui::prompt::Prompt;
-use crate::ui::prompt::PromptCallbacks;
-pub use crate::ui::prompt::{PromptCreateOptions, PromptDrawContext, PromptKeyResult, PromptKind, PromptResult};
-use crate::ui::prompt::{
-    prompt_create, prompt_draw, prompt_incremental_start, prompt_key, prompt_mouse, prompt_set_options,
-    prompt_update,
-};
+use crate::ui::prompt::{PromptCallbacks, PromptOptions};
+pub use crate::ui::prompt::{PromptDrawContext, PromptKeyResult, PromptKind, PromptResult};
+use crate::ui::prompt::{PromptInput, prompt_create, prompt_update};
 pub use crate::ui::sort::{SortCriteria, SortOrder};
 use crate::ui::sort::{sort_get_sessions, sort_get_winlinks};
 use crate::ui::status::status_message_set;
 use bstr::BString;
-use std::{ffi::CStr, ptr, rc::Rc};
+use std::{ffi::CStr, rc::Rc};
 
 use crate::platform::bytes::build_c_string_or_fatal;
 
 pub use crate::config::key_string::Key;
-use crate::platform::libc_bindings::{free, toupper};
 #[derive(Default)]
 pub struct SwitchModeState {
-    pub(crate) pane: ModePane,
     pub screen: Screen,
-    pub zoomed: i32,
+    pub zoomed: Option<bool>,
     pub format: BString,
     pub command: BString,
     pub r#type: SwitchItemKind,
     pub filter: BString,
-    pub prompt: *mut Prompt,
+    prompt: Option<Box<Prompt>>,
     pub prompt_cx: u32,
     pub item_list: Vec<SwitchItem>,
     pub matches: Vec<usize>,
@@ -62,17 +47,92 @@ pub struct SwitchModeState {
     pub offset: u32,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod selection {
+        use super::*;
+
+        /// Given more matches than screen rows, when selecting outside the viewport, then the prompt row is reserved.
+        #[test]
+        fn selection_scrolls_without_using_the_prompt_row() {
+            // Given
+            let options = crate::terminal::screen_write::test_support::ScreenOptions::install();
+            let mut state = SwitchModeState::default();
+            state
+                .screen
+                .init(options.core(), 20, 4, 0);
+            state.matches = (0..8).collect();
+            // When
+            state.set_current(6);
+            // Then
+            assert_eq!((state.current, state.offset, state.visible_rows()), (6, 4, 3));
+            // When
+            state.set_current(1);
+            // Then
+            assert_eq!((state.current, state.offset), (1, 1));
+            state
+                .matches
+                .clear();
+            state.set_current(7);
+            assert_eq!((state.current, state.offset), (0, 0));
+        }
+    }
+
+    #[test]
+    fn fuzzy_rank_prefers_larger_scores_then_original_order() {
+        let mut items = [
+            SwitchItem {
+                score: 4,
+                order: 0,
+                ..SwitchItem::default()
+            },
+            SwitchItem {
+                score: 9,
+                order: 2,
+                ..SwitchItem::default()
+            },
+            SwitchItem {
+                score: 9,
+                order: 1,
+                ..SwitchItem::default()
+            },
+        ];
+        items.sort_by(SwitchItem::compare_rank);
+        let order: Vec<_> = items
+            .iter()
+            .map(|item| item.order)
+            .collect();
+        assert_eq!(order, [1, 2, 0]);
+    }
+
+    #[test]
+    fn unfiltered_rank_preserves_the_sorted_build_order() {
+        let mut items = [
+            SwitchItem {
+                order: 2,
+                ..SwitchItem::default()
+            },
+            SwitchItem {
+                order: 0,
+                ..SwitchItem::default()
+            },
+            SwitchItem {
+                order: 1,
+                ..SwitchItem::default()
+            },
+        ];
+        items.sort_by(SwitchItem::compare_rank);
+        let order: Vec<_> = items
+            .iter()
+            .map(|item| item.order)
+            .collect();
+        assert_eq!(order, [0, 1, 2]);
+    }
+}
+
 impl SwitchModeState {
-    fn pane(&self) -> *mut Pane {
-        self.pane
-            .resolve()
-    }
-
-    fn set_pane(&mut self, pane: &Pane) {
-        self.pane
-            .set(pane);
-    }
-
     fn visible_rows(&self) -> u32 {
         let height = self
             .screen
@@ -111,57 +171,62 @@ impl SwitchModeState {
 }
 
 impl ModeStateScreen for SwitchModeState {
-    fn mode_screen(&mut self) -> ptr::NonNull<Screen> {
-        ptr::NonNull::from(&mut self.screen)
+    fn lend_screen(&self, read: &mut dyn FnMut(&Screen)) {
+        read(&self.screen);
+    }
+
+    fn lend_screen_mut(&mut self, write: &mut dyn FnMut(&mut Screen)) {
+        write(&mut self.screen);
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SwitchItem {
     pub r#type: SwitchItemKind,
-    pub session: i32,
-    pub winlink: i32,
-    pub tag: u64,
+    pub(crate) session: Option<SessionKey>,
+    pub winlink: Option<i32>,
     pub text: BString,
     pub r#match: Option<BString>,
     pub score: u32,
-    pub order: u32,
+    pub order: usize,
 }
 impl SwitchItem {
-    unsafe fn for_session(model: CoreHandle, format: &[u8], session_pointer: *mut Session, order: u32) -> Self {
-        let session = &*session_pointer;
-        let mut format_tree = FormatTree::new(model, ptr::null_mut(), None, FORMAT_NONE, 0);
-        format_tree.defaults(ptr::null_mut(), session_pointer, ptr::null_mut(), ptr::null_mut());
-        Self {
-            r#type: SwitchItemKind::WINDOW_SWITCH_TYPE_SESSION,
-            session: session
-                .id
-                .get() as i32,
-            winlink: -1,
-            tag: session_pointer.expose_provenance() as u64,
+    fn for_session(core: &CoreState, format: &[u8], key: SessionKey, order: usize) -> Option<Self> {
+        core.with_registry(|registry| {
+            registry
+                .session(key)
+                .map(|_| ())
+        })?;
+        let mut format_tree =
+            FormatTree::new_for_keys(core, crate::format::FormatContext::Jobs, None, None, FORMAT_NONE, 0);
+        format_tree.defaults_by_key(None, Some(key), None, None);
+        Some(Self {
+            r#type: SwitchItemKind::Session,
+            session: Some(key),
+            winlink: None,
             text: format_tree.expand(format),
             order,
             ..Self::default()
-        }
+        })
     }
 
-    unsafe fn for_window(model: CoreHandle, format: &[u8], winlink_pointer: *mut WinLink, order: u32) -> Self {
-        let winlink = &*winlink_pointer;
-        let session_pointer = winlink.session();
-        let session = &*session_pointer;
-        let mut format_tree = FormatTree::new(model, ptr::null_mut(), None, FORMAT_NONE, 0);
-        format_tree.defaults(ptr::null_mut(), session_pointer, winlink_pointer, ptr::null_mut());
-        Self {
-            r#type: SwitchItemKind::WINDOW_SWITCH_TYPE_WINDOW,
-            session: session
-                .id
-                .get() as i32,
-            winlink: winlink.idx,
-            tag: winlink_pointer.expose_provenance() as u64,
+    fn for_window(core: &CoreState, format: &[u8], key: WinLinkKey, order: usize) -> Option<Self> {
+        let (session, index) = core.with_registry(|registry| {
+            let link = registry.winlink(key)?;
+            registry.session(link.session)?;
+            Some((link.session, link.idx))
+        })?;
+        let mut format_tree =
+            FormatTree::new_for_keys(core, crate::format::FormatContext::Jobs, None, None, FORMAT_NONE, 0);
+        format_tree.defaults_by_key(None, Some(session), Some(key), None);
+        Some(Self {
+            r#type: SwitchItemKind::Window,
+            session: Some(session),
+            winlink: Some(index),
             text: format_tree.expand(format),
             order,
             ..Self::default()
-        }
+        })
     }
 
     fn compare_rank(&self, other: &Self) -> std::cmp::Ordering {
@@ -174,12 +239,11 @@ impl SwitchItem {
             })
     }
 }
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct SwitchItemKind(pub u32);
-impl SwitchItemKind {
-    pub const WINDOW_SWITCH_TYPE_SESSION: Self = Self(0);
-    pub const WINDOW_SWITCH_TYPE_WINDOW: Self = Self(1);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SwitchItemKind {
+    #[default]
+    Session,
+    Window,
 }
 pub const WINDOW_ZOOMED: i32 = 0x8 as i32;
 pub const MOUSE_MASK_BUTTONS: i32 = 195 as i32;
@@ -205,14 +269,11 @@ pub static window_switch_mode: WindowModeDescriptor = {
     descriptor.key = Some(window_switch_mode_key);
     descriptor
 };
-unsafe fn window_switch_build(context: &mut ModeCtx<'_>) {
+fn window_switch_build(context: &mut ModeCtx<'_>) {
     let state = context.state::<SwitchModeState>();
-    let (model, item_kind, filter, format, width) = {
+    let (item_kind, filter, format, width) = {
         let data = state.borrow();
-        let pane_pointer = data.pane();
-        let pane = &*pane_pointer;
         (
-            pane.model(),
             data.r#type,
             data.filter
                 .clone(),
@@ -223,36 +284,39 @@ unsafe fn window_switch_build(context: &mut ModeCtx<'_>) {
                 .width,
         )
     };
-    let mut sort_crit: SortCriteria = SortCriteria {
-        order: SortOrder::SORT_ACTIVITY,
+    let sort_criteria = SortCriteria {
+        order: SortOrder::SORT_NAME,
         reversed: 0,
-        order_seq: ptr::null_mut(),
+        order_seq: &[],
     };
-    sort_crit.order = SortOrder::SORT_NAME;
-    sort_crit.reversed = 0;
+    let core = context.core();
     let mut items = Vec::new();
     match item_kind {
-        SwitchItemKind::WINDOW_SWITCH_TYPE_SESSION => {
-            for (order, session) in sort_get_sessions(&raw mut sort_crit)
+        SwitchItemKind::Session => {
+            let keys = sort_get_sessions(core, &sort_criteria);
+            for (order, session) in keys
                 .into_iter()
                 .enumerate()
             {
-                items.push(SwitchItem::for_session(model, &format, session, order as u32));
+                if let Some(item) = SwitchItem::for_session(core, &format, session, order) {
+                    items.push(item);
+                }
             }
         }
-        SwitchItemKind::WINDOW_SWITCH_TYPE_WINDOW => {
-            for (order, winlink) in sort_get_winlinks(&raw mut sort_crit)
+        SwitchItemKind::Window => {
+            let keys = sort_get_winlinks(core, &sort_criteria);
+            for (order, winlink) in keys
                 .into_iter()
                 .enumerate()
             {
-                items.push(SwitchItem::for_window(model, &format, winlink, order as u32));
+                if let Some(item) = SwitchItem::for_window(core, &format, winlink, order) {
+                    items.push(item);
+                }
             }
         }
-        _ => {}
     }
 
-    let core = context.core();
-    let mut matches = Vec::new();
+    let mut matches = Vec::with_capacity(items.len());
     for (index, item) in items
         .iter_mut()
         .enumerate()
@@ -262,7 +326,7 @@ unsafe fn window_switch_build(context: &mut ModeCtx<'_>) {
             continue;
         }
         item.r#match = core.with_style_hyperlinks(|links| {
-            fuzzy_match(links, &filter, &item.text, width, Some(&mut item.score))
+            fuzzy_match(core.utf8(), links, &filter, &item.text, width, Some(&mut item.score))
         });
         if item
             .r#match
@@ -278,114 +342,142 @@ unsafe fn window_switch_build(context: &mut ModeCtx<'_>) {
     data.item_list = items;
     data.matches = matches;
 }
-unsafe fn window_switch_draw_screen(context: &mut ModeCtx<'_>) {
-    let pane_pointer = context.pane();
-    let pane = &*pane_pointer;
-    let options = pane
-        .model()
-        .state()
-        .options(crate::config::options::OptionOwner::Pane(pane.model_key()));
-    let mut mgc: Cell = Cell::default();
-    let mut sgc: Cell = Cell::default();
-    style_apply(
-        &mut mgc,
-        options,
-        b"switch-mode-match-style\0".as_ptr() as *const ::core::ffi::c_char,
-        ptr::null_mut(),
-    );
-    style_apply(&mut sgc, options, b"mode-style\0".as_ptr() as *const ::core::ffi::c_char, ptr::null_mut());
+impl SwitchModeState {
+    fn draw(context: &mut ModeCtx<'_>) {
+        let options = context
+            .core()
+            .options(crate::config::options::OptionOwner::Pane(context.pane_key()));
+        let mut mgc: Cell = Cell::default();
+        let mut sgc: Cell = Cell::default();
+        style_apply(&mut mgc, options, b"switch-mode-match-style", None);
+        style_apply(&mut sgc, options, b"mode-style", None);
 
-    let state = context.state::<SwitchModeState>();
-    let (rows, prompt, width, height) = {
-        let data = state.borrow();
-        let rows = data
-            .matches
-            .iter()
-            .skip(data.offset as usize)
-            .take(data.visible_rows() as usize)
-            .enumerate()
-            .map(|(row, &item_index)| {
-                let item = &data.item_list[item_index];
-                (
-                    row as u32,
-                    item.text
-                        .clone(),
-                    item.r#match
-                        .clone(),
-                    data.offset + row as u32 == data.current,
-                )
-            })
-            .collect::<Vec<_>>();
-        let grid = data
-            .screen
-            .grid();
-        (rows, data.prompt, grid.width, grid.height)
-    };
-    let mut data = state.borrow_mut();
-    let SwitchModeState {
-        screen,
-        prompt_cx,
-        ..
-    } = &mut *data;
-    let mut ctx = ScreenWriter::start(screen);
-    screen_write_clearscreen(&mut ctx, Colour::Default);
-    if height <= 1 {
-        ctx.finish();
-        return;
-    }
-    for (row, text, matches, selected) in rows {
-        screen_write_cursormove(&mut ctx, Some(0), Some(row), false);
-        if !selected {
-            format_draw(&mut ctx, &grid_default_cell, width, &text, None, false);
+        let state = context.state::<SwitchModeState>();
+        let (rows, prompt, width, height) = {
+            let data = state.borrow();
+            let rows = data
+                .matches
+                .iter()
+                .skip(data.offset as usize)
+                .take(data.visible_rows() as usize)
+                .enumerate()
+                .map(|(row, &item_index)| {
+                    let item = &data.item_list[item_index];
+                    (
+                        row as u32,
+                        item.text
+                            .clone(),
+                        item.r#match
+                            .clone(),
+                        data.offset + row as u32 == data.current,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let grid = data
+                .screen
+                .grid();
+            (
+                rows,
+                data.prompt
+                    .as_deref()
+                    .map(|prompt| {
+                        prompt.drawing(
+                            context
+                                .core()
+                                .utf8(),
+                        )
+                    }),
+                grid.width,
+                grid.height,
+            )
+        };
+        let mut draw_context = PromptDrawContext {
+            cursor_x: 0,
+            area_x: 0,
+            area_width: width,
+            prompt_line: height.saturating_sub(1),
+        };
+        let prepared = if height > 1 {
+            prompt
+                .as_ref()
+                .map(|prompt| prompt.prepare(context.core(), &draw_context))
         } else {
-            screen_write_clearendofline(&mut ctx, sgc.background);
-            format_draw(&mut ctx, &sgc, width, &text, None, false);
+            None
+        };
+        let mut data = state.borrow_mut();
+        let SwitchModeState {
+            screen,
+            prompt_cx,
+            ..
+        } = &mut *data;
+        let mut ctx = ScreenWriter::start(context.core(), screen);
+        ctx.clear_screen(Colour::Default);
+        if height <= 1 {
+            ctx.finish();
+            return;
         }
-        if let Some(matches) = matches {
-            for column in 0..width {
-                if matches[(column >> 3) as usize] & 1 << (column & 0x7) != 0 {
-                    let mut gc = ctx
-                        .screen
-                        .grid()
-                        .cell(column, row);
-                    gc.attributes = mgc.attributes;
-                    gc.foreground = mgc.foreground;
-                    gc.background = mgc.background;
-                    screen_write_cursormove(&mut ctx, Some(column), Some(row), false);
-                    screen_write_cell(&mut ctx, &raw mut gc);
+        for (row, text, matches, selected) in rows {
+            ctx.cursor_move(Some(0), Some(row), false);
+            if !selected {
+                format_draw(&mut ctx, &grid_default_cell, width, &text, None, false);
+            } else {
+                ctx.clear_end_of_line(sgc.background);
+                format_draw(&mut ctx, &sgc, width, &text, None, false);
+            }
+            if let Some(matches) = matches {
+                for column in 0..width {
+                    if matches[(column >> 3) as usize] & 1 << (column & 0x7) != 0 {
+                        let mut gc = ctx
+                            .screen
+                            .grid()
+                            .cell(column, row);
+                        gc.attributes = mgc.attributes;
+                        gc.foreground = mgc.foreground;
+                        gc.background = mgc.background;
+                        ctx.cursor_move(Some(column), Some(row), false);
+                        ctx.write_cell(&gc);
+                    }
                 }
             }
         }
+        if let (Some(prompt), Some(prepared)) = (prompt, prepared) {
+            ctx.screen
+                .mode
+                .insert(ScreenMode::CURSOR);
+            prompt.draw_prepared(&mut ctx, &mut draw_context, prepared);
+            *prompt_cx = draw_context.cursor_x;
+            ctx.cursor_move(Some(*prompt_cx), Some(height - 1), false);
+        }
+        ctx.finish();
     }
-    if !prompt.is_null() {
-        let mut draw_context = PromptDrawContext {
-            cursor_x: ptr::from_mut(prompt_cx),
-            area_x: 0,
-            area_width: width,
-            prompt_line: height - 1,
-        };
-        ctx.screen
-            .mode
-            .insert(ScreenMode::CURSOR);
-        prompt_draw(prompt, &mut ctx, &raw mut draw_context);
-        screen_write_cursormove(&mut ctx, Some(*prompt_cx), Some(height - 1), false);
-    }
-    ctx.finish();
 }
-unsafe fn window_switch_init(context: &mut ModeCtx<'_>, mut init: ModeInitArgs<'_>) -> bool {
+fn window_switch_init(context: &mut ModeCtx<'_>, init: ModeInitArgs<'_>) -> bool {
     let mode_id = context.id();
-    let pane_pointer = context.pane();
-    let pane = &*pane_pointer;
-    let (core, _) = context.deadline_owner();
+    let (width, height, window_key, zoomed) = context
+        .core()
+        .with_registry(|registry| {
+            let pane = registry
+                .pane(context.pane_key())
+                .expect("switch pane");
+            let grid = pane
+                .base()
+                .grid();
+            let window_key = pane
+                .window_key()
+                .expect("switch pane window");
+            let window = registry
+                .window_storage(window_key)
+                .expect("switch window");
+            (grid.width, grid.height, window_key, window.flags & WINDOW_ZOOMED != 0)
+        });
     let arguments = init
         .arguments
         .as_deref();
     let mut data = SwitchModeState::default();
-    data.set_pane(pane);
     data.r#type = if arguments.is_some_and(|arguments| arguments.flag_count(b'w') != 0) {
-        SwitchItemKind::WINDOW_SWITCH_TYPE_WINDOW
+        SwitchItemKind::Window
     } else {
-        SwitchItemKind::WINDOW_SWITCH_TYPE_SESSION
+        SwitchItemKind::Session
     };
     data.format = match arguments {
         Some(arguments) if arguments.flag_count(b'F') != 0 => BString::from(
@@ -403,73 +495,67 @@ unsafe fn window_switch_init(context: &mut ModeCtx<'_>, mut init: ModeInitArgs<'
         ),
         _ => BString::from(WINDOW_SWITCH_DEFAULT_COMMAND.to_bytes()),
     };
-    let mut pd: PromptCreateOptions = PromptCreateOptions {
-        core: pane.model(),
-        fs: ptr::null(),
-        prompt: ptr::null(),
-        input: ptr::null(),
-        r#type: PromptKind::PROMPT_TYPE_COMMAND,
-        flags: 0,
-        style: Cell::ZEROED,
-        command_style: Cell::ZEROED,
-        style_str: ptr::null(),
-        command_style_str: ptr::null(),
-        cstyle: CursorStyle::Default,
-        command_cstyle: CursorStyle::Default,
-        ccolour: Colour::Basic(AnsiColour::Black),
-        command_ccolour: Colour::Basic(AnsiColour::Black),
-        cmode: ScreenMode::empty(),
-        command_cmode: ScreenMode::empty(),
-        message_format: ptr::null(),
-        keys: 0,
-        word_separators: ptr::null(),
-        callbacks: None,
-    };
     let target = init
         .target
         .expect("switch mode requires a command target");
-    let fs = ptr::from_ref(target);
-    prompt_set_options(&raw mut pd, target.session());
-    pd.fs = fs;
-    pd.prompt = b"(search) \0".as_ptr() as *const ::core::ffi::c_char;
-    pd.input = b"\0".as_ptr() as *const ::core::ffi::c_char;
-    pd.r#type = PromptKind::PROMPT_TYPE_SEARCH;
-    pd.flags = PROMPT_INCREMENTAL | PROMPT_NOFORMAT | PROMPT_ISMODE | PROMPT_EDITARROWS;
-    pd.callbacks = Some(PromptCallbacks {
-        input: Some(Box::new(move |input, key| window_switch_prompt_callback(core, mode_id, input, key))),
-        on_free: None,
-    });
-    data.prompt = prompt_create(&mut pd);
+    let owner = match target.session_key() {
+        Some(session) => crate::config::options::OptionOwner::Session(session),
+        None => crate::config::options::OptionOwner::GlobalSession,
+    };
+    let options = PromptOptions {
+        target: Some(*target),
+        prompt: BString::from("(search) "),
+        kind: PromptKind::PROMPT_TYPE_SEARCH,
+        flags: PROMPT_INCREMENTAL | PROMPT_NOFORMAT | PROMPT_ISMODE | PROMPT_EDITARROWS,
+        callbacks: Some(PromptCallbacks {
+            input: Some(Box::new(move |core, input, key| {
+                window_switch_prompt_callback(core, mode_id, input, key)
+            })),
+            on_free: None,
+        }),
+        ..PromptOptions::from_options(context.core(), owner)
+    };
+    data.prompt = Some(prompt_create(context.core(), options));
     let filter = build_c_string_or_fatal(|value| value.bytes(&data.filter));
     let screen = &mut data.screen;
-    let base_screen = &pane.base;
-    let base_grid = base_screen.grid();
-    screen.init(base_grid.width, base_grid.height, 0 as u32);
+    screen.init(context.core(), width, height, 0);
     let should_zoom = if arguments.is_none_or(|arguments| arguments.flag_count(b'Z') == 0) {
-        data.zoomed = -1;
+        data.zoomed = None;
         false
     } else {
-        let window_pointer = pane.window();
-        let window = &*window_pointer;
-        data.zoomed = window.flags & WINDOW_ZOOMED;
-        data.zoomed == 0
+        data.zoomed = Some(zoomed);
+        data.zoomed == Some(false)
     };
-    let prompt = data.prompt;
-    context.install_state(data, false);
-    prompt_update(prompt, b"(search) \0".as_ptr() as *const ::core::ffi::c_char, filter.as_ptr());
+    prompt_update(
+        context.core(),
+        data.prompt
+            .as_deref_mut()
+            .expect("switch prompt"),
+        b"(search) ",
+        filter.to_bytes(),
+    );
+    drop(context.install_state(data, false));
     if should_zoom {
-        let pane_pointer = context.pane();
-        if window_zoom(pane_pointer) == 0 {
-            let pane = &*context.pane();
-            server_redraw_window(pane.window());
+        if window_zoom(context.core(), context.pane_key()) {
+            crate::app::server_actions::ServerActions::new(context.core()).redraw_window(window_key);
         }
     }
     window_switch_build(context);
-    prompt_incremental_start(prompt);
-    window_switch_draw_screen(context);
+    let state = context.state::<SwitchModeState>();
+    PromptInput::new(context.core(), |edit: &mut dyn FnMut(&mut Prompt)| {
+        if let Some(prompt) = state
+            .borrow_mut()
+            .prompt
+            .as_mut()
+        {
+            edit(prompt);
+        }
+    })
+    .incremental_start();
+    SwitchModeState::draw(context);
     true
 }
-unsafe fn window_switch_mode_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u32)) {
+fn window_switch_mode_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u32)) {
     context
         .state::<SwitchModeState>()
         .borrow_mut()
@@ -484,38 +570,45 @@ unsafe fn window_switch_mode_resize(context: &mut ModeCtx<'_>, (sx, sy): (u32, u
     state
         .borrow_mut()
         .set_current(current);
-    window_switch_draw_screen(context);
+    SwitchModeState::draw(context);
 }
 
-unsafe fn window_switch_mode_teardown(context: &mut ModeCtx<'_>, _args: ()) {
+fn window_switch_mode_teardown(context: &mut ModeCtx<'_>, _args: ()) {
     let state = context.state::<SwitchModeState>();
-    let (zoomed, pane_pointer) = {
+    let zoomed = {
         let data = state.borrow();
-        (data.zoomed, data.pane())
+        data.zoomed
     };
-    if zoomed == 0 {
-        server_unzoom_window((*pane_pointer).window());
+    if zoomed == Some(false) {
+        let window = context
+            .core()
+            .with_registry(|registry| {
+                registry
+                    .pane(context.pane_key())
+                    .expect("switch pane")
+                    .window_key()
+            })
+            .expect("switch pane window key");
+        crate::app::server_actions::ServerActions::new(context.core()).unzoom_window(window);
     }
 
-    let state = context.state::<SwitchModeState>();
-    let mut data = state.borrow_mut();
-    data.item_list
-        .clear();
-    data.matches
-        .clear();
-    if !data
-        .prompt
-        .is_null()
-    {
-        let prompt = std::mem::replace(&mut data.prompt, ptr::null_mut());
-        drop(Box::from_raw(prompt));
-    }
-    data.screen
-        .free();
+    let prompt = {
+        let state = context.state::<SwitchModeState>();
+        let mut data = state.borrow_mut();
+        data.item_list
+            .clear();
+        data.matches
+            .clear();
+        data.screen
+            .free();
+        data.prompt
+            .take()
+    };
+    drop(prompt);
 }
-unsafe fn window_switch_run_command(context: &mut ModeCtx<'_>, client: *mut Client) -> i32 {
+fn window_switch_run_command(context: &mut ModeCtx<'_>, client: Option<ClientKey>) -> i32 {
     let state = context.state::<SwitchModeState>();
-    let (item_kind, session_id, winlink_index, command_template) = {
+    let (item_kind, session_key, winlink_index, command_template) = {
         let data = state.borrow();
         let Some(&item_index) = data
             .matches
@@ -532,78 +625,86 @@ unsafe fn window_switch_run_command(context: &mut ModeCtx<'_>, client: *mut Clie
                 .clone(),
         )
     };
-    let mut state_target = FindState::default();
-    let mut target = None;
-    cmd_find_clear_state(&mut state_target, FindFlags::empty());
-    match item_kind {
-        SwitchItemKind::WINDOW_SWITCH_TYPE_SESSION => {
-            let session_pointer = session_find_by_id(context.core(), SessionId::new(session_id as u32));
-            if !session_pointer.is_null() {
-                let session = &*session_pointer;
-                target = Some(build_c_string_or_fatal(|value| {
-                    value.bytes(b"=");
-                    value.bytes(&session.name);
-                    value.bytes(b":");
-                }));
-                cmd_find_from_session(&mut state_target, session_pointer, FindFlags::empty());
+    let selected = context
+        .core()
+        .with_registry(|registry| {
+            let key = session_key?;
+            if !registry
+                .session_records()
+                .is_alive(key)
+            {
+                return None;
             }
-        }
-        SwitchItemKind::WINDOW_SWITCH_TYPE_WINDOW => {
-            let session_pointer = session_find_by_id(context.core(), SessionId::new(session_id as u32));
-            if !session_pointer.is_null() {
-                let winlink_pointer = winlink_find_by_index(&raw mut (*session_pointer).windows, winlink_index);
-                if !winlink_pointer.is_null() {
-                    let session = &*session_pointer;
-                    let index = (*winlink_pointer).idx;
-                    target = Some(build_c_string_or_fatal(|value| {
-                        value.bytes(b"=");
-                        value.bytes(&session.name);
-                        write!(value, ":{index}.");
-                    }));
-                    cmd_find_from_winlink(&mut state_target, winlink_pointer, FindFlags::empty());
-                }
-            }
-        }
-        _ => {}
-    }
-    let Some(target) = target else {
+            let session = registry.session(key)?;
+            // As in choose-tree, replacing a window at this index still selects that index.
+            let link = match item_kind {
+                SwitchItemKind::Session => session.current_key()?,
+                SwitchItemKind::Window => session.winlink_at_index(winlink_index?)?,
+            };
+            let link = registry.winlink(link)?;
+            let window = registry.window_storage(link.window_key()?)?;
+            let mut target = FindState::default();
+            target.index = -1;
+            target.set_session(Some(session));
+            target.set_winlink(Some(link));
+            target.set_window(Some(window));
+            target.set_pane(
+                window
+                    .active_key()
+                    .and_then(|key| registry.pane(key)),
+            );
+            Some((
+                target,
+                session
+                    .name
+                    .clone(),
+                link.idx,
+            ))
+        });
+    let Some((state_target, name, index)) = selected else {
         return 0;
     };
-    let template = build_c_string_or_fatal(|value| value.bytes(&command_template));
-    let command = cmd_template_replace(template.as_ptr(), target.as_ptr(), 1);
-    if !command.is_null() && *command as i32 != '\0' as i32 {
-        let state = Rc::new(QueueState::new(Some(&state_target), None, QueueStateFlags::empty()));
-        if let Err(error) = cmd_parse_and_append(command, ptr::null_mut(), client, Some(state))
-            && !client.is_null()
+    let target = build_c_string_or_fatal(|value| {
+        value.bytes(b"=");
+        value.bytes(&name);
+        match item_kind {
+            SwitchItemKind::Session => value.bytes(b":"),
+            SwitchItemKind::Window => {
+                write!(value, ":{index}.");
+            }
+        }
+    });
+    let command =
+        template_replace(crate::platform::bytes::c_string_bytes(&command_template), target.to_bytes(), 1);
+    if !command.is_empty() {
+        let state =
+            Rc::new(QueueState::new(context.core(), Some(&state_target), None, QueueStateFlags::empty()));
+        if let Err(error) = cmd_parse_and_append(context.core(), &command, None, client, Some(state))
+            && client.is_some()
         {
             let mut error = std::ffi::CString::from(error).into_bytes();
             if let Some(first) = error.first_mut() {
-                *first = toupper(*first as i32) as u8;
+                *first = first.to_ascii_uppercase();
             }
-            status_message_set(client, -1, 1, 0, 0, |message| message.bytes(&error));
+            status_message_set(context.core(), client, -1, 1, 0, 0, |message| message.bytes(&error));
         }
     }
-    free(command as *mut ::core::ffi::c_void);
     1
 }
-unsafe fn window_switch_prompt_callback(
-    core: CoreHandle,
+fn window_switch_prompt_callback(
+    core: &CoreState,
     mode_id: ModeId,
-    input: *const ::core::ffi::c_char,
+    input: Option<&[u8]>,
     result: PromptKeyResult,
 ) -> PromptResult {
     if result.0 != PromptKeyResult::PROMPT_KEY_HANDLED.0 {
         return PromptResult::PROMPT_CONTINUE;
     }
-    let mut filter = BString::default();
-    if !input.is_null() && *input != 0 {
-        let mut cursor = input.add(1);
-        while *cursor != 0 {
-            filter.push(*cursor as u8);
-            cursor = cursor.add(1);
-        }
-    }
-    core.state()
+    let filter = match input {
+        Some(input) if !input.is_empty() => BString::from(&input[1..]),
+        _ => BString::default(),
+    };
+    core.modes()
         .with_mode(mode_id, |context| {
             context
                 .state::<SwitchModeState>()
@@ -617,13 +718,10 @@ unsafe fn window_switch_prompt_callback(
         });
     PromptResult::PROMPT_CONTINUE
 }
-unsafe fn window_switch_mode_key(context: &mut ModeCtx<'_>, arguments: ModeKeyArgs<'_>) {
-    let client = context.client_pointer(arguments.client);
+fn window_switch_mode_key(context: &mut ModeCtx<'_>, arguments: ModeKeyArgs<'_>) {
+    let client = arguments.client;
     let mut key = arguments.key;
-    let mouse = match arguments.mouse {
-        Some(mouse) => ptr::from_mut(mouse),
-        None => ptr::null_mut(),
-    };
+    let mouse = arguments.mouse;
     let state = context.state::<SwitchModeState>();
     let (mut current, mut size, prompt, screen_width, screen_height, offset, visible) = {
         let data = state.borrow();
@@ -634,34 +732,58 @@ unsafe fn window_switch_mode_key(context: &mut ModeCtx<'_>, arguments: ModeKeyAr
             data.current,
             data.matches
                 .len() as u32,
-            data.prompt,
+            data.prompt
+                .is_some(),
             grid.width,
             grid.height,
             data.offset,
             data.visible_rows(),
         )
     };
-    let mut x: u32 = 0;
-    let mut y: u32 = 0;
     let mut redraw = 0;
     if key.is_mouse() {
-        let pane_pointer = context.pane();
-        if mouse.is_null() || cmd_mouse_at(pane_pointer, mouse, &raw mut x, &raw mut y, 0) != 0 {
+        let Some(mouse_event) = mouse else {
             return;
-        }
-        if !prompt.is_null()
+        };
+        let position = context
+            .core()
+            .with_registry(|registry| {
+                registry
+                    .pane(context.pane_key())
+                    .expect("switch pane")
+                    .mouse_position(mouse_event, false)
+            });
+        let Some((x, y)) = position else {
+            return;
+        };
+        if prompt
             && screen_height != 0
             && y == screen_height - 1
-            && (*mouse).button & MOUSE_MASK_BUTTONS as u32 == MOUSE_BUTTON_1 as u32
-            && (*mouse).button & MOUSE_MASK_DRAG as u32 == 0
-            && !((*mouse).button & MOUSE_MASK_BUTTONS as u32 == 3 as u32)
+            && mouse_event.button & MOUSE_MASK_BUTTONS as u32 == MOUSE_BUTTON_1 as u32
+            && mouse_event.button & MOUSE_MASK_DRAG as u32 == 0
+            && mouse_event.button & MOUSE_MASK_BUTTONS as u32 != 3
         {
-            let result = prompt_mouse(prompt, x, 0, screen_width, &raw mut redraw);
+            let result = PromptInput::new(context.core(), |edit: &mut dyn FnMut(&mut Prompt)| {
+                if let Some(prompt) = state
+                    .borrow_mut()
+                    .prompt
+                    .as_deref_mut()
+                {
+                    edit(prompt);
+                }
+            })
+            .mouse(x, 0, screen_width, &mut redraw);
             if redraw != 0 || result.0 == PromptKeyResult::PROMPT_KEY_HANDLED.0 {
-                window_switch_draw_screen(context);
-                let pane = &mut *context.pane();
-                pane.flags
-                    .insert(crate::mux::window::PaneFlags::REDRAW);
+                SwitchModeState::draw(context);
+                context
+                    .core()
+                    .with_registry_mut(|registry| {
+                        registry
+                            .pane_mut(context.pane_key())
+                            .expect("switch pane")
+                            .flags
+                            .insert(crate::mux::window::PaneFlags::REDRAW);
+                    });
             }
             return;
         }
@@ -689,7 +811,7 @@ unsafe fn window_switch_mode_key(context: &mut ModeCtx<'_>, arguments: ModeKeyAr
                     .set_current(offset + y);
                 if key == Key::DOUBLECLICK1_PANE {
                     if window_switch_run_command(context, client) != 0 {
-                        window_pane_reset_mode(context.pane());
+                        window_pane_reset_mode(context.core(), context.pane_key());
                     }
                     return;
                 }
@@ -709,23 +831,38 @@ unsafe fn window_switch_mode_key(context: &mut ModeCtx<'_>, arguments: ModeKeyAr
         match u64::from(key) {
             13 => {
                 if window_switch_run_command(context, client) != 0 {
-                    window_pane_reset_mode(context.pane());
+                    window_pane_reset_mode(context.core(), context.pane_key());
                 }
                 return;
             }
             27 | 35184372088923 | 35184372088931 | 35184372088935 => {
-                window_pane_reset_mode(context.pane());
+                window_pane_reset_mode(context.core(), context.pane_key());
                 return;
             }
             _ => {}
         }
-        if !prompt.is_null() {
-            let result = prompt_key(prompt, key, &raw mut redraw);
+        if prompt {
+            let result = PromptInput::new(context.core(), |edit: &mut dyn FnMut(&mut Prompt)| {
+                if let Some(prompt) = state
+                    .borrow_mut()
+                    .prompt
+                    .as_mut()
+                {
+                    edit(prompt);
+                }
+            })
+            .handle_key(key, &mut redraw);
             if redraw != 0 {
-                window_switch_draw_screen(context);
-                let pane = &mut *context.pane();
-                pane.flags
-                    .insert(crate::mux::window::PaneFlags::REDRAW);
+                SwitchModeState::draw(context);
+                context
+                    .core()
+                    .with_registry_mut(|registry| {
+                        registry
+                            .pane_mut(context.pane_key())
+                            .expect("switch pane")
+                            .flags
+                            .insert(crate::mux::window::PaneFlags::REDRAW);
+                    });
             }
             if result.0 == PromptKeyResult::PROMPT_KEY_HANDLED.0
                 || result.0 == PromptKeyResult::PROMPT_KEY_NOT_HANDLED.0
@@ -739,83 +876,32 @@ unsafe fn window_switch_mode_key(context: &mut ModeCtx<'_>, arguments: ModeKeyAr
                 .matches
                 .len() as u32;
         }
-        match u64::from(key) {
-            8589934619 => {
-                if size != 0 {
-                    if current == 0 {
-                        context
-                            .state::<SwitchModeState>()
-                            .borrow_mut()
-                            .set_current(size - 1);
-                    } else {
-                        context
-                            .state::<SwitchModeState>()
-                            .borrow_mut()
-                            .set_current(current - 1);
-                    }
-                }
-            }
-            8589934620 => {
-                if size != 0 {
-                    if current == size - 1 {
-                        context
-                            .state::<SwitchModeState>()
-                            .borrow_mut()
-                            .set_current(0);
-                    } else {
-                        context
-                            .state::<SwitchModeState>()
-                            .borrow_mut()
-                            .set_current(current + 1);
-                    }
-                }
-            }
-            8589934617 => {
-                let visible = context
-                    .state::<SwitchModeState>()
-                    .borrow()
-                    .visible_rows();
-                if current >= visible {
-                    context
-                        .state::<SwitchModeState>()
-                        .borrow_mut()
-                        .set_current(current - visible);
-                } else {
-                    context
-                        .state::<SwitchModeState>()
-                        .borrow_mut()
-                        .set_current(0);
-                }
-            }
-            8589934616 => {
-                let visible = context
-                    .state::<SwitchModeState>()
-                    .borrow()
-                    .visible_rows();
-                context
-                    .state::<SwitchModeState>()
-                    .borrow_mut()
-                    .set_current(current + visible);
-            }
-            8589934614 => {
-                context
-                    .state::<SwitchModeState>()
-                    .borrow_mut()
-                    .set_current(0);
-            }
-            8589934615 => {
-                if size > 0 {
-                    context
-                        .state::<SwitchModeState>()
-                        .borrow_mut()
-                        .set_current(size - 1);
-                }
-            }
-            _ => {}
+        let visible = state
+            .borrow()
+            .visible_rows();
+        let next = match u64::from(key) {
+            8589934619 if size != 0 => Some(if current == 0 { size - 1 } else { current - 1 }),
+            8589934620 if size != 0 => Some(if current == size - 1 { 0 } else { current + 1 }),
+            8589934617 => Some(current.saturating_sub(visible)),
+            8589934616 => Some(current + visible),
+            8589934614 => Some(0),
+            8589934615 if size != 0 => Some(size - 1),
+            _ => None,
+        };
+        if let Some(next) = next {
+            state
+                .borrow_mut()
+                .set_current(next);
         }
     }
-    window_switch_draw_screen(context);
-    let pane = &mut *context.pane();
-    pane.flags
-        .insert(crate::mux::window::PaneFlags::REDRAW);
+    SwitchModeState::draw(context);
+    context
+        .core()
+        .with_registry_mut(|registry| {
+            registry
+                .pane_mut(context.pane_key())
+                .expect("switch pane")
+                .flags
+                .insert(crate::mux::window::PaneFlags::REDRAW);
+        });
 }

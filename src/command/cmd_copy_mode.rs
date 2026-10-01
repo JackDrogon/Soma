@@ -1,9 +1,5 @@
-pub use crate::app::server_client::Client;
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
-pub use crate::mux::session::Session;
-pub use crate::mux::window::Pane;
 use crate::mux::window::window_pane_set_mode;
-use crate::terminal::tty::tty_window_offset;
 use std::ptr;
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -19,7 +15,6 @@ use crate::ui::window_copy::{
 const _: [*const WindowModeDescriptor; 2] = [&raw const window_clock_mode, &raw const window_copy_mode];
 
 use crate::command::cmd::{CMD_TARGET_PANE_USAGE, CmdEntryFlags};
-use crate::command::cmd::{cmd_get_args, cmd_mouse_pane};
 use crate::mux::window::window_pane_reset_mode_all;
 pub static cmd_copy_mode_entry: CommandEntry = CommandEntry {
     name: c"copy-mode",
@@ -63,90 +58,90 @@ pub static cmd_clock_mode_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_copy_mode_exec,
 };
-unsafe fn cmd_copy_mode_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    let args = cmd_get_args((command as *const Command).cast_mut());
-    // SAFETY: command arguments remain alive for this synchronous handler.
-    let arguments = &*args;
-    let event = &mut *ctx.event();
-    let source = ctx.source();
-    let target = ctx.target();
-    let mut c: *mut Client = ctx.client();
-    let mut s: *mut Session = ptr::null_mut();
-    let mut wp: *mut Pane = target.pane();
-    let mut swp: *mut Pane = ptr::null_mut();
-    let mut tty_ox: u32 = 0;
-    let mut tty_oy: u32 = 0;
-    let mut tty_sx: u32 = 0;
-    let mut tty_sy: u32 = 0;
-    let mut line_numbers: i32 = 0;
+fn cmd_copy_mode_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let core = ctx.core();
+    let arguments = command.args();
+    let mut target = *ctx.target();
     if arguments.flag_count(b'q') != 0 {
-        window_pane_reset_mode_all(wp);
-        return Ok(CmdFlow::Normal);
-    }
-    if arguments.flag_count(b'M') != 0 {
-        wp = cmd_mouse_pane(&raw mut event.m, &raw mut s, ptr::null_mut());
-        if wp.is_null() {
-            return Ok(CmdFlow::Normal);
-        }
-        if c.is_null() || (*c).session() != s {
-            return Ok(CmdFlow::Normal);
-        }
-    }
-    if ptr::eq(command.entry(), &cmd_clock_mode_entry) {
-        window_pane_set_mode(
-            wp,
-            ptr::null_mut(),
-            &raw const window_clock_mode,
-            Some(ctx.item_id()),
-            ptr::null_mut(),
-            ptr::null_mut(),
+        window_pane_reset_mode_all(
+            core,
+            target
+                .pane_key()
+                .expect("copy target has a pane"),
         );
         return Ok(CmdFlow::Normal);
     }
-    if arguments.flag_count(b's') != 0 {
-        swp = source.pane();
-    } else {
-        swp = wp;
-    }
-    line_numbers = 1 as i32;
-    if event
-        .key
-        .is_mouse()
-    {
-        line_numbers = 0 as i32;
-    }
-    if window_pane_set_mode(wp, swp, &raw const window_copy_mode, Some(ctx.item_id()), ptr::null_mut(), args)
-        == 0
-    {
-        window_copy_set_line_numbers(wp, line_numbers);
-        if arguments.flag_count(b'M') != 0 {
-            window_copy_start_drag(c, &raw mut event.m);
+    let (key, mut mouse) = ctx.input_event();
+    if arguments.flag_count(b'M') != 0 {
+        if !target.fill_from_mouse(core, &mouse, FindFlags::empty()) {
+            return Ok(CmdFlow::Normal);
         }
+        let client_session = core.with_registry(|registry| {
+            registry
+                .client(ctx.client_key()?)
+                .and_then(|client| client.session_key())
+        });
+        if client_session != target.session_key() {
+            return Ok(CmdFlow::Normal);
+        }
+    }
+    let pane = target
+        .pane_key()
+        .expect("copy target has a pane");
+    if ptr::eq(command.entry(), &cmd_clock_mode_entry) {
+        window_pane_set_mode(core, pane, None, &window_clock_mode, Some(ctx.item_id()), None, None);
+        return Ok(CmdFlow::Normal);
+    }
+    let source = if arguments.flag_count(b's') != 0 {
+        ctx.source()
+            .pane_key()
     } else {
-        window_copy_set_line_numbers(wp, line_numbers);
+        Some(pane)
+    };
+    let line_numbers = i32::from(!key.is_mouse());
+    // Mode initialization gets its own mutable arguments, never an alias to the queued command.
+    let mut mode_arguments = arguments.copy_with_template(core, &[]);
+    let started = window_pane_set_mode(
+        core,
+        pane,
+        source,
+        &window_copy_mode,
+        Some(ctx.item_id()),
+        None,
+        Some(&mut mode_arguments),
+    ) == 0;
+    window_copy_set_line_numbers(core, pane, line_numbers);
+    if started && arguments.flag_count(b'M') != 0 {
+        window_copy_start_drag(core, ctx.client_key(), &mut mouse);
+        ctx.set_mouse_event(mouse);
     }
     if arguments.flag_count(b'u') != 0 {
-        window_copy_pageup(wp, 0 as i32);
+        window_copy_pageup(core, pane, 0);
     }
     if arguments.flag_count(b'd') != 0 {
-        window_copy_pagedown(wp, 0 as i32, arguments.flag_count(b'e') as i32);
+        window_copy_pagedown(core, pane, 0, arguments.flag_count(b'e') as i32);
     }
     if arguments.flag_count(b'S') != 0 {
-        tty_window_offset(&raw mut (*c).tty, &raw mut tty_ox, &raw mut tty_oy, &raw mut tty_sx, &raw mut tty_sy);
-        window_copy_scroll(
-            wp,
-            (*c).tty
-                .mouse_slider_mpos,
-            event
-                .m
-                .y,
-            tty_oy,
-            arguments.flag_count(b'e') as i32,
-        );
-        return Ok(CmdFlow::Normal);
+        let (slider, offset_y) = core.with_registry(|registry| {
+            let client = registry
+                .client(
+                    ctx.client_key()
+                        .expect("scrollbar command has a client"),
+                )
+                .expect("scrollbar client is live");
+            (
+                client
+                    .tty
+                    .mouse_slider_mpos,
+                client
+                    .tty
+                    .viewport()
+                    .area
+                    .origin
+                    .y,
+            )
+        });
+        window_copy_scroll(core, pane, slider, mouse.y, offset_y, arguments.flag_count(b'e') != 0);
     }
     Ok(CmdFlow::Normal)
 }

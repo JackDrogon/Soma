@@ -1,10 +1,9 @@
-#![deny(unsafe_code)]
-
 //! The grid as the screen sees it: rows count from the top of the visible
 //! area rather than from the oldest history line, and scrolling or clearing
 //! the whole screen feeds the history.
 //!
 //! Scroll-region clear counts can wrap when the kept part exceeds the requested count.
+use crate::app::core::CoreState;
 use crate::terminal::colour::Colour;
 use crate::terminal::grid::{Cell, Grid, GridFlags, GridStringFlags};
 
@@ -45,7 +44,7 @@ impl Grid {
     }
 
     /// Scrolls the screen into history up to its last used line, then clears the rest of it.
-    pub(crate) fn view_clear_history(&mut self, background: Colour) {
+    pub(crate) fn view_clear_history(&mut self, core: &CoreState, background: Colour) {
         let used_lines = (0..self.height)
             .rev()
             .find(|&y| {
@@ -61,7 +60,7 @@ impl Grid {
 
         for _ in 0..used_lines {
             self.collect_history(false);
-            self.scroll_history(background);
+            self.scroll_history(core, background);
         }
         if used_lines < self.height {
             self.view_clear(0, 0, self.width, self.height - used_lines, background);
@@ -75,7 +74,13 @@ impl Grid {
     }
 
     /// Scrolls rows `upper..=lower` up one line, feeding history when enabled.
-    pub(crate) fn view_scroll_region_up(&mut self, upper: u32, lower: u32, background: Colour) {
+    pub(crate) fn view_scroll_region_up(
+        &mut self,
+        core: &CoreState,
+        upper: u32,
+        lower: u32,
+        background: Colour,
+    ) {
         if !self
             .flags
             .contains(GridFlags::HISTORY)
@@ -94,11 +99,11 @@ impl Grid {
                     .height
                     .wrapping_sub(1)
         {
-            self.scroll_history(background);
+            self.scroll_history(core, background);
         } else {
             let upper = grid_row(self, upper);
             let lower = grid_row(self, lower);
-            self.scroll_history_region(upper, lower, background);
+            self.scroll_history_region(core, upper, lower, background);
         }
     }
 
@@ -187,12 +192,12 @@ mod tests {
     #[test]
     fn clear_history_keeps_lines_up_to_the_last_used_one() {
         let _core = crate::app::core::test_core();
-        let mut grid = Grid::new(4, 4, 100);
+        let mut grid = Grid::standalone(4, 4, 100);
         put(&mut grid, 0, 0, b'a');
         put(&mut grid, 1, 2, b'c');
         grid.history_scrolled = 5;
 
-        grid.view_clear_history(Colour::Default);
+        grid.view_clear_history(&_core, Colour::Default);
 
         // Rows 0..=2, blank row 1 included, went to history; the screen is blank.
         assert_eq!(grid.history_size, 3);
@@ -214,14 +219,15 @@ mod tests {
 
     #[test]
     fn clear_history_of_a_blank_screen_only_clears_it() {
-        let mut grid = Grid::new(4, 2, 100);
-        grid.view_clear_history(Colour::Default);
+        let core = crate::app::core::test_core();
+        let mut grid = Grid::standalone(4, 2, 100);
+        grid.view_clear_history(&core, Colour::Default);
         assert_eq!(grid.history_size, 0);
     }
 
     #[test]
     fn region_clear_with_underflowed_count_only_unmarks_preceding_wrap() {
-        let mut grid = Grid::new(4, 5, 0);
+        let mut grid = Grid::standalone(4, 5, 0);
         for (y, byte) in b"abcde"
             .iter()
             .enumerate()

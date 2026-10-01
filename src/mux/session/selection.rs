@@ -1,480 +1,522 @@
-use std::cmp::Ordering;
-use std::ffi::c_char;
 use std::ptr;
 
-use crate::app::core::{CoreHandle, CoreState, current_core};
+use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
-use crate::command::arguments::parse_number;
-use crate::command::cmd_find::{FindFlags, FindState, cmd_find_from_winlink};
-use crate::events::{Notification, NotificationData, events_fire};
-use crate::mux::SessionId;
-use crate::mux::window::{WinLink, Window};
-use crate::mux::window::{
-    window_reference_count, window_update_activity, window_update_focus, winlink_add, winlink_clear_flags,
-    winlink_find_by_index, winlink_next, winlink_previous, winlink_remove, winlink_set_window,
-    winlink_stack_push, winlink_stack_remove, winlinks_empty, winlinks_first, winlinks_last,
-};
-use crate::platform::bytes::{build_c_string_or_fatal, c_string_bytes};
-use crate::platform::libc_bindings::UINT_MAX;
-use crate::platform::xmalloc::xstrdup;
-use crate::terminal::tty::tty_update_window_offset;
+use crate::mux::model::SessionKey;
 use crate::ui::sort::{SortCriteria, sort_get_sessions};
 
-use super::{
-    Session, WINLINK_ALERTFLAGS, session_group_contains, session_group_count, session_group_synchronize_from,
-};
+use super::{Session, Sessions};
 
-pub unsafe fn sessions_empty() -> i32 {
-    current_core().with_registry(|registry| {
+// layout-shim
+pub fn session_find(core: &CoreState, name: &[u8]) -> *mut Session {
+    Sessions::new(core)
+        .find(name)
+        .map_or(ptr::null_mut(), |key| {
+            core.with_registry_mut(|registry| {
+                registry
+                    .session_mut(key)
+                    .map_or(ptr::null_mut(), ptr::from_mut)
+            })
+        })
+}
+
+pub(crate) fn session_adjacent(
+    core: &CoreState,
+    key: SessionKey,
+    criteria: &SortCriteria,
+    forward: bool,
+) -> Option<SessionKey> {
+    if !core.with_registry(|registry| {
         registry
-            .first_session_key()
-            .is_none()
-    }) as i32
-}
-
-pub unsafe fn sessions_clear(model: CoreHandle) {
-    model.with_registry(|registry| registry.clear_session_indices());
-}
-
-pub unsafe fn session_cmp(first_session: *mut Session, second_session: *mut Session) -> i32 {
-    match (*first_session)
-        .name
-        .cmp(&(*second_session).name)
+            .session_records()
+            .is_alive(key)
+    }) {
+        return None;
+    }
+    let sessions = sort_get_sessions(core, criteria);
+    let index = match sessions
+        .iter()
+        .position(|&candidate| candidate == key)
     {
-        Ordering::Less => -1,
-        Ordering::Equal => 0,
-        Ordering::Greater => 1,
-    }
-}
-
-pub unsafe fn sessions_insert(session_pointer: *mut Session) -> *mut Session {
-    let session = &*session_pointer;
-    let (model, key) = session.registry_identity();
-    model.with_registry(|registry| {
-        let Some(existing_key) = registry.index_session(key) else {
-            return ptr::null_mut();
-        };
-        registry
-            .session(existing_key)
-            .map_or(ptr::null_mut(), |existing| ptr::from_ref(existing).cast_mut())
-    })
-}
-
-pub unsafe fn sessions_find(session_pointer: *mut Session) -> *mut Session {
-    let session = &*session_pointer;
-    let model = session.model();
-    model.with_registry(|registry| {
-        let Some(key) = registry.session_key_by_name(
-            session
-                .name
-                .as_slice(),
-        ) else {
-            return ptr::null_mut();
-        };
-        registry
-            .session(key)
-            .map_or(ptr::null_mut(), |found| ptr::from_ref(found).cast_mut())
-    })
-}
-
-pub unsafe fn sessions_remove(session_pointer: *mut Session) -> *mut Session {
-    let session = &*session_pointer;
-    let (model, key) = session.registry_identity();
-    model.with_registry(|registry| registry.detach_session_indices(key));
-    session_pointer
-}
-
-pub unsafe fn sessions_next(session_pointer: *mut Session) -> *mut Session {
-    let session = &*session_pointer;
-    let model = session.model();
-    model.with_registry(|registry| {
-        let Some(key) = registry.next_session_key(
-            session
-                .name
-                .as_slice(),
-        ) else {
-            return ptr::null_mut();
-        };
-        registry
-            .session(key)
-            .map_or(ptr::null_mut(), |next| ptr::from_ref(next).cast_mut())
-    })
-}
-
-pub unsafe fn sessions_first() -> *mut Session {
-    current_core().with_registry(|registry| {
-        let Some(key) = registry.first_session_key() else {
-            return ptr::null_mut();
-        };
-        registry
-            .session(key)
-            .map_or(ptr::null_mut(), |first| ptr::from_ref(first).cast_mut())
-    })
-}
-
-pub unsafe fn session_alive(session_pointer: *mut Session) -> i32 {
-    let session = &*session_pointer;
-    let (Some(model), Some(key)) = (session.model, session.key) else {
-        return 0;
+        Some(index) => index,
+        None => core.with_registry(|registry| {
+            let session = registry
+                .session(key)
+                .expect("indexed session disappeared");
+            crate::fatalx!("session {} not found in sorted list", LogBytes(&session.name));
+        }),
     };
-    model.with_registry(|registry| {
-        let indexed_key = registry.session_key_by_name(
-            session
-                .name
-                .as_slice(),
-        );
-        let indexed_pointer = registry
-            .session(key)
-            .map(|indexed| ptr::from_ref(indexed).cast_mut());
-        (indexed_key == Some(key) && indexed_pointer == Some(session_pointer)) as i32
-    })
-}
-
-pub unsafe fn session_find(core: &CoreState, name: &[u8]) -> *mut Session {
-    let name = c_string_bytes(name);
-    core.with_registry(|registry| {
-        let Some(key) = registry.session_key_by_name(name) else {
-            return ptr::null_mut();
-        };
-        registry
-            .session(key)
-            .map_or(ptr::null_mut(), |session| ptr::from_ref(session).cast_mut())
-    })
-}
-
-pub unsafe fn session_find_by_id_str(core: &CoreState, id_text: &[u8]) -> *mut Session {
-    let id_text = c_string_bytes(id_text);
-    if !id_text.starts_with(b"$") {
-        return ptr::null_mut();
-    }
-    let Ok(id) = parse_number(&id_text[1..], 0, UINT_MAX as i64) else {
-        return ptr::null_mut();
+    let adjacent = if forward {
+        (index + 1) % sessions.len()
+    } else if index == 0 {
+        sessions.len() - 1
+    } else {
+        index - 1
     };
-    session_find_by_id(core, SessionId::new(id as u32))
-}
-
-pub unsafe fn session_find_by_id(core: &CoreState, id: SessionId) -> *mut Session {
-    core.with_registry(|registry| {
-        let Some(key) = registry.session_key_by_id(id) else {
-            return ptr::null_mut();
-        };
-        registry
-            .session(key)
-            .map_or(ptr::null_mut(), |session| ptr::from_ref(session).cast_mut())
-    })
-}
-
-pub unsafe fn session_next_session(session_pointer: *mut Session, criteria: *mut SortCriteria) -> *mut Session {
-    if sessions_empty() != 0 || session_alive(session_pointer) == 0 {
-        return ptr::null_mut();
-    }
-    let sessions = sort_get_sessions(criteria);
-    let Some(index) = sessions
-        .iter()
-        .position(|&candidate| candidate == session_pointer)
-    else {
-        crate::fatalx!(
-            "session {} not found in sorted list",
-            LogBytes(
-                (*session_pointer)
-                    .name
-                    .as_slice()
-            ),
-        );
-    };
-    sessions[(index + 1) % sessions.len()]
-}
-
-pub unsafe fn session_previous_session(
-    session_pointer: *mut Session,
-    criteria: *mut SortCriteria,
-) -> *mut Session {
-    if sessions_empty() != 0 || session_alive(session_pointer) == 0 {
-        return ptr::null_mut();
-    }
-    let sessions = sort_get_sessions(criteria);
-    let Some(index) = sessions
-        .iter()
-        .position(|&candidate| candidate == session_pointer)
-    else {
-        crate::fatalx!(
-            "session {} not found in sorted list",
-            LogBytes(
-                (*session_pointer)
-                    .name
-                    .as_slice()
-            ),
-        );
-    };
-    let previous = if index == 0 { sessions.len() - 1 } else { index - 1 };
-    sessions[previous]
-}
-
-pub unsafe fn session_attach(
-    session_pointer: *mut Session,
-    window: *mut Window,
-    index: i32,
-    cause: *mut *mut c_char,
-) -> *mut WinLink {
-    let session = &mut *session_pointer;
-    let winlink_pointer = winlink_add(&raw mut session.windows, index);
-    if winlink_pointer.is_null() {
-        *cause = xstrdup(build_c_string_or_fatal(|out| write!(out, "index in use: {index}")).as_ptr());
-        return ptr::null_mut();
-    }
-    let winlink = &mut *winlink_pointer;
-    winlink.set_session(session);
-    winlink_set_window(winlink_pointer, window);
-    events_fire(Notification::WindowLinked(NotificationData::for_winlink(&mut *winlink_pointer)));
-    session_group_synchronize_from(session_pointer);
-    winlink_pointer
-}
-
-pub unsafe fn session_detach(session_pointer: *mut Session, winlink: *mut WinLink) -> i32 {
-    let current = {
-        let session = &*session_pointer;
-        session.current()
-    };
-    if current == winlink && session_last(session_pointer) != 0 && session_previous(session_pointer, 0) != 0 {
-        session_next(session_pointer, 0);
-    }
-    (*winlink).flags &= !WINLINK_ALERTFLAGS;
-    events_fire(Notification::WindowUnlinked(NotificationData::for_winlink(&mut *winlink)));
-    let session = &mut *session_pointer;
-    winlink_stack_remove(&raw mut session.lastw, winlink);
-    winlink_remove(&raw mut session.windows, winlink);
-    session_group_synchronize_from(session_pointer);
-    let session = &mut *session_pointer;
-    if winlinks_empty(&raw mut session.windows) != 0 {
-        return 1;
-    }
-    0
-}
-
-pub unsafe fn session_has(session_pointer: *mut Session, window: *mut Window) -> i32 {
-    let mut winlink_pointer = crate::mux::window::window_winlinks_first(window);
-    while !winlink_pointer.is_null() {
-        let winlink = &*winlink_pointer;
-        if winlink.session() == session_pointer {
-            return 1;
-        }
-        winlink_pointer = crate::mux::window::window_winlinks_next(window, winlink_pointer);
-    }
-    0
-}
-
-pub unsafe fn session_is_linked(session_pointer: *mut Session, window: *mut Window) -> i32 {
-    let group = session_group_contains(session_pointer);
-    if !group.is_null() {
-        return (window_reference_count(window) != session_group_count(group) as usize) as i32;
-    }
-    (window_reference_count(window) != 1) as i32
-}
-
-unsafe fn session_next_alert(mut winlink: *mut WinLink) -> *mut WinLink {
-    while !winlink.is_null() {
-        if (*winlink).flags & WINLINK_ALERTFLAGS != 0 {
-            break;
-        }
-        winlink = winlink_next(winlink);
-    }
-    winlink
-}
-
-pub unsafe fn session_next(session_pointer: *mut Session, alert: i32) -> i32 {
-    let session = &mut *session_pointer;
-    let current = session.current();
-    if current.is_null() {
-        return -1;
-    }
-    let mut winlink = winlink_next(current);
-    if alert != 0 {
-        winlink = session_next_alert(winlink);
-    }
-    if winlink.is_null() {
-        winlink = winlinks_first(&raw mut session.windows);
-        if alert != 0 && {
-            winlink = session_next_alert(winlink);
-            winlink.is_null()
-        } {
-            return -1;
-        }
-    }
-    session_set_current(session_pointer, winlink)
-}
-
-unsafe fn session_previous_alert(mut winlink: *mut WinLink) -> *mut WinLink {
-    while !winlink.is_null() {
-        if (*winlink).flags & WINLINK_ALERTFLAGS != 0 {
-            break;
-        }
-        winlink = winlink_previous(winlink);
-    }
-    winlink
-}
-
-pub unsafe fn session_previous(session_pointer: *mut Session, alert: i32) -> i32 {
-    let session = &mut *session_pointer;
-    let current = session.current();
-    if current.is_null() {
-        return -1;
-    }
-    let mut winlink = winlink_previous(current);
-    if alert != 0 {
-        winlink = session_previous_alert(winlink);
-    }
-    if winlink.is_null() {
-        winlink = winlinks_last(&raw mut session.windows);
-        if alert != 0 && {
-            winlink = session_previous_alert(winlink);
-            winlink.is_null()
-        } {
-            return -1;
-        }
-    }
-    session_set_current(session_pointer, winlink)
-}
-
-pub unsafe fn session_select(session_pointer: *mut Session, index: i32) -> i32 {
-    let winlink = winlink_find_by_index(&raw mut (*session_pointer).windows, index);
-    session_set_current(session_pointer, winlink)
-}
-
-pub unsafe fn session_last(session_pointer: *mut Session) -> i32 {
-    let session = &*session_pointer;
-    let winlink = session.last_link();
-    if winlink.is_null() {
-        return -1;
-    }
-    if winlink == session.current() {
-        return 1;
-    }
-    session_set_current(session_pointer, winlink)
-}
-
-unsafe fn session_fire_window_changed(
-    session_pointer: *mut Session,
-    winlink_pointer: *mut WinLink,
-    old_winlink_pointer: *mut WinLink,
-) {
-    let mut event_payload = NotificationData::new();
-    let mut target = FindState::default();
-    cmd_find_from_winlink(&mut target, winlink_pointer, FindFlags::empty());
-    event_payload.set_target(&target);
-    // SAFETY: the newly created payload is uniquely owned until it is passed to events_fire.
-    let payload = &mut *event_payload;
-    payload.set_session(b"session", &*session_pointer);
-    let winlink = &*winlink_pointer;
-    let window = winlink.window();
-    payload.set_window(b"window", &*window);
-    payload.set_window(b"new_window", &*window);
-    payload.set_int(b"window_index", winlink.idx);
-    payload.set_int(b"new_window_index", winlink.idx);
-    if !old_winlink_pointer.is_null() {
-        let old_winlink = &*old_winlink_pointer;
-        payload.set_window(b"old_window", &*old_winlink.window());
-        payload.set_int(b"old_window_index", old_winlink.idx);
-    }
-    events_fire(Notification::SessionWindowChanged(event_payload));
-}
-
-pub unsafe fn session_set_current(session_pointer: *mut Session, winlink_pointer: *mut WinLink) -> i32 {
-    let session = &mut *session_pointer;
-    let old_winlink = session.current();
-    if winlink_pointer.is_null() {
-        return -1;
-    }
-    if winlink_pointer == old_winlink {
-        return 1;
-    }
-    winlink_stack_remove(&raw mut session.lastw, winlink_pointer);
-    winlink_stack_push(&raw mut session.lastw, old_winlink);
-    session.assign_current(winlink_pointer.as_ref());
-    let focus_window = {
-        let winlink = &*winlink_pointer;
-        winlink.window()
-    };
-    let core = session.model();
-    let focus_events = {
-        let state = core.state();
-        state
-            .options(crate::config::options::OptionOwner::Global)
-            .number(b"focus-events")
-    };
-    if focus_events != 0 {
-        if !old_winlink.is_null() {
-            let previous_winlink = &*old_winlink;
-            window_update_focus(previous_winlink.window());
-        }
-        window_update_focus(focus_window);
-    }
-    winlink_clear_flags(winlink_pointer);
-    let activity_window = {
-        let winlink = &*winlink_pointer;
-        winlink.window()
-    };
-    window_update_activity(activity_window);
-    let offset_window = {
-        let winlink = &*winlink_pointer;
-        winlink.window()
-    };
-    tty_update_window_offset(offset_window);
-    session_fire_window_changed(session_pointer, winlink_pointer, old_winlink);
-    0
+    Some(sessions[adjacent])
 }
 
 #[cfg(test)]
 mod tests {
     use bstr::BString;
 
+    use crate::mux::SessionId;
+    use crate::mux::session::WINLINK_ALERTFLAGS;
     use crate::mux::session::tests::insert_session;
+    use crate::mux::window::CurrentLinkChange;
 
     use super::*;
 
+    mod sorted_neighbors {
+        use super::*;
+        use crate::ui::sort::SortOrder;
+
+        /// Given equal activity times and byte-ordered names, when cycling, then ties, wraps and reverse order agree.
+        #[test]
+        fn cycling_preserves_ties_wraps_and_detached_membership() {
+            // Given
+            let core = crate::app::core::test_core();
+            let names: [&[u8]; 3] = [b"alpha", b"middle", b"z\xff"];
+            let keys = names.map(|name| {
+                let key = insert_session(&core, 0);
+                core.with_registry_mut(|registry| {
+                    let session = registry
+                        .session_mut(key)
+                        .unwrap();
+                    session.name = BString::from(name);
+                    registry.index_session(key);
+                });
+                key
+            });
+            let mut criteria = SortCriteria {
+                order: SortOrder::SORT_ACTIVITY,
+                reversed: 0,
+                order_seq: &[],
+            };
+
+            // When / Then
+            assert_eq!(session_adjacent(&core, keys[0], &criteria, true), Some(keys[1]), "activity tie");
+            assert_eq!(session_adjacent(&core, keys[2], &criteria, true), Some(keys[0]), "forward wrap");
+            assert_eq!(session_adjacent(&core, keys[0], &criteria, false), Some(keys[2]), "backward wrap");
+            criteria.reversed = 1;
+            assert_eq!(session_adjacent(&core, keys[0], &criteria, true), Some(keys[2]), "reversed order");
+            core.with_registry_mut(|registry| {
+                registry.detach_session_indices(keys[1]);
+                registry.detach_session_indices(keys[2]);
+            });
+            assert_eq!(session_adjacent(&core, keys[0], &criteria, true), Some(keys[0]), "single session");
+            assert_eq!(session_adjacent(&core, keys[1], &criteria, false), None, "detached session");
+        }
+    }
+
+    mod id_lookup {
+        use super::*;
+
+        /// Given an indexed public ID, when detached, then key lookup excludes the retained session.
+        #[test]
+        fn numeric_ids_resolve_only_indexed_sessions() {
+            // Given
+            let fixture = crate::mux::session::tests::RegisteredSession::new(0);
+            let core = &fixture._core;
+            let id = SessionId::new(10);
+            core.with_registry_mut(|registry| {
+                registry
+                    .session_mut(fixture.key)
+                    .unwrap()
+                    .id = id;
+                registry.index_session(fixture.key);
+            });
+            // When / Then
+            assert_eq!(
+                core.sessions()
+                    .find_by_id(id),
+                Some(fixture.key),
+                "indexed public ID"
+            );
+            assert_eq!(
+                core.sessions()
+                    .find_by_id(SessionId::new(11)),
+                None,
+                "missing public ID"
+            );
+            core.with_registry_mut(|registry| registry.detach_session_indices(fixture.key));
+            assert_eq!(
+                core.sessions()
+                    .find_by_id(id),
+                None,
+                "detached public ID"
+            );
+            assert!(
+                core.with_registry(|registry| registry
+                    .session(fixture.key)
+                    .is_some()),
+                "still retained"
+            );
+        }
+
+        /// Given an indexed maximum public ID, when ID text crosses the C NUL boundary,
+        /// then the valid prefix resolves and malformed or overflowing IDs do not.
+        #[test]
+        fn maximum_id_and_nul_boundary_are_preserved() {
+            // Given
+            let fixture = crate::mux::session::tests::RegisteredSession::new(0);
+            let core = &fixture._core;
+            let key = fixture.key;
+            core.with_registry_mut(|registry| {
+                let session = registry
+                    .session_mut(key)
+                    .unwrap();
+                session.id = SessionId::new(u32::MAX);
+                session.name = BString::from(b"maximum");
+                registry.index_session(key);
+            });
+
+            // When / Then
+            core.with_registry(|registry| {
+                for text in [b"$4294967295".as_slice(), b"$4294967295\0ignored"] {
+                    assert_eq!(
+                        registry
+                            .session_records()
+                            .key_by_id_text(text),
+                        Some(key),
+                        "ID text {text:?}"
+                    );
+                }
+                for text in [b"$4294967296".as_slice(), b"$", b"4294967295", b"$-1", b"$\xff"] {
+                    assert_eq!(
+                        registry
+                            .session_records()
+                            .key_by_id_text(text),
+                        None,
+                        "invalid ID text {text:?}"
+                    );
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn keyed_queries_preserve_index_order_alert_wrap_and_detached_current() {
+        let core = crate::app::core::test_core();
+        let session = insert_session(&core, 0);
+        core.with_registry_mut(|registry| {
+            assert_eq!(
+                registry
+                    .session_records()
+                    .adjacent_winlink(session, true, false),
+                None
+            );
+            let mut window = Box::new(crate::mux::window::window_empty());
+            window.id = crate::mux::WindowId::new(29);
+            let window_key = registry
+                .try_insert_window(window)
+                .unwrap_or_else(|_| panic!("window fixture"));
+            let mut links = Vec::new();
+            for index in [9, 2, 5] {
+                let link = Box::new(crate::mux::window::WinLink {
+                    idx: index,
+                    model: core.handle(),
+                    key: None,
+                    session,
+                    window_key: Some(window_key),
+                    flags: 0,
+                });
+                let key = registry
+                    .try_insert_winlink(link)
+                    .unwrap_or_else(|_| panic!("link fixture"));
+                registry
+                    .winlink_mut(key)
+                    .unwrap()
+                    .key = Some(key);
+                registry
+                    .session_mut(session)
+                    .unwrap()
+                    .windows
+                    .insert(index, key);
+                registry
+                    .window_mut(window_key)
+                    .unwrap()
+                    .winlinks
+                    .push(key);
+                links.push(key);
+            }
+            let [last, first, middle] = links.as_slice() else {
+                unreachable!()
+            };
+            let owner = registry
+                .session_mut(session)
+                .unwrap();
+            owner.curw = Some(*last);
+            owner
+                .lastw
+                .push(*middle);
+            assert_eq!(
+                owner
+                    .winlink_keys()
+                    .collect::<Vec<_>>(),
+                [*first, *middle, *last]
+            );
+            assert_eq!(owner.winlink_at_index(5), Some(*middle));
+            assert_eq!(owner.winlink_at_index(3), None);
+            assert_eq!(owner.next_winlink_key(5), Some(*last));
+            assert_eq!(owner.previous_winlink_key(5), Some(*first));
+            assert_eq!(
+                registry
+                    .session_records()
+                    .current(session)
+                    .unwrap()
+                    .idx,
+                9
+            );
+            assert_eq!(
+                registry
+                    .session_records()
+                    .last_link(session)
+                    .unwrap()
+                    .idx,
+                5
+            );
+            assert_eq!(
+                registry
+                    .session_records()
+                    .adjacent_winlink(session, true, false),
+                Some(*first)
+            );
+            assert_eq!(
+                registry
+                    .session_records()
+                    .adjacent_winlink(session, false, false),
+                Some(*middle)
+            );
+            assert_eq!(
+                registry
+                    .session_records()
+                    .adjacent_winlink(session, true, true),
+                None
+            );
+            registry
+                .winlink_mut(*middle)
+                .unwrap()
+                .flags = WINLINK_ALERTFLAGS;
+            assert_eq!(
+                registry
+                    .session_records()
+                    .adjacent_winlink(session, true, true),
+                Some(*middle)
+            );
+            assert_eq!(
+                registry
+                    .winlinks()
+                    .advance_winlink(*last, session, 4, true),
+                *first
+            );
+            assert_eq!(
+                registry
+                    .winlinks()
+                    .advance_winlink(*first, session, 4, false),
+                *last
+            );
+            assert_eq!(
+                registry
+                    .winlinks()
+                    .advance_winlink(*first, session, -1, true),
+                *first
+            );
+            assert!(
+                registry
+                    .session_records()
+                    .has_window(session, window_key)
+            );
+            let owner = registry
+                .session(session)
+                .unwrap();
+            assert_eq!(
+                registry
+                    .winlinks()
+                    .winlink_by_window(&owner.windows, window_key),
+                Some(*first)
+            );
+            assert_eq!(
+                registry
+                    .winlinks()
+                    .winlink_by_window_id(&owner.windows, crate::mux::WindowId::new(29)),
+                Some(*first)
+            );
+            registry
+                .session_mut(session)
+                .unwrap()
+                .windows
+                .remove(&9);
+            assert_eq!(
+                registry
+                    .session_records()
+                    .current(session)
+                    .unwrap()
+                    .idx,
+                9
+            );
+            assert_eq!(
+                registry
+                    .session_records()
+                    .adjacent_winlink(session, true, false),
+                Some(*first)
+            );
+            assert_eq!(
+                registry
+                    .winlinks_mut()
+                    .set_current_winlink(session, None),
+                CurrentLinkChange::Missing
+            );
+            assert_eq!(
+                registry
+                    .winlinks_mut()
+                    .set_current_winlink(session, Some(*last)),
+                CurrentLinkChange::Unchanged
+            );
+            registry
+                .winlink_mut(*middle)
+                .unwrap()
+                .flags |= super::super::WINLINK_VISITED;
+            assert_eq!(
+                registry
+                    .winlinks_mut()
+                    .set_current_winlink(session, Some(*first)),
+                CurrentLinkChange::Changed(Some(*last))
+            );
+            assert_eq!(
+                registry
+                    .session(session)
+                    .unwrap()
+                    .lastw,
+                [*last, *middle]
+            );
+            assert_eq!(
+                registry
+                    .winlinks_mut()
+                    .set_current_winlink(session, Some(*middle)),
+                CurrentLinkChange::Changed(Some(*first))
+            );
+            assert_eq!(
+                registry
+                    .session(session)
+                    .unwrap()
+                    .lastw,
+                [*first, *last]
+            );
+            assert_eq!(
+                registry
+                    .winlink(*middle)
+                    .unwrap()
+                    .flags
+                    & super::super::WINLINK_VISITED,
+                0
+            );
+        });
+    }
+
+    /// Given byte-indexed sessions, when detaching and renaming, then lookups exclude the old name before reindexing.
     #[test]
     fn name_index_uses_bytes_and_reindexes_before_publishing_a_rename() {
         let core = crate::app::core::test_core();
-        let handle = core.handle();
-        let (first_key, first_ptr) = unsafe { insert_session(handle, 0) };
-        let (second_key, second_ptr) = unsafe { insert_session(handle, 0) };
-
-        unsafe {
-            (*first_ptr).id = SessionId::new(10);
-            (*first_ptr).name = BString::from(b"alpha");
-            (*second_ptr).id = SessionId::new(11);
-            (*second_ptr).name = BString::from(vec![b'z', 0xff]);
-            assert!(sessions_insert(first_ptr).is_null());
-            assert!(sessions_insert(second_ptr).is_null());
-            assert_eq!(sessions_first(), first_ptr);
-            assert_eq!(sessions_next(first_ptr), second_ptr);
-            assert_eq!(session_find_by_id(&core, SessionId::new(10)), first_ptr);
-
-            sessions_remove(first_ptr);
-            assert!(session_find_by_id(&core, SessionId::new(10)).is_null());
-            assert!(handle.with_registry(|registry| {
+        // Given
+        let [first_key, second_key] = [(10, b"alpha".as_slice()), (11, b"z\xff")].map(|(id, name)| {
+            core.with_registry_mut(|registry| {
+                let mut session = Box::new(Session::new(Box::default()));
+                session.model = Some(core.handle());
+                session.id = SessionId::new(id);
+                session.name = BString::from(name);
+                let key = registry
+                    .try_insert_session(session)
+                    .unwrap_or_else(|_| panic!("session fixture"));
                 registry
-                    .session(first_key)
-                    .is_some()
-            }));
-            (*first_ptr).name = BString::from(vec![b'z', 0xfe]);
-            assert!(sessions_insert(first_ptr).is_null());
-            assert!(session_find(&core, b"alpha").is_null());
-            assert_eq!(
-                session_find(
-                    &core,
-                    (*first_ptr)
-                        .name
-                        .as_slice()
-                ),
-                first_ptr
+                    .session_mut(key)
+                    .unwrap()
+                    .key = Some(key);
+                key
+            })
+        });
+        // When / Then
+        assert_eq!(core.with_registry_mut(|registry| registry.index_session(first_key)), None);
+        assert_eq!(core.with_registry_mut(|registry| registry.index_session(second_key)), None);
+        assert_eq!(core.with_registry(|registry| registry.first_session_key()), Some(first_key));
+        assert_eq!(core.with_registry(|registry| registry.next_session_key(b"alpha")), Some(second_key));
+        assert_eq!(
+            core.sessions()
+                .find_by_id(SessionId::new(10)),
+            Some(first_key)
+        );
+        core.with_registry(|registry| {
+            assert!(
+                registry
+                    .session_records()
+                    .is_alive(first_key)
             );
-            assert_eq!(sessions_next(first_ptr), second_ptr);
-            sessions_remove(first_ptr);
-            sessions_remove(second_ptr);
-            handle.with_registry(|registry| {
-                drop(registry.remove_session(first_key));
-                drop(registry.remove_session(second_key));
-            });
-        }
+            assert_eq!(
+                registry
+                    .session_records()
+                    .key_by_id_text(b"$10"),
+                Some(first_key)
+            );
+            assert_eq!(
+                registry
+                    .session_records()
+                    .key_by_id_text(b"10"),
+                None
+            );
+            assert_eq!(
+                registry
+                    .session_records()
+                    .key_by_id_text(b"$-1"),
+                None
+            );
+            assert_eq!(
+                registry
+                    .session_records()
+                    .key_by_id_text(b"$4294967296"),
+                None
+            );
+        });
+
+        core.with_registry_mut(|registry| registry.detach_session_indices(first_key));
+        assert_eq!(
+            core.sessions()
+                .find_by_id(SessionId::new(10)),
+            None
+        );
+        assert!(!core.with_registry(|registry| {
+            registry
+                .session_records()
+                .is_alive(first_key)
+        }));
+        assert!(core.with_registry(|registry| {
+            registry
+                .session(first_key)
+                .is_some()
+        }));
+        let renamed = b"z\xfe";
+        core.with_registry_mut(|registry| {
+            registry
+                .session_mut(first_key)
+                .unwrap()
+                .name = BString::from(renamed)
+        });
+        assert_eq!(core.with_registry_mut(|registry| registry.index_session(first_key)), None);
+        assert_eq!(
+            core.sessions()
+                .find(b"alpha"),
+            None
+        );
+        assert_eq!(
+            core.sessions()
+                .find(renamed),
+            Some(first_key)
+        );
+        assert_eq!(core.with_registry(|registry| registry.next_session_key(renamed)), Some(second_key));
+        core.with_registry_mut(|registry| {
+            registry.detach_session_indices(first_key);
+            registry.detach_session_indices(second_key);
+            drop(registry.remove_session(first_key));
+            drop(registry.remove_session(second_key));
+        });
     }
 }

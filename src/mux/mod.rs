@@ -63,6 +63,7 @@ impl fmt::Display for PaneId {
 pub mod alerts;
 pub mod layout;
 pub mod layout_custom;
+mod layout_nodes;
 pub mod layout_set;
 pub(crate) mod model;
 pub mod names;

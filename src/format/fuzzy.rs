@@ -2,7 +2,7 @@ use crate::format::format_skip_bytes;
 use crate::platform::bytes::c_string_bytes;
 use crate::terminal::grid::grid_default_cell;
 use crate::terminal::style::{Align, Style, StyleHyperlinkStore};
-use crate::terminal::utf8::{Utf8Char, Utf8DecodeStatus};
+use crate::terminal::utf8::{Utf8Char, Utf8DecodeStatus, Utf8State};
 use bstr::BString;
 
 #[derive(Copy, Clone)]
@@ -69,26 +69,27 @@ fn fuzzy_add(characters: &mut Vec<FuzzyCharacter>, align: Align, character: Utf8
     });
     widths[align_index] += u32::from(character.width());
 }
-fn fuzzy_decode_one(bytes: &[u8], start: usize, end: usize, character: &mut Utf8Char) -> usize {
+fn fuzzy_decode_one(utf8: &Utf8State, bytes: &[u8], start: usize) -> (Utf8Char, usize) {
+    let mut character = Utf8Char::EMPTY;
     let mut index = start;
     let mut more = character.open(bytes[index]);
-    if more.0 == Utf8DecodeStatus::UTF8_MORE.0 {
+    if more == Utf8DecodeStatus::UTF8_MORE {
         loop {
             index += 1;
-            if index == end || more.0 != Utf8DecodeStatus::UTF8_MORE.0 {
+            if index == bytes.len() || more != Utf8DecodeStatus::UTF8_MORE {
                 break;
             }
-            more = character.append(bytes[index]);
+            more = character.append(utf8, bytes[index]);
         }
-        if more.0 == Utf8DecodeStatus::UTF8_DONE.0 {
-            return index;
+        if more == Utf8DecodeStatus::UTF8_DONE {
+            return (character, index);
         }
         index = start;
     }
-    *character = Utf8Char::from_byte(bytes[index]);
-    index + 1
+    (Utf8Char::from_byte(bytes[index]), index + 1)
 }
 fn fuzzy_scan(
+    utf8: &Utf8State,
     text: &[u8],
     mut apply_style: impl FnMut(&mut Style, crate::terminal::grid::Cell, &[u8]) -> bool,
 ) -> (Vec<FuzzyCharacter>, [u32; 5]) {
@@ -132,8 +133,8 @@ fn fuzzy_scan(
                 }
             }
         } else {
-            let mut character = Utf8Char::EMPTY;
-            index = fuzzy_decode_one(bytes, index, bytes.len(), &mut character);
+            let (character, next) = fuzzy_decode_one(utf8, bytes, index);
+            index = next;
             if character.len() == 1 && (character.first_byte() <= 0x1f || character.first_byte() >= 0x7f) {
                 continue;
             }
@@ -153,16 +154,6 @@ fn fuzzy_column(
         return None;
     }
     Some(start[align] + character.offset - source[align])
-}
-fn fuzzy_decode(token: &[u8]) -> Vec<Utf8Char> {
-    let mut characters = Vec::new();
-    let mut index = 0;
-    while index != token.len() {
-        let mut character = Utf8Char::EMPTY;
-        index = fuzzy_decode_one(token, index, token.len(), &mut character);
-        characters.push(character);
-    }
-    characters
 }
 fn fuzzy_score_positions(positions: &[usize], characters: &[FuzzyCharacter]) -> i32 {
     let mut score: i32 = 0 as i32;
@@ -376,13 +367,22 @@ fn fuzzy_parse_term(mut text: &[u8]) -> Option<FuzzyTerm<'_>> {
 }
 
 fn fuzzy_match_term(
+    utf8: &Utf8State,
     term: &FuzzyTerm<'_>,
     characters: &[FuzzyCharacter],
     fold: bool,
     score: &mut i32,
     matched: &mut [u8],
 ) -> bool {
-    let token = fuzzy_decode(term.text);
+    let text = term.text;
+    let mut token = Vec::new();
+    let mut index = 0;
+    while index != text.len() {
+        let (character, next) = fuzzy_decode_one(utf8, text, index);
+        index = next;
+        token.push(character);
+    }
+
     let mut value = 0;
     let matched_term = if term.exact {
         let highlights = if term.inverse { None } else { Some(&mut *matched) };
@@ -401,6 +401,7 @@ fn fuzzy_match_term(
 }
 
 fn fuzzy_match_group(
+    utf8: &Utf8State,
     group: &[u8],
     characters: &[FuzzyCharacter],
     fold: bool,
@@ -425,7 +426,7 @@ fn fuzzy_match_group(
             return false;
         };
         any = true;
-        if !fuzzy_match_term(&term, characters, fold, score, matched) {
+        if !fuzzy_match_term(utf8, &term, characters, fold, score, matched) {
             return false;
         }
     }
@@ -434,6 +435,7 @@ fn fuzzy_match_group(
 /// Return the highlighted columns for the best matching query group, if any.
 /// Style directives in `text` register their hyperlinks in `links`, as tmux does while scanning.
 pub(crate) fn fuzzy_match(
+    utf8: &Utf8State,
     links: &StyleHyperlinkStore,
     pattern: &[u8],
     text: &[u8],
@@ -458,7 +460,7 @@ pub(crate) fn fuzzy_match(
     let fold = !pattern_bytes
         .iter()
         .any(u8::is_ascii_uppercase);
-    let (characters, widths) = fuzzy_scan(text, |style, base, text| {
+    let (characters, widths) = fuzzy_scan(utf8, text, |style, base, text| {
         style
             .parse(links, base, text)
             .is_ok()
@@ -485,7 +487,8 @@ pub(crate) fn fuzzy_match(
         }
         matched.fill(0);
         let mut group_score = 0;
-        if fuzzy_match_group(&pattern_bytes[start..index], &characters, fold, &mut group_score, &mut matched) {
+        let group = &pattern_bytes[start..index];
+        if fuzzy_match_group(utf8, group, &characters, fold, &mut group_score, &mut matched) {
             if best_score.is_none_or(|current| group_score > current) {
                 best_score = Some(group_score);
                 best.copy_from_slice(&matched);
@@ -569,11 +572,12 @@ mod tests {
 
     #[test]
     fn returns_owned_highlight_columns_and_score() {
+        let utf8 = Utf8State::default();
         let links = StyleHyperlinkStore::new();
         let mut score = 0;
-        let mask = fuzzy_match(&links, b"ac", b"abc", 3, Some(&mut score)).unwrap();
+        let mask = fuzzy_match(&utf8, &links, b"ac", b"abc", 3, Some(&mut score)).unwrap();
         assert_eq!(mask, [0b0000_0101]);
         assert!(score > 0);
-        assert!(fuzzy_match(&links, b"z", b"abc", 3, None).is_none());
+        assert!(fuzzy_match(&utf8, &links, b"z", b"abc", 3, None).is_none());
     }
 }

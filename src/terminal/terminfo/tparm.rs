@@ -1,3 +1,4 @@
+#![allow(unsafe_code)]
 /*****************************************************************************
  * Copyright 2018-2024,2025 Thomas E. Dickey                                 *
  * Copyright 1998-2016,2017 Free Software Foundation, Inc.                   *
@@ -36,7 +37,6 @@
 
 use std::cell::RefCell;
 use std::ffi::c_char;
-use std::ptr;
 
 use crate::platform::libc_bindings::snprintf;
 
@@ -569,32 +569,7 @@ fn reserve_push(buffer: &mut Vec<u8>, byte: u8) -> Option<()> {
 }
 
 fn append_formatted_number(output: &mut Vec<u8>, format: &[u8], value: i32) -> Option<()> {
-    let unsigned = matches!(format[format.len() - 2], b'o' | b'x' | b'X');
-    // parse_format supplies exactly one validated conversion and a trailing NUL.
-    // Match the promoted C argument type even for negative values printed as unsigned.
-    let write = |destination, capacity| unsafe {
-        if unsigned {
-            snprintf(
-                destination,
-                capacity,
-                format
-                    .as_ptr()
-                    .cast(),
-                value as u32,
-            )
-        } else {
-            snprintf(
-                destination,
-                capacity,
-                format
-                    .as_ptr()
-                    .cast(),
-                value,
-            )
-        }
-    };
-    let needed = write(ptr::null_mut(), 0);
-    append_formatted(output, needed, write)
+    append_formatted(output, format, Value::Number(value))
 }
 
 fn append_formatted_string(output: &mut Vec<u8>, format: &[u8], value: &[u8]) -> Option<()> {
@@ -606,62 +581,53 @@ fn append_formatted_string(output: &mut Vec<u8>, format: &[u8], value: &[u8]) ->
     c_string.extend_from_slice(value);
     c_string.push(0);
 
-    // The validated format ends in %s; the owned argument is NUL-terminated and
-    // remains live through both the sizing and writing calls.
-    let needed = unsafe {
-        snprintf(
-            ptr::null_mut(),
-            0,
-            format
-                .as_ptr()
-                .cast(),
-            c_string
-                .as_ptr()
-                .cast::<c_char>(),
-        )
-    };
-    append_formatted(output, needed, |destination, capacity| unsafe {
-        snprintf(
-            destination,
-            capacity,
-            format
-                .as_ptr()
-                .cast(),
-            c_string
-                .as_ptr()
-                .cast::<c_char>(),
-        )
-    })
+    append_formatted(output, format, Value::String(&c_string))
 }
 
-fn append_formatted(
-    output: &mut Vec<u8>,
-    needed: i32,
-    write: impl FnOnce(*mut c_char, usize) -> i32,
-) -> Option<()> {
-    let needed = usize::try_from(needed).ok()?;
+/// The only printf boundary: both sizing and writing receive initialized slices.
+fn write_formatted(destination: &mut [u8], format: &[u8], value: Value<'_>) -> i32 {
+    // SAFETY: parse_format supplies one validated conversion and a trailing NUL. String
+    // arguments are NUL-terminated and the destination is writable for its full length.
+    // Unsigned conversions receive the promoted unsigned C argument, including negative inputs.
+    unsafe {
+        let destination_pointer = destination
+            .as_mut_ptr()
+            .cast();
+        let format_pointer = format
+            .as_ptr()
+            .cast();
+        match value {
+            Value::Number(value) if matches!(format[format.len() - 2], b'o' | b'x' | b'X') => {
+                snprintf(destination_pointer, destination.len(), format_pointer, value as u32)
+            }
+            Value::Number(value) => snprintf(destination_pointer, destination.len(), format_pointer, value),
+            Value::String(value) => snprintf(
+                destination_pointer,
+                destination.len(),
+                format_pointer,
+                value
+                    .as_ptr()
+                    .cast::<c_char>(),
+            ),
+        }
+    }
+}
+
+fn append_formatted(output: &mut Vec<u8>, format: &[u8], value: Value<'_>) -> Option<()> {
+    let needed = usize::try_from(write_formatted(&mut [], format, value)).ok()?;
     let capacity = needed + 1;
     output
         .try_reserve(capacity)
         .ok()?;
 
     let old_length = output.len();
-    let available = output.capacity() - old_length;
-    // reserve includes the formatter's trailing NUL. The writer initializes at
-    // least `needed` bytes before set_len exposes them as part of the Vec.
-    let written = write(
-        unsafe {
-            output
-                .as_mut_ptr()
-                .add(old_length)
-                .cast()
-        },
-        available,
-    );
+    // Expose only initialized storage to printf, including its trailing NUL.
+    output.resize(old_length + capacity, 0);
+    let written = write_formatted(&mut output[old_length..], format, value);
     if usize::try_from(written).ok()? != needed {
         return None;
     }
-    unsafe { output.set_len(old_length + needed) };
+    output.truncate(old_length + needed);
     Some(())
 }
 

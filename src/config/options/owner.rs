@@ -1,9 +1,14 @@
 use super::entry::OptionEntry;
+use super::name::OptionName;
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::command::cmd::CmdList;
+use crate::config::options::OptionFlags;
+use crate::format::FormatTree;
 use crate::mux::model::{PaneKey, SessionKey, WindowKey};
 use crate::platform::bytes::c_string_bytes;
+use crate::terminal::grid::grid_default_cell;
+use crate::terminal::style::Style;
 use bstr::BString;
 use std::fmt;
 use std::rc::Rc;
@@ -167,9 +172,9 @@ impl CoreState {
     }
 }
 
-impl OptionView<'_> {
+impl<'core> OptionView<'core> {
     /// Returns the root whose option inheritance chain this view reads.
-    pub(crate) fn core(&self) -> &CoreState {
+    pub(crate) fn core(&self) -> &'core CoreState {
         self.core
     }
 
@@ -253,12 +258,116 @@ impl OptionView<'_> {
 
     /// Clones a string after resolving the owner's current inheritance chain.
     pub(crate) fn string(self, name: &[u8]) -> BString {
-        self.option_value(name, |entry| entry.required_string(name))
+        self.option_value(name, |entry| BString::from(entry.required_string(name)))
+    }
+
+    /// Reads a string in place after resolving the inheritance chain; `read` must not
+    /// re-enter the option stores.
+    pub(crate) fn with_string<R>(self, name: &[u8], read: impl FnOnce(&[u8]) -> R) -> R {
+        self.option_value(name, |entry| read(entry.required_string(name)))
     }
 
     /// Clones a command list after resolving the owner's current inheritance chain.
     pub(crate) fn command(self, name: &[u8]) -> Option<Rc<CmdList>> {
         self.option_value(name, |entry| entry.required_command(name))
+    }
+
+    /// Parses the nearest inherited style without holding an option borrow across expansion.
+    pub(crate) fn style(self, name: &[u8], tree: Option<&mut FormatTree>) -> Option<Style> {
+        // Cached styles need no owned text; uncached text must outlive the store borrow.
+        enum StyleSource {
+            Cached(Style),
+            Text {
+                value: BString,
+                colour_only: bool,
+            },
+        }
+
+        let name = c_string_bytes(name);
+        let source = self.with_entry(name, |option| {
+            let option = option?;
+            if !option.is_string() {
+                return None;
+            }
+            if option.cached {
+                return Some(StyleSource::Cached(option.style));
+            }
+            let colour_only = option
+                .definition
+                .is_some_and(|definition| {
+                    definition
+                        .flags
+                        .contains(OptionFlags::COLOUR)
+                });
+            Some(StyleSource::Text {
+                value: BString::from(
+                    option
+                        .value
+                        .string(),
+                ),
+                colour_only,
+            })
+        })?;
+        let (value, colour_only) = match source {
+            StyleSource::Cached(style) => return Some(style),
+            StyleSource::Text {
+                value,
+                colour_only,
+            } => (value, colour_only),
+        };
+
+        crate::log_debug!("options_string_to_style: {} is '{}'", LogBytes(name), LogBytes(&value));
+        let cacheable = !crate::format::has_format(&value);
+        let expanded = match tree {
+            Some(tree) if !cacheable => tree.expand(&value),
+            _ => value,
+        };
+        let mut style = Style::from(grid_default_cell);
+        if self
+            .core()
+            .with_style_hyperlinks(|links| style.parse_option(links, &expanded, colour_only))
+            .is_err()
+        {
+            return None;
+        }
+        if cacheable {
+            self.with_entry_mut(name, |option| {
+                let option = option.expect("the parsed option remains present");
+                option.style = style;
+                option.cached = true;
+            });
+        }
+        Some(style)
+    }
+
+    /// Finds parsed option text and lends the matching entry only during `read`.
+    pub(crate) fn find_text<R>(
+        self,
+        text: &[u8],
+        only: bool,
+        read: impl FnOnce(Option<(&OptionEntry, Option<BString>)>) -> R,
+    ) -> R {
+        let Some(name) = OptionName::parse(text) else {
+            return read(None);
+        };
+        self.find_option_name(name, only, read)
+    }
+
+    fn find_option_name<R>(
+        self,
+        name: OptionName,
+        only: bool,
+        read: impl FnOnce(Option<(&OptionEntry, Option<BString>)>) -> R,
+    ) -> R {
+        let OptionName {
+            name,
+            key,
+        } = name;
+        if only {
+            self.with_local_entry(&name, |entry| read(entry.map(|entry| (entry, key))))
+        } else {
+            self.with_entry(&name, |entry| read(entry.map(|entry| (entry, key))))
+        }
     }
 }
 

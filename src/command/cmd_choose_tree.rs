@@ -1,7 +1,6 @@
 use crate::app::server_client::server_client_how_many;
 use crate::command::arguments::Args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-pub use crate::mux::window::Pane;
 use crate::mux::window::window_pane_set_mode;
 use std::ptr;
 
@@ -9,7 +8,6 @@ pub use crate::command::arguments::{ArgumentParseKind, ArgumentParseSpec};
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 pub use crate::mux::window::WindowModeDescriptor;
-use crate::platform::bytes::build_c_string_or_fatal;
 use crate::ui::window_buffer::window_buffer_mode;
 use crate::ui::window_client::window_client_mode;
 use crate::ui::window_customize::window_customize_mode;
@@ -28,7 +26,6 @@ const _: [*const WindowModeDescriptor; 6] = [
 
 use crate::app::paste::paste_is_empty;
 use crate::command::cmd::CmdEntryFlags;
-use crate::command::cmd::cmd_get_args;
 use crate::ui::sort::{SortOrder, sort_order_from_string};
 pub static cmd_choose_tree_entry: CommandEntry = CommandEntry {
     name: c"choose-tree",
@@ -149,50 +146,55 @@ pub static cmd_display_panes_entry: CommandEntry = CommandEntry {
     exec: cmd_choose_tree_exec,
 };
 fn cmd_choose_tree_args_parse(
-    _args: *mut Args,
-    _idx: u32,
-    _cause: *mut *mut ::core::ffi::c_char,
-) -> ArgumentParseKind {
-    return ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING;
+    _args: &Args,
+    _index: usize,
+) -> Result<ArgumentParseKind, crate::command::arguments::ArgsError> {
+    Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)
 }
-unsafe fn cmd_choose_tree_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    let args = cmd_get_args((command as *const Command).cast_mut());
-    // SAFETY: command arguments remain alive for this synchronous handler.
-    let arguments = &*args;
+fn cmd_choose_tree_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    // Mode entry accepts mutable arguments; do not alias the queue's immutable command.
+    let mut mode_arguments = command
+        .args()
+        .copy_with_template(ctx.core(), &[]);
+    let arguments = &mode_arguments;
     let target = ctx.target();
-    let mut wp: *mut Pane = target.pane();
-    let mut mode: *const WindowModeDescriptor = ptr::null();
-    let mut order: SortOrder = SortOrder::SORT_ACTIVITY;
-    order = match arguments.get(b'O') {
-        Some(value) => sort_order_from_string(build_c_string_or_fatal(|output| output.bytes(value)).as_ptr()),
-        None => sort_order_from_string(ptr::null()),
+    let order = match arguments.get(b'O') {
+        Some(value) => sort_order_from_string(value),
+        None => sort_order_from_string(b""),
     };
     if order.0 == SortOrder::SORT_END.0 && arguments.flag_count(b'O') != 0 {
         ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
         return Err(CmdError);
     }
-    if ptr::eq(command.entry(), &cmd_choose_buffer_entry) {
+    let mode = if ptr::eq(command.entry(), &cmd_choose_buffer_entry) {
         if paste_is_empty(ctx.core()) {
             return Ok(CmdFlow::Normal);
         }
-        mode = &raw const window_buffer_mode;
+        &window_buffer_mode
     } else if ptr::eq(command.entry(), &cmd_choose_client_entry) {
-        if server_client_how_many() == 0 as u32 {
+        if server_client_how_many(ctx.core()) == 0 {
             return Ok(CmdFlow::Normal);
         }
-        mode = &raw const window_client_mode;
+        &window_client_mode
     } else if ptr::eq(command.entry(), &cmd_customize_mode_entry) {
-        mode = &raw const window_customize_mode;
+        &window_customize_mode
     } else if ptr::eq(command.entry(), &cmd_switch_mode_entry) {
-        mode = &raw const window_switch_mode;
+        &window_switch_mode
     } else if ptr::eq(command.entry(), &cmd_display_panes_entry) {
-        mode = &raw const window_panes_mode;
+        &window_panes_mode
     } else {
-        mode = &raw const window_tree_mode;
-    }
-    window_pane_set_mode(wp, ptr::null_mut(), mode, Some(ctx.item_id()), target, args);
+        &window_tree_mode
+    };
+    window_pane_set_mode(
+        ctx.core(),
+        target
+            .pane_key()
+            .expect("mode target has a pane"),
+        None,
+        mode,
+        Some(ctx.item_id()),
+        Some(target),
+        Some(&mut mode_arguments),
+    );
     Ok(CmdFlow::Normal)
 }

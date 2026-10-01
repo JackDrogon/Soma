@@ -4,23 +4,20 @@
 //! pack are kept in a registry and the packed form carries their index instead. Display
 //! widths come from `wcwidth`, except for code points with a width override: tmux's
 //! defaults and the `codepoint-widths` option.
+#![allow(unsafe_code)]
 
-use core::ffi::c_char;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::ffi::{CStr, CString};
 use std::ops::RangeInclusive;
-use std::ptr;
 
 use nix::errno::Errno;
 
-use crate::app::core::CoreHandle;
 use crate::app::log::LogBytes;
 use crate::platform::compat::strtonum::strtonum;
 use crate::platform::compat::vis::vis_into;
-use crate::platform::libc_bindings::{
-    __ctype_get_mb_cur_max, VIS_DQ, WCHAR_MAX, mbtowc, strtoull, wchar_t, wctomb, wcwidth,
-};
-use crate::platform::xmalloc::xreallocarray;
+use crate::platform::ctype;
+use crate::platform::libc_bindings::{VIS_DQ, wchar_t};
 use crate::terminal::grid::PackedUtf8Char;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,7 +32,7 @@ impl Utf8DecodeStatus {
 /// One character as a terminal cell holds it: up to [`Utf8Char::CAPACITY`] bytes of
 /// UTF-8 (a code point plus any combining sequence) and its display width.
 ///
-/// A zero length means "no character"; arrays built by [`utf8_from_bytes`] end with one.
+/// A zero length means "no character"; arrays built by [`Utf8State::characters`] end with one.
 /// Between [`Self::open`] and the [`Self::append`] that finishes a character the value also
 /// carries decode progress: the length is the expected size and
 /// [`decoded_len`](Self::decoded_len) counts the bytes received so far.
@@ -150,19 +147,16 @@ impl Utf8Char {
         &self.bytes[..self.len as usize]
     }
 
+    /// Complete storage, including bytes retained past the current character length.
+    pub(crate) fn stored_bytes(&self) -> &[u8; Self::CAPACITY] {
+        &self.bytes
+    }
+
     /// The first stored byte, whatever the length; see [`Self::placeholder`].
     #[inline]
     #[must_use]
     pub const fn first_byte(&self) -> u8 {
         self.bytes[0]
-    }
-
-    /// Start of the byte storage, valid for [`Self::CAPACITY`] bytes.
-    #[inline]
-    #[must_use]
-    pub const fn as_ptr(&self) -> *const u8 {
-        self.bytes
-            .as_ptr()
     }
 
     /// Replaces the character's bytes, keeping its width.
@@ -208,8 +202,8 @@ impl Utf8Char {
 
     /// Adds the next byte to a sequence started by [`Self::open`].
     #[inline]
-    pub fn append(&mut self, byte: u8) -> Utf8DecodeStatus {
-        append_byte(self, byte, WidthLookup::Measure)
+    pub(crate) fn append(&mut self, utf8: &Utf8State, byte: u8) -> Utf8DecodeStatus {
+        append_byte(self, byte, WidthLookup::Measure(utf8))
     }
 
     /// Whether any code point in the stored character is Unicode whitespace.
@@ -238,6 +232,7 @@ impl From<u8> for Utf8Char {
 ///
 /// Grid cells store the indices, so an index keeps naming the same bytes for the life of
 /// the role and entries are never removed.
+#[derive(Default)]
 struct CharacterRegistry {
     /// Each character's bytes, zero-padded, at its index.
     bytes_by_index: Vec<[u8; Utf8Char::CAPACITY]>,
@@ -247,13 +242,6 @@ struct CharacterRegistry {
 impl CharacterRegistry {
     /// The packed form has 24 bits for the index.
     const INDEX_LIMIT: usize = 1 << 24;
-
-    const fn new() -> Self {
-        Self {
-            bytes_by_index: Vec::new(),
-            index_by_bytes: BTreeMap::new(),
-        }
-    }
 
     /// The index of `bytes`, registering them first if they are new; `None` once every
     /// index is taken.
@@ -265,21 +253,16 @@ impl CharacterRegistry {
             crate::log_debug!("utf8_put_item: found {} = {}", LogBytes(until_nul(bytes)), index);
             return Some(index);
         }
-        if self
-            .bytes_by_index
-            .len()
-            == Self::INDEX_LIMIT
-        {
+        let characters = &mut self.bytes_by_index;
+        let index = characters.len();
+        if index == Self::INDEX_LIMIT {
             return None;
         }
 
-        let index = self
-            .bytes_by_index
-            .len() as u32;
+        let index = index as u32;
         let mut stored = [0; Utf8Char::CAPACITY];
         stored[..bytes.len()].copy_from_slice(bytes);
-        self.bytes_by_index
-            .push(stored);
+        characters.push(stored);
         self.index_by_bytes
             .insert(bytes.into(), index);
         crate::log_debug!("utf8_put_item: added {} = {}", LogBytes(until_nul(bytes)), index);
@@ -293,43 +276,176 @@ impl CharacterRegistry {
 }
 
 /// Role-local terminal character identities and width overrides.
+#[derive(Default)]
 pub(crate) struct Utf8State {
     character_registry: RefCell<CharacterRegistry>,
     width_overrides: RefCell<BTreeMap<wchar_t, u8>>,
 }
 
 impl Utf8State {
-    pub(crate) fn new() -> Self {
-        Self {
-            character_registry: RefCell::new(CharacterRegistry::new()),
-            width_overrides: RefCell::new(BTreeMap::new()),
+    /// Packs inline bytes or a role-local registry index.
+    pub(crate) fn pack(&self, character: &Utf8Char) -> Option<PackedUtf8Char> {
+        if character.width > 2 {
+            crate::fatalx!("invalid UTF-8 width: {}", character.width);
+        }
+        let index = if character.len <= 3 {
+            // Stored bytes past a shorter length are packed too; see `Utf8Char`.
+            u32::from_le_bytes([character.bytes[0], character.bytes[1], character.bytes[2], 0])
+        } else {
+            let mut registry = self
+                .character_registry
+                .borrow_mut();
+            registry.index_of(character.as_bytes())?
+        };
+        let packed = packed_header(u32::from(character.len), u32::from(character.width)) | index;
+        crate::log_debug!(
+            "utf8_from_data: ({} {} {}) -> {:08x}",
+            character.width,
+            character.len,
+            LogBytes(until_nul(character.as_bytes())),
+            packed
+        );
+        Some(packed)
+    }
+
+    /// Uses width-preserving blanks when the registry has no room for a character.
+    pub(crate) fn pack_or_blank(&self, character: &Utf8Char) -> (Utf8DecodeStatus, PackedUtf8Char) {
+        match self.pack(character) {
+            Some(packed) => (Utf8DecodeStatus::UTF8_DONE, packed),
+            None => (Utf8DecodeStatus::UTF8_ERROR, blank_packed(character.width)),
         }
     }
 
-    fn character_index(&self, bytes: &[u8]) -> Option<u32> {
-        self.character_registry
-            .borrow_mut()
-            .index_of(bytes)
-    }
-
-    fn character_bytes(&self, index: u32) -> Option<[u8; Utf8Char::CAPACITY]> {
-        self.character_registry
-            .borrow()
-            .bytes_at(index)
-            .copied()
-    }
-
-    fn width_override(&self, codepoint: wchar_t) -> Option<u8> {
-        self.width_overrides
-            .borrow()
-            .get(&codepoint)
-            .copied()
+    /// Restores inline bytes or a character from this role's registry.
+    pub(crate) fn unpack(&self, packed: PackedUtf8Char) -> Utf8Char {
+        let len = ((packed >> 24) & 0x1f) as u8;
+        let mut character = Utf8Char {
+            bytes: [0; Utf8Char::CAPACITY],
+            decoded: len,
+            len,
+            // A zero width header decodes to 255, as in C's unsigned packed format.
+            width: ((packed >> 29) as u8).wrapping_sub(1),
+        };
+        let len = usize::from(len);
+        if len <= 3 {
+            character.bytes[..3].copy_from_slice(&packed.to_le_bytes()[..3]);
+        } else {
+            let registry = self
+                .character_registry
+                .borrow();
+            match registry.bytes_at(packed & 0xffffff) {
+                Some(stored) => character.bytes[..len].copy_from_slice(&stored[..len]),
+                None => character.bytes[..len].fill(b' '),
+            }
+        }
+        crate::log_debug!(
+            "utf8_to_data: {:08x} -> ({} {} {})",
+            packed,
+            character.width,
+            character.len,
+            LogBytes(until_nul(character.as_bytes()))
+        );
+        character
     }
 
     fn replace_width_overrides(&self, overrides: BTreeMap<wchar_t, u8>) {
         *self
             .width_overrides
             .borrow_mut() = overrides;
+    }
+
+    /// Whether `text` consists only of complete UTF-8 characters and printable ASCII.
+    pub(crate) fn is_valid(&self, text: &[u8]) -> bool {
+        self.text_pieces(until_nul(text))
+            .all(|piece| match piece {
+                TextPiece::Character(_) => true,
+                TextPiece::Byte(byte) => is_printable_ascii(byte),
+            })
+    }
+
+    /// A copy of `text` with each character replaced by one `_` per column and
+    /// each byte other than printable ASCII by `_`.
+    pub(crate) fn sanitize(&self, text: &[u8]) -> Vec<u8> {
+        let text = until_nul(text);
+        // A character is never wider than its bytes, so the result is no longer than `text`.
+        let mut sanitized = reserve_or_fatal(text.len());
+        for piece in self.text_pieces(text) {
+            match piece {
+                TextPiece::Character(character) => {
+                    // tmux grows its buffer by the width before writing, a fatal zero-size
+                    // allocation when a zero-width character comes first.
+                    if sanitized.is_empty() && character.width == 0 {
+                        crate::fatalx!("xreallocarray: zero size");
+                    }
+                    sanitized.resize(sanitized.len() + usize::from(character.width), b'_');
+                }
+                TextPiece::Byte(byte) => sanitized.push(if is_printable_ascii(byte) { byte } else { b'_' }),
+            }
+        }
+        sanitized
+    }
+
+    /// Splits `text` into characters, a byte that starts none becoming a
+    /// one-column character of its own, followed by an empty terminator.
+    pub(crate) fn characters(&self, text: &[u8]) -> Vec<Utf8Char> {
+        let text = until_nul(text);
+        // At most one character per byte, plus the terminator.
+        let mut characters = reserve_or_fatal(text.len() + 1);
+        let pieces = self.text_pieces(text);
+        characters.extend(pieces.map(Utf8Char::from));
+        characters.push(Utf8Char::EMPTY);
+        characters
+    }
+
+    /// Columns taken by `text` before its first NUL.
+    pub(crate) fn width(&self, text: &[u8]) -> u32 {
+        self.text_pieces(until_nul(text))
+            .fold(0, |width: u32, piece| {
+                let columns = match piece {
+                    TextPiece::Character(character) => u32::from(character.width),
+                    TextPiece::Byte(byte) => is_printable_ascii(byte).into(),
+                };
+                // Wraps like C: an external string's column total is a u32 sum.
+                width.wrapping_add(columns)
+            })
+    }
+
+    /// A copy of `text` with spaces after it up to `width` columns.
+    pub(crate) fn pad(&self, text: &[u8], width: u32) -> Vec<u8> {
+        let text = until_nul(text);
+        let padding = self.padding_to(text, width);
+        let mut padded = reserve_or_fatal(text.len() + padding);
+        padded.extend_from_slice(text);
+        padded.resize(text.len() + padding, b' ');
+        padded
+    }
+
+    /// A copy of `text` with spaces before it up to `width` columns.
+    pub(crate) fn rpad(&self, text: &[u8], width: u32) -> Vec<u8> {
+        let text = until_nul(text);
+        let padding = self.padding_to(text, width);
+        let mut padded = reserve_or_fatal(text.len() + padding);
+        padded.resize(padding, b' ');
+        padded.extend_from_slice(text);
+        padded
+    }
+
+    /// Whether `text`, split as [`Self::characters`] would, contains `character`.
+    pub(crate) fn contains(&self, text: &[u8], character: &Utf8Char) -> bool {
+        let wanted = character.as_bytes();
+        self.text_pieces(until_nul(text))
+            .any(|piece| Utf8Char::from(piece).as_bytes() == wanted)
+    }
+
+    fn padding_to(&self, text: &[u8], width: u32) -> usize {
+        width.saturating_sub(self.width(text)) as usize
+    }
+
+    fn text_pieces<'a>(&'a self, text: &'a [u8]) -> TextPieces<'a> {
+        TextPieces {
+            rest: text,
+            width_lookup: WidthLookup::Measure(self),
+        }
     }
 }
 
@@ -368,15 +484,11 @@ const DEFAULT_WIDTH_OVERRIDES: [(wchar_t, u8); 162] = [
 
 /// Rebuilds the width overrides: tmux's defaults, then each `codepoint-widths` entry in
 /// order, a later entry replacing an earlier width. Malformed entries are skipped.
-///
-/// # Safety
-/// The global options must be set up.
-pub unsafe fn utf8_update_width_cache(core: CoreHandle) {
+pub(crate) fn utf8_update_width_cache(core: &crate::app::core::CoreState) {
     let mut overrides = BTreeMap::new();
     overrides.extend(DEFAULT_WIDTH_OVERRIDES);
 
     let entries = core
-        .state()
         .global_options()
         .borrow()
         .array_items(b"codepoint-widths");
@@ -388,8 +500,8 @@ pub unsafe fn utf8_update_width_cache(core: CoreHandle) {
             }
         }
     }
-    core.state()
-        .with_utf8_state(|state| state.replace_width_overrides(overrides));
+    core.utf8()
+        .replace_width_overrides(overrides);
 }
 
 /// Parses one `codepoint-widths` entry, `U+XXXX=W`, `U+XXXX-U+YYYY=W` or `<character>=W`
@@ -413,50 +525,26 @@ fn parse_width_override(entry: &[u8]) -> Option<(RangeInclusive<wchar_t>, u8)> {
 /// `XXXX` or `XXXX-U+YYYY` after the leading `U+`. Each number goes through `strtoull` as
 /// in tmux, so leading spaces, a `+` and a `0x` prefix are accepted.
 fn codepoint_range(hex: &[u8]) -> Option<RangeInclusive<wchar_t>> {
-    let mut text = hex.to_vec();
-    text.push(0);
-    let (start, rest) = parse_codepoint(&text)?;
-    let end = match rest {
-        [0] => start,
-        [b'-', after @ ..] => {
-            let (end, rest) = parse_codepoint(after.strip_prefix(b"U+")?)?;
-            if rest != [0] || end < start {
-                return None;
-            }
-            end
-        }
-        _ => return None,
-    };
+    let text = CString::new(hex).ok()?;
+    let (start, rest) = parse_codepoint(text.as_bytes_with_nul())?;
+    if rest == [0] {
+        return Some(start..=start);
+    }
+    let (end, rest) = parse_codepoint(rest.strip_prefix(b"-U+")?)?;
+    if rest != [0] || end < start {
+        return None;
+    }
     Some(start..=end)
 }
 
 /// A non-zero hexadecimal code point at the start of `text` (which must end with a NUL)
 /// and the bytes after it.
 fn parse_codepoint(text: &[u8]) -> Option<(wchar_t, &[u8])> {
-    debug_assert_eq!(text.last(), Some(&0));
-    let mut end: *mut c_char = ptr::null_mut();
-    // SAFETY: `text` is NUL-terminated, so `strtoull` stops inside it and leaves `end`
-    // pointing into it.
-    let (value, consumed) = unsafe {
-        let value = strtoull(
-            text.as_ptr()
-                .cast(),
-            &raw mut end,
-            16,
-        );
-        (
-            value,
-            end.cast_const()
-                .cast::<u8>()
-                .offset_from(text.as_ptr()) as usize,
-        )
-    };
-    // An overflow saturates to ULLONG_MAX, which is above WCHAR_MAX as well, so tmux's
-    // extra `errno == ERANGE` test never changes the outcome and is not repeated.
-    if value == 0 || value > WCHAR_MAX as u64 {
-        return None;
-    }
-    Some((value as wchar_t, &text[consumed..]))
+    let terminated = CStr::from_bytes_until_nul(text).expect("codepoint text is NUL-terminated");
+    let (value, consumed) = ctype::hex_prefix(terminated);
+    // strtoull overflow saturates above wchar_t's i32::MAX, so the conversion rejects it too.
+    let codepoint = i32::try_from(value).ok()?;
+    (codepoint != 0).then_some((codepoint, &text[consumed..]))
 }
 
 /// The code point of `name` when it is exactly one character.
@@ -468,30 +556,16 @@ fn named_character(name: &[u8]) -> Option<wchar_t> {
         width_lookup: WidthLookup::Skip,
     };
     let character = Utf8Char::from(pieces.next()?);
-    if pieces
-        .next()
-        .is_some()
-    {
+    if character.len() != name.len() {
         return None;
     }
-    let bytes = character.as_bytes();
-    let mut codepoint: wchar_t = 0;
-    // SAFETY: `bytes` is readable for its length. As in tmux this calls `mbtowc` directly,
-    // without the logging and state reset of `character_to_wide`.
-    let decoded = unsafe {
-        mbtowc(
-            &raw mut codepoint,
-            bytes
-                .as_ptr()
-                .cast(),
-            bytes.len(),
-        )
-    };
-    (decoded > 0).then_some(codepoint)
+    // The option's character name keeps libc's conversion state, unlike `character_to_wide`.
+    ctype::decode(character.as_bytes())
+        .ok()
+        .flatten()
 }
 
-/// The packed form holds the length from bit 24 and the width plus one from bit 29; the
-/// low 24 bits are the bytes of a character of up to three bytes, or a registry index.
+/// Length starts at bit 24, width plus one at bit 29; the low 24 bits hold bytes or a registry index.
 #[inline]
 const fn packed_header(len: u32, width: u32) -> PackedUtf8Char {
     (len << 24) | ((width + 1) << 29)
@@ -508,91 +582,6 @@ const fn blank_packed(width: u8) -> PackedUtf8Char {
     }
 }
 
-/// The packed form of `character`, or `None` when the registry has no index left for it.
-pub(crate) fn pack_character(character: &Utf8Char) -> Option<PackedUtf8Char> {
-    if character.width > 2 {
-        crate::fatalx!("invalid UTF-8 width: {}", character.width);
-    }
-    let index = if character.len <= 3 {
-        // Stored bytes past a shorter length are packed too; see `Utf8Char`.
-        u32::from_le_bytes([character.bytes[0], character.bytes[1], character.bytes[2], 0])
-    } else {
-        // SAFETY: terminal work stays on the installed role thread and the borrow ends here.
-        unsafe {
-            crate::app::core::current_core()
-                .state()
-                .with_utf8_state(|state| state.character_index(character.as_bytes()))?
-        }
-    };
-    let packed = packed_header(
-        character
-            .len
-            .into(),
-        character
-            .width
-            .into(),
-    ) | index;
-    crate::log_debug!(
-        "utf8_from_data: ({} {} {}) -> {:08x}",
-        character.width,
-        character.len,
-        LogBytes(until_nul(character.as_bytes())),
-        packed
-    );
-    Some(packed)
-}
-
-/// The character `packed` stands for. An index the registry does not know comes back as
-/// spaces of the packed length.
-pub(crate) fn unpack_character(packed: PackedUtf8Char) -> Utf8Char {
-    let len = ((packed >> 24) & 0x1f) as u8;
-    let mut character = Utf8Char {
-        bytes: [0; Utf8Char::CAPACITY],
-        decoded: len,
-        len,
-        // A zero width header decodes to 255, as in C's unsigned packed format.
-        width: ((packed >> 29) as u8).wrapping_sub(1),
-    };
-    let len = usize::from(len);
-    if len <= 3 {
-        character.bytes[..3].copy_from_slice(&packed.to_le_bytes()[..3]);
-    } else {
-        // SAFETY: terminal work stays on the installed role thread and the borrow ends here.
-        let stored = unsafe {
-            crate::app::core::current_core()
-                .state()
-                .with_utf8_state(|state| state.character_bytes(packed & 0xffffff))
-        };
-        match stored {
-            Some(stored) => character.bytes[..len].copy_from_slice(&stored[..len]),
-            None => character.bytes[..len].fill(b' '),
-        }
-    }
-    crate::log_debug!(
-        "utf8_to_data: {:08x} -> ({} {} {})",
-        packed,
-        character.width,
-        character.len,
-        LogBytes(until_nul(character.as_bytes()))
-    );
-    character
-}
-
-/// Packs `character`. A character the registry has no room for is stored as blanks of its
-/// width and the result is `UTF8_ERROR`.
-pub fn utf8_from_data(character: &Utf8Char) -> (Utf8DecodeStatus, PackedUtf8Char) {
-    let (state, packed) = match pack_character(character) {
-        Some(packed) => (Utf8DecodeStatus::UTF8_DONE, packed),
-        None => (Utf8DecodeStatus::UTF8_ERROR, blank_packed(character.width)),
-    };
-    (state, packed)
-}
-
-/// Unpacks `packed` into a terminal character.
-pub fn utf8_to_data(packed: PackedUtf8Char) -> Utf8Char {
-    unpack_character(packed)
-}
-
 /// The packed form of the single one-column byte `ch`.
 #[inline]
 #[must_use]
@@ -600,57 +589,51 @@ pub const fn utf8_build_one(ch: u8) -> PackedUtf8Char {
     packed_header(1, 1) | ch as PackedUtf8Char
 }
 
-/// Display width of `character`: its override if it has one, else `wcwidth`, with a code
-/// point `wcwidth` rejects taken as one column (zero for C1 controls).
-fn character_width(character: &Utf8Char) -> Option<u8> {
-    let codepoint = character_to_wide(character)?;
-    // SAFETY: terminal work stays on the installed role thread and the borrow ends here.
-    let override_width = unsafe {
-        crate::app::core::current_core()
-            .state()
-            .with_utf8_state(|state| state.width_override(codepoint))
-    };
-    if let Some(width) = override_width {
-        crate::log_debug!("cached width for {:08X} is {}", codepoint as u32, width);
-        return Some(width);
+impl Utf8State {
+    fn character_width(&self, character: &Utf8Char) -> Option<u8> {
+        self.wide_width(character_to_wide(character)?)
     }
-    // SAFETY: `wcwidth` only consults the locale.
-    let width = unsafe { wcwidth(codepoint) };
-    crate::log_debug!("wcwidth({:05X}) returned {}", codepoint as u32, width);
-    if width < 0 {
-        return Some(if (0x80..=0x9f).contains(&codepoint) { 0 } else { 1 });
+
+    /// Uses this role's width override before the locale's width rules and control-character fallback.
+    fn wide_width(&self, codepoint: wchar_t) -> Option<u8> {
+        let override_width = self
+            .width_overrides
+            .borrow()
+            .get(&codepoint)
+            .copied();
+        if let Some(width) = override_width {
+            crate::log_debug!("cached width for {:08X} is {}", codepoint as u32, width);
+            return Some(width);
+        }
+        let width = ctype::width(codepoint);
+        crate::log_debug!("wcwidth({:05X}) returned {}", codepoint as u32, width);
+        if width < 0 {
+            return Some(if (0x80..=0x9f).contains(&codepoint) { 0 } else { 1 });
+        }
+        u8::try_from(width).ok()
     }
-    u8::try_from(width).ok()
+}
+
+fn with_role_utf8<R>(use_state: impl FnOnce(&Utf8State) -> R) -> R {
+    // SAFETY: terminal work stays on the installed role thread and no state borrow escapes.
+    let core = unsafe { crate::app::core::current_core().state() };
+    use_state(core.utf8())
 }
 
 /// The wide character `character` encodes in the current `LC_CTYPE`.
 pub(crate) fn character_to_wide(character: &Utf8Char) -> Option<wchar_t> {
     let bytes = character.as_bytes();
-    let mut codepoint: wchar_t = 0;
-    // SAFETY: `bytes` is readable for its length.
-    match unsafe {
-        mbtowc(
-            &raw mut codepoint,
-            bytes
-                .as_ptr()
-                .cast(),
-            bytes.len(),
-        )
-    } {
-        -1 => {
-            let error = Errno::last();
+    let codepoint = match ctype::decode(bytes) {
+        Ok(codepoint) => codepoint?,
+        Err(error) => {
             crate::log_debug!("UTF-8 {}, mbtowc() {}", LogBytes(until_nul(bytes)), error as i32);
             // Reset the conversion state the failure may have left behind.
-            // SAFETY: a null string only resets the state.
-            unsafe { mbtowc(ptr::null_mut(), ptr::null(), __ctype_get_mb_cur_max()) };
-            None
+            ctype::reset_decode();
+            return None;
         }
-        0 => None,
-        _ => {
-            crate::log_debug!("UTF-8 {} is U+{:06X}", LogBytes(until_nul(bytes)), codepoint as u32);
-            Some(codepoint)
-        }
-    }
+    };
+    crate::log_debug!("UTF-8 {} is U+{:06X}", LogBytes(until_nul(bytes)), codepoint as u32);
+    Some(codepoint)
 }
 
 /// Whether any code point in `character` is Unicode whitespace. A sequence that does not
@@ -699,41 +682,34 @@ fn has_whitespace(character: &Utf8Char) -> bool {
 
 impl Utf8Char {
     /// Encodes `codepoint` in the current `LC_CTYPE` and records its display width.
-    pub fn from_wide(codepoint: wchar_t) -> Option<Self> {
+    pub(crate) fn from_wide(utf8: &Utf8State, codepoint: wchar_t) -> Option<Self> {
         let mut character = Self::EMPTY;
-        // SAFETY: the storage has room for `MB_CUR_MAX` bytes, which is at most 16.
-        let size = unsafe {
-            wctomb(
-                character
-                    .bytes
-                    .as_mut_ptr()
-                    .cast(),
-                codepoint,
-            )
+        let output = character
+            .bytes
+            .first_chunk_mut()
+            .unwrap();
+        let size = match ctype::encode(codepoint, output, true) {
+            Ok(size) => size,
+            Err(error) => {
+                crate::log_debug!("UTF-8 {}, wctomb() {}", codepoint, error as i32);
+                return None;
+            }
         };
-        if size < 0 {
-            let error = Errno::last();
-            crate::log_debug!("UTF-8 {}, wctomb() {}", codepoint, error as i32);
-            // Reset the conversion state the failure may have left behind.
-            // SAFETY: a null destination only resets the state.
-            unsafe { wctomb(ptr::null_mut(), 0) };
-            return None;
-        }
-        if size == 0 {
-            return None;
-        }
         character.len = size as u8;
         character.decoded = character.len;
-        character.width = character_width(&character)?;
+        character.width = utf8.character_width(&character)?;
         Some(character)
     }
 }
 
 /// Whether finishing a character looks up its display width.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum WidthLookup {
+#[derive(Clone, Copy)]
+enum WidthLookup<'a> {
     /// Look it up and reject the character when there is none.
-    Measure,
+    Measure(&'a Utf8State),
+    /// As `Measure`, in the running role's table, for callers that do not pass one yet. Text
+    /// without a multi-byte character never needs a role.
+    Role,
     /// Leave the width alone; the character is accepted if its bytes are complete.
     Skip,
 }
@@ -748,14 +724,14 @@ fn start_character(character: &mut Utf8Char, byte: u8) -> Utf8DecodeStatus {
         0xf0..=0xf4 => 4,
         _ => return Utf8DecodeStatus::UTF8_ERROR,
     };
-    append_byte(character, byte, WidthLookup::Measure);
+    append_byte(character, byte, WidthLookup::Skip);
     Utf8DecodeStatus::UTF8_MORE
 }
 
 /// Adds the next byte of the sequence `character` is collecting. The result is
 /// `UTF8_MORE` until all bytes are in, then `UTF8_DONE`, or `UTF8_ERROR` when a byte was
 /// not a continuation byte or the width lookup rejects the character.
-fn append_byte(character: &mut Utf8Char, byte: u8, width_lookup: WidthLookup) -> Utf8DecodeStatus {
+fn append_byte(character: &mut Utf8Char, byte: u8, width_lookup: WidthLookup<'_>) -> Utf8DecodeStatus {
     if character.decoded >= character.len {
         crate::fatalx!("UTF-8 character overflow");
     }
@@ -770,13 +746,18 @@ fn append_byte(character: &mut Utf8Char, byte: u8, width_lookup: WidthLookup) ->
         return Utf8DecodeStatus::UTF8_MORE;
     }
 
-    if width_lookup == WidthLookup::Skip {
-        return Utf8DecodeStatus::UTF8_DONE;
-    }
-    if character.width == 0xff {
-        return Utf8DecodeStatus::UTF8_ERROR;
-    }
-    match character_width(character) {
+    let width = match width_lookup {
+        WidthLookup::Skip => return Utf8DecodeStatus::UTF8_DONE,
+        // A bad continuation byte fails before any width lookup.
+        _ if character.width == 0xff => return Utf8DecodeStatus::UTF8_ERROR,
+        WidthLookup::Measure(utf8) => utf8.character_width(character),
+        // A character the locale cannot decode fails without a role, as before the table was passed.
+        WidthLookup::Role => match character_to_wide(character) {
+            Some(codepoint) => with_role_utf8(|utf8| utf8.wide_width(codepoint)),
+            None => None,
+        },
+    };
+    match width {
         Some(width) => {
             character.width = width;
             Utf8DecodeStatus::UTF8_DONE
@@ -808,15 +789,7 @@ impl From<TextPiece> for Utf8Char {
 /// The [`TextPiece`]s of a byte string, in order.
 struct TextPieces<'a> {
     rest: &'a [u8],
-    width_lookup: WidthLookup,
-}
-
-#[inline]
-fn text_pieces(text: &[u8]) -> TextPieces<'_> {
-    TextPieces {
-        rest: text,
-        width_lookup: WidthLookup::Measure,
-    }
+    width_lookup: WidthLookup<'a>,
 }
 
 impl Iterator for TextPieces<'_> {
@@ -879,7 +852,10 @@ fn reserve_or_fatal<T>(capacity: usize) -> Vec<T> {
 pub(crate) fn strvis_bytes(src: &[u8], flag: i32) -> Vec<u8> {
     // No byte encodes to more than four, the room tmux reserved.
     let mut out = reserve_or_fatal((src.len() + 1) * 4);
-    let mut pieces = text_pieces(src);
+    let mut pieces = TextPieces {
+        rest: src,
+        width_lookup: WidthLookup::Role,
+    };
     while let Some(piece) = pieces.next() {
         match piece {
             TextPiece::Character(character) => out.extend_from_slice(character.as_bytes()),
@@ -902,172 +878,27 @@ pub(crate) fn strvis_bytes(src: &[u8], flag: i32) -> Vec<u8> {
     out
 }
 
-/// Whether `text` consists only of complete UTF-8 characters and printable ASCII.
-pub fn utf8_is_valid(text: &[u8]) -> bool {
-    text_pieces(until_nul(text)).all(|piece| match piece {
-        TextPiece::Character(_) => true,
-        TextPiece::Byte(byte) => is_printable_ascii(byte),
-    })
-}
-
-/// A copy of `text` with each character replaced by one `_` per column and
-/// each byte other than printable ASCII by `_`.
-pub fn utf8_sanitize(text: &[u8]) -> Vec<u8> {
-    let text = until_nul(text);
-    // A character is never wider than its bytes, so the result is no longer than `text`.
-    let mut sanitized = reserve_or_fatal(text.len());
-    for piece in text_pieces(text) {
-        match piece {
-            TextPiece::Character(character) => {
-                // tmux grows its buffer by the width before writing, a fatal zero-size
-                // allocation when a zero-width character comes first.
-                if sanitized.is_empty() && character.width == 0 {
-                    crate::fatalx!("xreallocarray: zero size");
-                }
-                sanitized.resize(sanitized.len() + usize::from(character.width), b'_');
-            }
-            TextPiece::Byte(byte) => {
-                sanitized.push(if is_printable_ascii(byte) { byte } else { b'_' });
-            }
-        }
-    }
-    sanitized
-}
-
-/// The characters of an array built by [`utf8_from_bytes`], without its empty terminator.
-///
-/// # Safety
-/// `array` must point at such an array that outlives `'a`.
-unsafe fn terminated_characters<'a>(array: *const Utf8Char) -> &'a [Utf8Char] {
-    let mut len = 0;
-    while !(*array.add(len)).is_empty() {
-        len += 1;
-    }
-    ::core::slice::from_raw_parts(array, len)
-}
-
-/// # Safety
-/// `s` must point at an array built by [`utf8_from_bytes`].
-pub unsafe fn utf8_strlen(s: *const Utf8Char) -> usize {
-    terminated_characters(s).len()
-}
-
-/// Columns taken by the first `n` characters of `s`, or all of them when `n` is -1.
-///
-/// # Safety
-/// `s` must point at an array built by [`utf8_from_bytes`].
-pub unsafe fn utf8_strwidth(s: *const Utf8Char, n: isize) -> u32 {
-    let characters = terminated_characters(s);
-    let count = if n < 0 { characters.len() } else { n as usize };
-    characters
-        .iter()
-        .take(count)
-        .fold(0, |width: u32, character| {
-            // Wraps like C: an external string's column total is a u32 sum.
-            width.wrapping_add(
-                character
-                    .width
-                    .into(),
-            )
-        })
-}
-
-/// Splits `text` into characters, a byte that starts none becoming a
-/// one-column character of its own, followed by an empty terminator.
-/// The returned C-allocated array belongs to the caller.
-pub fn utf8_from_bytes(text: &[u8]) -> *mut Utf8Char {
-    let text = until_nul(text);
-    // At most one character per byte, plus the terminator.
-    let mut characters = reserve_or_fatal(text.len() + 1);
-    characters.extend(text_pieces(text).map(Utf8Char::from));
-    characters.push(Utf8Char::EMPTY);
-    // SAFETY: the allocation holds the complete character vector and the pointers do not overlap.
-    unsafe {
-        let array = xreallocarray(ptr::null_mut(), characters.len(), size_of::<Utf8Char>()).cast::<Utf8Char>();
-        ptr::copy_nonoverlapping(characters.as_ptr(), array, characters.len());
-        array
-    }
-}
-
-/// Joins an array built by [`utf8_from_bytes`] back into bytes.
-///
-/// # Safety
-/// `src` must point at such an array.
-pub unsafe fn utf8_to_bytes(src: *const Utf8Char) -> Vec<u8> {
-    let characters = terminated_characters(src);
-    let mut text = reserve_or_fatal(
-        characters
-            .iter()
-            .map(Utf8Char::len)
-            .sum(),
-    );
-    for character in characters {
-        text.extend_from_slice(character.as_bytes());
-    }
-    text
-}
-
-/// Columns `text` takes: each character's width, one for each printable ASCII byte.
-fn text_width(text: &[u8]) -> u32 {
-    text_pieces(text).fold(0, |width: u32, piece| {
-        let columns = match piece {
-            TextPiece::Character(character) => character
-                .width
-                .into(),
-            TextPiece::Byte(byte) => is_printable_ascii(byte).into(),
-        };
-        // Wraps like C: an external string's column total is a u32 sum.
-        width.wrapping_add(columns)
-    })
-}
-
-/// Columns taken by `text` before its first NUL.
-pub fn utf8_width(text: &[u8]) -> u32 {
-    text_width(until_nul(text))
-}
-
-/// Spaces needed to bring `text` up to `width` columns.
-fn padding_to(text: &[u8], width: u32) -> usize {
-    width.saturating_sub(text_width(text)) as usize
-}
-
-/// A copy of `text` with spaces after it up to `width` columns.
-pub fn utf8_pad(text: &[u8], width: u32) -> Vec<u8> {
-    let text = until_nul(text);
-    let padding = padding_to(text, width);
-    let mut padded = reserve_or_fatal(text.len() + padding);
-    padded.extend_from_slice(text);
-    padded.resize(text.len() + padding, b' ');
-    padded
-}
-
-/// A copy of `text` with spaces before it up to `width` columns.
-pub fn utf8_rpad(text: &[u8], width: u32) -> Vec<u8> {
-    let text = until_nul(text);
-    let padding = padding_to(text, width);
-    let mut padded = reserve_or_fatal(text.len() + padding);
-    padded.resize(padding, b' ');
-    padded.extend_from_slice(text);
-    padded
-}
-
-/// Whether `text`, split as [`utf8_from_bytes`] would, contains `character`.
-pub fn utf8_contains(text: &[u8], character: &Utf8Char) -> bool {
-    let wanted = character.as_bytes();
-    text_pieces(until_nul(text)).any(|piece| Utf8Char::from(piece).as_bytes() == wanted)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::app::core::CoreOwner;
     use crate::app::server::tests::message::global_options_guard;
-    use crate::platform::libc_bindings::{LC_CTYPE, free, setlocale};
     use std::sync::MutexGuard;
 
     pub(crate) struct Utf8Ctype {
         _core: CoreOwner,
         _guard: MutexGuard<'static, ()>,
+    }
+
+    impl Utf8Ctype {
+        pub(crate) fn core(&self) -> &crate::app::core::CoreState {
+            &self._core
+        }
+
+        pub(crate) fn utf8(&self) -> &Utf8State {
+            self._core
+                .utf8()
+        }
     }
 
     /// Selects a UTF-8 `LC_CTYPE`, since width comes from `mbtowc`/`wcwidth`.
@@ -1077,13 +908,7 @@ pub(crate) mod tests {
     pub(crate) fn utf8_ctype() -> Utf8Ctype {
         let guard = global_options_guard();
         let core = crate::app::core::test_core();
-        let chosen = unsafe { setlocale(LC_CTYPE, c"en_US.UTF-8".as_ptr()) };
-        if chosen.is_null() {
-            assert!(
-                !unsafe { setlocale(LC_CTYPE, c"C.UTF-8".as_ptr()) }.is_null(),
-                "no UTF-8 LC_CTYPE is available, so character width cannot be observed",
-            );
-        }
+        ctype::test_support::select_utf8_locale(&guard);
         Utf8Ctype {
             _core: core,
             _guard: guard,
@@ -1092,7 +917,7 @@ pub(crate) mod tests {
 
     /// Feeds `bytes` through [`Utf8Char::open`]/[`Utf8Char::append`] the way the input parsers do,
     /// stopping at the first state that is not `UTF8_MORE`.
-    fn decode(bytes: &[u8]) -> (Utf8DecodeStatus, Utf8Char) {
+    fn decode(utf8: &Utf8State, bytes: &[u8]) -> (Utf8DecodeStatus, Utf8Char) {
         let mut ud = Utf8Char::EMPTY;
         let (&first, rest) = bytes
             .split_first()
@@ -1102,7 +927,7 @@ pub(crate) mod tests {
             return (state, ud);
         }
         for &byte in rest {
-            state = ud.append(byte);
+            state = ud.append(utf8, byte);
             if state != Utf8DecodeStatus::UTF8_MORE {
                 break;
             }
@@ -1193,6 +1018,7 @@ pub(crate) mod tests {
 
     #[test]
     fn copy_clears_storage_past_the_length() {
+        let utf8 = Utf8State::default();
         let mut from = Utf8Char::from_parts(b"abc", 1);
         from.set_bytes(b"z");
         let mut to = Utf8Char::EMPTY;
@@ -1200,59 +1026,72 @@ pub(crate) mod tests {
         assert_eq!(to.as_bytes(), b"z");
         // The packed form of a short character reads three stored bytes, so the
         // cleared tail is what makes the copy encode like a fresh "z".
-        let (_, copied) = utf8_from_data(&to);
-        let (_, fresh) = utf8_from_data(&Utf8Char::from_byte(b'z'));
+        let (_, copied) = utf8.pack_or_blank(&to);
+        let (_, fresh) = utf8.pack_or_blank(&Utf8Char::from_byte(b'z'));
         assert_eq!(copied, fresh);
     }
 
     #[test]
     fn placeholder_byte_survives_the_packed_form() {
+        let utf8 = Utf8State::default();
         let padding = Utf8Char::placeholder(b'!');
         assert!(padding.is_empty());
         assert_eq!(padding.first_byte(), b'!');
 
-        let (state, packed) = utf8_from_data(&padding);
+        let (state, packed) = utf8.pack_or_blank(&padding);
         assert!(state == Utf8DecodeStatus::UTF8_DONE);
-        let unpacked = utf8_to_data(packed);
+        let unpacked = utf8.unpack(packed);
         assert!(unpacked.is_empty());
         assert_eq!(unpacked.width(), 0);
         assert_eq!(unpacked.first_byte(), b'!');
     }
 
     #[test]
-    fn fromcstr_ends_with_an_empty_entry() {
+    fn character_arrays_end_with_an_empty_entry() {
         let _ctype = utf8_ctype();
-        let text = c"a世b";
-        unsafe {
-            let chars = utf8_from_bytes(text.to_bytes());
-            assert_eq!(utf8_strlen(chars), 3);
-            assert_eq!((*chars.add(1)).as_bytes(), "世".as_bytes());
-            assert!((*chars.add(3)).is_empty());
-            assert_eq!(utf8_strwidth(chars, -1), 4);
-            assert_eq!(utf8_strwidth(chars, 1), 1);
-
-            let back = utf8_to_bytes(chars);
-            assert_eq!(back, text.to_bytes());
-            free(chars.cast());
-        }
+        let text = "a世b".as_bytes();
+        let characters = _ctype
+            .utf8()
+            .characters(text);
+        assert_eq!(characters.len(), 4);
+        assert_eq!(characters[1].as_bytes(), "世".as_bytes());
+        assert!(characters[3].is_empty());
+        assert_eq!(
+            characters[..3]
+                .iter()
+                .map(|character| u32::from(character.width()))
+                .sum::<u32>(),
+            4
+        );
+        assert_eq!(characters[0].width(), 1);
+        let bytes: Vec<u8> = characters[..3]
+            .iter()
+            .flat_map(|character| {
+                character
+                    .as_bytes()
+                    .iter()
+                    .copied()
+            })
+            .collect();
+        assert_eq!(bytes, text);
     }
 
     #[test]
     fn decodes_multibyte_characters_with_their_width() {
         let _ctype = utf8_ctype();
 
-        let (state, accent) = decode("é".as_bytes());
+        let (state, accent) = decode(_ctype.utf8(), "é".as_bytes());
         assert!(state == Utf8DecodeStatus::UTF8_DONE);
         assert_eq!(accent.as_bytes(), "é".as_bytes());
         assert_eq!(accent.width(), 1);
         assert_eq!(accent.decoded_len(), 2);
 
-        let (state, wide) = decode("世".as_bytes());
+        let (state, wide) = decode(_ctype.utf8(), "世".as_bytes());
         assert!(state == Utf8DecodeStatus::UTF8_DONE);
         assert_eq!(wide.as_bytes(), "世".as_bytes());
         assert_eq!(wide.width(), 2);
 
-        let (state, emoji) = decode("😀".as_bytes());
+        let (state, emoji) = decode(_ctype.utf8(), "😀".as_bytes());
         assert!(state == Utf8DecodeStatus::UTF8_DONE);
         assert_eq!(emoji.len(), 4);
         assert_eq!(emoji.width(), 2);
@@ -1272,22 +1111,22 @@ pub(crate) mod tests {
         let _ctype = utf8_ctype();
 
         // A non-continuation byte is only reported once the expected length is in.
-        let (state, broken) = decode(b"\xe4A");
+        let (state, broken) = decode(_ctype.utf8(), b"\xe4A");
         assert!(state == Utf8DecodeStatus::UTF8_MORE);
         assert_eq!(broken.decoded_len(), 2);
-        let (state, broken) = decode(b"\xe4AB");
+        let (state, broken) = decode(_ctype.utf8(), b"\xe4AB");
         assert!(state == Utf8DecodeStatus::UTF8_ERROR);
         assert_eq!(broken.len(), 3);
         assert_eq!(broken.decoded_len(), 3);
 
         // Cut short: still waiting, with the expected length already known.
-        let (state, short) = decode(b"\xe4\xb8");
+        let (state, short) = decode(_ctype.utf8(), b"\xe4\xb8");
         assert!(state == Utf8DecodeStatus::UTF8_MORE);
         assert_eq!(short.len(), 3);
         assert_eq!(short.decoded_len(), 2);
 
         // Well formed bytes that encode no character (a UTF-16 surrogate).
-        let (state, surrogate) = decode(b"\xed\xa0\x80");
+        let (state, surrogate) = decode(_ctype.utf8(), b"\xed\xa0\x80");
         assert!(state == Utf8DecodeStatus::UTF8_ERROR);
         assert_eq!(surrogate.decoded_len(), 3);
     }
@@ -1300,7 +1139,7 @@ pub(crate) mod tests {
 
     #[test]
     fn registry_indexes_long_characters_in_first_seen_order() {
-        let mut registry = CharacterRegistry::new();
+        let mut registry = CharacterRegistry::default();
         let grin = "\u{1f600}".as_bytes();
         let wave = "\u{1f44b}".as_bytes();
         assert_eq!(registry.index_of(grin), Some(0));
@@ -1327,14 +1166,19 @@ pub(crate) mod tests {
     fn long_characters_round_trip_and_unknown_indices_come_back_as_spaces() {
         // Hold the role fixture and locale guard while touching the registry.
         let _ctype = utf8_ctype();
+        let utf8 = _ctype
+            ._core
+            .utf8();
         let grin = Utf8Char::from_parts("\u{1f600}".as_bytes(), 2);
-        let packed = pack_character(&grin).expect("room in the registry");
+        let packed = utf8
+            .pack(&grin)
+            .expect("room in the registry");
         assert_eq!(packed & !0xffffff, packed_header(4, 2));
-        let back = unpack_character(packed);
+        let back = utf8.unpack(packed);
         assert_eq!(back.as_bytes(), grin.as_bytes());
         assert_eq!((back.width(), back.decoded_len()), (2, 4));
 
-        let unknown = unpack_character(packed_header(4, 1) | 0xffffff);
+        let unknown = utf8.unpack(packed_header(4, 1) | 0xffffff);
         assert_eq!(unknown.as_bytes(), b"    ");
         assert_eq!(unknown.width(), 1);
 
@@ -1349,17 +1193,69 @@ pub(crate) mod tests {
     fn replacing_width_overrides_does_not_clear_character_identities() {
         let _ctype = utf8_ctype();
         let grin = Utf8Char::from_parts("\u{1f600}".as_bytes(), 2);
-        let packed = pack_character(&grin).expect("room in the registry");
+        let packed = _ctype
+            .utf8()
+            .pack(&grin)
+            .expect("room in the registry");
 
         let mut overrides = BTreeMap::new();
         overrides.insert(wchar_t::from(b'a'), 2);
-        unsafe {
-            crate::app::core::current_core()
-                .state()
-                .with_utf8_state(|state| state.replace_width_overrides(overrides));
-        }
-        assert_eq!(character_width(&Utf8Char::from_byte(b'a')), Some(2));
-        assert_eq!(unpack_character(packed).as_bytes(), grin.as_bytes());
+        _ctype
+            ._core
+            .utf8()
+            .replace_width_overrides(overrides);
+        assert_eq!(
+            _ctype
+                .utf8()
+                .character_width(&Utf8Char::from_byte(b'a')),
+            Some(2)
+        );
+        assert_eq!(
+            _ctype
+                .utf8()
+                .unpack(packed)
+                .as_bytes(),
+            grin.as_bytes()
+        );
+    }
+
+    /// Given a role width override, decoding and text helpers use it without changing other widths.
+    #[test]
+    fn decoding_uses_the_role_width_overrides() {
+        // Given
+        let ctype = utf8_ctype();
+        ctype
+            ._core
+            .utf8()
+            .replace_width_overrides(BTreeMap::from([(0x1f600, 1)]));
+
+        // When
+        let (status, grin) = decode(ctype.utf8(), "😀".as_bytes());
+        let (other_status, other) = decode(ctype.utf8(), "世".as_bytes());
+
+        // Then
+        assert!(status == Utf8DecodeStatus::UTF8_DONE, "override character did not finish decoding");
+        assert_eq!(grin.width(), 1);
+        assert_eq!(
+            Utf8Char::from_wide(ctype.utf8(), 0x1f600)
+                .unwrap()
+                .width(),
+            1
+        );
+        assert_eq!(
+            ctype
+                .utf8()
+                .width("😀".as_bytes()),
+            1
+        );
+        assert_eq!(
+            ctype
+                .utf8()
+                .sanitize("😀".as_bytes()),
+            b"_"
+        );
+        assert!(other_status == Utf8DecodeStatus::UTF8_DONE, "other character did not finish decoding");
+        assert_eq!(other.width(), 2);
     }
 
     #[test]
@@ -1371,6 +1267,78 @@ pub(crate) mod tests {
         );
     }
 
+    mod role_local_state {
+        use super::*;
+
+        /// Given independent tables without an installed role, packed identities belong to their own table.
+        #[test]
+        fn packing_does_not_require_a_role_root() {
+            // Given
+            let first = Utf8State::default();
+            let second = Utf8State::default();
+            let grin = Utf8Char::from_parts("😀".as_bytes(), 2);
+            let wave = Utf8Char::from_parts("👋".as_bytes(), 2);
+
+            // When
+            let grin_index = first
+                .pack(&grin)
+                .unwrap();
+            let wave_index = second
+                .pack(&wave)
+                .unwrap();
+            let (status, packed) = first.pack_or_blank(&grin);
+
+            // Then
+            assert!(status == Utf8DecodeStatus::UTF8_DONE);
+            assert_eq!(packed, grin_index);
+            assert_eq!(grin_index, wave_index);
+            assert_eq!(
+                first
+                    .unpack(packed)
+                    .as_bytes(),
+                grin.as_bytes()
+            );
+            assert_eq!(
+                second
+                    .unpack(packed)
+                    .as_bytes(),
+                wave.as_bytes()
+            );
+            let short = Utf8Char::from_byte(b'x');
+            assert_eq!(first.pack(&short), Some(utf8_build_one(b'x')));
+            assert_eq!(
+                second
+                    .unpack(utf8_build_one(b'x'))
+                    .as_bytes(),
+                b"x"
+            );
+        }
+
+        /// Given a shared role handle, releasing the root does not discard the handle's character table.
+        #[test]
+        fn cloned_handle_keeps_character_identities() {
+            // Given
+            let core = crate::app::core::test_core();
+            let utf8 = std::rc::Rc::clone(core.utf8());
+            let grin = Utf8Char::from_parts("😀".as_bytes(), 2);
+            let packed = core
+                .utf8()
+                .pack(&grin)
+                .unwrap();
+
+            // When
+            drop(core);
+
+            // Then
+            assert_eq!(
+                utf8.unpack(packed)
+                    .as_bytes(),
+                grin.as_bytes()
+            );
+            assert_eq!(utf8.pack(&grin), Some(packed));
+        }
+    }
+
     /// DIFF.md "codepoint-widths 区间终点为 U+7FFFFFFF": tmux's `wchar_t` loop counter
     /// overflows (UB, never ends); the inclusive range here stops after the last code point.
     #[test]
@@ -1380,16 +1348,19 @@ pub(crate) mod tests {
         assert_eq!(width, 2);
     }
 
+    /// A `codepoint-widths` entry and the range and width it parses to.
+    type WidthCase<'a> = (&'a [u8], Option<(wchar_t, wchar_t, u8)>);
+
     #[test]
     fn codepoint_width_entries_parse_like_tmux() {
         let _ctype = utf8_ctype();
         let parse = |entry: &[u8]| {
             // A failed `mbtowc` keeps its partial state, as in tmux; start each case clean.
-            unsafe { mbtowc(ptr::null_mut(), ptr::null(), 0) };
+            ctype::reset_decode();
             parse_width_override(entry)
                 .map(|(codepoints, width)| (*codepoints.start(), *codepoints.end(), width))
         };
-        let cases: [(&[u8], Option<(wchar_t, wchar_t, u8)>); 24] = [
+        let cases: [WidthCase<'_>; 24] = [
             (b"U+1F600=2", Some((0x1f600, 0x1f600, 2))),
             (b"U+1F600-U+1F602=0", Some((0x1f600, 0x1f602, 0))),
             // strtoull's leading space, `+` and `0x` are accepted.
@@ -1421,6 +1392,102 @@ pub(crate) mod tests {
         }
     }
 
+    mod locale_conversion {
+        use super::*;
+
+        /// Given complete, malformed and truncated sequences, decoding keeps libc's first-character semantics.
+        #[test]
+        fn decoding_recovers_after_invalid_and_truncated_input() {
+            // Given
+            let _ctype = utf8_ctype();
+            let cases: &[(&[u8], Option<i32>)] = &[
+                (b"A", Some(0x41)),
+                (b"\xc3\xa9", Some(0xe9)),
+                (b"\xe4\xb8\x96", Some(0x4e16)),
+                (b"\xf0\x9f\x98\x80", Some(0x1f600)),
+                (b"\xf4\x90\x80\x80", Some(0x110000)),
+                (b"AB", Some(0x41)),
+                (b"", None),
+                (b"\0", None),
+                (b"\xff", None),
+                (b"\xc0\x80", None),
+                (b"\xed\xa0\x80", None),
+                (b"\xc3", None),
+                (b"\xe4\xb8", None),
+                (b"\xf0\x9f\x98", None),
+            ];
+            for &(bytes, expected) in cases {
+                // When / Then
+                assert_eq!(character_to_wide(&Utf8Char::from_parts(bytes, 0)), expected, "{bytes:?}");
+                assert_eq!(character_to_wide(&Utf8Char::from_byte(b'A')), Some(0x41), "after {bytes:?}");
+            }
+        }
+
+        /// Given wide, combining and control code points, encoding preserves locale bytes and tmux's widths.
+        #[test]
+        fn encoding_preserves_widths_and_recovers_after_rejection() {
+            // Given
+            let ctype = utf8_ctype();
+            let cases: &[(i32, &[u8], u8)] = &[
+                (0x41, b"A", 1),
+                (0xe9, b"\xc3\xa9", 1),
+                (0x4e16, b"\xe4\xb8\x96", 2),
+                (0x301, b"\xcc\x81", 0),
+                (0x1b, b"\x1b", 1),
+                (0x7f, b"\x7f", 1),
+                (0x85, b"\xc2\x85", 0),
+                (0x110000, b"\xf4\x90\x80\x80", 1),
+            ];
+            for &(codepoint, bytes, width) in cases {
+                // When
+                let character = Utf8Char::from_wide(ctype.utf8(), codepoint).expect("locale encodes it");
+                // Then
+                assert_eq!(character.as_bytes(), bytes, "U+{codepoint:X}");
+                assert_eq!(character.width(), width, "U+{codepoint:X}");
+            }
+            for codepoint in [0, 0xd800, 0xdfff, -1] {
+                // When / Then
+                assert!(Utf8Char::from_wide(ctype.utf8(), codepoint).is_none(), "U+{codepoint:X}");
+                assert_eq!(
+                    Utf8Char::from_wide(ctype.utf8(), 0x41)
+                        .unwrap()
+                        .as_bytes(),
+                    b"A",
+                    "after U+{codepoint:X}"
+                );
+            }
+        }
+
+        /// Given unusual strtoull inputs, the width option retains signs, prefixes, overflow and NUL handling.
+        #[test]
+        fn width_numbers_keep_libc_edge_cases() {
+            // Given
+            let _ctype = utf8_ctype();
+            let cases: &[WidthCase<'_>] = &[
+                (b"U+\t\n\x0b\x0c\r 0X41=1", Some((0x41, 0x41, 1))),
+                (b"U+-FFFFFFFFFFFFFFFF=1", Some((1, 1, 1))),
+                (b"U+-FFFFFFFFFFFFFFBF=2", Some((0x41, 0x41, 2))),
+                (b"U+000000000000000000000041=1", Some((0x41, 0x41, 1))),
+                (b"U+41\0ignored=1", None),
+                (b"U+FFFFFFFFFFFFFFFF=1", None),
+                (b"U+-10000000000000000=1", None),
+                (b"U+0x=1", None),
+                (b"U+0xg=1", None),
+                (b"U++ 41=1", None),
+                (b"U+41 =1", None),
+                (b"U+\xff41=1", None),
+                (b"U+41-U+42\0ignored=1", None),
+            ];
+            for &(entry, expected) in cases {
+                // When
+                let parsed = parse_width_override(entry)
+                    .map(|(codepoints, width)| (*codepoints.start(), *codepoints.end(), width));
+                // Then
+                assert_eq!(parsed, expected, "{entry:?}");
+            }
+        }
+    }
+
     #[test]
     fn strvis_passes_characters_and_escapes_bytes_and_variables() {
         let _ctype = utf8_ctype();
@@ -1438,31 +1505,151 @@ pub(crate) mod tests {
         assert_eq!(strvis_bytes(text, log | VIS_DQ), b"\\$HOME \\${x} \\$_ $1 $");
     }
 
+    /// Given a role width override, every text helper keeps that role's columns and character bytes.
+    #[test]
+    fn text_helpers_follow_the_role_width_overrides() {
+        // Given
+        let ctype = utf8_ctype();
+        ctype
+            .utf8()
+            .replace_width_overrides(BTreeMap::from([(0xe9, 2)]));
+        let text = "é".as_bytes();
+
+        // When
+        let characters = ctype
+            .utf8()
+            .characters(text);
+
+        // Then
+        assert_eq!(
+            ctype
+                .utf8()
+                .width(text),
+            2
+        );
+        assert_eq!(
+            ctype
+                .utf8()
+                .pad(text, 3),
+            "é ".as_bytes()
+        );
+        assert_eq!(
+            ctype
+                .utf8()
+                .rpad(text, 3),
+            " é".as_bytes()
+        );
+        assert_eq!(
+            ctype
+                .utf8()
+                .sanitize(text),
+            b"__"
+        );
+        assert_eq!(characters[0].width(), 2);
+        assert!(
+            ctype
+                .utf8()
+                .is_valid(text),
+            "override character was rejected"
+        );
+        assert!(
+            ctype
+                .utf8()
+                .contains(text, &characters[0]),
+            "override character was not found"
+        );
+    }
+
     #[test]
     fn text_helpers_read_characters_and_printable_bytes() {
         let _ctype = utf8_ctype();
         let wide = "a\u{4e16}b".as_bytes();
-        assert!(utf8_is_valid(wide));
-        assert_eq!(utf8_sanitize(wide), b"a__b");
-        assert_eq!(utf8_width(wide), 4);
-        assert_eq!(utf8_pad(wide, 6), "a\u{4e16}b  ".as_bytes());
-        assert_eq!(utf8_rpad(wide, 6), "  a\u{4e16}b".as_bytes());
-        assert_eq!(utf8_pad(wide, 3), "a\u{4e16}b".as_bytes());
+        assert!(
+            _ctype
+                .utf8()
+                .is_valid(wide)
+        );
+        assert_eq!(
+            _ctype
+                .utf8()
+                .sanitize(wide),
+            b"a__b"
+        );
+        assert_eq!(
+            _ctype
+                .utf8()
+                .width(wide),
+            4
+        );
+        assert_eq!(
+            _ctype
+                .utf8()
+                .pad(wide, 6),
+            "a\u{4e16}b  ".as_bytes()
+        );
+        assert_eq!(
+            _ctype
+                .utf8()
+                .rpad(wide, 6),
+            "  a\u{4e16}b".as_bytes()
+        );
+        assert_eq!(
+            _ctype
+                .utf8()
+                .pad(wide, 3),
+            "a\u{4e16}b".as_bytes()
+        );
         let han = Utf8Char::from_parts("\u{4e16}".as_bytes(), 2);
-        assert!(utf8_contains(wide, &han));
+        assert!(
+            _ctype
+                .utf8()
+                .contains(wide, &han)
+        );
 
         // A broken sequence falls back to its first byte, then reading resumes.
         let broken = b"\xe4A";
-        assert!(!utf8_is_valid(broken));
-        assert_eq!(utf8_sanitize(broken), b"_A");
-        assert_eq!(utf8_width(broken), 1);
+        assert!(
+            !_ctype
+                .utf8()
+                .is_valid(broken)
+        );
+        assert_eq!(
+            _ctype
+                .utf8()
+                .sanitize(broken),
+            b"_A"
+        );
+        assert_eq!(
+            _ctype
+                .utf8()
+                .width(broken),
+            1
+        );
         let lead = Utf8Char::from_byte(0xe4);
-        assert!(utf8_contains(broken, &lead));
+        assert!(
+            _ctype
+                .utf8()
+                .contains(broken, &lead)
+        );
 
         let control = b"\x7f\t";
-        assert!(!utf8_is_valid(control));
-        assert_eq!(utf8_sanitize(control), b"__");
-        assert_eq!(utf8_width(control), 0);
+        assert!(
+            !_ctype
+                .utf8()
+                .is_valid(control)
+        );
+        assert_eq!(
+            _ctype
+                .utf8()
+                .sanitize(control),
+            b"__"
+        );
+        assert_eq!(
+            _ctype
+                .utf8()
+                .width(control),
+            0
+        );
     }
 
     #[test]
@@ -1470,17 +1657,39 @@ pub(crate) mod tests {
         let _ctype = utf8_ctype();
         let text = b"a\0\xe4\xb8\x96";
 
-        assert!(utf8_is_valid(text));
-        assert_eq!(utf8_sanitize(text), b"a");
-        assert_eq!(utf8_width(text), 1);
-        assert_eq!(utf8_pad(text, 3), b"a  ");
-        assert!(!utf8_contains(text, &Utf8Char::from_parts("世".as_bytes(), 2)));
+        assert!(
+            _ctype
+                .utf8()
+                .is_valid(text)
+        );
+        assert_eq!(
+            _ctype
+                .utf8()
+                .sanitize(text),
+            b"a"
+        );
+        assert_eq!(
+            _ctype
+                .utf8()
+                .width(text),
+            1
+        );
+        assert_eq!(
+            _ctype
+                .utf8()
+                .pad(text, 3),
+            b"a  "
+        );
+        assert!(
+            !_ctype
+                .utf8()
+                .contains(text, &Utf8Char::from_parts("世".as_bytes(), 2))
+        );
 
-        let characters = utf8_from_bytes(text);
-        unsafe {
-            assert_eq!(utf8_strlen(characters), 1);
-            free(characters.cast());
-        }
+        let characters = _ctype
+            .utf8()
+            .characters(text);
+        assert_eq!(characters.len(), 2);
     }
 
     #[test]

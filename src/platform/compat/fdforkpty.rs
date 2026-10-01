@@ -1,3 +1,5 @@
+#![allow(unsafe_code)]
+
 use crate::platform::libc_bindings::forkpty;
 pub use crate::platform::libc_bindings::{INT_MAX, pid_t, termios, winsize};
 
@@ -10,10 +12,10 @@ pub use crate::platform::libc_bindings::{INT_MAX, pid_t, termios, winsize};
 /// caller must use only async-signal-safe operations before exec or `_exit`.
 pub unsafe fn fdforkpty(
     _ptmfd: ::core::ffi::c_int,
-    mut master: *mut ::core::ffi::c_int,
-    mut name: *mut ::core::ffi::c_char,
-    mut tio: *mut termios,
-    mut ws: *mut winsize,
+    master: *mut ::core::ffi::c_int,
+    name: *mut ::core::ffi::c_char,
+    tio: *mut termios,
+    ws: *mut winsize,
 ) -> pid_t {
     // SAFETY: the caller supplies `forkpty`'s raw output and optional input pointers.
     unsafe { forkpty(master, name, tio, ws) }

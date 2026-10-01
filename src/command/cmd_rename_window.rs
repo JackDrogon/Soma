@@ -1,10 +1,8 @@
-use crate::app::server_fn::{server_redraw_window_borders, server_status_window};
+use crate::app::server_actions::ServerActions;
 use crate::app::tmux::check_name;
 use crate::format::format_single_from_target;
-use crate::platform::bytes::build_c_string_or_fatal;
 
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-pub use crate::mux::window::WinLink;
 use crate::mux::window::window_set_name;
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -31,16 +29,14 @@ pub static cmd_rename_window_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_rename_window_exec,
 };
-unsafe fn cmd_rename_window_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain live for the command execution.
-    let arguments = &*crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
+fn cmd_rename_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
     let target = ctx.target();
-    let mut wl: *mut WinLink = target.winlink();
+    let window_key = target
+        .window_key()
+        .expect("rename window key");
     let name = format_single_from_target(
-        ctx.core_handle(),
+        ctx.core(),
         ctx.item_id(),
         arguments
             .string(0)
@@ -53,14 +49,17 @@ unsafe fn cmd_rename_window_exec(
         });
         return Err(CmdError);
     }
-    let winlink = &*wl;
-    let window_pointer = winlink.window();
-    window_set_name(window_pointer, build_c_string_or_fatal(|output| output.bytes(&name)).as_ptr(), 0 as i32);
-    let window = &*window_pointer;
-    // SAFETY: the window owns its options for the duration of this command.
-    let options = &mut *window.options();
-    options.set_number(b"automatic-rename", 0);
-    server_redraw_window_borders(window_pointer);
-    server_status_window(window_pointer);
+    window_set_name(ctx.core(), window_key, &name, false);
+    ctx.core()
+        .with_registry_mut(|registry| {
+            let window = registry
+                .window_mut(window_key)
+                .expect("renamed window is registered");
+            window
+                .options
+                .set_number(b"automatic-rename", 0);
+        });
+    ServerActions::new(ctx.core()).redraw_window_borders(window_key);
+    ServerActions::new(ctx.core()).status_window(window_key);
     Ok(CmdFlow::Normal)
 }

@@ -1,6 +1,7 @@
 use crate::app::paste::{paste_free_bytes, paste_get, paste_get_top, paste_rename_bytes, paste_set_bytes};
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_get_args};
-use crate::terminal::tty::tty_set_selection;
+use crate::app::server_client::dispatch_client_tty_output;
+use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::terminal::tty::TtyOutputCommand;
 use std::ptr;
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -40,14 +41,10 @@ pub static cmd_delete_buffer_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_set_buffer_exec,
 };
-unsafe fn cmd_set_buffer_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain live for the command execution.
-    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
+fn cmd_set_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
     let core = ctx.core();
-    let target_client = ctx.target_client();
+    let target_client = ctx.target_client_key();
     let requested_name = arguments.get(b'b');
     let named_buffer = requested_name.and_then(|name| paste_get(core, name));
 
@@ -111,22 +108,19 @@ unsafe fn cmd_set_buffer_exec(
         new_data.extend_from_slice(buffer.data());
     }
     new_data.extend_from_slice(data);
-    let selection = (arguments.flag_count(b'w') != 0 && !target_client.is_null()).then(|| new_data.clone());
+    let selection = if arguments.flag_count(b'w') != 0 {
+        target_client.map(|client| (client, new_data.clone()))
+    } else {
+        None
+    };
     let requested_name: Option<&[u8]> = requested_name.map(|name| name.as_ref());
     if let Err(error) = paste_set_bytes(core, new_data, requested_name) {
         let cause = error.message();
         ctx.error_fmt(|message| message.bytes(&cause));
         return Err(CmdError);
     }
-    if let Some(selection) = selection {
-        tty_set_selection(
-            &raw mut (*target_client).tty,
-            c"".as_ptr(),
-            selection
-                .as_ptr()
-                .cast(),
-            selection.len(),
-        );
+    if let Some((client, selection)) = selection {
+        dispatch_client_tty_output(core, client, TtyOutputCommand::Selection(b"", &selection));
     }
     Ok(CmdFlow::Normal)
 }

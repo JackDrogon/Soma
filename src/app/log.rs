@@ -1,5 +1,4 @@
 use core::cell::RefCell;
-use core::ffi::{CStr, c_char};
 use core::fmt;
 use std::collections::TryReserveError;
 use std::ffi::OsString;
@@ -13,13 +12,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+use rustix::time::{ClockId, clock_gettime};
 
 use crate::platform::bytes::try_build_bytes;
 use crate::platform::compat::vis::strvisx_into;
-pub use crate::platform::libc_bindings::NULL;
 pub use crate::platform::libc_bindings::timeval;
 pub use crate::platform::libc_bindings::{VIS_CSTYLE, VIS_NL, VIS_OCTAL, VIS_TAB};
-use crate::platform::libc_bindings::{gettimeofday, strerror};
+use crate::platform::libc_str::strerror;
 
 struct LoggerState {
     file: Option<File>,
@@ -133,18 +132,14 @@ impl<'a> LogBytes<'a> {
         Self(value)
     }
 
-    /// A C string argument; null prints as `(null)`, as glibc's `%s` did (a
+    /// A borrowed byte argument; absence prints as `(null)`, as glibc's `%s` did (a
     /// client's name is null until it identifies).
-    ///
-    /// # Safety
-    /// `value` must be null or point at a NUL-terminated string that outlives the log call.
     #[inline]
-    pub(crate) unsafe fn c_str(value: *const c_char) -> Self {
-        if value.is_null() {
-            return Self::new(b"(null)");
+    pub(crate) fn optional(value: Option<&'a [u8]>) -> Self {
+        match value {
+            Some(value) => Self::new(value),
+            None => Self::new(b"(null)"),
         }
-        // SAFETY: guaranteed by the caller.
-        Self::new(unsafe { CStr::from_ptr(value) }.to_bytes())
     }
 }
 
@@ -217,12 +212,11 @@ fn log_write_bytes(prefix: &[u8], message: &[u8]) {
     if !log_enabled() {
         return;
     }
-    let mut tv = timeval {
-        tv_sec: 0,
-        tv_usec: 0,
+    let now = clock_gettime(ClockId::Realtime);
+    let tv = timeval {
+        tv_sec: now.tv_sec,
+        tv_usec: now.tv_nsec / 1000,
     };
-    // SAFETY: `tv` is a valid out-parameter and the timezone argument is null.
-    unsafe { gettimeofday(&raw mut tv, NULL) };
     let Ok(record) = log_record(&tv, prefix, message) else {
         return;
     };
@@ -267,14 +261,10 @@ macro_rules! log_debug {
 }
 const FATALX_PREFIX: &[u8] = b"fatal: ";
 
-/// `"fatal: %s: "` with the glibc text for `error`. C used a 256-byte buffer;
-/// the glibc messages all fit.
+/// `"fatal: %s: "` with the glibc text for `error`.
 fn fatal_prefix(error: Errno) -> Vec<u8> {
-    // SAFETY: `strerror` returns a NUL-terminated string valid until the next
-    // call on this thread.
-    let reason = unsafe { CStr::from_ptr(strerror(error as i32)) };
     let mut prefix = FATALX_PREFIX.to_vec();
-    prefix.extend_from_slice(reason.to_bytes());
+    prefix.extend_from_slice(&strerror(error as i32));
     prefix.extend_from_slice(b": ");
     prefix
 }
@@ -329,6 +319,26 @@ mod tests {
 
     use crate::app::log::{LOGGER, LogBytes, log_enabled, log_get_level};
 
+    mod error_messages {
+        use super::super::*;
+
+        /// Given libc errors, when a fatal prefix is built, then its wording and separators remain exact.
+        #[test]
+        fn fatal_prefix_keeps_libc_wording() {
+            // Given
+            let cases: &[(Errno, &[u8])] = &[
+                (Errno::ELOOP, b"fatal: Too many levels of symbolic links: "),
+                (Errno::ENOENT, b"fatal: No such file or directory: "),
+            ];
+            for &(error, expected) in cases {
+                // When
+                let prefix = fatal_prefix(error);
+                // Then
+                assert_eq!(prefix, expected, "error {error:?}");
+            }
+        }
+    }
+
     #[test]
     fn byte_argument_borrows_all_input_bytes() {
         for value in [&b""[..], b"caf\xe9", b"head\0tail"] {
@@ -338,7 +348,7 @@ mod tests {
 
     #[test]
     fn old_null_c_string_entry_keeps_its_placeholder() {
-        assert_eq!(unsafe { LogBytes::c_str(core::ptr::null()) }.0, b"(null)");
+        assert_eq!(LogBytes::optional(None).0, b"(null)");
     }
 
     #[test]
@@ -675,19 +685,17 @@ mod tests {
     /// Ownership of the logfile (who opens it, how it is written, when its
     /// descriptor goes away) and the output of the native macro entries.
     mod ownership {
-        use std::ffi::CStr;
         use std::fs;
         use std::os::fd::AsRawFd;
         use std::os::unix::ffi::OsStrExt;
         use std::path::{Path, PathBuf};
         use std::process::{Command, Output};
-        use std::ptr;
 
         use nix::errno::Errno;
         use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 
         use crate::app::log::*;
-        use crate::platform::libc_bindings::{ENOENT, strerror};
+        use crate::platform::libc_bindings::ENOENT;
 
         const CHILD_ENV: &str = "SOMA_LOG_OWNERSHIP_CHILD";
         const CHILD_TEST: &str = "app::log::tests::ownership::scenario_child";
@@ -962,7 +970,7 @@ mod tests {
             // Outside a log message the wrapper falls back to a lossy rendering.
             assert_eq!(LogBytes::new(b"a\xffb").to_string(), "a\u{fffd}b");
             // A null C string prints like glibc's `%s`: an unidentified client has no name yet.
-            assert_eq!(unsafe { LogBytes::c_str(ptr::null()) }.to_string(), "(null)");
+            assert_eq!(LogBytes::optional(None).to_string(), "(null)");
         }
 
         fn child_macro_fatal() {
@@ -1171,10 +1179,8 @@ mod tests {
         }
 
         fn errno_text(errno: i32) -> String {
-            // SAFETY: `strerror` returns a static C string for this thread.
-            unsafe { CStr::from_ptr(strerror(errno)) }
-                .to_str()
-                .expect("strerror text should be ASCII under LC_ALL=C")
+            Errno::from_raw(errno)
+                .desc()
                 .to_owned()
         }
     }

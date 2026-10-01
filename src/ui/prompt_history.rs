@@ -1,16 +1,10 @@
-use crate::app::core::CoreHandle;
-use crate::app::log::LogBytes;
+use crate::app::core::CoreState;
 use crate::app::tmux::find_home_for_core;
 use crate::platform::bytes::build_c_string_or_fatal;
-pub use crate::platform::libc_bindings::FILE;
-use crate::platform::libc_bindings::{fclose, fopen, fputc, fputs, free, getline, strerror, strsep};
 pub use crate::ui::prompt::PromptKind;
-use crate::ui::prompt::{prompt_type_0 as prompt_type_from_string, prompt_type_string};
 use bstr::BString;
-use nix::errno::Errno;
 use std::cell::RefCell;
-use std::ffi::{CStr, CString};
-use std::ptr;
+use std::ffi::CString;
 
 pub const PROMPT_NTYPES: u32 = 2;
 
@@ -26,7 +20,7 @@ impl PromptHistory {
         }
     }
 
-    fn add(&self, history_type: PromptKind, line: &[u8], limit: usize) {
+    pub(super) fn add(&self, history_type: PromptKind, line: &[u8], limit: usize) {
         let Some(entries) = self
             .entries
             .get(history_type.0 as usize)
@@ -36,7 +30,11 @@ impl PromptHistory {
         add_history(&mut entries.borrow_mut(), line, limit);
     }
 
-    fn up(&self, indices: &mut [u32; PROMPT_NTYPES as usize], history_type: PromptKind) -> Option<BString> {
+    pub(crate) fn up(
+        &self,
+        indices: &mut [u32; PROMPT_NTYPES as usize],
+        history_type: PromptKind,
+    ) -> Option<BString> {
         let entries = self
             .entries
             .get(history_type.0 as usize)?
@@ -50,7 +48,7 @@ impl PromptHistory {
         Some(entries[(size - *index) as usize].clone())
     }
 
-    fn down(&self, indices: &mut [u32; PROMPT_NTYPES as usize], history_type: PromptKind) -> BString {
+    pub(crate) fn down(&self, indices: &mut [u32; PROMPT_NTYPES as usize], history_type: PromptKind) -> BString {
         let Some(entries) = self
             .entries
             .get(history_type.0 as usize)
@@ -70,7 +68,7 @@ impl PromptHistory {
         entries[(size - *index) as usize].clone()
     }
 
-    fn snapshot(&self, history_type: PromptKind) -> Vec<BString> {
+    pub(super) fn snapshot(&self, history_type: PromptKind) -> Vec<BString> {
         let Some(entries) = self
             .entries
             .get(history_type.0 as usize)
@@ -116,9 +114,8 @@ fn add_history(entries: &mut Vec<BString>, line: &[u8], limit: usize) {
     }
 }
 
-unsafe fn prompt_find_history_file(core: CoreHandle) -> Option<CString> {
-    let state = core.state();
-    let history_file = state
+pub(super) fn prompt_find_history_file(core: &CoreState) -> Option<CString> {
+    let history_file = core
         .options(crate::config::options::OptionOwner::Global)
         .string(b"history-file");
     if history_file.is_empty() {
@@ -136,125 +133,129 @@ unsafe fn prompt_find_history_file(core: CoreHandle) -> Option<CString> {
         path.bytes(&history_file[1..]);
     }))
 }
-unsafe fn prompt_add_typed_history(core: CoreHandle, mut line: *mut ::core::ffi::c_char) {
-    let mut typestr: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut r#type: PromptKind = PromptKind::PROMPT_TYPE_INVALID;
-    typestr = strsep(&raw mut line, b":\0".as_ptr() as *const ::core::ffi::c_char);
-    if !line.is_null() {
-        r#type = prompt_type_from_string(typestr);
-    }
-    let history_line = if r#type.0 == PromptKind::PROMPT_TYPE_INVALID.0 {
-        if !line.is_null() {
-            line = line.offset(-1);
-            *line = b':' as ::core::ffi::c_char;
-        }
-        r#type = PromptKind::PROMPT_TYPE_COMMAND;
-        typestr
-    } else {
-        line
-    };
-    prompt_add_history(core, history_line, r#type);
-}
-pub unsafe fn prompt_load_history(core: CoreHandle) {
-    let mut f: *mut FILE = ptr::null_mut();
-    let mut line: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut length: usize = 0;
-    let Some(history_file) = prompt_find_history_file(core) else {
-        return;
-    };
-    crate::log_debug!("loading history from {}", LogBytes(history_file.to_bytes()));
-    f = fopen(history_file.as_ptr(), b"r\0".as_ptr() as *const ::core::ffi::c_char);
-    if f.is_null() {
-        crate::log_debug!(
-            "{}: {}",
-            LogBytes(history_file.to_bytes()),
-            LogBytes::c_str(strerror(Errno::last_raw()))
-        );
-        return;
-    }
-    loop {
-        let got = getline(&raw mut line, &raw mut length, f) as isize;
-        if got == -1 {
-            break;
-        }
-        if got > 0 && i32::from(*line.offset(got - 1)) == i32::from(b'\n') {
-            *line.offset(got - 1) = b'\0' as ::core::ffi::c_char;
-        }
-        if got > 0 {
-            prompt_add_typed_history(core, line);
+pub(super) fn typed_history(line: &[u8]) -> (PromptKind, &[u8]) {
+    if let Some(colon) = line
+        .iter()
+        .position(|byte| *byte == b':')
+    {
+        let kind = PromptKind::from_name(&line[..colon]);
+        if kind != PromptKind::PROMPT_TYPE_INVALID {
+            return (kind, &line[colon + 1..]);
         }
     }
-    free(line as *mut ::core::ffi::c_void);
-    fclose(f);
+    // Old untyped files, including unknown prefixes, belong to command history.
+    (PromptKind::PROMPT_TYPE_COMMAND, line)
 }
-pub unsafe fn prompt_save_history(core: CoreHandle) {
-    let mut f: *mut FILE = ptr::null_mut();
-    let Some(history_file) = prompt_find_history_file(core) else {
-        return;
-    };
-    crate::log_debug!("saving history to {}", LogBytes(history_file.to_bytes()));
-    f = fopen(history_file.as_ptr(), b"w\0".as_ptr() as *const ::core::ffi::c_char);
-    if f.is_null() {
-        crate::log_debug!(
-            "{}: {}",
-            LogBytes(history_file.to_bytes()),
-            LogBytes::c_str(strerror(Errno::last_raw()))
-        );
-        return;
-    }
-    for history_type in 0..PROMPT_NTYPES {
-        let entries = core
-            .state()
-            .with_prompt_history(|history| history.snapshot(PromptKind(history_type)));
-        for entry in entries {
-            fputs(prompt_type_string(PromptKind(history_type)), f);
-            fputc(i32::from(b':'), f);
-            let entry = build_c_string_or_fatal(|output| output.bytes(&entry));
-            fputs(entry.as_ptr(), f);
-            fputc(i32::from(b'\n'), f);
-        }
-    }
-    fclose(f);
+pub fn prompt_history_entries(core: &CoreState, history_type: PromptKind) -> Vec<BString> {
+    core.with_prompt_history(|history| history.snapshot(history_type))
 }
-pub unsafe fn prompt_up_history(
-    core: CoreHandle,
-    indices: &mut [u32; PROMPT_NTYPES as usize],
-    history_type: PromptKind,
-) -> Option<BString> {
-    core.state()
-        .with_prompt_history(|history| history.up(indices, history_type))
-}
-pub unsafe fn prompt_down_history(
-    core: CoreHandle,
-    indices: &mut [u32; PROMPT_NTYPES as usize],
-    history_type: PromptKind,
-) -> BString {
-    core.state()
-        .with_prompt_history(|history| history.down(indices, history_type))
-}
-pub unsafe fn prompt_add_history(core: CoreHandle, line: *const ::core::ffi::c_char, history_type: PromptKind) {
-    // SAFETY: the global option store lives for the server role.
-    let limit = core
-        .state()
-        .options(crate::config::options::OptionOwner::Global)
-        .number(b"prompt-history-limit") as usize;
-    core.state()
-        .with_prompt_history(|history| history.add(history_type, CStr::from_ptr(line).to_bytes(), limit));
-}
-pub unsafe fn prompt_history_entries(core: CoreHandle, history_type: PromptKind) -> Vec<BString> {
-    core.state()
-        .with_prompt_history(|history| history.snapshot(history_type))
-}
-pub unsafe fn prompt_history_clear(core: CoreHandle, history_type: PromptKind) {
-    core.state()
-        .with_prompt_history(|history| history.clear(history_type));
+pub fn prompt_history_clear(core: &CoreState, history_type: PromptKind) {
+    core.with_prompt_history(|history| history.clear(history_type));
 }
 
 #[cfg(test)]
 mod tests {
     use bstr::BString;
 
-    use super::{PromptHistory, PromptKind, add_history};
+    use super::{PromptHistory, PromptKind, add_history, typed_history};
+
+    mod file_format {
+        use std::os::unix::ffi::OsStrExt;
+
+        /// Given blank, NUL-terminated and unterminated file lines, when loaded, then getline's byte boundaries persist.
+        #[test]
+        fn nul_and_final_line_boundaries_keep_their_c_string_semantics() {
+            // Given
+            let core = crate::app::core::test_core();
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("_ref/tmp/prompt-history-boundaries-{}", std::process::id()));
+            {
+                let mut options = core
+                    .global_options()
+                    .borrow_mut();
+                for name in [b"history-file".as_slice(), b"prompt-history-limit"] {
+                    options.set_default(&core, crate::config::options::OptionDef::find(name).unwrap());
+                }
+                options.set_string(
+                    b"history-file",
+                    path.as_os_str()
+                        .as_bytes(),
+                    false,
+                );
+                options.set_number(b"prompt-history-limit", 10);
+            }
+            std::fs::write(&path, b"\ncommand:one\0ignored\nsearch:\xff\r\nlast").unwrap();
+            // When
+            core.prompt_history()
+                .load();
+            core.prompt_history()
+                .save();
+            let saved = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            // Then
+            assert_eq!(saved, b"command:\ncommand:one\ncommand:last\nsearch:\xff\r\n");
+        }
+
+        /// Given typed, legacy and non-UTF-8 lines, when loaded and saved, then type order and raw bytes persist.
+        #[test]
+        fn load_save_preserves_non_utf8_and_normalizes_type_prefixes() {
+            // Given
+            let core = crate::app::core::test_core();
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("_ref/tmp/prompt-history-format-{}", std::process::id()));
+            {
+                let mut options = core
+                    .global_options()
+                    .borrow_mut();
+                for name in [b"history-file".as_slice(), b"prompt-history-limit"] {
+                    let definition =
+                        crate::config::options::OptionDef::find(name).expect("known history option");
+                    options.set_default(&core, definition);
+                }
+                options.set_string(
+                    b"history-file",
+                    path.as_os_str()
+                        .as_bytes(),
+                    false,
+                );
+                options.set_number(b"prompt-history-limit", 10);
+            }
+            std::fs::write(&path, b"search:find:\xff\nlegacy:\xfe\ncommand:last\n").unwrap();
+            // When
+            core.prompt_history()
+                .load();
+            core.prompt_history()
+                .save();
+            let saved = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            // Then
+            assert_eq!(saved, b"command:legacy:\xfe\ncommand:last\nsearch:find:\xff\n", "saved {saved:?}");
+        }
+    }
+
+    #[test]
+    fn typed_history_preserves_legacy_and_non_utf8_lines() {
+        for (line, kind, value) in [
+            (b"search:one:two".as_slice(), PromptKind::PROMPT_TYPE_SEARCH, b"one:two".as_slice()),
+            (b"command:".as_slice(), PromptKind::PROMPT_TYPE_COMMAND, b"".as_slice()),
+            (b"old:\xff".as_slice(), PromptKind::PROMPT_TYPE_COMMAND, b"old:\xff".as_slice()),
+            (b"untyped".as_slice(), PromptKind::PROMPT_TYPE_COMMAND, b"untyped".as_slice()),
+        ] {
+            assert_eq!(typed_history(line), (kind, value));
+        }
+    }
+
+    #[test]
+    fn history_limit_shrink_applies_even_to_a_duplicate() {
+        let mut entries = Vec::new();
+        for line in [b"one".as_slice(), b"two".as_slice(), b"three".as_slice()] {
+            add_history(&mut entries, line, 3);
+        }
+        add_history(&mut entries, b"three", 1);
+        assert_eq!(entries, [BString::from("three")]);
+        add_history(&mut entries, b"three", 0);
+        assert!(entries.is_empty());
+    }
 
     #[test]
     fn history_preserves_order_and_deduplicates_only_last_entry() {

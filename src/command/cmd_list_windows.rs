@@ -1,11 +1,8 @@
-use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::format::{FormatTree, format_true};
-use crate::platform::bytes::build_c_string_or_fatal;
+use crate::format::{FormatContext, FormatTree, format_true};
 use crate::ui::sort::{
     SortCriteria, SortOrder, sort_get_winlinks, sort_get_winlinks_session, sort_order_from_string,
 };
-use std::ptr;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -33,25 +30,20 @@ pub static cmd_list_windows_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_list_windows_exec,
 };
-unsafe fn cmd_list_windows_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain alive and immutable for this synchronous handler.
-    let arguments = &*cmd_get_args((&raw const *command).cast_mut());
+fn cmd_list_windows_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
     let target = ctx.target();
-    let mut sort_crit = SortCriteria {
-        order: SortOrder::SORT_ACTIVITY,
-        reversed: 0,
-        order_seq: ptr::null_mut(),
+    let criteria = SortCriteria {
+        order: match arguments.get(b'O') {
+            Some(value) => sort_order_from_string(value),
+            None => sort_order_from_string(b""),
+        },
+        reversed: arguments.flag_count(b'r') as i32,
+        order_seq: &[],
     };
     let requested_template = arguments.get(b'F');
     let filter = arguments.get(b'f');
-    sort_crit.order = match arguments.get(b'O') {
-        Some(value) => sort_order_from_string(build_c_string_or_fatal(|output| output.bytes(value)).as_ptr()),
-        None => sort_order_from_string(ptr::null()),
-    };
-    if sort_crit
+    if criteria
         .order
         .0
         == SortOrder::SORT_END.0
@@ -60,33 +52,43 @@ unsafe fn cmd_list_windows_exec(
         ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
         return Err(CmdError);
     }
-    sort_crit.reversed = arguments.flag_count(b'r') as i32;
     let all_sessions = arguments.flag_count(b'a') != 0;
     let winlinks = if all_sessions {
-        sort_get_winlinks(&raw mut sort_crit)
+        sort_get_winlinks(ctx.core(), &criteria)
     } else {
-        sort_get_winlinks_session(target.session(), &raw mut sort_crit)
+        sort_get_winlinks_session(
+            ctx.core(),
+            target
+                .session_key()
+                .expect("target session"),
+            &criteria,
+        )
     };
     let template: &[u8] = match requested_template {
         Some(template) => template,
         None if all_sessions => LIST_WINDOWS_WITH_SESSION_TEMPLATE,
         None => LIST_WINDOWS_TEMPLATE,
     };
-    let n = winlinks.len();
+    let link_count = winlinks.len();
     let core = ctx.core();
-    for wl in winlinks {
-        let Some(key) = (*wl).key else { continue };
-        let live = core.with_registry(|registry| matches!(registry.winlink(key), Some(_)));
+    for key in winlinks {
+        let live = core.with_registry(|registry| {
+            registry
+                .winlink(key)
+                .is_some()
+        });
         if !live {
             continue;
         }
-        let winlink = &*wl;
-        let session = winlink.session();
-        let mut ft = FormatTree::new(ctx.core_handle(), ctx.client(), ctx.item_id(), 0, 0);
-        ft.add(b"line", |value| write!(value, "{n}"));
-        ft.defaults(ctx.client(), session, wl, ptr::null_mut());
-        // SAFETY: format_defaults has returned, so this is the only live tree reference.
-        let tree = &mut *ft;
+        let session = core.with_registry(|registry| {
+            registry
+                .winlink(key)
+                .and_then(|link| link.session_key())
+        });
+        let mut tree =
+            FormatTree::new_for_keys(core, FormatContext::Jobs, ctx.client_key(), ctx.item_id(), 0, 0);
+        tree.add(b"line", |value| write!(value, "{link_count}"));
+        tree.defaults_by_key(ctx.client_key(), session, Some(key), None);
         let visible = if let Some(filter) = filter {
             format_true(&tree.expand(filter))
         } else {

@@ -1,6 +1,5 @@
 use std::future::{Future, poll_fn};
 use std::io;
-use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
@@ -9,13 +8,13 @@ use tokio::runtime::Runtime;
 use tokio::task::{AbortHandle, JoinError, JoinSet, LocalSet};
 use tokio::time::{Instant, timeout_at};
 
-use crate::app::core::{CoreHandle, CoreOwner, CoreState, DeferredFree, FormatStartRequest};
-use crate::app::endpoint::EndpointReadyQueue;
+use crate::app::core::{CoreOwner, CoreState, DeferredFree, FormatStartRequest};
+use crate::app::endpoint::{EndpointOwner, EndpointReadyQueue, NativeEndpoint};
 use crate::app::file::{file_dispatch, file_shutdown_begin};
 use crate::app::file_driver::{FileDriverEvent, FileEventReceiver, FileEventSender, file_event_channel};
 use crate::format::{format_job_dispatch, format_shutdown_jobs};
 use crate::ipc::transport::{AcceptedInput, AcceptedInputReceiver, AcceptedInputSender, accepted_input_channel};
-use crate::mux::model::{ClientFileKey, ModelHandle};
+use crate::mux::model::ClientFileKey;
 use crate::process::job::{JobRegistry, JobRequest, job_dispatch, job_kill_all, job_request_dispatch};
 use crate::process::job_driver::{JobDriverEvent, JobEventReceiver, JobEventSender, job_event_channel};
 use crate::runtime::RoleSignalReceivers;
@@ -23,10 +22,7 @@ use crate::runtime::deadline::DueDeadline;
 use crate::runtime::flow::{
     DataEntryReceiver, DataEntrySender, IoTaskExit, ResourceEpoch, TryDataEntry, data_entry,
 };
-use crate::runtime::io::{
-    IoResources, ObservedTaskExit, ResourceBarrierState, ResourceFault, TaskFailure, TaskMetadata,
-    TrackTaskError,
-};
+use crate::runtime::io::{IoResources, TaskFailure, TaskMetadata, TrackTaskError};
 use crate::runtime::witness::watch;
 use crate::terminal::tty_driver::{
     TtyDriverEvent, TtyEventReceiver, TtyEventSender, TtyTerminalCause, tty_event_channel,
@@ -457,37 +453,12 @@ impl RoleDriver {
         Ok(handle)
     }
 
-    pub(crate) fn try_register_continuation(
-        &mut self,
-        id: PendingContinuationId,
-        source: ResourceEpoch,
-    ) -> Result<(), ContinuationRegistrationError> {
-        self.io
-            .try_register_continuation(id, source)
-    }
-
-    pub(crate) fn try_register_continuation_set(
-        &mut self,
-        sources: &[ResourceEpoch],
-    ) -> Result<PendingContinuationId, ContinuationRegistrationError> {
-        self.io
-            .try_register_continuation_set(sources)
-    }
-
-    pub(crate) fn take_continuation_outcome(
-        &mut self,
-        id: PendingContinuationId,
-    ) -> Option<ContinuationOutcome> {
-        self.io
-            .take_continuation_outcome(id)
-    }
-
-    pub(crate) async unsafe fn close_pending_owners(&mut self) -> io::Result<()> {
+    pub(crate) async fn close_pending_owners(&mut self) -> io::Result<()> {
         let core: &CoreState = &self
             .io
             .core;
         core.begin_shutdown();
-        format_shutdown_jobs(core.handle());
+        format_shutdown_jobs(core);
         file_shutdown_begin(
             &mut self
                 .io
@@ -523,6 +494,7 @@ impl RoleDriver {
                 && !self.has_pending_format_start()
                 && !self.has_pending_job_request()
             {
+                core.release_event_cleanups();
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -544,7 +516,7 @@ impl RoleDriver {
         }
     }
 
-    /// Join every tracked task and settle the pending continuations.
+    /// Join every tracked task.
     ///
     /// Three records bracket the teardown. `before` and `joined` are taken
     /// here, around the joins, and are full censuses because the driver still
@@ -581,8 +553,6 @@ impl RoleDriver {
                 != 0
             {}
         }
-        self.io
-            .fail_pending_continuations(ContinuationFailure::Shutdown);
         if self
             .io
             .resources
@@ -591,6 +561,9 @@ impl RoleDriver {
         {
             return Err(io::Error::other("task metadata remained after JoinSet shutdown"));
         }
+        self.io
+            .core
+            .release_event_cleanups();
         crate::runtime::probe::record_shutdown_phase(
             "joined",
             &mut self
@@ -602,214 +575,8 @@ impl RoleDriver {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct PendingContinuationId(NonZeroU64);
-
-impl PendingContinuationId {
-    pub(crate) const fn new(raw: u64) -> Option<Self> {
-        match NonZeroU64::new(raw) {
-            Some(raw) => Some(Self(raw)),
-            None => None,
-        }
-    }
-
-    pub(crate) const fn get(self) -> u64 {
-        self.0
-            .get()
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CoreStep {
     Complete,
-    Pending(PendingContinuationId),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ContinuationFailure {
-    Cancelled,
-    Panicked,
-    JoinError,
-    Stale,
-    ProtocolViolation,
-    OutstandingLease,
-    Shutdown,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ContinuationOutcome {
-    Completed,
-    Failed(ContinuationFailure),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ContinuationRegistrationError {
-    Duplicate,
-    DuplicateSource,
-    EmptySourceSet,
-    IdentifierExhausted,
-    StaleSource,
-    StorageUnavailable,
-}
-
-struct PendingContinuationSource {
-    source: ResourceEpoch,
-    failure: Option<ContinuationFailure>,
-    resolved: bool,
-}
-
-struct PendingContinuation {
-    id: PendingContinuationId,
-    sources: Vec<PendingContinuationSource>,
-    outcome: Option<ContinuationOutcome>,
-}
-
-impl PendingContinuation {
-    fn try_new(
-        id: PendingContinuationId,
-        sources: &[ResourceEpoch],
-        resources: &IoResources,
-    ) -> Result<Self, ContinuationRegistrationError> {
-        if sources.is_empty() {
-            return Err(ContinuationRegistrationError::EmptySourceSet);
-        }
-        for (index, source) in sources
-            .iter()
-            .enumerate()
-        {
-            if sources[..index].contains(source) {
-                return Err(ContinuationRegistrationError::DuplicateSource);
-            }
-        }
-
-        let mut pending_sources = Vec::new();
-        pending_sources
-            .try_reserve_exact(sources.len())
-            .map_err(|_| ContinuationRegistrationError::StorageUnavailable)?;
-        for source in sources {
-            let (failure, resolved) = match resources.barrier_state(*source) {
-                Ok(ResourceBarrierState::Pending) => (None, false),
-                Ok(ResourceBarrierState::Ready) => (None, true),
-                Ok(ResourceBarrierState::Faulted(fault)) => {
-                    (Some(continuation_failure(fault)), !resources.has_task(*source))
-                }
-                Err(_) => return Err(ContinuationRegistrationError::StaleSource),
-            };
-            pending_sources.push(PendingContinuationSource {
-                source: *source,
-                failure,
-                resolved,
-            });
-        }
-
-        let mut pending = Self {
-            id,
-            sources: pending_sources,
-            outcome: None,
-        };
-        pending.finish_if_resolved();
-        Ok(pending)
-    }
-
-    fn observe(&mut self, source: ResourceEpoch, outcome: ContinuationOutcome, resolved: bool) {
-        let Some(pending) = self
-            .sources
-            .iter_mut()
-            .find(|pending| pending.source == source && !pending.resolved)
-        else {
-            return;
-        };
-        if let ContinuationOutcome::Failed(failure) = outcome
-            && pending
-                .failure
-                .is_none()
-        {
-            pending.failure = Some(failure);
-        }
-        pending.resolved = resolved;
-        self.finish_if_resolved();
-    }
-
-    fn resolve_recorded_failure(&mut self, source: ResourceEpoch) {
-        let Some(pending) = self
-            .sources
-            .iter_mut()
-            .find(|pending| pending.source == source && !pending.resolved)
-        else {
-            return;
-        };
-        if pending
-            .failure
-            .is_some()
-        {
-            pending.resolved = true;
-            self.finish_if_resolved();
-        }
-    }
-
-    fn fail_unresolved(&mut self, failure: ContinuationFailure, resources: &IoResources) {
-        for pending in &mut self.sources {
-            if pending.resolved {
-                continue;
-            }
-            if pending
-                .failure
-                .is_none()
-            {
-                pending.failure = Some(failure);
-            }
-            pending.resolved = !resources.has_task(pending.source);
-        }
-        self.finish_if_resolved();
-    }
-
-    fn finish_if_resolved(&mut self) {
-        if self
-            .outcome
-            .is_some()
-            || self
-                .sources
-                .iter()
-                .any(|source| !source.resolved)
-        {
-            return;
-        }
-        self.outcome = Some(
-            self.sources
-                .iter()
-                .find_map(|source| source.failure)
-                .map(ContinuationOutcome::Failed)
-                .unwrap_or(ContinuationOutcome::Completed),
-        );
-    }
-}
-
-fn continuation_failure(fault: ResourceFault) -> ContinuationFailure {
-    match fault {
-        ResourceFault::OutstandingLease => ContinuationFailure::OutstandingLease,
-        ResourceFault::TaskFailed(TaskFailure::Cancelled) => ContinuationFailure::Cancelled,
-        ResourceFault::TaskFailed(TaskFailure::Panicked) => ContinuationFailure::Panicked,
-        ResourceFault::TaskFailed(TaskFailure::JoinError) => ContinuationFailure::JoinError,
-        ResourceFault::TaskFailed(TaskFailure::Shutdown) => ContinuationFailure::Shutdown,
-        ResourceFault::ProtocolViolation => ContinuationFailure::ProtocolViolation,
-    }
-}
-
-fn next_continuation_id(
-    continuations: &[PendingContinuation],
-    mut candidate: u64,
-) -> Result<(PendingContinuationId, u64), ContinuationRegistrationError> {
-    for _ in 0..=continuations.len() {
-        let id =
-            PendingContinuationId::new(candidate).ok_or(ContinuationRegistrationError::IdentifierExhausted)?;
-        candidate = if candidate == 1 { u64::MAX } else { candidate - 1 };
-        if !continuations
-            .iter()
-            .any(|pending| pending.id == id)
-        {
-            return Ok((id, candidate));
-        }
-    }
-    Err(ContinuationRegistrationError::IdentifierExhausted)
 }
 
 pub(crate) struct IoState {
@@ -836,10 +603,8 @@ pub(crate) struct IoState {
     peer_ready: Arc<EndpointReadyQueue>,
     jobs: JobRegistry,
     tasks: JoinSet<IoTaskExit>,
-    continuations: Vec<PendingContinuation>,
-    next_continuation_id: u64,
     core_turn_requested: bool,
-    // Dropped last so every task, resource, channel, and continuation is gone
+    // Dropped last so every task, resource, and channel is gone
     // before its binding is removed and the role root is destroyed.
     core: CoreOwner,
 }
@@ -878,8 +643,6 @@ impl IoState {
             peer_ready: Arc::default(),
             jobs: JobRegistry::default(),
             tasks: JoinSet::new(),
-            continuations: Vec::new(),
-            next_continuation_id: u64::MAX,
             core_turn_requested: false,
             core,
         }
@@ -899,8 +662,6 @@ impl IoState {
             peer_ready: &self.peer_ready,
             jobs: &mut self.jobs,
             tasks: &mut self.tasks,
-            continuations: &mut self.continuations,
-            next_continuation_id: &mut self.next_continuation_id,
             core_turn_requested: &mut self.core_turn_requested,
         }
     }
@@ -1055,34 +816,12 @@ impl IoState {
     fn observe_join(&mut self, joined: Result<(tokio::task::Id, IoTaskExit), JoinError>) -> io::Result<()> {
         match joined {
             Ok((task, exit)) => {
-                let source = self
-                    .resources
+                self.resources
                     .task_metadata(task)
-                    .ok_or_else(|| io::Error::other("joined task has no metadata"))?
-                    .source();
-                match self
+                    .ok_or_else(|| io::Error::other("joined task has no metadata"))?;
+                let _ = self
                     .resources
-                    .observe_task_exit(task, exit)
-                {
-                    Ok(ObservedTaskExit::Current {
-                        metadata,
-                        terminal_ready,
-                    }) => {
-                        if terminal_ready {
-                            self.settle_continuations(metadata.source(), ContinuationOutcome::Completed);
-                        } else {
-                            self.resolve_failed_continuations(metadata.source());
-                        }
-                    }
-                    Ok(ObservedTaskExit::Stale(metadata)) => self.settle_continuations(
-                        metadata.source(),
-                        ContinuationOutcome::Failed(ContinuationFailure::Stale),
-                    ),
-                    Err(_) => self.settle_continuations(
-                        source,
-                        ContinuationOutcome::Failed(ContinuationFailure::ProtocolViolation),
-                    ),
-                }
+                    .observe_task_exit(task, exit);
             }
             Err(error) => {
                 let task = error.id();
@@ -1097,12 +836,6 @@ impl IoState {
                     TaskFailure::Panicked
                 } else {
                     TaskFailure::JoinError
-                };
-                let continuation_failure = match failure {
-                    TaskFailure::Cancelled => ContinuationFailure::Cancelled,
-                    TaskFailure::Panicked => ContinuationFailure::Panicked,
-                    TaskFailure::JoinError => ContinuationFailure::JoinError,
-                    TaskFailure::Shutdown => ContinuationFailure::Shutdown,
                 };
                 let (metadata, stale) = self
                     .resources
@@ -1133,33 +866,15 @@ impl IoState {
                         }
                     }
                 }
-                self.settle_continuations(
-                    metadata.source(),
-                    ContinuationOutcome::Failed(if stale {
-                        ContinuationFailure::Stale
-                    } else {
-                        continuation_failure
-                    }),
-                );
             }
         }
         Ok(())
     }
 
     fn observe_data(&mut self, fact: crate::runtime::flow::DataFact) {
-        match self
+        let _ = self
             .resources
-            .observe_data(fact)
-        {
-            Ok(Some(observation)) if observation.terminal_ready => {
-                self.settle_continuations(observation.source, ContinuationOutcome::Completed);
-            }
-            Ok(_) => {}
-            Err((source, _)) => self.settle_continuations(
-                source,
-                ContinuationOutcome::Failed(ContinuationFailure::ProtocolViolation),
-            ),
-        }
+            .observe_data(fact);
     }
 
     fn dispatch_data_bounded(&mut self, limit: usize) -> io::Result<usize> {
@@ -1200,99 +915,6 @@ impl IoState {
         }
         Ok(reaped)
     }
-
-    fn try_register_continuation(
-        &mut self,
-        id: PendingContinuationId,
-        source: ResourceEpoch,
-    ) -> Result<(), ContinuationRegistrationError> {
-        if self
-            .continuations
-            .iter()
-            .any(|pending| pending.id == id)
-        {
-            return Err(ContinuationRegistrationError::Duplicate);
-        }
-        let pending = PendingContinuation::try_new(id, &[source], &self.resources)?;
-        self.continuations
-            .try_reserve(1)
-            .map_err(|_| ContinuationRegistrationError::StorageUnavailable)?;
-        self.continuations
-            .push(pending);
-        Ok(())
-    }
-
-    fn try_register_continuation_set(
-        &mut self,
-        sources: &[ResourceEpoch],
-    ) -> Result<PendingContinuationId, ContinuationRegistrationError> {
-        let (id, next_id) = self.next_continuation_id()?;
-        let pending = PendingContinuation::try_new(id, sources, &self.resources)?;
-        self.continuations
-            .try_reserve(1)
-            .map_err(|_| ContinuationRegistrationError::StorageUnavailable)?;
-        self.continuations
-            .push(pending);
-        self.next_continuation_id = next_id;
-        Ok(id)
-    }
-
-    fn next_continuation_id(&self) -> Result<(PendingContinuationId, u64), ContinuationRegistrationError> {
-        next_continuation_id(&self.continuations, self.next_continuation_id)
-    }
-
-    fn settle_continuations(&mut self, source: ResourceEpoch, outcome: ContinuationOutcome) {
-        let resolved = matches!(outcome, ContinuationOutcome::Completed)
-            || !self
-                .resources
-                .has_task(source);
-        for continuation in &mut self.continuations {
-            if continuation
-                .outcome
-                .is_none()
-            {
-                continuation.observe(source, outcome, resolved);
-            }
-        }
-    }
-
-    fn resolve_failed_continuations(&mut self, source: ResourceEpoch) {
-        for continuation in &mut self.continuations {
-            if continuation
-                .outcome
-                .is_none()
-            {
-                continuation.resolve_recorded_failure(source);
-            }
-        }
-    }
-
-    fn fail_pending_continuations(&mut self, failure: ContinuationFailure) {
-        let resources = &self.resources;
-        for continuation in &mut self.continuations {
-            if continuation
-                .outcome
-                .is_none()
-            {
-                continuation.fail_unresolved(failure, resources);
-            }
-        }
-    }
-
-    fn take_continuation_outcome(&mut self, id: PendingContinuationId) -> Option<ContinuationOutcome> {
-        let index = self
-            .continuations
-            .iter()
-            .position(|continuation| {
-                continuation.id == id
-                    && continuation
-                        .outcome
-                        .is_some()
-            })?;
-        self.continuations
-            .swap_remove(index)
-            .outcome
-    }
 }
 
 pub(crate) struct IoContext<'root> {
@@ -1310,8 +932,6 @@ pub(crate) struct IoContext<'root> {
     peer_ready: &'root Arc<EndpointReadyQueue>,
     pub(crate) jobs: &'root mut JobRegistry,
     tasks: &'root mut JoinSet<IoTaskExit>,
-    continuations: &'root mut Vec<PendingContinuation>,
-    next_continuation_id: &'root mut u64,
     core_turn_requested: &'root mut bool,
 }
 
@@ -1320,16 +940,56 @@ impl<'root> IoContext<'root> {
         *self.core_turn_requested = true;
     }
 
-    pub(crate) fn model_handle(&mut self) -> ModelHandle {
-        CoreState::handle(self.core)
-    }
-
     pub(crate) fn core(&self) -> &'root CoreState {
         self.core
     }
 
-    pub(crate) fn core_handle(&self) -> CoreHandle {
-        CoreState::handle(self.core())
+    /// Visits pane PTY and pipe endpoints before control read/write endpoints; `true` stops the walk.
+    /// The callback runs inside the owner's borrow and may touch only the endpoint it receives.
+    pub(crate) fn visit_owned_endpoints(
+        &self,
+        mut visit: impl FnMut(EndpointOwner, &mut NativeEndpoint) -> bool,
+    ) {
+        let stopped = self
+            .core
+            .with_registry_mut(|registry| {
+                for pane in registry.panes_mut() {
+                    let key = pane.model_key();
+                    if let Some(endpoint) = pane.endpoint_mut()
+                        && visit(EndpointOwner::Pane(key), endpoint)
+                    {
+                        return true;
+                    }
+                    if let Some(endpoint) = pane.pipe_endpoint_mut()
+                        && visit(EndpointOwner::Pipe(key), endpoint)
+                    {
+                        return true;
+                    }
+                }
+                false
+            });
+        if stopped {
+            return;
+        }
+        let clients = self
+            .core
+            .with_registry(|registry| registry.client_keys());
+        for key in clients {
+            let stopped = self
+                .core
+                .with_registry(|registry| {
+                    let Some(state) = registry
+                        .active_client(key)
+                        .and_then(|client| client.control_state())
+                    else {
+                        return false;
+                    };
+                    state.visit_endpoints(|endpoint| visit(EndpointOwner::Control(key), endpoint))
+                });
+            if stopped {
+                return;
+            }
+        }
     }
 
     pub(crate) const fn resources(&self) -> &IoResources {
@@ -1343,6 +1003,7 @@ impl<'root> IoContext<'root> {
     /// slots, and a task that has finished has already dropped its future, so
     /// the length would call a settled task live; the task witnesses answer
     /// that question instead.
+    #[cfg(soma_internal_resource_probe)]
     pub(crate) fn census_flow(&self, census: &mut crate::runtime::census::ResourceCensus) {
         use crate::runtime::census::OwnerFamily;
 
@@ -1411,71 +1072,6 @@ impl<'root> IoContext<'root> {
             .track_reserved_task(handle.id(), metadata);
         Ok(handle)
     }
-
-    pub(crate) fn try_register_continuation(
-        &mut self,
-        id: PendingContinuationId,
-        source: ResourceEpoch,
-    ) -> Result<(), ContinuationRegistrationError> {
-        if self
-            .continuations
-            .iter()
-            .any(|pending| pending.id == id)
-        {
-            return Err(ContinuationRegistrationError::Duplicate);
-        }
-        let pending = PendingContinuation::try_new(id, &[source], self.resources)?;
-        self.continuations
-            .try_reserve(1)
-            .map_err(|_| ContinuationRegistrationError::StorageUnavailable)?;
-        self.continuations
-            .push(pending);
-        Ok(())
-    }
-
-    pub(crate) fn try_register_continuation_set(
-        &mut self,
-        sources: &[ResourceEpoch],
-    ) -> Result<PendingContinuationId, ContinuationRegistrationError> {
-        let (id, next_id) = next_continuation_id(self.continuations, *self.next_continuation_id)?;
-        let pending = PendingContinuation::try_new(id, sources, self.resources)?;
-        self.continuations
-            .try_reserve(1)
-            .map_err(|_| ContinuationRegistrationError::StorageUnavailable)?;
-        self.continuations
-            .push(pending);
-        *self.next_continuation_id = next_id;
-        Ok(id)
-    }
-
-    pub(crate) fn take_continuation_outcome(
-        &mut self,
-        id: PendingContinuationId,
-    ) -> Option<ContinuationOutcome> {
-        let index = self
-            .continuations
-            .iter()
-            .position(|continuation| {
-                continuation.id == id
-                    && continuation
-                        .outcome
-                        .is_some()
-            })?;
-        self.continuations
-            .swap_remove(index)
-            .outcome
-    }
-
-    pub(crate) fn remove_pending_continuation(&mut self, id: PendingContinuationId) {
-        if let Some(index) = self
-            .continuations
-            .iter()
-            .position(|continuation| continuation.id == id)
-        {
-            self.continuations
-                .swap_remove(index);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1490,6 +1086,8 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
     use tokio::net::UnixStream;
     use tokio::sync::oneshot;
     use tokio::time::timeout;
@@ -1500,7 +1098,7 @@ mod tests {
     };
     use crate::runtime::io::{
         HandoffEndpoint, IoTaskKind, ModelLink, QuiesceIntent, QuiesceOutcome, ResourceFault, ResourceLifecycle,
-        ResourceOperationError, TransportTaskResource, UnregisteredResource,
+        ResourceOperationError, UnregisteredResource,
     };
 
     const SIGNAL_CHILD_ENV: &str = "SOMA_WP3B_ROLE_SIGNAL_CHILD";
@@ -1523,37 +1121,6 @@ mod tests {
             producer.write_fence(TerminalCause::Drained),
             TaskResiduals::default(),
         )
-    }
-
-    fn register_stream(io: &mut IoState, model_id: u64) -> (ResourceEpoch, TransportTaskResource) {
-        let (stream, _peer) = StdUnixStream::pair().expect("failed to create continuation stream");
-        let mut context = io.context();
-        let resource = context
-            .resources_mut()
-            .try_register(
-                UnregisteredResource::stream(tokio_stream(stream)),
-                ModelLink::Job(crate::runtime::identity::JobId::new(model_id).unwrap()),
-            )
-            .expect("failed to register continuation stream");
-        let source = context
-            .resources()
-            .source(resource)
-            .unwrap();
-        let lease = context
-            .resources()
-            .try_lease_transport(resource)
-            .unwrap();
-        (source, lease)
-    }
-
-    async fn observe_next_task(io: &mut IoState) {
-        let joined = io
-            .tasks
-            .join_next_with_id()
-            .await
-            .expect("tracked continuation task vanished");
-        io.observe_join(joined)
-            .expect("failed to observe continuation task");
     }
 
     fn run_isolated_child(environment: &str, test: &str) {
@@ -1634,171 +1201,6 @@ mod tests {
     }
 
     #[test]
-    fn continuation_ids_reject_zero_and_round_trip() {
-        assert_eq!(PendingContinuationId::new(0), None);
-        let continuation = PendingContinuationId::new(7).expect("nonzero continuation ID");
-        assert_eq!(continuation.get(), 7);
-        assert_eq!(CoreStep::Pending(continuation), CoreStep::Pending(continuation));
-    }
-
-    #[test]
-    fn continuation_sets_validate_atomically_allocate_unique_ids_and_register_late() -> io::Result<()> {
-        run_role(|| async {
-            let mut io = IoState::default();
-            let (first, _first_lease) = register_stream(&mut io, 200);
-            let (second, _second_lease) = register_stream(&mut io, 201);
-            let caller_id = PendingContinuationId::new(u64::MAX).unwrap();
-            io.try_register_continuation(caller_id, first)
-                .unwrap();
-
-            assert_eq!(
-                io.try_register_continuation_set(&[]),
-                Err(ContinuationRegistrationError::EmptySourceSet)
-            );
-            assert_eq!(
-                io.try_register_continuation_set(&[second, second]),
-                Err(ContinuationRegistrationError::DuplicateSource)
-            );
-            let allocated = io
-                .try_register_continuation_set(&[second])
-                .expect("failed to allocate continuation set");
-            assert_ne!(allocated, caller_id);
-            assert_eq!(allocated.get(), u64::MAX - 1);
-
-            let stale = second;
-            io.resources
-                .advance_epoch_for_test(second.resource())
-                .unwrap();
-            assert_eq!(
-                io.try_register_continuation_set(&[first, stale]),
-                Err(ContinuationRegistrationError::StaleSource)
-            );
-            assert_eq!(
-                io.continuations
-                    .len(),
-                2,
-                "failed registration was partial"
-            );
-
-            let (late, late_lease) = register_stream(&mut io, 202);
-            io.context()
-                .try_spawn_io_task(TaskMetadata::new(late, IoTaskKind::Transport), async move {
-                    let _lease = late_lease;
-                    task_exit(late)
-                })
-                .unwrap_or_else(|_| panic!("failed to spawn late-registration task"));
-            observe_next_task(&mut io).await;
-            let late_id = io
-                .try_register_continuation_set(&[late])
-                .expect("joined source rejected late registration");
-            assert_eq!(io.take_continuation_outcome(late_id), Some(ContinuationOutcome::Completed));
-            assert_eq!(io.take_continuation_outcome(late_id), None);
-            Ok(())
-        })?
-    }
-
-    #[test]
-    fn continuation_sets_wait_for_every_source_and_keep_failure_order() -> io::Result<()> {
-        run_role(|| async {
-            let mut io = IoState::default();
-            let (first, first_lease) = register_stream(&mut io, 210);
-            let (second, second_lease) = register_stream(&mut io, 211);
-            let id = io
-                .try_register_continuation_set(&[first, second])
-                .expect("failed to register ordered continuation set");
-            let (release_first, first_released) = oneshot::channel();
-            let (release_second, second_released) = oneshot::channel();
-            io.context()
-                .try_spawn_io_task(TaskMetadata::new(first, IoTaskKind::Transport), async move {
-                    let _lease = first_lease;
-                    let _ = first_released.await;
-                    task_exit(first)
-                })
-                .unwrap_or_else(|_| panic!("failed to spawn first continuation task"));
-            io.context()
-                .try_spawn_io_task(TaskMetadata::new(second, IoTaskKind::Transport), async move {
-                    let _lease = second_lease;
-                    let _ = second_released.await;
-                    task_exit(second)
-                })
-                .unwrap_or_else(|_| panic!("failed to spawn second continuation task"));
-
-            release_second
-                .send(())
-                .unwrap();
-            observe_next_task(&mut io).await;
-            assert_eq!(io.take_continuation_outcome(id), None);
-            release_first
-                .send(())
-                .unwrap();
-            observe_next_task(&mut io).await;
-            assert_eq!(io.take_continuation_outcome(id), Some(ContinuationOutcome::Completed));
-            assert_eq!(io.take_continuation_outcome(id), None);
-
-            let (cancelled, cancelled_lease) = register_stream(&mut io, 212);
-            let (panicked, panicked_lease) = register_stream(&mut io, 213);
-            let failed = io
-                .try_register_continuation_set(&[cancelled, panicked])
-                .expect("failed to register failing continuation set");
-            let cancelled_task = io
-                .context()
-                .try_spawn_io_task(TaskMetadata::new(cancelled, IoTaskKind::Transport), async move {
-                    let _lease = cancelled_lease;
-                    pending::<IoTaskExit>().await
-                })
-                .unwrap_or_else(|_| panic!("failed to spawn cancelled sibling"));
-            io.context()
-                .try_spawn_io_task(TaskMetadata::new(panicked, IoTaskKind::Transport), async move {
-                    let _lease = panicked_lease;
-                    panic!("injected continuation-set panic")
-                })
-                .unwrap_or_else(|_| panic!("failed to spawn panicked sibling"));
-
-            observe_next_task(&mut io).await;
-            assert_eq!(
-                io.take_continuation_outcome(failed),
-                None,
-                "failed set completed while a sibling task was live"
-            );
-            cancelled_task.abort();
-            observe_next_task(&mut io).await;
-            assert_eq!(
-                io.take_continuation_outcome(failed),
-                Some(ContinuationOutcome::Failed(ContinuationFailure::Cancelled)),
-                "failure selection did not follow source-set order"
-            );
-            let late_failed = io
-                .try_register_continuation_set(&[panicked])
-                .expect("faulted source rejected late registration");
-            assert_eq!(
-                io.take_continuation_outcome(late_failed),
-                Some(ContinuationOutcome::Failed(ContinuationFailure::Panicked))
-            );
-
-            let (shutdown_source, shutdown_lease) = register_stream(&mut io, 214);
-            let shutdown_id = io
-                .try_register_continuation_set(&[shutdown_source])
-                .expect("failed to register shutdown continuation");
-            let shutdown_task = io
-                .context()
-                .try_spawn_io_task(TaskMetadata::new(shutdown_source, IoTaskKind::Transport), async move {
-                    let _lease = shutdown_lease;
-                    pending::<IoTaskExit>().await
-                })
-                .unwrap_or_else(|_| panic!("failed to spawn shutdown continuation task"));
-            io.fail_pending_continuations(ContinuationFailure::Shutdown);
-            assert_eq!(io.take_continuation_outcome(shutdown_id), None, "shutdown crossed a live task barrier");
-            shutdown_task.abort();
-            observe_next_task(&mut io).await;
-            assert_eq!(
-                io.take_continuation_outcome(shutdown_id),
-                Some(ContinuationOutcome::Failed(ContinuationFailure::Shutdown))
-            );
-            Ok(())
-        })?
-    }
-
-    #[test]
     fn role_driver_signals_run_in_a_fresh_sandbox() {
         run_isolated_child(SIGNAL_CHILD_ENV, SIGNAL_CHILD_TEST);
     }
@@ -1812,13 +1214,19 @@ mod tests {
         crate::runtime::bootstrap::block_signals()?;
         run_role(|| async {
             use crate::platform::libc_bindings::{
-                SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH, getpid, kill,
+                SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH,
             };
 
             let owner = crate::app::core::test_core();
             let expected_core = owner.handle();
             let mut driver = RoleDriver::start(owner)?;
-            assert_eq!(crate::app::core::current_core(), expected_core);
+            assert_eq!(
+                driver
+                    .io_context()
+                    .core()
+                    .handle(),
+                expected_core
+            );
             crate::runtime::bootstrap::restore_signals()?;
 
             let deliveries = [
@@ -1832,11 +1240,17 @@ mod tests {
             ];
             for (signum, count) in deliveries {
                 for expected in 1..=count {
-                    assert_eq!(unsafe { kill(getpid(), signum) }, 0);
+                    kill(Pid::this(), Signal::try_from(signum).expect("invalid test signal"))
+                        .expect("failed to deliver role signal");
                     while driver.signal_count_for_test(signum) < expected {
                         tokio::task::yield_now().await;
                     }
                 }
+                assert_eq!(
+                    driver.signal_count_for_test(signum),
+                    count,
+                    "signal {signum} delivery count changed"
+                );
             }
 
             driver
@@ -1862,7 +1276,7 @@ mod tests {
             );
             assert!(!driver.has_pending_signals());
 
-            assert_eq!(unsafe { kill(getpid(), SIGCHLD) }, 0);
+            kill(Pid::this(), Signal::SIGCHLD).expect("failed to deliver child signal");
             driver
                 .wait_for_progress()
                 .await?;
@@ -1889,7 +1303,7 @@ mod tests {
     /// reads itself once its readiness queues it: ingress here is native data
     /// progress, not a test-only activation.
     async fn prove_signal_and_endpoint_fairness(driver: &mut RoleDriver) -> io::Result<()> {
-        use crate::app::endpoint::{NativeEndpoint, begin_close_set};
+        use crate::app::endpoint::begin_close_set;
         use crate::platform::libc_bindings::SIGUSR2;
 
         const ROUNDS: usize = 3;
@@ -1901,24 +1315,24 @@ mod tests {
             .resources()
             .tracked_task_count();
         let (endpoint_stream, mut peer) = StdUnixStream::pair()?;
-        let endpoint = NativeEndpoint::create(OwnedFd::from(endpoint_stream), ModelLink::Role, true, true);
-        unsafe { (*endpoint).open(&mut driver.io_context()) };
-        let service = |_io: &mut IoContext<'_>, source: ResourceEpoch| unsafe {
-            if (*endpoint).is_source(source) {
-                let _ = (*endpoint).service();
-            }
-        };
+        let mut endpoint =
+            crate::app::endpoint::test_support::pending_endpoint(OwnedFd::from(endpoint_stream), true, true);
+        endpoint.open(&mut driver.io_context());
         // Opening queues the endpoint once so that its first service arms the
         // readiness waker. With nothing to read yet, that service reads nothing.
         timeout(Duration::from_millis(250), driver.wait_for_progress())
             .await
             .expect("an opened endpoint did not queue itself")?;
-        driver.dispatch_endpoint_turn(service);
-        assert!(unsafe {
-            (*endpoint)
+        driver.dispatch_endpoint_turn(|_, source| {
+            if endpoint.is_source(source) {
+                let _ = endpoint.service();
+            }
+        });
+        assert!(
+            endpoint
                 .ingress
                 .is_empty()
-        });
+        );
 
         let mut delivered = 0;
         let mut dispatched = 0;
@@ -1947,18 +1361,18 @@ mod tests {
                 })?;
                 dispatched += signals;
 
-                let before = unsafe {
-                    (*endpoint)
-                        .ingress
-                        .len()
-                };
-                driver.dispatch_endpoint_turn(service);
+                let before = endpoint
+                    .ingress
+                    .len();
+                driver.dispatch_endpoint_turn(|_, source| {
+                    if endpoint.is_source(source) {
+                        let _ = endpoint.service();
+                    }
+                });
                 driver.dispatch_io_turn()?;
-                let ingress = unsafe {
-                    (*endpoint)
-                        .ingress
-                        .len()
-                };
+                let ingress = endpoint
+                    .ingress
+                    .len();
 
                 if turn == 1 {
                     assert_eq!(
@@ -1975,7 +1389,9 @@ mod tests {
             }
             assert!(round_settled, "endpoint ingress and signal backlog did not both settle in bounded turns");
             assert_eq!(
-                unsafe { &(*endpoint).ingress }.as_slice(),
+                endpoint
+                    .ingress
+                    .as_slice(),
                 written.as_slice(),
                 "the endpoint route reordered or duplicated native data"
             );
@@ -1988,11 +1404,16 @@ mod tests {
         // completes at once, its root is gone, no task was ever tracked, and
         // the peer sees EOF rather than a parked descriptor.
         assert_eq!(
-            unsafe { begin_close_set(&mut driver.io_context(), &[endpoint]) }
+            begin_close_set(&mut driver.io_context(), &mut [endpoint.as_mut()])
                 .expect("failed to close native endpoint"),
             CoreStep::Complete
         );
-        assert!(unsafe { (*endpoint).source() }.is_none(), "closed endpoint kept a native source");
+        assert!(
+            endpoint
+                .source()
+                .is_none(),
+            "closed endpoint kept a native source"
+        );
         assert_eq!(
             driver
                 .io_context()
@@ -2003,18 +1424,17 @@ mod tests {
         );
         let mut byte = [0; 1];
         assert_eq!(peer.read(&mut byte)?, 0, "endpoint close left the peer descriptor open");
-        drop(unsafe { Box::from_raw(endpoint) });
+        drop(endpoint);
         Ok(())
     }
 
     /// Deliver `count` signals and wait until the role receivers have counted
     /// every one, so a later dispatch total is exact rather than racy.
     async fn deliver_counted_signals(driver: &RoleDriver, signum: i32, count: usize) {
-        use crate::platform::libc_bindings::{getpid, kill};
-
+        let signal = Signal::try_from(signum).expect("invalid counted test signal");
         let mut expected = driver.signal_count_for_test(signum);
         for _ in 0..count {
-            assert_eq!(unsafe { kill(getpid(), signum) }, 0);
+            kill(Pid::this(), signal).expect("failed to deliver counted role signal");
             expected += 1;
             while driver.signal_count_for_test(signum) < expected {
                 tokio::task::yield_now().await;
@@ -2097,10 +1517,6 @@ mod tests {
                     .expect("failed to lease saturated job stream");
                 (resource, source, lease, context.data_entry())
             };
-            let continuation = PendingContinuationId::new(1).unwrap();
-            driver
-                .try_register_continuation(continuation, source)
-                .expect("failed to register saturated continuation");
             driver
                 .try_spawn_io_task(TaskMetadata::new(source, IoTaskKind::Transport), async move {
                     assert!(
@@ -2135,24 +1551,18 @@ mod tests {
                     .wait_for_progress()
                     .await?;
             }
-            assert_eq!(
-                driver.take_continuation_outcome(continuation),
-                None,
-                "join crossed terminal fences before queued data"
-            );
             let (data, joined) = driver.dispatch_io_turn()?;
             assert_eq!(data, DATA_ENTRY_MESSAGE_CAPACITY - 1);
             assert_eq!(joined, 0);
-            assert_eq!(driver.take_continuation_outcome(continuation), Some(ContinuationOutcome::Completed));
-            assert_eq!(
-                driver
-                    .io_context()
-                    .resources_mut()
-                    .take_task_residuals(resource)
-                    .expect("saturated job root disappeared")
+            let residuals = driver
+                .io_context()
+                .resources_mut()
+                .take_task_residuals(resource);
+            let residuals = residuals.expect("saturated job root disappeared");
+            assert!(
+                residuals
                     .read
-                    .is_none(),
-                true
+                    .is_none()
             );
 
             let (stream, _peer) = StdUnixStream::pair()?;
@@ -2177,10 +1587,6 @@ mod tests {
             };
             let panic_runs = Rc::new(Cell::new(0));
             let task_runs = Rc::clone(&panic_runs);
-            let continuation = PendingContinuationId::new(2).unwrap();
-            driver
-                .try_register_continuation(continuation, source)
-                .unwrap();
             driver
                 .try_spawn_io_task(TaskMetadata::new(source, IoTaskKind::Transport), async move {
                     let _lease = lease;
@@ -2207,11 +1613,6 @@ mod tests {
                     .unwrap(),
                 ResourceLifecycle::Faulted(ResourceFault::TaskFailed(TaskFailure::Panicked))
             );
-            assert_eq!(
-                driver.take_continuation_outcome(continuation),
-                Some(ContinuationOutcome::Failed(ContinuationFailure::Panicked))
-            );
-            assert_eq!(driver.take_continuation_outcome(continuation), None);
 
             let (stream, _peer) = StdUnixStream::pair()?;
             let (resource, source, lease) = {
@@ -2233,10 +1634,6 @@ mod tests {
                     .unwrap();
                 (resource, source, lease)
             };
-            let continuation = PendingContinuationId::new(4).unwrap();
-            driver
-                .try_register_continuation(continuation, source)
-                .unwrap();
             let cancelled = driver
                 .try_spawn_io_task(TaskMetadata::new(source, IoTaskKind::Transport), async move {
                     let _lease = lease;
@@ -2261,10 +1658,6 @@ mod tests {
                     .lifecycle(resource)
                     .unwrap(),
                 ResourceLifecycle::Faulted(ResourceFault::TaskFailed(TaskFailure::Cancelled))
-            );
-            assert_eq!(
-                driver.take_continuation_outcome(continuation),
-                Some(ContinuationOutcome::Failed(ContinuationFailure::Cancelled))
             );
 
             let (stream, _peer) = StdUnixStream::pair()?;
@@ -2394,10 +1787,6 @@ mod tests {
                     .unwrap();
                 (resource, source, lease)
             };
-            let continuation = PendingContinuationId::new(3).unwrap();
-            driver
-                .try_register_continuation(continuation, source)
-                .unwrap();
             driver
                 .try_spawn_io_task(TaskMetadata::new(source, IoTaskKind::Transport), async move {
                     let _lease = lease;
@@ -2420,10 +1809,6 @@ mod tests {
                     .await?;
             }
             assert_eq!(
-                driver.take_continuation_outcome(continuation),
-                Some(ContinuationOutcome::Failed(ContinuationFailure::Stale))
-            );
-            assert_eq!(
                 driver
                     .io
                     .resources
@@ -2436,7 +1821,7 @@ mod tests {
             struct RuntimeDropProbe {
                 drops: Rc<Cell<usize>>,
                 runtime_present: Rc<Cell<bool>>,
-                model: ModelHandle,
+                root: std::sync::Weak<CoreState>,
                 model_accesses: Rc<Cell<usize>>,
             }
             impl Drop for RuntimeDropProbe {
@@ -2449,17 +1834,17 @@ mod tests {
                         );
                     self.runtime_present
                         .set(tokio::runtime::Handle::try_current().is_ok());
-                    unsafe {
-                        self.model
-                            .with_registry(|_| {
-                                self.model_accesses
-                                    .set(
-                                        self.model_accesses
-                                            .get()
-                                            + 1,
-                                    )
-                            });
-                    }
+                    self.root
+                        .upgrade()
+                        .expect("role root dropped before its tasks")
+                        .with_registry(|_| {
+                            self.model_accesses
+                                .set(
+                                    self.model_accesses
+                                        .get()
+                                        + 1,
+                                );
+                        });
                 }
             }
 
@@ -2468,16 +1853,24 @@ mod tests {
             let model_accesses = Rc::new(Cell::new(0));
             let model = driver
                 .io_context()
-                .model_handle();
-            let model_address = unsafe { model.with_registry(|registry| std::ptr::from_mut(registry)) };
+                .core()
+                .handle();
+            let model_address = driver
+                .io_context()
+                .core()
+                .with_registry_mut(std::ptr::from_mut);
             driver = std::hint::black_box(driver);
             let moved_model = driver
                 .io_context()
-                .model_handle();
+                .core()
+                .handle();
             assert_eq!(model, moved_model, "driver move changed the model handle");
             assert_eq!(
                 model_address,
-                unsafe { moved_model.with_registry(|registry| std::ptr::from_mut(registry)) },
+                driver
+                    .io_context()
+                    .core()
+                    .with_registry_mut(std::ptr::from_mut),
                 "driver move changed the boxed registry address"
             );
             for model_id in [94, 95] {
@@ -2504,7 +1897,10 @@ mod tests {
                 let probe = RuntimeDropProbe {
                     drops: Rc::clone(&drops),
                     runtime_present: Rc::clone(&runtime_present),
-                    model,
+                    root: driver
+                        .io_context()
+                        .core()
+                        .cleanup_token(),
                     model_accesses: Rc::clone(&model_accesses),
                 };
                 driver

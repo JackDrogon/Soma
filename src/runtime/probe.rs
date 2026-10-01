@@ -38,7 +38,7 @@ mod imp {
     pub(crate) fn answer_request(
         _io: &mut IoContext<'_>,
         _line: &[u8],
-        _ingress: &mut Vec<u8>,
+        _release_idle_ingress: impl FnOnce(),
     ) -> Option<String> {
         None
     }
@@ -496,12 +496,16 @@ mod imp {
     /// Answer a probe request that arrived as a control line; `None` means the line
     /// is an ordinary command. A snapshot first returns the reader's spare ingress
     /// capacity so the report does not count it.
-    pub(crate) fn answer_request(io: &mut IoContext<'_>, line: &[u8], ingress: &mut Vec<u8>) -> Option<String> {
+    pub(crate) fn answer_request(
+        io: &mut IoContext<'_>,
+        line: &[u8],
+        release_idle_ingress: impl FnOnce(),
+    ) -> Option<String> {
         if !is_request(line) {
             return None;
         }
-        if is_snapshot_request(line) && ingress.is_empty() {
-            ingress.shrink_to_fit();
+        if is_snapshot_request(line) {
+            release_idle_ingress();
         }
         Some(handle_request(io, line))
     }

@@ -1,17 +1,15 @@
+use crate::app::core::CoreState;
+use crate::app::server_actions::ServerActions;
 use crate::app::server_client::server_client_remove_pane;
-use crate::app::server_fn::server_redraw_window;
-use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::events::{Notification, NotificationData, events_fire};
+use crate::events::{Events, Notification, NotificationData};
 use crate::mux::layout::layout_fix_panes;
+use crate::mux::model::{PaneKey, WindowKey};
 
-pub use crate::mux::window::{Pane, Window};
 use crate::mux::window::{
-    window_fire_pane_moved, window_pane_is_floating, window_pane_resize, window_pane_stack_remove,
-    window_pop_zoom, window_push_zoom, window_set_active_pane,
+    window_fire_pane_moved, window_pane_resize, window_pop_zoom, window_push_zoom, window_set_active_pane,
 };
 use crate::ui::screen_redraw::redraw_invalidate_scene;
-use std::ptr;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -41,247 +39,325 @@ pub static cmd_swap_pane_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_swap_pane_exec,
 };
-unsafe fn cmd_swap_pane_next_tiled_pane(w: *mut Window, mut wp: *mut Pane) -> *mut Pane {
-    while !wp.is_null() {
-        let pane = &*wp;
-        let window = &*pane.window();
-        let cell = pane
-            .layout_cell()
-            .expect("pane must have a layout cell");
-        if window
-            .layout
-            .is_tiled(cell)
-        {
-            break;
+fn tiled_neighbor(core: &CoreState, window_key: WindowKey, pane_key: PaneKey, forward: bool) -> PaneKey {
+    core.with_registry(|registry| {
+        let window = registry
+            .window(window_key)
+            .expect("target window is registered");
+        let count = window
+            .panes
+            .len();
+        let start = window
+            .panes
+            .iter()
+            .position(|&key| key == pane_key)
+            .expect("target pane is in window");
+        for distance in 1..=count {
+            let index = if forward {
+                (start + distance) % count
+            } else {
+                (start + count - distance) % count
+            };
+            let key = window.panes[index];
+            let pane = registry
+                .pane(key)
+                .expect("window pane is registered");
+            let cell = pane
+                .layout_cell()
+                .expect("pane must have a layout cell");
+            if window
+                .layout
+                .is_tiled(cell)
+            {
+                return key;
+            }
         }
-        wp = crate::mux::window::window_pane_next(w, wp);
-    }
-    return wp;
+        unreachable!("the nonfloating target is a tiled pane")
+    })
 }
-unsafe fn cmd_swap_pane_prev_tiled_pane(w: *mut Window, mut wp: *mut Pane) -> *mut Pane {
-    while !wp.is_null() {
-        let pane = &*wp;
-        let window = &*pane.window();
-        let cell = pane
-            .layout_cell()
-            .expect("pane must have a layout cell");
-        if window
-            .layout
-            .is_tiled(cell)
-        {
-            break;
-        }
-        wp = crate::mux::window::window_pane_previous(w, wp);
-    }
-    return wp;
-}
-unsafe fn cmd_swap_pane_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain live for the command execution.
-    let arguments = &*cmd_get_args((&raw const *command).cast_mut());
+fn cmd_swap_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
+    let core = ctx.core();
     let source = ctx.source();
     let target = ctx.target();
-    let mut src_w: *mut Window = ptr::null_mut();
-    let mut dst_w: *mut Window = ptr::null_mut();
-    let mut tmp_wp: *mut Pane = ptr::null_mut();
-    let mut src_wp: *mut Pane = ptr::null_mut();
-    let mut dst_wp: *mut Pane = ptr::null_mut();
-    let mut source_cell = None;
-    let mut destination_cell = None;
-    let mut sx: u32 = 0;
-    let mut sy: u32 = 0;
-    let mut xoff: u32 = 0;
-    let mut yoff: u32 = 0;
-    let mut src_idx: i32 = 0;
-    let mut dst_idx: i32 = 0;
-    let target_winlink_pointer = target.winlink();
-    let target_winlink = &*target_winlink_pointer;
-    dst_w = target_winlink.window();
-    dst_wp = target.pane();
-    dst_idx = target_winlink.idx;
-    let source_winlink_pointer = source.winlink();
-    let source_winlink = &*source_winlink_pointer;
-    src_w = source_winlink.window();
-    src_wp = source.pane();
-    src_idx = source_winlink.idx;
-    let source_modal = {
-        let source_window = &*src_w;
-        source_window.modal()
-    };
-    let destination_modal = {
-        let destination_window = &*dst_w;
-        destination_window.modal()
-    };
-    if src_wp == source_modal || dst_wp == destination_modal {
+    let mut source_window = source
+        .window_key()
+        .expect("source window");
+    let destination_window = target
+        .window_key()
+        .expect("destination window");
+    let mut source_pane = source
+        .pane_key()
+        .expect("source pane");
+    let destination_pane = target
+        .pane_key()
+        .expect("destination pane");
+    let (source_index, destination_index, modal) = core.with_registry(|registry| {
+        let source_window = registry
+            .window(source_window)
+            .expect("source window");
+        let destination_window = registry
+            .window(destination_window)
+            .expect("destination window");
+        (
+            registry
+                .winlink(
+                    source
+                        .winlink_key()
+                        .expect("source winlink"),
+                )
+                .expect("source winlink")
+                .idx,
+            registry
+                .winlink(
+                    target
+                        .winlink_key()
+                        .expect("destination winlink"),
+                )
+                .expect("destination winlink")
+                .idx,
+            source_window.modal_key() == Some(source_pane)
+                || destination_window.modal_key() == Some(destination_pane),
+        )
+    });
+    if modal {
         ctx.error_fmt(|message| message.bytes(b"pane is modal"));
         return Err(CmdError);
     }
-    if window_push_zoom(dst_w, 0 as i32, i32::from(arguments.flag_count(b'Z') != 0)) != 0 {
-        server_redraw_window(dst_w);
+    let actions = ServerActions::new(core);
+    if window_push_zoom(core, destination_window, false, arguments.flag_count(b'Z') != 0) {
+        actions.redraw_window(destination_window);
     }
-    if arguments.flag_count(b'D') != 0 {
-        if window_pane_is_floating(dst_wp) != 0 {
-            ctx.error_fmt(|message| message.bytes(b"cannot swap down on floating pane"));
+    if arguments.flag_count(b'D') != 0 || arguments.flag_count(b'U') != 0 {
+        let forward = arguments.flag_count(b'D') != 0;
+        let floating = core.with_registry(|registry| {
+            let pane = registry
+                .pane(destination_pane)
+                .expect("destination pane");
+            let window = registry
+                .window(destination_window)
+                .expect("destination window");
+            pane.is_floating(&window.layout)
+        });
+        if floating {
+            ctx.error_fmt(|message| {
+                message.bytes(if forward {
+                    b"cannot swap down on floating pane"
+                } else {
+                    b"cannot swap up on floating pane"
+                })
+            });
             return Err(CmdError);
         }
-        src_w = dst_w;
-        src_wp = crate::mux::window::window_pane_next(dst_w, dst_wp);
-        src_wp = cmd_swap_pane_next_tiled_pane(dst_w, src_wp);
-        if src_wp.is_null() {
-            src_wp = crate::mux::window::window_pane_first(dst_w);
-            src_wp = cmd_swap_pane_next_tiled_pane(dst_w, src_wp);
-        }
-    } else if arguments.flag_count(b'U') != 0 {
-        if window_pane_is_floating(dst_wp) != 0 {
-            ctx.error_fmt(|message| message.bytes(b"cannot swap up on floating pane"));
-            return Err(CmdError);
-        }
-        src_w = dst_w;
-        src_wp = crate::mux::window::window_pane_previous(dst_w, dst_wp);
-        src_wp = cmd_swap_pane_prev_tiled_pane(dst_w, src_wp);
-        if src_wp.is_null() {
-            src_wp = crate::mux::window::window_pane_last(dst_w);
-            src_wp = cmd_swap_pane_prev_tiled_pane(dst_w, src_wp);
-        }
+        source_window = destination_window;
+        source_pane = tiled_neighbor(core, destination_window, destination_pane, forward);
     }
-    if src_w != dst_w && window_push_zoom(src_w, 0 as i32, i32::from(arguments.flag_count(b'Z') != 0)) != 0 {
-        server_redraw_window(src_w);
+    if source_window != destination_window
+        && window_push_zoom(core, source_window, false, arguments.flag_count(b'Z') != 0)
+    {
+        actions.redraw_window(source_window);
     }
-    if src_wp != dst_wp {
-        server_client_remove_pane(src_wp);
-        server_client_remove_pane(dst_wp);
-        let src_key = (*src_wp).model_key();
-        let dst_key = (*dst_wp).model_key();
-        let src_pane_index = (*src_w)
-            .panes
-            .iter()
-            .position(|key| *key == src_key)
-            .expect("source pane missing");
-        let dst_pane_index = (*dst_w)
-            .panes
-            .iter()
-            .position(|key| *key == dst_key)
-            .expect("target pane missing");
-        if src_w == dst_w {
-            (*src_w)
-                .panes
-                .swap(src_pane_index, dst_pane_index);
-        } else {
-            (&mut (*src_w).panes)[src_pane_index] = dst_key;
-            (&mut (*dst_w).panes)[dst_pane_index] = src_key;
-        }
-        let src_z_index = (*src_w)
-            .z_order
-            .iter()
-            .position(|key| *key == src_key)
-            .expect("source z entry missing");
-        let dst_z_index = (*dst_w)
-            .z_order
-            .iter()
-            .position(|key| *key == dst_key)
-            .expect("target z entry missing");
-        if src_w == dst_w {
-            (*src_w)
-                .z_order
-                .swap(src_z_index, dst_z_index);
-        } else {
-            (&mut (*src_w).z_order)[src_z_index] = dst_key;
-            (&mut (*dst_w).z_order)[dst_z_index] = src_key;
-        }
-        source_cell = (*src_wp).layout_cell();
-        destination_cell = (*dst_wp).layout_cell();
-        (*src_wp).set_window(&*dst_w);
-        (*src_wp)
-            .flags
-            .insert(crate::mux::window::PaneFlags::STYLECHANGED | crate::mux::window::PaneFlags::THEMECHANGED);
-        (*dst_wp).set_window(&*src_w);
-        (*dst_wp)
-            .flags
-            .insert(crate::mux::window::PaneFlags::STYLECHANGED | crate::mux::window::PaneFlags::THEMECHANGED);
-        (*dst_wp).set_layout_cell(source_cell);
-        if let Some(cell) = source_cell {
-            (*src_w)
-                .layout
-                .set_pane(cell, Some(dst_key));
-        }
-        (*src_wp).set_layout_cell(destination_cell);
-        if let Some(cell) = destination_cell {
-            (*dst_w)
-                .layout
-                .set_pane(cell, Some(src_key));
-        }
-        sx = (*src_wp).sx;
-        sy = (*src_wp).sy;
-        xoff = (*src_wp).xoff as u32;
-        yoff = (*src_wp).yoff as u32;
-        (*src_wp).xoff = (*dst_wp).xoff;
-        (*src_wp).yoff = (*dst_wp).yoff;
-        window_pane_resize(src_wp, (*dst_wp).sx, (*dst_wp).sy);
-        (*dst_wp).xoff = xoff as i32;
-        (*dst_wp).yoff = yoff as i32;
-        window_pane_resize(dst_wp, sx, sy);
+    if source_pane != destination_pane {
+        let (source_id, destination_id) = core.with_registry(|registry| {
+            (
+                registry
+                    .pane(source_pane)
+                    .expect("source pane")
+                    .id,
+                registry
+                    .pane(destination_pane)
+                    .expect("destination pane")
+                    .id,
+            )
+        });
+        server_client_remove_pane(core, source_id);
+        server_client_remove_pane(core, destination_id);
+
+        // Commit membership and layout cells before resize and focus callbacks.
+        let (source_size, destination_size, source_position) = core.with_registry_mut(|registry| {
+            let source = registry
+                .pane(source_pane)
+                .expect("source pane");
+            let source_cell = source.layout_cell();
+            let source_position = (source.xoff, source.yoff);
+            let source_size = crate::geometry::Size {
+                width: source.sx,
+                height: source.sy,
+            };
+            let destination = registry
+                .pane(destination_pane)
+                .expect("destination pane");
+            let destination_cell = destination.layout_cell();
+            let destination_position = (destination.xoff, destination.yoff);
+            let destination_size = crate::geometry::Size {
+                width: destination.sx,
+                height: destination.sy,
+            };
+
+            for (window_key, from, to) in [
+                (source_window, source_pane, destination_pane),
+                (destination_window, destination_pane, source_pane),
+            ] {
+                let window = registry
+                    .window_mut(window_key)
+                    .expect("swap window");
+                for order in [&mut window.panes, &mut window.z_order] {
+                    let index = order
+                        .iter()
+                        .position(|&key| key == from)
+                        .expect("ordered swap pane");
+                    if source_window == destination_window {
+                        let other = order
+                            .iter()
+                            .position(|&key| key == to)
+                            .expect("ordered swap pane");
+                        order.swap(index, other);
+                    } else {
+                        order[index] = to;
+                    }
+                }
+                if source_window == destination_window {
+                    break;
+                }
+            }
+            let changed =
+                crate::mux::window::PaneFlags::STYLECHANGED | crate::mux::window::PaneFlags::THEMECHANGED;
+            let source = registry
+                .pane_mut(source_pane)
+                .expect("source pane");
+            source.window = Some(destination_window);
+            source
+                .flags
+                .insert(changed);
+            source.set_layout_cell(destination_cell);
+            (source.xoff, source.yoff) = destination_position;
+            let destination = registry
+                .pane_mut(destination_pane)
+                .expect("destination pane");
+            destination.window = Some(source_window);
+            destination
+                .flags
+                .insert(changed);
+            destination.set_layout_cell(source_cell);
+            if let Some(cell) = source_cell {
+                registry
+                    .window_mut(source_window)
+                    .expect("source window")
+                    .layout
+                    .set_pane(cell, Some(destination_pane));
+            }
+            if let Some(cell) = destination_cell {
+                registry
+                    .window_mut(destination_window)
+                    .expect("destination window")
+                    .layout
+                    .set_pane(cell, Some(source_pane));
+            }
+            (source_size, destination_size, source_position)
+        });
+        window_pane_resize(core, source_pane, destination_size);
+        core.with_registry_mut(|registry| {
+            let destination = registry
+                .pane_mut(destination_pane)
+                .expect("destination pane");
+            (destination.xoff, destination.yoff) = source_position;
+        });
+        window_pane_resize(core, destination_pane, source_size);
         if arguments.flag_count(b'd') == 0 {
-            if src_w != dst_w {
-                window_set_active_pane(src_w, dst_wp, 1 as i32);
-                window_set_active_pane(dst_w, src_wp, 1 as i32);
-            } else {
-                tmp_wp = dst_wp;
-                window_set_active_pane(src_w, tmp_wp, 1 as i32);
+            window_set_active_pane(core, source_window, destination_pane, true);
+            if source_window != destination_window {
+                window_set_active_pane(core, destination_window, source_pane, true);
             }
         } else {
-            let source_active = {
-                let source_window = &*src_w;
-                source_window.active()
-            };
-            if source_active == src_wp {
-                window_set_active_pane(src_w, dst_wp, 1 as i32);
+            // The second check observes the first selection, including a same-window swap.
+            for (window, previous, replacement) in [
+                (source_window, source_pane, destination_pane),
+                (destination_window, destination_pane, source_pane),
+            ] {
+                let active = core.with_registry(|registry| {
+                    registry
+                        .window(window)
+                        .expect("swap window")
+                        .active_key()
+                });
+                if active == Some(previous) {
+                    window_set_active_pane(core, window, replacement, true);
+                }
             }
-            let destination_active = {
-                let destination_window = &*dst_w;
-                destination_window.active()
-            };
-            if destination_active == dst_wp {
-                window_set_active_pane(dst_w, src_wp, 1 as i32);
+        }
+        if source_window != destination_window {
+            core.with_registry_mut(|registry| {
+                let mut windows = registry.window_registry_mut();
+                windows.remove_pane_history(source_window, source_pane);
+                windows.remove_pane_history(destination_window, destination_pane);
+            });
+            // Reading pane-colours has no callback; retain the existing application overrides while changing parents.
+            for pane in [source_pane, destination_pane] {
+                let mut palette = core.with_registry_mut(|registry| {
+                    std::mem::take(
+                        &mut registry
+                            .pane_mut(pane)
+                            .expect("moved pane")
+                            .palette,
+                    )
+                });
+                palette.update_from_options(core, crate::config::options::OptionOwner::Pane(pane));
+                core.with_registry_mut(|registry| {
+                    registry
+                        .pane_mut(pane)
+                        .expect("moved pane")
+                        .palette = palette
+                });
             }
+            layout_fix_panes(core, source_window, None);
+            core.with_registry_mut(|registry| {
+                redraw_invalidate_scene(
+                    registry
+                        .window_mut(source_window)
+                        .expect("source window"),
+                )
+            });
+            actions.redraw_window(source_window);
         }
-        if src_w != dst_w {
-            window_pane_stack_remove(&raw mut (*src_w).last_panes, src_wp);
-            window_pane_stack_remove(&raw mut (*dst_w).last_panes, dst_wp);
-            (*src_wp)
-                .palette
-                .update_from_options(
-                    ctx.core(),
-                    crate::config::options::OptionOwner::Pane((*src_wp).model_key()),
-                );
-            (*dst_wp)
-                .palette
-                .update_from_options(
-                    ctx.core(),
-                    crate::config::options::OptionOwner::Pane((*dst_wp).model_key()),
-                );
-            layout_fix_panes(&mut *src_w, None);
-            redraw_invalidate_scene(src_w);
-            server_redraw_window(src_w);
+        layout_fix_panes(core, destination_window, None);
+        core.with_registry_mut(|registry| {
+            redraw_invalidate_scene(
+                registry
+                    .window_mut(destination_window)
+                    .expect("destination window"),
+            )
+        });
+        actions.redraw_window(destination_window);
+        if source_window != destination_window {
+            window_fire_pane_moved(
+                core,
+                source_pane,
+                source_window,
+                source_index,
+                destination_window,
+                destination_index,
+            );
+            window_fire_pane_moved(
+                core,
+                destination_pane,
+                destination_window,
+                destination_index,
+                source_window,
+                source_index,
+            );
         }
-        layout_fix_panes(&mut *dst_w, None);
-        redraw_invalidate_scene(dst_w);
-        server_redraw_window(dst_w);
-        if src_w != dst_w {
-            window_fire_pane_moved(src_wp, src_w, src_idx, dst_w, dst_idx);
-            window_fire_pane_moved(dst_wp, dst_w, dst_idx, src_w, src_idx);
-        }
-        events_fire(Notification::WindowLayoutChanged(NotificationData::for_window(&mut *src_w)));
-        if src_w != dst_w {
-            events_fire(Notification::WindowLayoutChanged(NotificationData::for_window(&mut *dst_w)));
+        Events::new(core)
+            .fire(Notification::WindowLayoutChanged(NotificationData::for_window(core, source_window)));
+        if source_window != destination_window {
+            Events::new(core)
+                .fire(Notification::WindowLayoutChanged(NotificationData::for_window(core, destination_window)));
         }
     }
-    if window_pop_zoom(src_w) != 0 {
-        server_redraw_window(src_w);
+    if window_pop_zoom(core, source_window) {
+        actions.redraw_window(source_window);
     }
-    if src_w != dst_w && window_pop_zoom(dst_w) != 0 {
-        server_redraw_window(dst_w);
+    if source_window != destination_window && window_pop_zoom(core, destination_window) {
+        actions.redraw_window(destination_window);
     }
     Ok(CmdFlow::Normal)
 }

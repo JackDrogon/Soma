@@ -1,24 +1,110 @@
-use super::colours::tty_map_theme_colour;
 use super::*;
+use crate::geometry::Point;
 
-pub(super) unsafe fn tty_force_cursor_colour(tty: *mut Tty, colour: Colour) {
+/// Inclusive terminal scroll-region and horizontal-margin bounds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct TtyRegion {
+    pub(super) upper: u32,
+    pub(super) lower: u32,
+    pub(super) left: u32,
+    pub(super) right: u32,
+}
+
+/// Cursor appearance and region state last sent to the outer terminal.
+pub(super) struct TtyCursor {
+    row: Option<u32>,
+    style: CursorStyle,
+    colour: Colour,
+    region: TtyRegion,
+}
+
+impl TtyCursor {
+    pub(super) fn new() -> Self {
+        Self {
+            row: None,
+            style: CursorStyle::Default,
+            colour: Colour::Unset,
+            region: TtyRegion::default(),
+        }
+    }
+
+    pub(super) fn row(&self) -> Option<u32> {
+        self.row
+    }
+
+    pub(super) fn set_row(&mut self, row: Option<u32>) {
+        self.row = row;
+    }
+
+    pub(super) fn style(&self) -> CursorStyle {
+        self.style
+    }
+
+    pub(super) fn colour(&self) -> Colour {
+        self.colour
+    }
+
+    pub(super) fn set_style(&mut self, style: CursorStyle) {
+        self.style = style;
+    }
+
+    pub(super) fn set_colour(&mut self, colour: Colour) {
+        self.colour = colour;
+    }
+
+    pub(super) fn region(&self) -> TtyRegion {
+        self.region
+    }
+
+    pub(super) fn set_region(&mut self, upper: u32, lower: u32) {
+        self.region
+            .upper = upper;
+        self.region
+            .lower = lower;
+    }
+
+    pub(super) fn set_margins(&mut self, left: u32, right: u32) {
+        self.region
+            .left = left;
+        self.region
+            .right = right;
+    }
+
+    pub(super) fn invalidate_region(&mut self) {
+        self.region = TtyRegion {
+            upper: u32::MAX,
+            lower: u32::MAX,
+            left: u32::MAX,
+            right: u32::MAX,
+        };
+    }
+}
+
+pub(super) fn tty_force_cursor_colour_output(tty: &mut Tty, out: &mut TtyOutputContext<'_>, colour: Colour) {
     // Unset and the default colours have no RGB value, so they reset the
     // cursor colour.
-    let rgb = tty_map_theme_colour(tty, colour).to_rgb();
+    let rgb = out
+        .map_theme_colour(colour)
+        .to_rgb();
     let colour = rgb.map_or(Colour::Unset, |(r, g, b)| Colour::Rgb(r, g, b));
-    if colour == (*tty).cursor_colour {
+    if colour
+        == tty
+            .cursor
+            .colour()
+    {
         return;
     }
     if let Some((r, g, b)) = rgb {
-        let spec = CString::new(format!("rgb:{r:02x}/{g:02x}/{b:02x}")).expect("a colour spec has no NUL");
-        tty_putcode_s(tty, TtyCode::TTYC_CS, spec.as_ptr());
+        let spec = format!("rgb:{r:02x}/{g:02x}/{b:02x}");
+        tty.put_code_s(out, TtyCode::TTYC_CS, spec.as_bytes());
     } else {
-        tty_putcode(tty, TtyCode::TTYC_CR);
+        tty.put_code(out, TtyCode::TTYC_CR);
     }
-    (*tty).cursor_colour = colour;
+    tty.cursor
+        .set_colour(colour);
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TtyScreenMode {
     pub(crate) cursor_style: CursorStyle,
     pub(crate) default_cursor_style: CursorStyle,
@@ -42,7 +128,12 @@ impl From<&Screen> for TtyScreenMode {
 /// Brings the terminal's cursor colour, visibility, style and blinking in
 /// line with `mode` and an optional screen mode snapshot.
 /// Returns `mode` with blinking as it now is.
-unsafe fn tty_update_cursor(tty: *mut Tty, mode: ScreenMode, screen: Option<TtyScreenMode>) -> ScreenMode {
+fn tty_update_cursor(
+    tty: &mut Tty,
+    out: &mut TtyOutputContext<'_>,
+    mode: ScreenMode,
+    screen: Option<TtyScreenMode>,
+) -> ScreenMode {
     let mut cursor_mode = mode;
     if let Some(screen) = screen {
         let colour = if screen.cursor_colour == Colour::Unset {
@@ -50,14 +141,14 @@ unsafe fn tty_update_cursor(tty: *mut Tty, mode: ScreenMode, screen: Option<TtyS
         } else {
             screen.cursor_colour
         };
-        tty_force_cursor_colour(tty, colour);
+        tty_force_cursor_colour_output(tty, out, colour);
     }
     if !cursor_mode.contains(ScreenMode::CURSOR) {
-        if (*tty)
+        if tty
             .mode
             .contains(ScreenMode::CURSOR)
         {
-            tty_putcode(tty, TtyCode::TTYC_CIVIS);
+            tty.put_code(out, TtyCode::TTYC_CIVIS);
         }
         return cursor_mode;
     }
@@ -65,7 +156,9 @@ unsafe fn tty_update_cursor(tty: *mut Tty, mode: ScreenMode, screen: Option<TtyS
     // A screen with the default style uses its default style and, unless
     // blinking was set explicitly, its default blinking.
     let style = match screen {
-        None => (*tty).cursor_style,
+        None => tty
+            .cursor
+            .style(),
         Some(screen) if screen.cursor_style != CursorStyle::Default => screen.cursor_style,
         Some(screen) => {
             if !cursor_mode.contains(ScreenMode::CURSOR_BLINKING_SET) {
@@ -79,26 +172,40 @@ unsafe fn tty_update_cursor(tty: *mut Tty, mode: ScreenMode, screen: Option<TtyS
             screen.default_cursor_style
         }
     };
-    let changed = cursor_mode ^ (*tty).mode;
-    if !changed.intersects(ScreenMode::CURSOR_MODES) && style == (*tty).cursor_style {
+    let changed = cursor_mode ^ tty.mode;
+    if !changed.intersects(ScreenMode::CURSOR_MODES)
+        && style
+            == tty
+                .cursor
+                .style()
+    {
         return cursor_mode;
     }
 
-    tty_putcode(tty, TtyCode::TTYC_CNORM);
+    tty.put_code(out, TtyCode::TTYC_CNORM);
     let blinking = cursor_mode.contains(ScreenMode::CURSOR_BLINKING);
-    let term = (*tty).term();
+    let has_reset_style = tty
+        .term()
+        .has(TtyCode::TTYC_SE);
+    let has_set_style = tty
+        .term()
+        .has(TtyCode::TTYC_SS);
     // DECSCUSR shapes: each style is blinking N or steady N + 1.
     let shape = match style {
         CursorStyle::Default => {
-            if (*tty).cursor_style != CursorStyle::Default {
-                if term.has(TtyCode::TTYC_SE) {
-                    tty_putcode(tty, TtyCode::TTYC_SE);
+            if tty
+                .cursor
+                .style()
+                != CursorStyle::Default
+            {
+                if has_reset_style {
+                    tty.put_code(out, TtyCode::TTYC_SE);
                 } else {
-                    tty_putcode_i(tty, TtyCode::TTYC_SS, 0);
+                    tty.put_code_i(out, TtyCode::TTYC_SS, 0);
                 }
             }
             if cursor_mode.intersects(ScreenMode::CURSOR_BLINKING | ScreenMode::CURSOR_VERY_VISIBLE) {
-                tty_putcode(tty, TtyCode::TTYC_CVVIS);
+                tty.put_code(out, TtyCode::TTYC_CVVIS);
             }
             None
         }
@@ -107,180 +214,199 @@ unsafe fn tty_update_cursor(tty: *mut Tty, mode: ScreenMode, screen: Option<TtyS
         CursorStyle::Bar => Some(5),
     };
     if let Some(blinking_shape) = shape {
-        if term.has(TtyCode::TTYC_SS) {
+        if has_set_style {
             let shape = if blinking { blinking_shape } else { blinking_shape + 1 };
-            tty_putcode_i(tty, TtyCode::TTYC_SS, shape);
+            tty.put_code_i(out, TtyCode::TTYC_SS, shape);
         } else if blinking {
-            tty_putcode(tty, TtyCode::TTYC_CVVIS);
+            tty.put_code(out, TtyCode::TTYC_CVVIS);
         }
     }
-    (*tty).cursor_style = style;
+    tty.cursor
+        .set_style(style);
     cursor_mode
 }
 
-/// Puts the terminal in `mode` for screen `s`: the cursor, then the mouse
-/// reporting modes that changed.
-pub unsafe fn tty_update_mode(tty: *mut Tty, mode: ScreenMode, s: *mut Screen) {
-    let screen = s
-        .as_ref()
-        .map(TtyScreenMode::from);
-    tty_update_mode_with_screen(tty, mode, screen);
-}
-
-pub(crate) unsafe fn tty_update_mode_with_screen(
-    tty: *mut Tty,
+pub(super) fn tty_update_mode_output(
+    tty: &mut Tty,
+    out: &mut TtyOutputContext<'_>,
     mut mode: ScreenMode,
     screen: Option<TtyScreenMode>,
 ) {
-    if (*tty)
+    if tty
         .flags
         .contains(TtyFlags::NO_CURSOR)
     {
         mode.remove(ScreenMode::CURSOR);
     }
-    let blinking = tty_update_cursor(tty, mode, screen).contains(ScreenMode::CURSOR_BLINKING);
+    let blinking = tty_update_cursor(tty, out, mode, screen).contains(ScreenMode::CURSOR_BLINKING);
     mode.set(ScreenMode::CURSOR_BLINKING, blinking);
-    let changed = mode ^ (*tty).mode;
+    let changed = mode ^ tty.mode;
     if !changed.is_empty() {
-        let client_name = (&*tty).client_name();
-        crate::log_debug!("{}: current mode {}", LogBytes(&client_name), (*tty).mode);
-        crate::log_debug!("{}: setting mode {mode}", LogBytes(&client_name));
+        crate::log_debug!("{}: current mode {}", LogBytes(out.name()), tty.mode);
+        crate::log_debug!("{}: setting mode {mode}", LogBytes(out.name()));
     }
-    let term = (*tty).term();
-    if changed.intersects(ScreenMode::ALL_MOUSE_MODES) && term.has(TtyCode::TTYC_KMOUS) {
-        tty_put_bytes(tty, b"\x1B[?1006l\x1B[?1000l\x1B[?1002l\x1B[?1003l");
+    if changed.intersects(ScreenMode::ALL_MOUSE_MODES)
+        && tty
+            .term()
+            .has(TtyCode::TTYC_KMOUS)
+    {
+        tty.put_bytes(out, b"\x1B[?1006l\x1B[?1000l\x1B[?1002l\x1B[?1003l");
         if mode.intersects(ScreenMode::ALL_MOUSE_MODES) {
-            tty_put_bytes(tty, b"\x1B[?1006h");
+            tty.put_bytes(out, b"\x1B[?1006h");
         }
         if mode.contains(ScreenMode::MOUSE_ALL) {
-            tty_put_bytes(tty, b"\x1B[?1000h\x1B[?1002h\x1B[?1003h");
+            tty.put_bytes(out, b"\x1B[?1000h\x1B[?1002h\x1B[?1003h");
         } else if mode.contains(ScreenMode::MOUSE_BUTTON) {
-            tty_put_bytes(tty, b"\x1B[?1000h\x1B[?1002h");
+            tty.put_bytes(out, b"\x1B[?1000h\x1B[?1002h");
         } else if mode.contains(ScreenMode::MOUSE_STANDARD) {
-            tty_put_bytes(tty, b"\x1B[?1000h");
+            tty.put_bytes(out, b"\x1B[?1000h");
         }
     }
-    (*tty).mode = mode;
+    tty.mode = mode;
 }
 
-/// Returns the terminal to the default cell, with SGR 0 if anything was set.
-pub unsafe fn tty_reset(tty: *mut Tty) {
-    let cell = &raw mut (*tty).cell;
-    if *cell != grid_default_cell {
-        if (*cell)
+pub(super) fn tty_reset_output(tty: &mut Tty, out: &mut TtyOutputContext<'_>) {
+    let cell = *tty
+        .attributes
+        .current();
+    if cell != grid_default_cell {
+        if cell
             .link
             .is_some()
         {
-            tty_putcode_ss(tty, TtyCode::TTYC_HLS, c"".as_ptr(), c"".as_ptr());
+            tty.put_code_ss(out, TtyCode::TTYC_HLS, b"", b"");
         }
-        if (*cell)
+        if cell
             .attributes
             .contains(CellAttributes::CHARSET)
-            && tty_acs_needed(tty)
+            && crate::terminal::tty_acs::tty_acs_needed_for(tty, out.flags())
         {
-            tty_putcode(tty, TtyCode::TTYC_RMACS);
+            tty.put_code(out, TtyCode::TTYC_RMACS);
         }
-        tty_putcode(tty, TtyCode::TTYC_SGR0);
-        *cell = grid_default_cell;
+        tty.put_code(out, TtyCode::TTYC_SGR0);
+        *tty.attributes
+            .current_mut() = grid_default_cell;
     }
-    (*tty).last_cell = grid_default_cell;
+    tty.attributes
+        .remember(grid_default_cell);
 }
 
-/// Forgets what is known about the terminal's cell, cursor, region and modes;
-/// a started terminal is reset to known ones.
-pub unsafe fn tty_invalidate(tty: *mut Tty) {
-    (*tty).cell = grid_default_cell;
-    (*tty).last_cell = grid_default_cell;
-    (*tty).cursor_x = None;
-    (*tty).cursor_y = None;
-    (*tty).scroll_upper = u32::MAX;
-    (*tty).scroll_left = u32::MAX;
-    (*tty).scroll_lower = u32::MAX;
-    (*tty).scroll_right = u32::MAX;
-    if !(*tty)
+fn invalidate_cache(tty: &mut Tty) {
+    tty.attributes
+        .invalidate();
+    tty.cursor_x = None;
+    tty.cursor
+        .set_row(None);
+    tty.cursor
+        .invalidate_region();
+}
+
+pub(super) fn tty_invalidate_output(tty: &mut Tty, out: &mut TtyOutputContext<'_>) {
+    invalidate_cache(tty);
+    if !tty
         .flags
         .contains(TtyFlags::STARTED)
     {
-        (*tty).mode = ScreenMode::CURSOR;
+        tty.mode = ScreenMode::CURSOR;
         return;
     }
-    let terminal = &*tty;
-    let term = terminal.term();
-    if term
+    if tty
+        .term()
         .flags
         .contains(TermFlags::DECSLRM)
     {
-        tty_putcode(tty, TtyCode::TTYC_ENMG);
+        tty.put_code(out, TtyCode::TTYC_ENMG);
     }
-    tty_putcode(tty, TtyCode::TTYC_SGR0);
-    (*tty).mode = ScreenMode::ALL_MODES;
-    tty_update_mode(tty, ScreenMode::CURSOR, ptr::null_mut());
-    tty_cursor(tty, 0, 0);
-    tty_region_off(tty);
-    tty_margin_off(tty);
+    tty.put_code(out, TtyCode::TTYC_SGR0);
+    tty.mode = ScreenMode::ALL_MODES;
+    tty_update_mode_output(tty, out, ScreenMode::CURSOR, None);
+    tty_cursor_output(tty, out, 0, 0);
+    tty_region_off_output(tty, out);
+    tty_margin_off_output(tty, out);
 }
 
-/// Sets the scroll region to the whole terminal.
-pub unsafe fn tty_region_off(tty: *mut Tty) {
-    if let Some(last_row) = (*tty).last_row() {
-        tty_region(tty, 0, last_row);
-    }
-}
-
-/// Sets the scroll region to rows `upper` to `lower` of the target region.
-pub(super) unsafe fn tty_region_pane(tty: *mut Tty, ctx: *const TtyCommandContext, upper: u32, lower: u32) {
-    if let (Some(upper), Some(lower)) = ((*ctx).terminal_y(upper), (*ctx).terminal_y(lower)) {
-        tty_region(tty, upper, lower);
+pub(super) fn tty_region_off_output(tty: &mut Tty, out: &mut TtyOutputContext<'_>) {
+    if let Some(last_row) = tty.last_row() {
+        tty_region_output(tty, out, 0, last_row);
     }
 }
 
-/// Sets the scroll region to rows `upper` to `lower`; the cursor is unknown
-/// afterwards.
-pub(super) unsafe fn tty_region(tty: *mut Tty, upper: u32, lower: u32) {
-    if (*tty).scroll_lower == lower && (*tty).scroll_upper == upper {
+pub(super) fn tty_region_pane_output(
+    tty: &mut Tty,
+    out: &mut TtyOutputContext<'_>,
+    context: &TtyCommandContext,
+    upper: u32,
+    lower: u32,
+) {
+    if let (Some(upper), Some(lower)) = (context.terminal_y(upper), context.terminal_y(lower)) {
+        tty_region_output(tty, out, upper, lower);
+    }
+}
+
+pub(super) fn tty_region_output(tty: &mut Tty, out: &mut TtyOutputContext<'_>, upper: u32, lower: u32) {
+    let region = tty
+        .cursor
+        .region();
+    if region.lower == lower && region.upper == upper {
         return;
     }
-    let term = (*tty).term();
-    if !term.has(TtyCode::TTYC_CSR) {
+    if !tty
+        .term()
+        .has(TtyCode::TTYC_CSR)
+    {
         return;
     }
-    (*tty).scroll_upper = upper;
-    (*tty).scroll_lower = lower;
+    tty.cursor
+        .set_region(upper, lower);
     // Some terminals wrap a cursor past the last column when the region is
     // set, so move it back first.
-    if (*tty)
+    if tty
         .cursor_x
-        .is_none_or(|x| x >= (*tty).width)
+        .is_none_or(|x| x >= tty.width)
     {
-        let y = (*tty)
-            .cursor_y
+        let y = tty
+            .cursor
+            .row()
             .unwrap_or(0);
-        tty_cursor(tty, 0, y);
+        tty_cursor_output(tty, out, 0, y);
     }
-    tty_putcode_ii(tty, TtyCode::TTYC_CSR, upper as i32, lower as i32);
-    (*tty).cursor_x = None;
-    (*tty).cursor_y = None;
+    tty.put_code_ii(out, TtyCode::TTYC_CSR, upper as i32, lower as i32);
+    tty.cursor_x = None;
+    tty.cursor
+        .set_row(None);
 }
 
-/// Sets the margins to the whole terminal.
-pub unsafe fn tty_margin_off(tty: *mut Tty) {
-    if let Some(last_column) = (*tty).last_column() {
-        tty_margin(tty, 0, last_column);
+pub(super) fn tty_margin_off_output(tty: &mut Tty, out: &mut TtyOutputContext<'_>) {
+    if let Some(last_column) = tty.last_column() {
+        tty_margin_output(tty, out, 0, last_column);
     }
 }
 
-/// Sets the margins to the target region's columns that the terminal shows.
-pub(super) unsafe fn tty_margin_pane(tty: *mut Tty, ctx: *const TtyCommandContext) {
-    let (left, right) = pane_margin_bounds(&*ctx);
-    tty_margin(tty, left, right);
+pub(super) fn tty_margin_pane_output(
+    tty: &mut Tty,
+    out: &mut TtyOutputContext<'_>,
+    context: &TtyCommandContext,
+) {
+    let (left, right) = pane_margin_bounds(context);
+    tty_margin_output(tty, out, left, right);
 }
 
 /// The margins of a pane after clipping its signed offset to the visible window.
-pub(super) fn pane_margin_bounds(ctx: &TtyCommandContext) -> (u32, u32) {
-    let offset = ctx.offset_x - ctx.visible_x as i32;
+pub(super) fn pane_margin_bounds(context: &TtyCommandContext) -> (u32, u32) {
+    let offset = context
+        .terminal_offset()
+        .x
+        - context
+            .visible_rect()
+            .origin
+            .x as i32;
     let left = offset;
-    let right = offset + ctx.width as i32 - 1;
-    let widest = ctx.visible_width as i32;
+    let right = offset
+        + context
+            .size()
+            .width as i32
+        - 1;
+    let widest = context.visible_width as i32;
     let clamp = |column: i32| {
         column
             .max(0)
@@ -289,91 +415,79 @@ pub(super) fn pane_margin_bounds(ctx: &TtyCommandContext) -> (u32, u32) {
     (clamp(left), clamp(right))
 }
 
-/// Sets the left and right margins when the terminal has them; the cursor is
-/// unknown afterwards.
-pub(super) unsafe fn tty_margin(tty: *mut Tty, left: u32, right: u32) {
-    let terminal = &*tty;
-    let term = terminal.term();
-    if !term
+pub(super) fn tty_margin_output(tty: &mut Tty, out: &mut TtyOutputContext<'_>, left: u32, right: u32) {
+    if !tty
+        .term()
         .flags
         .contains(TermFlags::DECSLRM)
     {
         return;
     }
-    if (*tty).scroll_left == left && (*tty).scroll_right == right {
+    let region = tty
+        .cursor
+        .region();
+    if region.left == left && region.right == right {
         return;
     }
-    tty_putcode_ii(tty, TtyCode::TTYC_CSR, (*tty).scroll_upper as i32, (*tty).scroll_lower as i32);
-    (*tty).scroll_left = left;
-    (*tty).scroll_right = right;
-    if left == 0 && Some(right) == (*tty).last_column() {
-        tty_putcode(tty, TtyCode::TTYC_CLMG);
+    tty.put_code_ii(out, TtyCode::TTYC_CSR, region.upper as i32, region.lower as i32);
+    tty.cursor
+        .set_margins(left, right);
+    if left == 0 && Some(right) == tty.last_column() {
+        tty.put_code(out, TtyCode::TTYC_CLMG);
     } else {
-        tty_putcode_ii(tty, TtyCode::TTYC_CMG, left as i32, right as i32);
+        tty.put_code_ii(out, TtyCode::TTYC_CMG, left as i32, right as i32);
     }
-    (*tty).cursor_x = None;
-    (*tty).cursor_y = None;
+    tty.cursor_x = None;
+    tty.cursor
+        .set_row(None);
 }
 
-/// Whether writing at `cx`,`cy` of the target will land where the terminal
-/// already is: the text continues a wrapped line and the terminal's cursor
-/// sits past the end of the line above, so it wraps there by itself.
-pub(super) unsafe fn tty_will_wrap(tty: *mut Tty, ctx: *const TtyCommandContext, cx: u32, cy: u32) -> bool {
-    let terminal = &*tty;
-    let term = terminal.term();
-    (*ctx)
-        .flags
-        .contains(TtyContextFlags::WRAPPED)
-        && (&*tty).full_width(&*ctx)
-        && !term.flags.contains(TermFlags::NO_AM)
-        && (*ctx).offset_x + cx as i32 == 0
-        && i64::from((*ctx).offset_y + cy as i32)
-            == i64::from((*tty)
-                .cursor_y
-                .map_or(0, |row| row + 1))
-        // C also treats its unknown-column sentinel as past the right edge.
-        && (*tty)
-            .cursor_x
-            .is_none_or(|x| x >= (*tty).width)
-        && (*tty).cursor_y != Some((*tty).scroll_lower)
-}
-
-/// Moves to `cx`,`cy` of the target, unless the terminal will wrap there.
-pub(super) unsafe fn tty_cursor_pane_unless_wrap(
-    tty: *mut Tty,
-    ctx: *const TtyCommandContext,
-    cx: u32,
-    cy: u32,
+pub(super) fn tty_cursor_pane_unless_wrap_output(
+    tty: &mut Tty,
+    out: &mut TtyOutputContext<'_>,
+    context: &TtyCommandContext,
+    position: Point,
 ) {
-    if !tty_will_wrap(tty, ctx, cx, cy) {
-        tty_cursor_pane(tty, ctx, cx, cy);
+    if !tty.will_wrap(context, position) {
+        tty_cursor_pane_output(tty, out, context, position);
         return;
     }
-    crate::log_debug!("tty_cursor_pane_unless_wrap: will wrap at {:?},{:?}", (*tty).cursor_x, (*tty).cursor_y);
+    crate::log_debug!(
+        "tty_cursor_pane_unless_wrap: will wrap at {:?},{:?}",
+        tty.cursor_x,
+        tty.cursor
+            .row()
+    );
 }
 
-/// Moves to `cx`,`cy` of the target region.
-pub(super) unsafe fn tty_cursor_pane(tty: *mut Tty, ctx: *const TtyCommandContext, cx: u32, cy: u32) {
-    if let (Some(x), Some(y)) = ((*ctx).terminal_x(cx), (*ctx).terminal_y(cy)) {
-        tty_cursor(tty, x, y);
+pub(super) fn tty_cursor_pane_output(
+    tty: &mut Tty,
+    out: &mut TtyOutputContext<'_>,
+    context: &TtyCommandContext,
+    position: Point,
+) {
+    if let (Some(x), Some(y)) = (context.terminal_x(position.x), context.terminal_y(position.y)) {
+        tty_cursor_output(tty, out, x, y);
     }
 }
 
-/// Moves the terminal's cursor to `cx`,`cy` with the shortest sequence the
-/// terminal has; a column past the last one is pulled back to it.
-pub unsafe fn tty_cursor(tty: *mut Tty, mut cx: u32, cy: u32) {
-    if (*tty)
+pub(super) fn tty_cursor_output(tty: &mut Tty, out: &mut TtyOutputContext<'_>, mut cx: u32, cy: u32) {
+    if tty
         .flags
         .contains(TtyFlags::BLOCK)
     {
         return;
     }
-    let (this_x, this_y) = ((*tty).cursor_x, (*tty).cursor_y);
+    let (this_x, this_y) = (
+        tty.cursor_x,
+        tty.cursor
+            .row(),
+    );
     // Already in the automatic margin space and wanted there: do not move.
-    if Some(cx) == this_x && Some(cy) == this_y && cx == (*tty).width {
+    if Some(cx) == this_x && Some(cy) == this_y && cx == tty.width {
         return;
     }
-    let Some(last_column) = (*tty).last_column() else {
+    let Some(last_column) = tty.last_column() else {
         return;
     };
     if cx > last_column {
@@ -388,11 +502,12 @@ pub unsafe fn tty_cursor(tty: *mut Tty, mut cx: u32, cy: u32) {
     // `tty_putn` from an unknown cursor (column known, row not) can still take a
     // relative path whose "next row" is row 0. Keep that quirk.
     let relative_row = this_y.unwrap_or(UNKNOWN_ROW);
-    if !matches!(this_x, Some(x) if x <= last_column && tty_cursor_relative(tty, x, relative_row, cx, cy)) {
-        tty_putcode_ii(tty, TtyCode::TTYC_CUP, cy as i32, cx as i32);
+    if !matches!(this_x, Some(x) if x <= last_column && tty_cursor_relative(tty, out, x, relative_row, cx, cy)) {
+        tty.put_code_ii(out, TtyCode::TTYC_CUP, cy as i32, cx as i32);
     }
-    (*tty).cursor_x = Some(cx);
-    (*tty).cursor_y = Some(cy);
+    tty.cursor_x = Some(cx);
+    tty.cursor
+        .set_row(Some(cy));
 }
 
 /// How C stores an outer-terminal row it does not know. Only `tty_cursor`'s
@@ -402,70 +517,83 @@ const UNKNOWN_ROW: u32 = u32::MAX;
 /// Moves the cursor from `this_x`,`this_y` (inside the line) to `cx`,`cy` with
 /// a short relative sequence; false when there is none and an absolute move
 /// is needed. `this_y` is [`UNKNOWN_ROW`] when the row is not known.
-unsafe fn tty_cursor_relative(tty: *mut Tty, this_x: u32, this_y: u32, cx: u32, cy: u32) -> bool {
-    let term = (*tty).term();
-    let has = |code| term.has(code);
-    let margins = term
+fn tty_cursor_relative(
+    tty: &mut Tty,
+    out: &mut TtyOutputContext<'_>,
+    this_x: u32,
+    this_y: u32,
+    cx: u32,
+    cy: u32,
+) -> bool {
+    let has = |tty: &Tty, code| {
+        tty.term()
+            .has(code)
+    };
+    let margins = tty
+        .term()
         .flags
         .contains(TermFlags::DECSLRM);
+    let region = tty
+        .cursor
+        .region();
     // Carriage return goes to column 0 unless a left margin is set.
-    let return_reaches_edge = !margins || (*tty).scroll_left == 0;
+    let return_reaches_edge = !margins || region.left == 0;
     // An unknown row (UINT_MAX) advances to row 0, as in C.
     let next_row = this_y.wrapping_add(1);
 
-    if cx == 0 && cy == 0 && has(TtyCode::TTYC_HOME) {
-        tty_putcode(tty, TtyCode::TTYC_HOME);
+    if cx == 0 && cy == 0 && has(tty, TtyCode::TTYC_HOME) {
+        tty.put_code(out, TtyCode::TTYC_HOME);
         return true;
     }
-    if cx == 0 && cy == next_row && this_y != (*tty).scroll_lower && return_reaches_edge {
-        tty_putc(tty, b'\r');
-        tty_putc(tty, b'\n');
+    if cx == 0 && cy == next_row && this_y != region.lower && return_reaches_edge {
+        tty.put_byte(out, b'\r');
+        tty.put_byte(out, b'\n');
         return true;
     }
 
     if cy == this_y {
         // Step 1: the column alone moves.
         if cx == 0 && return_reaches_edge {
-            tty_putc(tty, b'\r');
+            tty.put_byte(out, b'\r');
             return true;
         }
-        if this_x > 0 && cx == this_x - 1 && has(TtyCode::TTYC_CUB1) {
-            tty_putcode(tty, TtyCode::TTYC_CUB1);
+        if this_x > 0 && cx == this_x - 1 && has(tty, TtyCode::TTYC_CUB1) {
+            tty.put_code(out, TtyCode::TTYC_CUB1);
             return true;
         }
-        if cx == this_x + 1 && has(TtyCode::TTYC_CUF1) {
-            tty_putcode(tty, TtyCode::TTYC_CUF1);
+        if cx == this_x + 1 && has(tty, TtyCode::TTYC_CUF1) {
+            tty.put_code(out, TtyCode::TTYC_CUF1);
             return true;
         }
         // C narrows the signed difference before choosing a terminfo capability.
         let left = this_x.wrapping_sub(cx) as i32;
         // HPA when the move is longer than the column itself, else CUB/CUF.
-        if left.unsigned_abs() > cx && has(TtyCode::TTYC_HPA) {
-            tty_putcode_i(tty, TtyCode::TTYC_HPA, cx as i32);
+        if left.unsigned_abs() > cx && has(tty, TtyCode::TTYC_HPA) {
+            tty.put_code_i(out, TtyCode::TTYC_HPA, cx as i32);
             return true;
         }
-        if left > 0 && has(TtyCode::TTYC_CUB) && !margins {
-            if left == 2 && has(TtyCode::TTYC_CUB1) {
-                tty_putcode(tty, TtyCode::TTYC_CUB1);
-                tty_putcode(tty, TtyCode::TTYC_CUB1);
+        if left > 0 && has(tty, TtyCode::TTYC_CUB) && !margins {
+            if left == 2 && has(tty, TtyCode::TTYC_CUB1) {
+                tty.put_code(out, TtyCode::TTYC_CUB1);
+                tty.put_code(out, TtyCode::TTYC_CUB1);
             } else {
-                tty_putcode_i(tty, TtyCode::TTYC_CUB, left);
+                tty.put_code_i(out, TtyCode::TTYC_CUB, left);
             }
             return true;
         }
-        if left < 0 && has(TtyCode::TTYC_CUF) && !margins {
+        if left < 0 && has(tty, TtyCode::TTYC_CUF) && !margins {
             // A terminal reply may put the column at the signed boundary.
-            tty_putcode_i(tty, TtyCode::TTYC_CUF, left.wrapping_neg());
+            tty.put_code_i(out, TtyCode::TTYC_CUF, left.wrapping_neg());
             return true;
         }
     } else if cx == this_x {
         // Step 2: the row alone moves.
-        if this_y != (*tty).scroll_upper && this_y > 0 && cy == this_y - 1 && has(TtyCode::TTYC_CUU1) {
-            tty_putcode(tty, TtyCode::TTYC_CUU1);
+        if this_y != region.upper && this_y > 0 && cy == this_y - 1 && has(tty, TtyCode::TTYC_CUU1) {
+            tty.put_code(out, TtyCode::TTYC_CUU1);
             return true;
         }
-        if this_y != (*tty).scroll_lower && cy == next_row && has(TtyCode::TTYC_CUD1) {
-            tty_putcode(tty, TtyCode::TTYC_CUD1);
+        if this_y != region.lower && cy == next_row && has(tty, TtyCode::TTYC_CUD1) {
+            tty.put_code(out, TtyCode::TTYC_CUD1);
             return true;
         }
         // C narrows the signed distance; the target comparison is unsigned in C.
@@ -474,19 +602,19 @@ unsafe fn tty_cursor_relative(tty: *mut Tty, this_x: u32, this_y: u32, cx: u32, 
         // VPA when the move is longer than the row itself or would cross the
         // scroll region, else CUU/CUD.
         if up.unsigned_abs() > cy
-            || up < 0 && target > i64::from((*tty).scroll_lower)
-            || up > 0 && target >= 0 && target < i64::from((*tty).scroll_upper)
+            || up < 0 && target > i64::from(region.lower)
+            || up > 0 && target >= 0 && target < i64::from(region.upper)
         {
-            if has(TtyCode::TTYC_VPA) {
-                tty_putcode_i(tty, TtyCode::TTYC_VPA, cy as i32);
+            if has(tty, TtyCode::TTYC_VPA) {
+                tty.put_code_i(out, TtyCode::TTYC_VPA, cy as i32);
                 return true;
             }
-        } else if up > 0 && has(TtyCode::TTYC_CUU) {
-            tty_putcode_i(tty, TtyCode::TTYC_CUU, up);
+        } else if up > 0 && has(tty, TtyCode::TTYC_CUU) {
+            tty.put_code_i(out, TtyCode::TTYC_CUU, up);
             return true;
-        } else if up < 0 && has(TtyCode::TTYC_CUD) {
+        } else if up < 0 && has(tty, TtyCode::TTYC_CUD) {
             // A terminal reply may put the row at the signed boundary.
-            tty_putcode_i(tty, TtyCode::TTYC_CUD, up.wrapping_neg());
+            tty.put_code_i(out, TtyCode::TTYC_CUD, up.wrapping_neg());
             return true;
         }
     }
@@ -496,7 +624,35 @@ unsafe fn tty_cursor_relative(tty: *mut Tty, this_x: u32, this_y: u32, cx: u32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::server_client::dispatch_client_tty_output;
     use crate::terminal::tty::tests::Fixture;
+
+    mod motion_choices {
+        use super::*;
+
+        /// Given cached margins, when the cursor cache is invalidated, then no stale bound remains usable.
+        #[test]
+        fn invalidation_forgets_every_region_bound() {
+            // Given
+            let mut cursor = TtyCursor::new();
+            cursor.set_region(2, 18);
+            cursor.set_margins(3, 70);
+            // When
+            cursor.invalidate_region();
+            // Then
+            assert_eq!(
+                cursor.region(),
+                TtyRegion {
+                    upper: u32::MAX,
+                    lower: u32::MAX,
+                    left: u32::MAX,
+                    right: u32::MAX,
+                },
+                "invalidated region {:?}",
+                cursor.region()
+            );
+        }
+    }
 
     #[test]
     fn unknown_cursor_uses_absolute_position_and_zero_width_has_no_last_column() {
@@ -504,70 +660,108 @@ mod tests {
         use crate::config::options::OptionDef;
 
         let _guard = global_options_guard();
-        unsafe {
-            let mut fixture = Fixture::new();
-            {
-                let mut global_options = fixture
-                    .handle()
-                    .state()
-                    .global_options()
-                    .borrow_mut();
-                for name in [c"terminal-overrides", c"terminal-features"] {
-                    let definition = OptionDef::find(name.to_bytes()).expect("terminal option is in the schema");
-                    global_options.set_default(definition);
-                }
+        let fixture = Fixture::new();
+        {
+            let mut global_options = fixture
+                .core()
+                .global_options()
+                .borrow_mut();
+            for name in [c"terminal-overrides", c"terminal-features"] {
+                let definition = OptionDef::find(name.to_bytes()).expect("terminal option is in the schema");
+                global_options.set_default(fixture.core(), definition);
             }
-            let tty = fixture.tty_ptr();
-            let caps =
-                [bstr::BString::from(b"clear=\x1B[H\x1B[2J"), bstr::BString::from(b"cup=\x1B[%i%p1%d;%p2%dH")];
-            (*tty).term = Some(
-                tty_term_create(fixture.core(), tty, b"test", &caps).expect("test terminal has clear and cup"),
-            );
-            (*tty).cursor_x = None;
-            (*tty).cursor_y = None;
-            tty_cursor(tty, 3, 4);
-            let output = (&*(*tty).native)
-                .output_backlog
-                .iter()
+        }
+        let caps =
+            [bstr::BString::from(b"clear=\x1B[H\x1B[2J"), bstr::BString::from(b"cup=\x1B[%i%p1%d;%p2%dH")];
+        let term = tty_term_create(fixture.core(), fixture.client_key(), b"test", &caps)
+            .expect("test terminal has clear and cup");
+        fixture.with_registered_tty(|terminal| {
+            terminal.term = Some(term);
+            terminal.cursor_x = None;
+            terminal
+                .cursor
+                .set_row(None);
+        });
+        dispatch_client_tty_output(fixture.core(), fixture.client_key(), TtyOutputCommand::Cursor(3, 4));
+        fixture.with_registered_tty(|terminal| {
+            let chunks = terminal
+                .output
+                .chunks()
+                .iter();
+            let output = chunks
                 .flatten()
                 .copied()
                 .collect::<Vec<_>>();
             assert_eq!(output, b"\x1B[5;4H");
-            assert_eq!(((*tty).cursor_x, (*tty).cursor_y), (Some(3), Some(4)));
+            assert_eq!(
+                (
+                    terminal.cursor_x,
+                    terminal
+                        .cursor
+                        .row()
+                ),
+                (Some(3), Some(4))
+            );
 
-            (&mut *(*tty).native)
-                .output_backlog
+            terminal
+                .output
                 .clear();
-            (*tty).cursor_x = Some(3);
-            (*tty).cursor_y = None;
-            (*tty).scroll_lower = 23;
-            tty_cursor(tty, 0, 0);
-            let output = (&*(*tty).native)
-                .output_backlog
-                .iter()
+            terminal.cursor_x = Some(3);
+            terminal
+                .cursor
+                .set_row(None);
+            terminal
+                .cursor
+                .set_region(
+                    terminal
+                        .cursor
+                        .region()
+                        .upper,
+                    23,
+                );
+        });
+        dispatch_client_tty_output(fixture.core(), fixture.client_key(), TtyOutputCommand::Cursor(0, 0));
+        fixture.with_registered_tty(|terminal| {
+            let chunks = terminal
+                .output
+                .chunks()
+                .iter();
+            let output = chunks
                 .flatten()
                 .copied()
                 .collect::<Vec<_>>();
             assert_eq!(output, b"\r\n");
-            assert_eq!(((*tty).cursor_x, (*tty).cursor_y), (Some(0), Some(0)));
+            assert_eq!(
+                (
+                    terminal.cursor_x,
+                    terminal
+                        .cursor
+                        .row()
+                ),
+                (Some(0), Some(0))
+            );
 
-            (*tty).width = 0;
-            assert_eq!((*tty).last_column(), None);
-            assert_eq!((*tty).last_row(), Some(23));
-            (&mut *(*tty).native)
-                .output_backlog
+            terminal.width = 0;
+            assert_eq!(terminal.last_column(), None);
+            assert_eq!(terminal.last_row(), Some(23));
+            terminal
+                .output
                 .clear();
-            tty_cursor(tty, 0, 0);
+        });
+        dispatch_client_tty_output(fixture.core(), fixture.client_key(), TtyOutputCommand::Cursor(0, 0));
+        fixture.with_registered_tty(|terminal| {
             assert!(
-                (&*(*tty).native)
-                    .output_backlog
+                terminal
+                    .output
+                    .chunks()
                     .is_empty()
             );
-            drop(
-                (*tty)
-                    .term
-                    .take(),
-            );
-        }
+        });
+        let term = fixture.with_registered_tty(|terminal| {
+            terminal
+                .term
+                .take()
+        });
+        drop(term);
     }
 }

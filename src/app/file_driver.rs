@@ -259,6 +259,7 @@ mod tests {
     use crate::runtime::flow::data_entry;
     use crate::runtime::identity::JobId;
     use crate::runtime::io::{IoResources, ModelLink, UnregisteredResource};
+    #[cfg(soma_internal_resource_probe)]
     use crate::runtime::witness::live_counts;
 
     fn pollable_fixture() -> (IoResources, ResourceEpoch, PollableTaskResource, StdUnixStream) {
@@ -340,6 +341,7 @@ mod tests {
     /// Run the task until the payload it holds is both nonzero and no longer
     /// changing, so an assertion sees a writer parked on backpressure rather
     /// than one caught mid-syscall.
+    #[cfg(soma_internal_resource_probe)]
     async fn settle_held_payload(baseline: usize) -> usize {
         let mut previous = usize::MAX;
         for _ in 0..256 {

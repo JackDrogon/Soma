@@ -218,11 +218,9 @@ mod tests {
                 .unwrap()
                 .as_ptr(),
             // `-cls` is long enough that the option argument starts two bytes in.
-            unsafe {
-                args[1]
-                    .as_ptr()
-                    .add(2)
-            }
+            args[1]
+                .as_ptr()
+                .wrapping_add(2)
         );
         let (_, detached) = getopt
             .next_opt()

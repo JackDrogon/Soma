@@ -58,13 +58,6 @@ impl Buffer {
             - self.front
     }
 
-    /// Storage backing the buffer, including the drained front the buffer has
-    /// not compacted away yet.
-    pub(crate) fn capacity(&self) -> usize {
-        self.storage
-            .capacity()
-    }
-
     #[inline(always)]
     pub(crate) fn append(&mut self, bytes: &[u8]) -> Result<(), TryReserveError> {
         let required = if bytes.is_empty()
@@ -85,21 +78,6 @@ impl Buffer {
             self.storage
                 .extend_from_slice(bytes);
         }
-        Ok(())
-    }
-
-    pub(super) fn append_buffer(&mut self, source: &mut Self) -> Result<(), TryReserveError> {
-        if source.len() == 0 {
-            return Ok(());
-        }
-        if self.len() == 0 {
-            self.storage = std::mem::take(&mut source.storage);
-            self.front = std::mem::take(&mut source.front);
-            return Ok(());
-        }
-
-        self.append(source.as_bytes())?;
-        source.drain(usize::MAX);
         Ok(())
     }
 
@@ -145,34 +123,6 @@ impl Buffer {
                 .try_reserve(required)?;
         }
         Ok(())
-    }
-
-    /// Commits bytes after a successful reservation of at least this length.
-    /// No intervening mutation may consume that reservation; this keeps the
-    /// post-read commit infallible without allocating after destructive I/O.
-    pub(super) fn append_reserved(&mut self, bytes: &[u8]) {
-        self.storage
-            .extend_from_slice(bytes);
-    }
-
-    pub(super) fn pullup(&self, size: isize) -> Option<&[u8]> {
-        let available = self.len();
-        let requested = if size < 0 {
-            available
-        } else {
-            usize::try_from(size).ok()?
-        };
-        if requested == 0 || requested > available {
-            return None;
-        }
-        Some(&self.as_bytes()[..requested])
-    }
-
-    pub(super) fn pullup_mut(&mut self, size: isize) -> Option<&mut [u8]> {
-        let length = self
-            .pullup(size)?
-            .len();
-        Some(&mut self.storage[self.front..self.front + length])
     }
 
     pub(crate) fn drain(&mut self, length: usize) {
@@ -309,13 +259,7 @@ mod tests {
     use super::*;
 
     fn logical_bytes(buffer: &Buffer) -> &[u8] {
-        if buffer.len() == 0 {
-            &[]
-        } else {
-            buffer
-                .pullup(-1)
-                .expect("nonempty buffer did not pull up")
-        }
+        buffer.as_bytes()
     }
 
     fn assert_line_bytes(buffer: &mut Buffer, style: BufferLineEnding, expected: Option<&[u8]>) {
@@ -323,27 +267,6 @@ mod tests {
             .take_line_bytes(style)
             .expect("line allocation failed");
         assert_eq!(actual.as_deref(), expected);
-    }
-
-    #[test]
-    fn empty_buffer_and_native_pullup_size_rules() {
-        let mut buffer = Buffer::new();
-        assert_eq!(buffer.len(), 0);
-        assert_eq!(buffer.pullup(-1), None);
-        assert_eq!(buffer.pullup(-9), None);
-        assert_eq!(buffer.pullup(0), None);
-        assert_eq!(buffer.pullup(1), None);
-
-        buffer
-            .append(b"abc")
-            .expect("append failed");
-        assert_eq!(buffer.pullup(-1), Some(&b"abc"[..]));
-        assert_eq!(buffer.pullup(-9), Some(&b"abc"[..]));
-        assert_eq!(buffer.pullup(1), Some(&b"a"[..]));
-        assert_eq!(buffer.pullup(3), Some(&b"abc"[..]));
-        assert_eq!(buffer.pullup(4), None);
-        assert_eq!(buffer.pullup(0), None);
-        drop(buffer);
     }
 
     #[test]
@@ -363,7 +286,7 @@ mod tests {
         assert_eq!(logical_bytes(&buffer), &binary[2..]);
         buffer.drain(usize::MAX);
         assert_eq!(buffer.len(), 0);
-        assert_eq!(buffer.pullup(-1), None);
+        assert_eq!(buffer.as_bytes(), b"");
     }
 
     #[test]
@@ -737,166 +660,5 @@ mod tests {
             .append(b"reuse")
             .expect("reuse append failed");
         assert_eq!(logical_bytes(&buffer), b"reuse");
-    }
-
-    #[test]
-    fn append_buffer_handles_empty_and_consumed_sources() {
-        let mut destination = Buffer::new();
-        destination
-            .append(b"DST")
-            .expect("destination append failed");
-        let mut empty = Buffer::new();
-        destination
-            .append_buffer(&mut empty)
-            .expect("empty move failed");
-        assert_eq!(logical_bytes(&destination), b"DST");
-        assert_eq!(empty.len(), 0);
-
-        let mut source = Buffer::new();
-        source
-            .append(b"xxSRC")
-            .expect("source append failed");
-        source.drain(2);
-        destination.drain(1);
-        destination
-            .append_buffer(&mut source)
-            .expect("nonempty move failed");
-        assert_eq!(logical_bytes(&destination), b"STSRC");
-        assert_eq!(source.len(), 0);
-        assert_eq!(source.pullup(-1), None);
-    }
-
-    #[test]
-    fn reserved_read_commit_keeps_storage_and_consumed_prefix() {
-        let mut buffer = Buffer::new();
-        buffer
-            .append(b"old-live")
-            .expect("initial append failed");
-        buffer.drain(4);
-        buffer
-            .try_reserve_append(16)
-            .expect("read reservation failed");
-        let pointer = buffer
-            .storage
-            .as_ptr();
-        let capacity = buffer
-            .storage
-            .capacity();
-        buffer.fail_next_growth_for_test();
-        buffer.append_reserved(b"\0new\xff");
-        assert_eq!(buffer.as_bytes(), b"live\0new\xff");
-        assert_eq!(
-            buffer
-                .storage
-                .as_ptr(),
-            pointer
-        );
-        assert_eq!(
-            buffer
-                .storage
-                .capacity(),
-            capacity
-        );
-        assert!(buffer.fail_next_growth);
-    }
-
-    #[test]
-    fn mutable_pullup_uses_the_same_range_rules_and_changes_live_bytes() {
-        let mut buffer = Buffer::new();
-        buffer
-            .append(b"xxdata")
-            .expect("initial append failed");
-        buffer.drain(2);
-        assert!(
-            buffer
-                .pullup_mut(0)
-                .is_none()
-        );
-        assert!(
-            buffer
-                .pullup_mut(5)
-                .is_none()
-        );
-        buffer
-            .pullup_mut(-1)
-            .expect("missing mutable view")[0] = b'D';
-        assert_eq!(buffer.as_bytes(), b"Data");
-    }
-
-    #[test]
-    fn append_buffer_transfers_storage_to_empty_destination() {
-        let mut source = Buffer::new();
-        source
-            .append(b"xxSRC")
-            .expect("source append failed");
-        source.drain(2);
-        let source_pointer = source
-            .storage
-            .as_ptr();
-        let source_capacity = source
-            .storage
-            .capacity();
-        let source_front = source.front;
-
-        let mut destination = Buffer::new();
-        destination
-            .append(&[])
-            .expect("empty reservation failed");
-        destination
-            .append_buffer(&mut source)
-            .expect("storage transfer failed");
-
-        assert_eq!(logical_bytes(&destination), b"SRC");
-        assert_eq!(
-            destination
-                .storage
-                .as_ptr(),
-            source_pointer
-        );
-        assert_eq!(
-            destination
-                .storage
-                .capacity(),
-            source_capacity
-        );
-        assert_eq!(destination.front, source_front);
-        assert_eq!(source.len(), 0);
-        assert_eq!(source.front, 0);
-    }
-
-    #[test]
-    fn append_buffer_growth_failure_preserves_both_logical_buffers() {
-        let mut destination = Buffer::new();
-        destination
-            .append(b"DST")
-            .expect("destination append failed");
-        destination
-            .storage
-            .shrink_to_fit();
-        assert_eq!(
-            destination
-                .storage
-                .capacity(),
-            destination
-                .storage
-                .len()
-        );
-
-        let mut source = Buffer::new();
-        source
-            .append(b"xxSRC")
-            .expect("source append failed");
-        source.drain(2);
-        let destination_before = logical_bytes(&destination).to_vec();
-        let source_before = logical_bytes(&source).to_vec();
-
-        destination.fail_next_growth_for_test();
-        assert!(
-            destination
-                .append_buffer(&mut source)
-                .is_err()
-        );
-        assert_eq!(logical_bytes(&destination), destination_before);
-        assert_eq!(logical_bytes(&source), source_before);
     }
 }

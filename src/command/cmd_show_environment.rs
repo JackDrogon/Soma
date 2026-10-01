@@ -1,5 +1,4 @@
 use crate::command::arguments::Args;
-use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
 use crate::environment::{Environment, EnvironmentEntryView};
@@ -76,38 +75,33 @@ fn cmd_show_environment_print(arguments: &Args, ctx: &CmdCtx<'_, '_>, entry: Env
         }
     }
 }
-unsafe fn cmd_show_environment_exec(
+fn cmd_show_environment_exec(
     command: &Command,
     ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
 ) -> CmdResult {
-    // SAFETY: command arguments remain live for the command execution.
-    let arguments = &*cmd_get_args((command as *const Command).cast_mut());
+    let arguments = command.args();
     let target = ctx.target();
+    let core = ctx.core();
     let target_flag = arguments.get(b't');
     let name = arguments.string(0);
-    if let Some(target_flag) = target_flag {
-        if target
-            .session()
-            .is_null()
-        {
-            ctx.error_fmt(|message| {
-                message.bytes(b"no such session: ");
-                message.bytes(target_flag);
-            });
-            return Err(CmdError);
-        }
+    let missing_session = core.with_registry(|registry| {
+        let session = target.session_in(registry);
+        session.is_none()
+    });
+    if let Some(target_flag) = target_flag
+        && missing_session
+    {
+        ctx.error_fmt(|message| {
+            message.bytes(b"no such session: ");
+            message.bytes(target_flag);
+        });
+        return Err(CmdError);
     }
     let environment = if arguments.flag_count(b'g') != 0 {
-        let core = ctx.core_handle();
-        let state = core.state();
-        state
-            .global_environment()
+        core.global_environment()
             .borrow()
             .clone()
-    } else if target
-        .session()
-        .is_null()
-    {
+    } else if missing_session {
         if let Some(target_flag) = target_flag {
             ctx.error_fmt(|message| {
                 message.bytes(b"no such session: ");
@@ -118,8 +112,12 @@ unsafe fn cmd_show_environment_exec(
         }
         return Err(CmdError);
     } else {
-        let session = &*target.session();
-        Environment::clone(&session.environ)
+        core.with_registry(|registry| {
+            let session = target
+                .session_in(registry)
+                .expect("command target session is registered");
+            Environment::clone(&session.environ)
+        })
     };
     if let Some(name) = name {
         let Some(entry) = environment.find(name) else {

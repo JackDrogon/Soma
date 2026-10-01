@@ -1,19 +1,16 @@
-use crate::app::core::CoreHandle;
+use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
-use crate::app::tmux::c_bytes;
 use crate::config::options::{OptionOwner, OptionView};
+use crate::format::FORMAT_NOJOBS;
 pub use crate::format::FormatTree;
-use crate::format::{FORMAT_NOJOBS, format_single};
 use crate::platform::compat::strtonum::strtonum;
 use crate::terminal::attributes::InvalidAttributes;
 use crate::terminal::colour::{AnsiColour, Colour, InvalidColour};
 use crate::terminal::grid::{Cell, CellAttributes, CellFlags, grid_default_cell};
 use crate::terminal::hyperlinks::{Hyperlink, HyperlinkStore, Hyperlinks, LinkId};
 use crate::terminal::utf8::Utf8Char;
-use core::ffi::c_char;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::{mem, ptr};
 
 pub use crate::format::draw::{StyleLine, StyleRange};
 
@@ -22,9 +19,6 @@ pub use crate::format::draw::{StyleLine, StyleRange};
 /// width and padding, default-colour changes, a hyperlink).
 ///
 /// [`Default`] is tmux's default style, the starting point of `From<Cell>`.
-/// All-zero memory is also a valid style (each enum starts at 0, the range string
-/// is empty, the counts are `None`), which options entries still allocated with
-/// `xcalloc` rely on.
 #[derive(Copy, Clone)]
 pub struct Style {
     pub cell: Cell,
@@ -142,19 +136,6 @@ impl From<Cell> for Style {
         }
     }
 }
-// Reading the counts of an all-zero style fails to compile if `None` is not the
-// all-zero `Option<u32>`, which the `xcalloc`'d options entries depend on.
-const _: () = {
-    let zeroed: Style = unsafe { mem::zeroed() };
-    assert!(
-        zeroed
-            .width
-            .is_none()
-            && zeroed
-                .pad
-                .is_none()
-    );
-};
 /// Where a style puts the text that follows in the status line (`align=`).
 ///
 /// The discriminants are tmux's `enum style_align`: the format drawing and fuzzy
@@ -652,31 +633,22 @@ impl Style {
 /// Adds the colours and attributes of the style option `name` to `cell` and
 /// returns the style (tmux's default style when the option is not a valid
 /// style). Without `formats`, the option is expanded without running jobs.
-pub unsafe fn style_add(
+pub fn style_add(
     cell: &mut Cell,
     options: OptionView<'_>,
-    name: *const c_char,
-    mut formats: *mut FormatTree,
+    name: &[u8],
+    formats: Option<&mut FormatTree>,
 ) -> Style {
-    let mut own_formats = None;
-    if formats.is_null() {
-        own_formats = Some(FormatTree::new_no_jobs(
-            options
-                .core()
-                .handle(),
-            ptr::null_mut(),
-            None,
-            0,
-            FORMAT_NOJOBS,
-        ));
-    }
-    if let Some(tree) = own_formats.as_deref_mut() {
-        formats = ptr::from_mut(tree);
-    }
-    let name = c_bytes!(name);
-    let style = options
-        .style(name, formats.as_mut())
-        .unwrap_or_default();
+    let mut own_formats = if formats.is_none() {
+        Some(FormatTree::new_no_jobs(options.core(), None, None, 0, FORMAT_NOJOBS))
+    } else {
+        None
+    };
+    let style = match formats {
+        Some(tree) => options.style(name, Some(tree)),
+        None => options.style(name, own_formats.as_deref_mut()),
+    };
+    let style = style.unwrap_or_default();
     if style
         .cell
         .foreground
@@ -713,22 +685,13 @@ pub unsafe fn style_add(
     style
 }
 /// Sets `cell` to the default cell with the style option `name` added.
-pub unsafe fn style_apply(
-    cell: &mut Cell,
-    options: OptionView<'_>,
-    name: *const c_char,
-    formats: *mut FormatTree,
-) {
+pub fn style_apply(cell: &mut Cell, options: OptionView<'_>, name: &[u8], formats: Option<&mut FormatTree>) {
     *cell = grid_default_cell;
     style_add(cell, options, name, formats);
 }
-/// The cursor colour a colour option (`cursor-colour`, `prompt-cursor-colour`, ...)
-/// gives: [`Colour::Unset`] when the option is empty.
-///
-/// # Safety
-/// As for [`style_add`].
-pub unsafe fn style_cursor_colour(options: OptionView<'_>, name: *const c_char) -> Colour {
-    let name = c_bytes!(name);
+/// Reads a byte-named cursor colour option (`cursor-colour`, `prompt-cursor-colour`, ...);
+/// an empty value leaves the colour [`Colour::Unset`].
+pub(crate) fn style_cursor_colour_bytes(options: OptionView<'_>, name: &[u8]) -> Colour {
     let value = options.string(name);
     let mut style = Style::from(grid_default_cell);
     let _ = style_parse_colour(&mut style, grid_default_cell, &value);
@@ -755,15 +718,11 @@ pub fn style_parse_colour(style: &mut Style, base: Cell, text: &[u8]) -> Result<
 /// The scrollbar style a pane's `options` give (tmux
 /// `style_set_scrollbar_style_from_option`): `pane-scrollbars-style` over its
 /// default, with the width, padding and character a scrollbar needs.
-///
-/// # Safety
-/// `options` is a live options tree that has `pane-scrollbars-style`.
-pub(crate) unsafe fn pane_scrollbar_style(core: CoreHandle, owner: OptionOwner) -> Style {
+pub(crate) fn pane_scrollbar_style(core: &CoreState, owner: OptionOwner) -> Style {
     let option_name = b"pane-scrollbars-style";
-    let state = core.state();
 
     // Step 1: the option's default, which must be a valid style.
-    let (default, value) = state
+    let (default, value) = core
         .options(owner)
         .with_entry(option_name, |entry| {
             let Some(entry) = entry else {
@@ -774,12 +733,11 @@ pub(crate) unsafe fn pane_scrollbar_style(core: CoreHandle, owner: OptionOwner) 
                 .expect("pane-scrollbars-style has a schema entry")
                 .default_text()
                 .as_bytes();
-            (default, entry.to_bytes(None, false))
+            (default, entry.to_bytes(core.utf8(), None, false))
         });
-    let default_text =
-        format_single(core, None, default, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+    let default_text = FormatTree::new_with_defaults(core, None, None, None, None, None).expand(default);
     let mut style = Style::from(grid_default_cell);
-    if state
+    if core
         .with_style_hyperlinks(|links| style.parse(links, grid_default_cell, &default_text))
         .is_err()
     {
@@ -788,13 +746,12 @@ pub(crate) unsafe fn pane_scrollbar_style(core: CoreHandle, owner: OptionOwner) 
 
     // Step 2: the option's value over it; tmux reapplies the default over a
     // value that does not parse, ignoring the result as that parse succeeded.
-    let expanded =
-        format_single(core, None, &value, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
-    if state
+    let expanded = FormatTree::new_with_defaults(core, None, None, None, None, None).expand(&value);
+    if core
         .with_style_hyperlinks(|links| style.parse(links, grid_default_cell, &expanded))
         .is_err()
     {
-        let _ = state.with_style_hyperlinks(|links| style.parse(links, grid_default_cell, &default_text));
+        let _ = core.with_style_hyperlinks(|links| style.parse(links, grid_default_cell, &default_text));
     }
 
     // Step 3: what every scrollbar needs, whatever the option says.
@@ -875,6 +832,65 @@ mod tests {
         style_parse_colour(&mut sy, base_cell(), text.to_bytes())
             .is_ok()
             .then_some(sy)
+    }
+
+    mod option_application {
+        use super::*;
+        use crate::config::options::OptionDef;
+
+        /// Given a style option, when added, then default colours preserve the source and attributes merge.
+        #[test]
+        fn adding_preserves_default_colours_and_merges_attributes() {
+            // Given
+            let core = crate::app::core::test_core();
+            core.global_window_options()
+                .borrow_mut()
+                .set_default(&core, OptionDef::find(b"window-style").unwrap());
+            core.global_window_options()
+                .borrow_mut()
+                .set_string(b"window-style", b"fg=red,bg=default,bright", false);
+            let mut cell = Cell {
+                background: Colour::Basic(AnsiColour::Blue),
+                attributes: CellAttributes::ITALICS,
+                ..grid_default_cell
+            };
+            // When
+            style_add(&mut cell, core.options(OptionOwner::GlobalWindow), b"window-style", None);
+            // Then
+            assert_eq!(cell.foreground, Colour::Basic(AnsiColour::Red));
+            assert_eq!(cell.background, Colour::Basic(AnsiColour::Blue));
+            assert_eq!(cell.attributes, CellAttributes::ITALICS | CellAttributes::BRIGHT);
+        }
+
+        /// Given an invalid style, when applied, then it falls back to the default style over a fresh cell.
+        #[test]
+        fn invalid_style_uses_default_cell_and_style() {
+            // Given
+            let core = crate::app::core::test_core();
+            core.global_window_options()
+                .borrow_mut()
+                .set_default(&core, OptionDef::find(b"window-style").unwrap());
+            core.global_window_options()
+                .borrow_mut()
+                .set_string(b"window-style", b"not-a-style", false);
+            let mut cell = Cell::ZEROED;
+            // When
+            style_apply(&mut cell, core.options(OptionOwner::GlobalWindow), b"window-style", None);
+            // Then
+            assert_eq!(
+                cell.character
+                    .as_bytes(),
+                b" "
+            );
+            assert_eq!(cell.foreground, Colour::Default);
+            assert_eq!(cell.background, Colour::Default);
+            assert!(
+                cell.attributes
+                    .is_empty(),
+                "attributes {:?}",
+                cell.attributes
+            );
+        }
     }
 
     #[test]

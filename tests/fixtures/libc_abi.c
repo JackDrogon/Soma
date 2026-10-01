@@ -21,8 +21,6 @@
 #include <termios.h>
 #include <time.h>
 
-#include "../../_ref/progress/tmux-rust-port/tmp/20260912T041457Z/tmux-source/compat/bitstring.h"
-
 #define TYPE_HEADER(name, type)                                                \
     printf(name " %zu %zu", sizeof(type), _Alignof(type))
 #define FIELD(type, field) printf(" %zu", offsetof(type, field))
@@ -106,85 +104,10 @@ main(void)
     FIELD(struct group, gr_mem);
     TYPE_END();
 
-    TYPE_HEADER("utsname", struct utsname);
-    FIELD(struct utsname, sysname);
-    FIELD(struct utsname, nodename);
-    FIELD(struct utsname, release);
-    FIELD(struct utsname, version);
-    FIELD(struct utsname, machine);
-    FIELD(struct utsname, domainname);
-    TYPE_END();
-
-    TYPE_HEADER("iovec", struct iovec);
-    FIELD(struct iovec, iov_base);
-    FIELD(struct iovec, iov_len);
-    TYPE_END();
-
-    TYPE_HEADER("msghdr", struct msghdr);
-    FIELD(struct msghdr, msg_name);
-    FIELD(struct msghdr, msg_namelen);
-    FIELD(struct msghdr, msg_iov);
-    FIELD(struct msghdr, msg_iovlen);
-    FIELD(struct msghdr, msg_control);
-    FIELD(struct msghdr, msg_controllen);
-    FIELD(struct msghdr, msg_flags);
-    TYPE_END();
-
-    TYPE_HEADER("cmsghdr", struct cmsghdr);
-    FIELD(struct cmsghdr, cmsg_len);
-    FIELD(struct cmsghdr, cmsg_level);
-    FIELD(struct cmsghdr, cmsg_type);
-    TYPE_END();
-
     TYPE_HEADER("pollfd", struct pollfd);
     FIELD(struct pollfd, fd);
     FIELD(struct pollfd, events);
     FIELD(struct pollfd, revents);
-    TYPE_END();
-
-    TYPE_HEADER("ucred", struct ucred);
-    FIELD(struct ucred, pid);
-    FIELD(struct ucred, uid);
-    FIELD(struct ucred, gid);
-    TYPE_END();
-
-    TYPE_HEADER("sockaddr", struct sockaddr);
-    FIELD(struct sockaddr, sa_family);
-    FIELD(struct sockaddr, sa_data);
-    TYPE_END();
-
-    TYPE_HEADER("sockaddr_storage", struct sockaddr_storage);
-    FIELD(struct sockaddr_storage, ss_family);
-    FIELD(struct sockaddr_storage, __ss_padding);
-    FIELD(struct sockaddr_storage, __ss_align);
-    TYPE_END();
-
-    TYPE_HEADER("sockaddr_un", struct sockaddr_un);
-    FIELD(struct sockaddr_un, sun_family);
-    FIELD(struct sockaddr_un, sun_path);
-    TYPE_END();
-
-    TYPE_HEADER("in_addr", struct in_addr);
-    FIELD(struct in_addr, s_addr);
-    TYPE_END();
-
-    TYPE_HEADER("in6_addr", struct in6_addr);
-    FIELD(struct in6_addr, __in6_u);
-    TYPE_END();
-
-    TYPE_HEADER("sockaddr_in", struct sockaddr_in);
-    FIELD(struct sockaddr_in, sin_family);
-    FIELD(struct sockaddr_in, sin_port);
-    FIELD(struct sockaddr_in, sin_addr);
-    FIELD(struct sockaddr_in, sin_zero);
-    TYPE_END();
-
-    TYPE_HEADER("sockaddr_in6", struct sockaddr_in6);
-    FIELD(struct sockaddr_in6, sin6_family);
-    FIELD(struct sockaddr_in6, sin6_port);
-    FIELD(struct sockaddr_in6, sin6_flowinfo);
-    FIELD(struct sockaddr_in6, sin6_addr);
-    FIELD(struct sockaddr_in6, sin6_scope_id);
     TYPE_END();
 
     TYPE_HEADER("sigset_t", sigset_t);
@@ -249,15 +172,6 @@ main(void)
     TYPE_END();
     TYPE_HEADER("size_t", size_t);
     TYPE_END();
-    TYPE_HEADER("socklen_t", socklen_t);
-    TYPE_END();
-    TYPE_HEADER("uid_t", uid_t);
-    TYPE_END();
-    TYPE_HEADER("gid_t", gid_t);
-    TYPE_END();
-    TYPE_HEADER("bitstr_t", bitstr_t);
-    TYPE_END();
-    printf("poll_write_flags %d %d\n", POLLOUT, POLLNVAL);
     TYPE_HEADER("intptr_t", intptr_t);
     printf(" %d", (intptr_t)-1 < 0);
     TYPE_END();
@@ -265,7 +179,6 @@ main(void)
     int (*checked_fstat)(int, struct stat *) = fstat;
     unsigned int (*checked_major)(dev_t) = gnu_dev_major;
     unsigned int (*checked_minor)(dev_t) = gnu_dev_minor;
-    printf("runtime_descriptor_extensions %d %d\n", S_IFCHR, S_IFREG);
     (void)checked_fstat;
     (void)checked_major;
     (void)checked_minor;

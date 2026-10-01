@@ -145,11 +145,6 @@ impl DeadlineDispatchOrder {
             None => None,
         }
     }
-
-    pub(crate) const fn get(self) -> u32 {
-        self.0
-            .get()
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -323,25 +318,10 @@ impl Deadlines {
         })
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.records
-            .len()
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.records
-            .is_empty()
-    }
-
     pub(crate) fn is_armed(&self, owner: DeadlineOwner, kind: DeadlineKind) -> bool {
         self.records
             .iter()
             .any(|record| record.owner == owner && record.kind == kind)
-    }
-
-    pub(crate) fn next_deadline(&self) -> Option<Instant> {
-        self.earliest_index()
-            .map(|index| self.records[index].deadline)
     }
 
     fn next_revision(&self) -> Result<DeadlineRevision, DeadlineRegistrationError> {
@@ -468,7 +448,23 @@ impl Deadlines {
 }
 
 #[cfg(test)]
+mod test_support {
+    impl super::Deadlines {
+        pub(crate) fn len(&self) -> usize {
+            self.records
+                .len()
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    fn next_deadline(deadlines: &super::Deadlines) -> Option<tokio::time::Instant> {
+        deadlines
+            .earliest_index()
+            .map(|index| deadlines.records[index].deadline)
+    }
+
     use std::sync::Arc;
     use std::task::{Context, Poll, Wake, Waker};
     use std::time::Duration;
@@ -544,15 +540,23 @@ mod tests {
             deadlines.try_register(owner, DeadlineKind::ClientOverlay, order(1), now),
             Err(DeadlineRegistrationError::OutOfMemory)
         );
-        assert!(deadlines.is_empty());
-        assert_eq!(deadlines.next_deadline(), None);
+        assert!(
+            deadlines
+                .records
+                .is_empty()
+        );
+        assert_eq!(next_deadline(&deadlines), None);
 
         deadlines.fail_next_allocation_for_test(AllocationStage::Sleep);
         assert_eq!(
             deadlines.try_register(owner, DeadlineKind::ClientOverlay, order(1), now),
             Err(DeadlineRegistrationError::OutOfMemory)
         );
-        assert!(deadlines.is_empty());
+        assert!(
+            deadlines
+                .records
+                .is_empty()
+        );
         assert_eq!(deadlines.sleep_address_for_test(), None);
 
         let revision = deadlines
@@ -595,7 +599,7 @@ mod tests {
         assert_eq!(reset.get(), first.get() + 1);
         assert_eq!(reset_record.dispatch_order, first_record.dispatch_order);
         assert_eq!(deadlines.sleep_address_for_test(), Some(sleep));
-        assert_eq!(deadlines.next_deadline(), Some(now + Duration::from_secs(5)));
+        assert_eq!(next_deadline(&deadlines), Some(now + Duration::from_secs(5)));
 
         let other = DeadlineOwner::Client(client(2));
         assert_eq!(
@@ -603,7 +607,12 @@ mod tests {
             Err(DeadlineRegistrationError::OutOfMemory),
             "reset consumed the pending allocation failure"
         );
-        assert_eq!(deadlines.len(), 1);
+        assert_eq!(
+            deadlines
+                .records
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -627,13 +636,18 @@ mod tests {
         deadlines.fail_next_allocation_for_test(AllocationStage::Record);
         assert!(deadlines.cancel(owner, DeadlineKind::ClientOverlay));
         assert_eq!(deadlines.remove_owner(owner), 1);
-        assert_eq!(deadlines.len(), 1);
+        assert_eq!(
+            deadlines
+                .records
+                .len(),
+            1
+        );
         assert!(
             deadlines
                 .record_for_test(survivor, DeadlineKind::ClientMessage)
                 .is_some()
         );
-        assert_eq!(deadlines.next_deadline(), Some(now + Duration::from_secs(3)));
+        assert_eq!(next_deadline(&deadlines), Some(now + Duration::from_secs(3)));
 
         assert_eq!(
             deadlines
@@ -665,12 +679,12 @@ mod tests {
         let sleep = deadlines
             .sleep_address_for_test()
             .unwrap();
-        assert_eq!(deadlines.next_deadline(), Some(start + Duration::from_secs(5)));
+        assert_eq!(next_deadline(&deadlines), Some(start + Duration::from_secs(5)));
         assert_eq!(poll_ready(&mut deadlines), Poll::Pending);
 
         assert!(deadlines.cancel(earlier, DeadlineKind::ClientMessage));
         assert_eq!(deadlines.sleep_address_for_test(), Some(sleep));
-        assert_eq!(deadlines.next_deadline(), Some(start + Duration::from_secs(20)));
+        assert_eq!(next_deadline(&deadlines), Some(start + Duration::from_secs(20)));
         runtime.block_on(advance(Duration::from_secs(5)));
         assert_eq!(poll_ready(&mut deadlines), Poll::Pending);
         runtime.block_on(advance(Duration::from_secs(15)));
@@ -691,8 +705,12 @@ mod tests {
             .unwrap();
 
         assert!(deadlines.cancel(owner, DeadlineKind::Redraw));
-        assert!(deadlines.is_empty());
-        assert_eq!(deadlines.next_deadline(), None);
+        assert!(
+            deadlines
+                .records
+                .is_empty()
+        );
+        assert_eq!(next_deadline(&deadlines), None);
         assert_eq!(deadlines.sleep_address_for_test(), Some(sleep));
         assert_eq!(poll_ready(&mut deadlines), Poll::Pending);
     }
@@ -731,8 +749,13 @@ mod tests {
             2
         );
         assert_eq!(first_turn, [(earlier, 2), (later_second, 3)]);
-        assert_eq!(deadlines.len(), 1);
-        assert_eq!(deadlines.next_deadline(), Some(now + Duration::from_secs(20)));
+        assert_eq!(
+            deadlines
+                .records
+                .len(),
+            1
+        );
+        assert_eq!(next_deadline(&deadlines), Some(now + Duration::from_secs(20)));
 
         let mut second_turn = Vec::new();
         assert_eq!(
@@ -742,7 +765,11 @@ mod tests {
             1
         );
         assert_eq!(second_turn, [later_first]);
-        assert!(deadlines.is_empty());
+        assert!(
+            deadlines
+                .records
+                .is_empty()
+        );
     }
 
     #[test]
@@ -796,7 +823,11 @@ mod tests {
             2
         );
         assert_eq!(dispatched, [first, survivor]);
-        assert!(deadlines.is_empty());
+        assert!(
+            deadlines
+                .records
+                .is_empty()
+        );
     }
 
     #[test]
@@ -857,11 +888,20 @@ mod tests {
             1
         );
         assert_eq!(first_turn, [DeadlineKind::ServerTidy]);
-        assert_eq!(deadlines.len(), 1);
+        assert_eq!(
+            deadlines
+                .records
+                .len(),
+            1
+        );
 
         let mut second_turn = Vec::new();
         assert_eq!(dispatch_due_turn(&mut deadlines, now, 8, |_, due| second_turn.push(due.kind)), 1);
         assert_eq!(second_turn, [DeadlineKind::Redraw]);
-        assert!(deadlines.is_empty());
+        assert!(
+            deadlines
+                .records
+                .is_empty()
+        );
     }
 }

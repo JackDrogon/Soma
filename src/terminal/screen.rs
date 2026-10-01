@@ -1,16 +1,33 @@
+use crate::app::core::CoreState;
 use crate::config::options::OptionView;
 use crate::terminal::colour::Colour;
 pub use crate::terminal::grid::{Cell, Grid};
-use crate::terminal::grid::{CellAttributes, CellFlags, GridFlags, Line, PackedCell};
-use crate::terminal::style::style_cursor_colour;
-use crate::terminal::utf8::{Utf8Char, utf8_to_data};
+use crate::terminal::grid::{CellAttributes, GridFlags};
+use crate::terminal::style::style_cursor_colour_bytes;
 
 use crate::app::tmux::clean_name;
 pub use crate::terminal::hyperlinks::Hyperlinks;
-use crate::terminal::screen_write::{WriteLine, screen_write_make_list};
+use crate::terminal::screen_write::WriteLine;
 use bstr::BString;
 use core::{cmp::Ordering, fmt};
-use std::ffi::CString;
+use std::{ffi::CString, rc::Rc};
+
+/// Cursor defaults captured before borrowing a pane or mode screen.
+pub(crate) struct DefaultCursor {
+    colour: Colour,
+    // cursor-style is a bounded choice option (0..=6), not a free-form integer.
+    style: u32,
+}
+
+impl DefaultCursor {
+    pub(crate) fn read(options: OptionView<'_>) -> Self {
+        Self {
+            colour: style_cursor_colour_bytes(options, b"cursor-colour"),
+            style: options.number(b"cursor-style") as u32,
+        }
+    }
+}
+
 /// A terminal screen (tmux `struct screen`): a grid plus the cursor, modes,
 /// titles and tab stops that output written to it sets.
 ///
@@ -445,22 +462,38 @@ impl Screen {
         (grid, &mut self.write_list[y as usize])
     }
 
+    /// What writers collected for visible line `y`.
+    pub(crate) fn write_line_mut(&mut self, y: u32) -> &mut WriteLine {
+        &mut self.write_list[y as usize]
+    }
+
+    /// Replaces collected output with one empty writer line per visible row.
+    pub(crate) fn reset_write_lines(&mut self) {
+        let lines = self
+            .grid()
+            .height as usize;
+        self.write_list = std::iter::repeat_with(WriteLine::default)
+            .take(lines)
+            .collect();
+    }
+
     /// Makes this a new, empty `width` by `height` screen keeping up to
     /// `history_limit` history lines.
-    pub fn init(&mut self, width: u32, height: u32, history_limit: u32) {
-        let grid_owner = Box::new(Grid::new(width, height, history_limit));
+    pub fn init(&mut self, core: &CoreState, width: u32, height: u32, history_limit: u32) {
+        let utf8 = Rc::clone(core.utf8());
+        let grid_owner = Box::new(Grid::new(utf8, width, height, history_limit));
         *self = Screen {
             grid_owner: Some(grid_owner),
             mode: ScreenMode::CURSOR,
             ..Screen::default()
         };
-        self.reinit(true);
+        self.reinit(core, true);
     }
 
     /// Resets this to a terminal's starting state, leaving the alternate screen
     /// and clearing the visible lines. `check_clear` asks for tmux's debug check
     /// that they were already clear, which non-debug builds skip.
-    pub fn reinit(&mut self, check_clear: bool) {
+    pub fn reinit(&mut self, core: &CoreState, check_clear: bool) {
         self.cursor_x = 0;
         self.cursor_y = 0;
         self.scroll_upper = 0;
@@ -471,8 +504,7 @@ impl Screen {
             .wrapping_sub(1);
         self.mode = ScreenMode::CURSOR | ScreenMode::WRAP | self.mode & ScreenMode::CRLF;
         // `extended-keys always` turns mode 1 on for every new screen.
-        // SAFETY: screens are initialized and reset on a role thread with its core installed.
-        let extended_keys = unsafe { crate::app::core::current_core().state() }
+        let extended_keys = core
             .options(crate::config::options::OptionOwner::Global)
             .number(b"extended-keys");
         if extended_keys == 2 {
@@ -501,14 +533,14 @@ impl Screen {
         self.title_stack
             .clear();
         self.set_progress_bar(ProgressBarState::PROGRESS_BAR_HIDDEN, 0);
-        self.reset_hyperlinks();
+        self.reset_hyperlinks(core);
     }
 
     /// Empties the link registry, making one if this screen has none.
-    pub fn reset_hyperlinks(&mut self) {
+    pub fn reset_hyperlinks(&mut self, core: &CoreState) {
         match &self.hyperlinks {
             Some(links) => links.reset(),
-            None => self.hyperlinks = Some(Hyperlinks::new_for_current_role()),
+            None => self.hyperlinks = Some(Hyperlinks::for_core(core)),
         }
     }
 
@@ -526,16 +558,11 @@ impl Screen {
             .reset(width);
     }
 
-    /// Takes the default cursor colour and style from `options`.
-    ///
-    /// # Safety
-    /// The current role root is installed.
-    pub unsafe fn set_default_cursor(&mut self, options: OptionView<'_>) {
-        self.default_cursor_colour = style_cursor_colour(options, c"cursor-colour".as_ptr());
-        // cursor-style is a bounded choice option (0..=6), not a free-form integer.
-        let style = options.number(b"cursor-style") as u32;
+    /// Applies captured defaults without reading options while this screen is borrowed.
+    pub(crate) fn apply_default_cursor(&mut self, cursor: DefaultCursor) {
+        self.default_cursor_colour = cursor.colour;
         self.default_mode = ScreenMode::empty();
-        screen_set_cursor_style(style, &mut self.default_cursor_style, &mut self.default_mode);
+        screen_set_cursor_style(cursor.style, &mut self.default_cursor_style, &mut self.default_mode);
     }
 }
 /// Applies cursor style `style` (DECSCUSR's 0 to 6) to a cursor shape and its
@@ -706,7 +733,7 @@ impl Screen {
             cursor_y,
         );
         if had_write_list {
-            screen_write_make_list(self);
+            self.reset_write_lines();
         }
     }
 
@@ -852,12 +879,10 @@ impl Screen {
         {
             return false;
         }
-        let (width, height, history_size) = {
-            let grid = self.grid();
-            (grid.width, grid.height, grid.history_size)
-        };
-        let mut saved_grid = Box::new(Grid::new(width, height, 0));
-        saved_grid.duplicate_lines(0, self.grid(), history_size, height);
+        let grid = self.grid();
+        let (width, height) = (grid.width, grid.height);
+        let mut saved_grid = Box::new(Grid::new(Rc::clone(grid.utf8()), width, height, 0));
+        saved_grid.duplicate_lines(0, grid, grid.history_size, height);
         self.saved_grid = Some(saved_grid);
         if save_cursor {
             self.saved_cursor_x = self.cursor_x;
@@ -938,70 +963,13 @@ impl Screen {
         true
     }
 }
-/// The size of the buffer tmux's `screen_print` fills, NUL included; the
-/// output stops at the first piece that would not fit.
-const SCREEN_PRINT_LIMIT: usize = 16384;
-impl Screen {
-    /// The lines, history first, as debugging text (tmux `screen_print`):
-    /// `NNNN "text"` and a newline for each, or only for line `only_line`.
-    pub fn print(&self, only_line: Option<u32>) -> Vec<u8> {
-        let grid = self.grid();
-        let mut printed = Vec::new();
-        // Each piece must leave room for the NUL after it, except the line
-        // number, which tmux's `snprintf` may end right at the limit.
-        let fits = |printed: &Vec<u8>, piece: &[u8]| printed.len() + piece.len() + 1 < SCREEN_PRINT_LIMIT;
-        for y in 0..grid.history_size + grid.height {
-            if only_line.is_some_and(|line| line != y) {
-                continue;
-            }
-            let number = format!("{y:04} \"");
-            if printed.len() + number.len() >= SCREEN_PRINT_LIMIT {
-                break;
-            }
-            printed.extend_from_slice(number.as_bytes());
-            let line = grid.line(y);
-            for x in 0..line.used_cell_count() {
-                let text = printed_cell_text(line, line.packed_cell(x));
-                let Some(text) = text.filter(|text| !text.is_empty()) else {
-                    continue;
-                };
-                if !fits(&printed, text.as_bytes()) {
-                    return printed;
-                }
-                printed.extend_from_slice(text.as_bytes());
-            }
-            if !fits(&printed, b"\"\n") {
-                break;
-            }
-            printed.extend_from_slice(b"\"\n");
-        }
-        printed
-    }
-}
-/// What [`Screen::print`] shows for `cell` of `line`: nothing for the padding
-/// after a wide character, a tab for a tab cell.
-fn printed_cell_text(line: &Line, cell: &PackedCell) -> Option<Utf8Char> {
-    let flags = cell.flags();
-    if flags.contains(CellFlags::PADDING) {
-        return None;
-    }
-    if !cell.is_extended() {
-        return Some(Utf8Char::from_byte(*cell.character()));
-    }
-    if flags.contains(CellFlags::TAB) {
-        return Some(Utf8Char::from_byte(b'\t'));
-    }
-    // tmux has one more case here, printing line-drawing characters, but it
-    // tests `GRID_ATTR_CHARSET` against the flags, where that bit is the tab
-    // flag handled above, so it never runs.
-    Some(utf8_to_data(line.extended_character(cell)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::terminal::colour::AnsiColour;
-    use std::{mem, ptr};
+    use crate::terminal::grid::CellFlags;
+    use crate::terminal::utf8::Utf8Char;
+    use std::ptr;
 
     const COLUMNS: u32 = 6;
     const ROWS: u32 = 3;
@@ -1027,32 +995,20 @@ mod tests {
             }
 
             fn sized(width: u32, height: u32, history_limit: u32) -> Self {
-                // SAFETY: the guard serialises the process-global options the
-                // screen reads, and the screen is initialised before any use.
-                unsafe {
-                    let options = MessageLog::new(1000, 0);
-                    let definition = OptionDef::find(b"extended-keys").expect("extended-keys is in the schema");
-                    let core = crate::app::core::current_core();
-                    let global_options = core
-                        .state()
-                        .global_options();
-                    global_options
-                        .borrow_mut()
-                        .set_default(definition);
-                    let mut screen = Box::new(Screen::default());
-                    screen.init(width, height, history_limit);
-                    Self {
-                        screen,
-                        _options: options,
-                    }
+                let options = MessageLog::new(1000, 0);
+                let definition = OptionDef::find(b"extended-keys").expect("extended-keys is in the schema");
+                let global_options = options
+                    .core()
+                    .global_options();
+                global_options
+                    .borrow_mut()
+                    .set_default(options.core(), definition);
+                let mut screen = Box::new(Screen::default());
+                screen.init(options.core(), width, height, history_limit);
+                Self {
+                    screen,
+                    _options: options,
                 }
-            }
-
-            fn ptr(&mut self) -> *mut Screen {
-                ptr::from_mut(
-                    self.screen
-                        .as_mut(),
-                )
             }
 
             fn get(&mut self) -> &mut Screen {
@@ -1083,6 +1039,104 @@ mod tests {
                 self.screen
                     .as_mut()
                     .free();
+            }
+        }
+
+        /// Given long characters, when the alternate screen and reflow run, then bytes and widths survive.
+        #[test]
+        fn long_characters_survive_alternate_screen_and_reflow() {
+            // Given
+            let mut fixture = Fixture::sized(8, 2, 10);
+            let screen = fixture.get();
+            let characters = [(0, "😀", 2), (2, "e\u{301}\u{302}", 1)];
+            for (column, text, width) in characters {
+                let cell = Cell {
+                    character: Utf8Char::from_parts(text.as_bytes(), width),
+                    ..crate::terminal::grid::grid_default_cell
+                };
+                screen
+                    .grid_mut()
+                    .set_cell(column, 0, &cell);
+            }
+            let assert_characters = |screen: &Screen| {
+                for (column, text, width) in characters {
+                    let cell = screen
+                        .grid()
+                        .cell(column, 0);
+                    assert_eq!(
+                        cell.character
+                            .as_bytes(),
+                        text.as_bytes(),
+                        "column {column}"
+                    );
+                    assert_eq!(
+                        cell.character
+                            .width(),
+                        width,
+                        "column {column}"
+                    );
+                }
+            };
+
+            // When / Then
+            assert_characters(screen);
+            assert!(screen.alternate_on(&crate::terminal::grid::grid_default_cell, true));
+            assert!(screen.alternate_off(None, true));
+            assert_characters(screen);
+            screen.reflow(4, 0, 0, false);
+            assert_characters(screen);
+        }
+
+        mod reinitialization {
+            use super::*;
+
+            /// Given a screen with links and CRLF, when reset under always-extended keys,
+            /// then links are forgotten while CRLF and the configured key mode survive.
+            #[test]
+            fn reset_keeps_crlf_and_configured_keys_but_forgets_links() {
+                // Given
+                let mut fixture = Fixture::new();
+                fixture
+                    ._options
+                    .core()
+                    .global_options()
+                    .borrow_mut()
+                    .set_number(b"extended-keys", 2);
+                let screen = fixture
+                    .screen
+                    .as_mut();
+                screen
+                    .mode
+                    .insert(ScreenMode::CRLF | ScreenMode::INSERT);
+                let links = screen
+                    .hyperlinks
+                    .as_ref()
+                    .unwrap();
+                let link = links
+                    .put(b"https://example.invalid/", Some(b"reset"))
+                    .unwrap();
+                let shared = links.clone();
+
+                // When
+                screen.reinit(
+                    fixture
+                        ._options
+                        .core(),
+                    false,
+                );
+
+                // Then
+                assert_eq!(
+                    screen.mode,
+                    ScreenMode::CURSOR | ScreenMode::WRAP | ScreenMode::CRLF | ScreenMode::EXTENDED_KEYS
+                );
+                assert!(
+                    shared
+                        .get(link)
+                        .is_none(),
+                    "reset retained an old hyperlink"
+                );
+                assert_eq!((screen.cursor_x, screen.cursor_y), (0, 0));
             }
         }
 
@@ -1135,8 +1189,15 @@ mod tests {
             assert_eq!(released.tab_stops, TabStops::default());
             // The fixture frees again on drop, so give it a live screen.
             fixture
-                .get()
-                .init(WIDTH, HEIGHT, 0);
+                .screen
+                .init(
+                    fixture
+                        ._options
+                        .core(),
+                    WIDTH,
+                    HEIGHT,
+                    0,
+                );
         }
 
         #[test]
@@ -1194,8 +1255,13 @@ mod tests {
                 .get()
                 .push_title();
             fixture
-                .get()
-                .reinit(false);
+                .screen
+                .reinit(
+                    fixture
+                        ._options
+                        .core(),
+                    false,
+                );
             assert!(
                 fixture
                     .get()
@@ -1231,20 +1297,19 @@ mod tests {
                     .get()
                     .grid(),
             );
-            let s = fixture.ptr();
             let main_cell = Cell {
                 character: Utf8Char::from_byte(b'm'),
                 ..Cell::default()
             };
-            unsafe {
-                (&mut *s)
+            {
+                let screen = fixture.get();
+                screen
                     .grid_mut()
                     .view_set_cell(1, 2, &main_cell);
-                (*s).cursor_x = 5;
-                (*s).cursor_y = 2;
-                let mut cell = main_cell;
-                assert!((&mut *s).alternate_on(&cell, true));
-                assert!(!(&mut *s).alternate_on(&cell, true), "already on");
+                screen.cursor_x = 5;
+                screen.cursor_y = 2;
+                assert!(screen.alternate_on(&main_cell, true));
+                assert!(!screen.alternate_on(&main_cell, true), "already on");
             }
             assert!(
                 fixture
@@ -1263,10 +1328,11 @@ mod tests {
             assert_eq!(fixture.character_at(1, 2), b" ", "the alternate screen starts clear");
 
             let mut restored = Cell::default();
-            unsafe {
-                (*s).cursor_x = 0;
-                (*s).cursor_y = 0;
-                assert!((&mut *s).alternate_off(Some(&mut restored), true));
+            {
+                let screen = fixture.get();
+                screen.cursor_x = 0;
+                screen.cursor_y = 0;
+                assert!(screen.alternate_off(Some(&mut restored), true));
             }
             assert!(
                 fixture
@@ -1300,20 +1366,22 @@ mod tests {
                 b"m"
             );
             assert_eq!(fixture.character_at(1, 2), b"m");
-            assert!(!unsafe { (&mut *s).alternate_off(Some(&mut restored), true) });
+            assert!(
+                !fixture
+                    .get()
+                    .alternate_off(Some(&mut restored), true)
+            );
         }
 
         #[test]
         fn leaving_alternate_screen_without_a_saved_grid_keeps_cursor_on_empty_axes() {
             for ((width, height), expected) in [((0, 0), (7, 9)), ((4, 0), (3, 9)), ((4, 2), (3, 1))] {
                 let mut fixture = Fixture::sized(width, height, 0);
-                let screen = fixture.ptr();
-                unsafe {
-                    (*screen).cursor_x = 7;
-                    (*screen).cursor_y = 9;
-                    assert!(!(&mut *screen).alternate_off(None, false));
-                    assert_eq!(((*screen).cursor_x, (*screen).cursor_y), expected);
-                }
+                let screen = fixture.get();
+                screen.cursor_x = 7;
+                screen.cursor_y = 9;
+                assert!(!screen.alternate_off(None, false));
+                assert_eq!((screen.cursor_x, screen.cursor_y), expected);
             }
         }
 
@@ -1350,26 +1418,27 @@ mod tests {
         #[test]
         fn default_cursor_comes_from_the_options() {
             let mut fixture = Fixture::new();
-            let s = fixture.ptr();
-            unsafe {
-                let core = crate::app::core::current_core();
+            {
+                let core = fixture
+                    ._options
+                    .core();
                 {
                     let mut options = core
-                        .state()
                         .global_window_options()
                         .borrow_mut();
                     for name in [c"cursor-colour", c"cursor-style"] {
                         let definition =
                             OptionDef::find(name.to_bytes()).expect("cursor option is in the schema");
-                        options.set_default(definition);
+                        options.set_default(core, definition);
                     }
                     options.set_string(b"cursor-colour", b"red", false);
                     options.set_number(b"cursor-style", 5);
                 }
-                (&mut *s).set_default_cursor(
-                    core.state()
-                        .options(crate::config::options::OptionOwner::GlobalWindow),
-                );
+                fixture
+                    .screen
+                    .apply_default_cursor(DefaultCursor::read(
+                        core.options(crate::config::options::OptionOwner::GlobalWindow),
+                    ));
             }
             let s = fixture.get();
             assert_eq!(s.default_cursor_colour, Colour::Basic(AnsiColour::Red));
@@ -1379,7 +1448,7 @@ mod tests {
 
         /// Puts `text` at the start of each visible row, one character a row.
         fn mark_rows(fixture: &mut Fixture, text: &[u8]) {
-            let s = fixture.ptr();
+            let screen = fixture.get();
             for (y, &byte) in text
                 .iter()
                 .enumerate()
@@ -1388,11 +1457,9 @@ mod tests {
                     character: Utf8Char::from_byte(byte),
                     ..Cell::default()
                 };
-                unsafe {
-                    (&mut *s)
-                        .grid_mut()
-                        .view_set_cell(0, y as u32, &cell)
-                };
+                screen
+                    .grid_mut()
+                    .view_set_cell(0, y as u32, &cell);
             }
         }
 
@@ -1588,17 +1655,15 @@ mod tests {
         fn reflow_keeps_the_cursor_on_its_character_unless_asked_not_to() {
             for keep_cursor in [true, false] {
                 let mut fixture = Fixture::new();
-                let s = fixture.ptr();
+                let screen = fixture.get();
                 for (x, byte) in (0..).zip(b"abcdefghij") {
                     let cell = Cell {
                         character: Utf8Char::from_byte(*byte),
                         ..Cell::default()
                     };
-                    unsafe {
-                        (&mut *s)
-                            .grid_mut()
-                            .view_set_cell(x, 0, &cell)
-                    };
+                    screen
+                        .grid_mut()
+                        .view_set_cell(x, 0, &cell);
                 }
                 (
                     fixture
@@ -1608,7 +1673,9 @@ mod tests {
                         .get()
                         .cursor_y,
                 ) = (8, 0);
-                unsafe { (&mut *s).resize_cursor(5, HEIGHT, true, true, keep_cursor) };
+                fixture
+                    .get()
+                    .resize_cursor(5, HEIGHT, true, true, keep_cursor);
                 let (x, y) = (
                     fixture
                         .get()
@@ -1623,72 +1690,6 @@ mod tests {
                     assert_eq!((x, y), (0, 0));
                 }
             }
-        }
-
-        #[test]
-        fn print_shows_each_line_with_its_number_and_text() {
-            let mut fixture = Fixture::sized(8, 2, 0);
-            let s = fixture.ptr();
-            let cells = [
-                Cell {
-                    character: Utf8Char::from_byte(b'a'),
-                    ..Cell::default()
-                },
-                Cell {
-                    character: Utf8Char::from_parts("中".as_bytes(), 2),
-                    ..Cell::default()
-                },
-                Cell {
-                    flags: CellFlags::PADDING,
-                    ..Cell::default()
-                },
-                Cell {
-                    character: Utf8Char::from_parts(&[b' '; 4], 4),
-                    flags: CellFlags::TAB,
-                    ..Cell::default()
-                },
-                Cell {
-                    character: Utf8Char::from_parts("é".as_bytes(), 1),
-                    ..Cell::default()
-                },
-            ];
-            for (x, cell) in (0..).zip(&cells) {
-                unsafe {
-                    (&mut *s)
-                        .grid_mut()
-                        .view_set_cell(x, 1, cell)
-                };
-            }
-            let all = unsafe { (&*s).print(None) };
-            assert_eq!(all, "0000 \"\"\n0001 \"a中\té\"\n".as_bytes());
-            assert_eq!(unsafe { (&*s).print(Some(1)) }, "0001 \"a中\té\"\n".as_bytes());
-            assert_eq!(unsafe { (&*s).print(Some(2)) }, b"");
-        }
-
-        #[test]
-        fn print_stops_at_the_first_piece_past_tmuxs_buffer() {
-            // 200 rows of 100 columns overflow the 16 KiB buffer on row 151.
-            let mut fixture = Fixture::sized(100, 200, 0);
-            let s = fixture.ptr();
-            let cell = Cell {
-                character: Utf8Char::from_byte(b'x'),
-                ..Cell::default()
-            };
-            for y in 0..200 {
-                for x in 0..100 {
-                    unsafe {
-                        (&mut *s)
-                            .grid_mut()
-                            .view_set_cell(x, y, &cell)
-                    };
-                }
-            }
-            let printed = unsafe { (&*s).print(None) };
-            // Each full row is `NNNN "` + 100 cells + `"\n`: 108 bytes. Row 151
-            // gets its number and the cells that leave two bytes spare.
-            assert_eq!(printed.len(), 16382);
-            assert!(printed.starts_with(b"0000 \"xxx"));
-            assert!(printed[108 * 151..].starts_with(b"0151 \"xx"));
         }
     }
 
@@ -1809,9 +1810,9 @@ mod tests {
     }
 
     #[test]
-    fn cursor_style_zeroed_is_default() {
-        let zeroed: CursorStyle = unsafe { mem::zeroed() };
-        assert_eq!(zeroed, CursorStyle::Default);
+    fn cursor_style_default_is_the_c_zero() {
+        assert_eq!(CursorStyle::default(), CursorStyle::Default);
+        assert_eq!(CursorStyle::default() as u8, 0);
     }
 
     /// A visible stream selection from `start` to `end`, as (column, row).

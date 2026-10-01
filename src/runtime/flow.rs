@@ -54,12 +54,6 @@ sequence_type!(LifecycleSequence);
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct TtyChunkSequence(u64);
 
-impl TtyChunkSequence {
-    pub(crate) const fn get(self) -> u64 {
-        self.0
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct TtyDiscard {
     pub(crate) cutoff: Option<TtyChunkSequence>,
@@ -220,13 +214,6 @@ impl TransportProgress {
             .state
             .borrow();
         (state.submitted - state.physical - state.discarded) as usize
-    }
-
-    pub(crate) fn totals(&self) -> (u64, u64, u64) {
-        let state = self
-            .state
-            .borrow();
-        (state.submitted, state.physical, state.discarded)
     }
 }
 
@@ -921,12 +908,6 @@ impl TransitBytes {
             bytes,
         }
     }
-
-    /// Hand the buffer to an owner that reports the same bytes from its own
-    /// storage from now on.
-    pub(crate) fn take(self) -> Vec<u8> {
-        self.bytes
-    }
 }
 
 impl std::ops::Deref for TransitBytes {
@@ -1500,9 +1481,22 @@ impl Drop for StorageAllocation {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::TransportProgress;
+
+    pub(crate) fn transport_totals(progress: &TransportProgress) -> (u64, u64, u64) {
+        let state = progress
+            .state
+            .borrow();
+        (state.submitted, state.physical, state.discarded)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::cell::Cell;
 
+    use super::test_support::transport_totals;
     use super::*;
     use crate::runtime::witness::{LiveCounts, live_counts};
 
@@ -1518,12 +1512,12 @@ mod tests {
 
         assert!(progress.record_physical(first, 3));
         assert_eq!(progress.write_cursor(first), Some(3));
-        assert_eq!(progress.totals(), (13, 3, 0));
+        assert_eq!(transport_totals(&progress), (13, 3, 0));
 
         let discarded = progress.discard_submitted();
         assert_eq!(discarded.cutoff, Some(second));
         assert_eq!(discarded.bytes, 10);
-        assert_eq!(progress.totals(), (13, 3, 10));
+        assert_eq!(transport_totals(&progress), (13, 3, 10));
         assert_eq!(progress.outstanding(), 0);
 
         assert_eq!(
@@ -1532,7 +1526,7 @@ mod tests {
                 .bytes,
             0
         );
-        assert_eq!(progress.totals(), (13, 3, 10));
+        assert_eq!(transport_totals(&progress), (13, 3, 10));
     }
 
     #[test]
@@ -1555,7 +1549,7 @@ mod tests {
         assert!(new > old);
         assert_eq!(progress.write_cursor(new), Some(0));
         assert_eq!(progress.outstanding(), 7);
-        assert_eq!(progress.totals(), (11, 2, 2));
+        assert_eq!(transport_totals(&progress), (11, 2, 2));
     }
 
     fn resource(slot: u32) -> ResourceId {

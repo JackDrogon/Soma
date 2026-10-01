@@ -1,5 +1,6 @@
+#![allow(unsafe_code)]
+
 use core::ffi::c_char;
-use std::alloc::AllocError;
 use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
@@ -37,17 +38,10 @@ impl<T> OpaqueBox<T> {
         Self::from_owner(Box::new(value))
     }
 
-    /// The same handle for owners that must report a refused allocation rather
-    /// than abort, which is what the C originals did through `xcalloc`.
-    pub fn try_new(value: T) -> Result<Self, AllocError> {
-        Box::try_new(value).map(Self::from_owner)
-    }
-
     fn from_owner(owner: Box<T>) -> Self {
-        let raw = Box::into_raw(owner);
         Self {
-            // SAFETY: Box::into_raw never returns null.
-            ptr: unsafe { NonNull::new_unchecked(raw.cast()) },
+            // Drop reclaims this allocation; the leaked borrow only establishes its non-null handle.
+            ptr: NonNull::from(Box::leak(owner)).cast(),
             _owner: PhantomData,
         }
     }
@@ -123,14 +117,6 @@ impl OpaqueCString {
         }
         .to_bytes()
     }
-
-    /// A borrow for the sinks that still take a `const char *`. It is valid
-    /// only while this owner is.
-    #[inline]
-    pub fn as_ptr(&self) -> *const c_char {
-        self.0
-            .as_ptr()
-    }
 }
 
 impl Drop for OpaqueCString {
@@ -141,6 +127,75 @@ impl Drop for OpaqueCString {
                 self.0
                     .as_ptr(),
             ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod ownership {
+        use super::*;
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        /// Tracks the single native owner through extraction and wrapper destruction.
+        struct DropCount(Rc<Cell<usize>>);
+
+        impl Drop for DropCount {
+            fn drop(&mut self) {
+                self.0
+                    .set(
+                        self.0
+                            .get()
+                            + 1,
+                    );
+            }
+        }
+
+        /// Given an opaque owner, when its value is extracted, then the value is dropped only by its new owner.
+        #[test]
+        fn extraction_transfers_the_only_drop() {
+            // Given
+            let drops = Rc::new(Cell::new(0));
+            let owner = OpaqueBox::new(DropCount(Rc::clone(&drops)));
+
+            // When
+            let value = owner.into_inner();
+
+            // Then
+            assert_eq!(drops.get(), 0);
+            drop(value);
+            assert_eq!(drops.get(), 1);
+        }
+
+        /// Given an opaque owner, when mutated through its borrow, then it owns the updated value.
+        #[test]
+        fn owner_supports_native_mutation() {
+            // Given
+            let mut owner = OpaqueBox::new(vec![0xff]);
+
+            // When
+            owner.push(0);
+            owner.push(b'x');
+
+            // Then
+            assert_eq!(owner.into_inner(), [0xff, 0, b'x']);
+        }
+
+        /// Given an opaque owner, when the wrapper is dropped, then its native value is dropped exactly once.
+        #[test]
+        fn wrapper_drops_the_native_value_once() {
+            // Given
+            let drops = Rc::new(Cell::new(0));
+            let owner = OpaqueBox::new(DropCount(Rc::clone(&drops)));
+
+            // When
+            drop(owner);
+
+            // Then
+            assert_eq!(drops.get(), 1);
         }
     }
 }

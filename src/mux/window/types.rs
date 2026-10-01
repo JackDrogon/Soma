@@ -1,5 +1,3 @@
-use super::*;
-
 #[derive(Default)]
 pub struct VisibleRanges {
     pub ranges: Vec<VisibleRange>,
@@ -97,16 +95,6 @@ impl PaneBorderLines {
     pub const PANE_LINES_ROUNDED: Self = Self(7);
 }
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct PaneInputRequest {
-    pub(crate) item: QueueItemId,
-    pub wp: u32,
-    pub file: Option<ClientFileKey>,
-}
-
-pub use crate::platform::libc_bindings::NULL;
-
 pub const DEFAULT_XPIXEL: i32 = 16;
 pub const DEFAULT_YPIXEL: i32 = 32;
 pub const WINDOW_PANE_NO_MODE: i32 = 0;
@@ -135,7 +123,6 @@ pub const PANE_SCROLLBARS_MODAL: i32 = 1;
 pub const PANE_SCROLLBARS_ALWAYS: i32 = 2;
 pub const PANE_SCROLLBARS_AUTOHIDE: i32 = 3;
 pub const PANE_SCROLLBARS_LEFT: i32 = 1;
-pub const LAYOUT_CELL_FLOATING: i32 = 0x1;
 pub const MOUSE_MASK_BUTTONS: i32 = 195;
 pub const MOUSE_MASK_DRAG: i32 = 32;
 pub const MOUSE_BUTTON_1: i32 = 0;

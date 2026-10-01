@@ -1,8 +1,14 @@
+#![allow(unsafe_code)]
+
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::ptr;
 
 use bstr::BString;
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal};
+use nix::unistd::ForkResult;
+use rustix::net::{AddressFamily, SocketFlags, SocketType};
 use tokio::net::UnixStream;
 
 use crate::app::driver::RoleDriver;
@@ -16,16 +22,9 @@ use crate::runtime::io::{ModelLink, QuiesceIntent, ResourceLifecycle, Unregister
 use crate::runtime::witness::Descriptor;
 
 use crate::app::log::{log_open, log_toggle};
-use crate::app::tmux::{c_bytes, getversion};
+use crate::app::tmux::getversion;
 use crate::platform::bytes::build_c_string_or_fatal;
-pub use crate::platform::libc_bindings::{
-    __sighandler_t, __socket_type, AF_UNIX, PF_UNSPEC, SA_RESTART, SIG_DFL, SIG_SETMASK, SIGCHLD, SIGCONT,
-    SIGHUP, SIGINT, SIGPIPE, SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, SIGWINCH, sigaction,
-    sigset_t, utsname,
-};
-use crate::platform::libc_bindings::{
-    close, daemon, fork, libc_sigaction as sigaction, setproctitle, sigemptyset, sigprocmask, socketpair, uname,
-};
+use crate::platform::libc_bindings::{SIG_SETMASK, setproctitle, sigprocmask, sigset_t};
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct MessageType(pub u32);
@@ -34,7 +33,6 @@ impl MessageType {
     pub const MSG_IDENTIFY_FLAGS: Self = Self(100);
     pub const MSG_IDENTIFY_TERM: Self = Self(101);
     pub const MSG_IDENTIFY_TTYNAME: Self = Self(102);
-    pub const MSG_IDENTIFY_OLDCWD: Self = Self(103);
     pub const MSG_IDENTIFY_STDIN: Self = Self(104);
     pub const MSG_IDENTIFY_ENVIRON: Self = Self(105);
     pub const MSG_IDENTIFY_DONE: Self = Self(106);
@@ -80,7 +78,7 @@ pub struct PeerId(ResourceEpoch);
 /// A role-owned message target. `None` reports the permanent end of the peer.
 pub(crate) enum PeerDispatch {
     Client,
-    ServerClient(crate::app::core::CoreHandle, ClientKey),
+    ServerClient(ClientKey),
     #[cfg(test)]
     Test(Box<dyn FnMut(Option<&mut PeerMessage>, &mut RoleDriver)>),
 }
@@ -89,16 +87,8 @@ impl PeerDispatch {
     unsafe fn call(&mut self, message: Option<&mut PeerMessage>, driver: &mut RoleDriver) {
         match self {
             Self::Client => crate::app::client::client_dispatch(message, driver),
-            Self::ServerClient(core, client) => {
-                // End the registry borrow before reentrant client dispatch.
-                let client_pointer = core
-                    .with_registry(|registry| {
-                        registry
-                            .client_mut(*client)
-                            .map(|client| client as *mut crate::app::server_client::Client)
-                    })
-                    .expect("live peer client is no longer registered");
-                crate::app::server_client::server_client_dispatch(client_pointer, message, driver)
+            Self::ServerClient(client) => {
+                crate::app::server_client::server_client_dispatch(*client, message, driver)
             }
             #[cfg(test)]
             Self::Test(dispatch) => dispatch(message, driver),
@@ -117,7 +107,7 @@ pub struct Peer {
     /// told with a `None` dispatch) or was cancelled by `proc_shutdown`.
     terminal: bool,
     /// Set by `proc_remove_peer`, which keeps the storage alive until
-    /// `proc_retire_peers`; see there.
+    /// `Process::retire_peers`; see there.
     removed: bool,
     /// Stamped into every frame header; read once per peer as upstream
     /// `imsg_init` does, not once per message.
@@ -140,6 +130,17 @@ pub struct Process {
 pub const PROTOCOL_VERSION: i32 = 8 as i32;
 
 impl Peer {
+    fn check_version(&mut self, header: PeerMessageHeader) -> bool {
+        let version = (header.peer_id & 0xff) as i32;
+        if header.message_type != MessageType::MSG_VERSION.0 && version != PROTOCOL_VERSION {
+            crate::log_debug!("peer {:p} bad version {version}", self);
+            let _ = self.send(MessageType::MSG_VERSION, &[], None);
+            self.bad = true;
+            return false;
+        }
+        true
+    }
+
     pub(crate) fn send(
         &mut self,
         message_type: MessageType,
@@ -185,6 +186,18 @@ impl Peer {
 }
 
 impl Process {
+    pub(crate) fn original_signal_mask(&self) -> sigset_t {
+        self.original_signal_mask
+    }
+
+    pub(crate) fn request_exit(&mut self) {
+        self.exit_requested = true;
+    }
+
+    pub(crate) fn toggle_log(&self) {
+        log_toggle(&self.name);
+    }
+
     pub(crate) fn peer(&self, id: PeerId) -> Option<&Peer> {
         self.peers
             .iter()
@@ -208,10 +221,13 @@ impl Process {
 ///
 /// Only the server role owns a peer list the census can reach, so a role
 /// without one leaves the family unreported rather than claiming a zero.
-pub(crate) fn census(census: &mut crate::runtime::census::ResourceCensus) {
-    // SAFETY: the role thread is the sole reader and writer of the server
-    // process pointer while a census runs between turns.
-    if crate::app::server::server_proc().is_null() {
+#[cfg(soma_internal_resource_probe)]
+pub(crate) fn census(core: &crate::app::core::CoreState, census: &mut crate::runtime::census::ResourceCensus) {
+    if core
+        .server_state()
+        .process()
+        .is_none()
+    {
         return;
     }
     census.cover(crate::runtime::census::OwnerFamily::Peer);
@@ -231,72 +247,75 @@ unsafe fn proc_dispatch_peer_message(
     (*peer).dispatch = Some(dispatch);
 }
 
-fn peer_check_version(peer: &mut Peer, header: PeerMessageHeader) -> bool {
-    let version = (header.peer_id & 0xff) as i32;
-    if header.message_type != MessageType::MSG_VERSION.0 as i32 as u32 && version != PROTOCOL_VERSION {
-        crate::log_debug!("peer {:p} bad version {version}", peer);
-        let _ = peer.send(MessageType::MSG_VERSION, &[], None);
-        peer.bad = true;
-        return false;
+impl Process {
+    pub(crate) unsafe fn start(
+        core: &crate::app::core::CoreState,
+        name: &[u8],
+        original_mask: sigset_t,
+        signal_callback: SignalCallback,
+    ) -> Box<Self> {
+        let socket_path = core.socket_path();
+        let socket_path = build_c_string_or_fatal(|value| value.bytes(&socket_path));
+        let process_name = build_c_string_or_fatal(|value| value.bytes(name));
+        log_open(name);
+        setproctitle(c"%s (%s)".as_ptr(), process_name.as_ptr(), socket_path.as_ptr());
+        crate::log_debug!(
+            "{} started ({}): version {}, socket {}, protocol {}",
+            LogBytes(name),
+            std::process::id(),
+            LogBytes(getversion()),
+            LogBytes(socket_path.as_bytes()),
+            PROTOCOL_VERSION
+        );
+        let system = nix::sys::utsname::uname().ok();
+        let (system_name, system_release, system_version) = match &system {
+            Some(system) => (
+                system
+                    .sysname()
+                    .as_bytes(),
+                system
+                    .release()
+                    .as_bytes(),
+                system
+                    .version()
+                    .as_bytes(),
+            ),
+            None => (&b""[..], &b""[..], &b""[..]),
+        };
+        crate::log_debug!(
+            "on {} {} {}",
+            LogBytes(system_name),
+            LogBytes(system_release),
+            LogBytes(system_version)
+        );
+        crate::log_debug!("using Rust terminfo");
+        let mut process = Self::prepare(name);
+        process.original_signal_mask = original_mask;
+        process.set_signals(signal_callback);
+        process
     }
-    true
-}
 
-pub unsafe fn proc_start(name: &[u8], original_mask: sigset_t, signal_callback: SignalCallback) -> Box<Process> {
-    let mut system: utsname = std::mem::zeroed();
-    let socket_path = crate::app::core::current_core()
-        .state()
-        .socket_path();
-    let socket_path = build_c_string_or_fatal(|value| value.bytes(&socket_path));
-    let process_name = build_c_string_or_fatal(|value| value.bytes(name));
-    log_open(name);
-    setproctitle(c"%s (%s)".as_ptr(), process_name.as_ptr(), socket_path.as_ptr());
-    if uname(&raw mut system) < 0 {
-        system = std::mem::zeroed();
+    fn prepare(name: &[u8]) -> Box<Self> {
+        let mut process = Box::new(Self {
+            name: BString::from(name),
+            exit_requested: false,
+            signal_callback: None,
+            original_signal_mask: sigset_t {
+                __val: [0; 16],
+            },
+            peers: Vec::new(),
+            removed_peers: Vec::new(),
+            retired_resources: Vec::new(),
+        });
+        // SAFETY: a null input only queries the current mask into initialized, live
+        // storage. sigprocmask is async-signal-safe and neither allocates nor locks.
+        unsafe { sigprocmask(SIG_SETMASK, ptr::null(), &raw mut process.original_signal_mask) };
+        process
     }
-    crate::log_debug!(
-        "{} started ({}): version {}, socket {}, protocol {}",
-        LogBytes(name),
-        std::process::id(),
-        LogBytes(c_bytes!(getversion())),
-        LogBytes(socket_path.as_bytes()),
-        PROTOCOL_VERSION
-    );
-    let system_name = c_bytes!((&raw const system.sysname).cast());
-    let system_release = c_bytes!((&raw const system.release).cast());
-    let system_version = c_bytes!((&raw const system.version).cast());
-    crate::log_debug!("on {} {} {}", LogBytes(system_name), LogBytes(system_release), LogBytes(system_version));
-    crate::log_debug!("using Rust terminfo");
-    let mut process = proc_prepare(name);
-    proc_set_original_signal_mask(&mut process, original_mask);
-    proc_set_signals(&mut process, signal_callback);
-    process
-}
-
-unsafe fn proc_prepare(name: &[u8]) -> Box<Process> {
-    let mut process = Box::new(Process {
-        name: BString::from(name),
-        exit_requested: false,
-        signal_callback: None,
-        original_signal_mask: std::mem::zeroed(),
-        peers: Vec::new(),
-        removed_peers: Vec::new(),
-        retired_resources: Vec::new(),
-    });
-    sigprocmask(SIG_SETMASK, ptr::null(), &raw mut process.original_signal_mask);
-    process
-}
-
-pub(crate) fn proc_set_original_signal_mask(process: &mut Process, mask: sigset_t) {
-    process.original_signal_mask = mask;
-}
-
-pub(crate) unsafe fn proc_original_signal_mask(process: *mut Process) -> sigset_t {
-    (*process).original_signal_mask
 }
 
 fn proc_dispatch_signals(signal_callback: SignalCallback, driver: &mut RoleDriver) -> std::io::Result<usize> {
-    // SAFETY: proc_set_signals installed this callback for the current
+    // SAFETY: Process::set_signals installed this callback for the current
     // role, and dispatch supplies its live role-local I/O context.
     driver.dispatch_signal_turn(|io, signum| unsafe { signal_callback(signum, io) })
 }
@@ -310,7 +329,7 @@ fn proc_dispatch_signals(signal_callback: SignalCallback, driver: &mut RoleDrive
 unsafe fn proc_dispatch_owned_message(peer: *mut Peer, mut message: PeerMessage, driver: &mut RoleDriver) {
     let header = message.header();
     crate::log_debug!("peer {peer:p} message {}", header.message_type);
-    if !peer_check_version(&mut *peer, header) {
+    if !(*peer).check_version(header) {
         return;
     }
     proc_dispatch_peer_message(peer, Some(&mut message), driver);
@@ -327,7 +346,7 @@ unsafe fn proc_dispatch_peers(tp: *mut Process, driver: &mut RoleDriver) {
             proc_service_peer(peer, driver);
         }
     });
-    proc_retire_peers(&mut *tp, driver);
+    (*tp).retire_peers(driver);
 }
 
 /// One queued peer's share of a turn, in upstream `proc_event_cb` order: one
@@ -336,7 +355,7 @@ unsafe fn proc_dispatch_peers(tp: *mut Process, driver: &mut RoleDriver) {
 /// ended.
 ///
 /// Any dispatch may remove, kill or end this peer, so each step re-checks.
-/// `peer` itself stays valid for the whole call: see `proc_retire_peers`.
+/// `peer` itself stays valid for the whole call: see `Process::retire_peers`.
 unsafe fn proc_service_peer(peer: *mut Peer, driver: &mut RoleDriver) {
     if (*peer).terminal {
         return;
@@ -405,36 +424,36 @@ unsafe fn proc_end_peer(peer: *mut Peer, driver: &mut RoleDriver) {
 /// This is the only place a peer's storage is freed. It runs after a turn's
 /// dispatches have returned, so a dispatch that removed the very peer being
 /// serviced leaves that service a valid peer to finish with.
-fn proc_retire_peers(process: &mut Process, driver: &mut RoleDriver) {
-    let mut io = driver.io_context();
-    for peer in process
-        .removed_peers
-        .drain(..)
-    {
-        let resource = peer.resource;
-        drop(peer);
-        if matches!(
-            io.resources()
-                .lifecycle(resource),
-            Ok(ResourceLifecycle::Active)
-        ) {
-            let _ = io
-                .resources_mut()
-                .begin_quiesce(resource, QuiesceIntent::Close);
+impl Process {
+    fn retire_peers(&mut self, driver: &mut RoleDriver) {
+        let mut io = driver.io_context();
+        for peer in self
+            .removed_peers
+            .drain(..)
+        {
+            let resource = peer.resource;
+            drop(peer);
+            if matches!(
+                io.resources()
+                    .lifecycle(resource),
+                Ok(ResourceLifecycle::Active)
+            ) {
+                let _ = io
+                    .resources_mut()
+                    .begin_quiesce(resource, QuiesceIntent::Close);
+            }
+            self.retired_resources
+                .push(resource);
         }
-        process
-            .retired_resources
-            .push(resource);
+        self.retired_resources
+            .retain(|&resource| {
+                !matches!(
+                    io.resources_mut()
+                        .finish_quiesce(resource),
+                    Ok(crate::runtime::io::QuiesceOutcome::Closed)
+                )
+            });
     }
-    process
-        .retired_resources
-        .retain(|&resource| {
-            !matches!(
-                io.resources_mut()
-                    .finish_quiesce(resource),
-                Ok(crate::runtime::io::QuiesceOutcome::Closed)
-            )
-        });
 }
 
 /// One round of waiting for progress and dispatching it.
@@ -450,11 +469,7 @@ async unsafe fn proc_turn(tp: *mut Process, driver: &mut RoleDriver) -> std::io:
     driver.dispatch_io_turn()?;
     Ok(())
 }
-pub async unsafe fn proc_loop<F>(
-    mut tp: *mut Process,
-    driver: &mut RoleDriver,
-    mut loopcb: F,
-) -> std::io::Result<()>
+pub async unsafe fn proc_loop<F>(tp: *mut Process, driver: &mut RoleDriver, mut loopcb: F) -> std::io::Result<()>
 where
     F: FnMut(&mut RoleDriver) -> i32,
 {
@@ -472,45 +487,40 @@ where
     Ok(())
 }
 
-pub unsafe fn proc_exit(process: *mut Process) {
-    (*process).exit_requested = true;
-}
-pub(crate) const PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND: &[i32] = &[SIGPIPE, SIGTSTP];
-pub(crate) const PROC_SIGNAL_DEFAULTS_AFTER_BACKEND: &[i32] =
-    &[SIGINT, SIGQUIT, SIGHUP, SIGCHLD, SIGCONT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH];
-const PROC_SIGNAL_IGNORED: &[i32] = &[SIGPIPE, SIGTSTP, SIGTTIN, SIGTTOU, SIGQUIT];
+pub(crate) const PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND: &[Signal] = &[Signal::SIGPIPE, Signal::SIGTSTP];
+pub(crate) const PROC_SIGNAL_DEFAULTS_AFTER_BACKEND: &[Signal] = &[
+    Signal::SIGINT,
+    Signal::SIGQUIT,
+    Signal::SIGHUP,
+    Signal::SIGCHLD,
+    Signal::SIGCONT,
+    Signal::SIGTERM,
+    Signal::SIGUSR1,
+    Signal::SIGUSR2,
+    Signal::SIGWINCH,
+];
+const PROC_SIGNAL_IGNORED: &[Signal] =
+    &[Signal::SIGPIPE, Signal::SIGTSTP, Signal::SIGTTIN, Signal::SIGTTOU, Signal::SIGQUIT];
 
-pub(crate) fn reset_signal_dispositions(signals: &[i32], action: &sigaction) {
+pub(crate) fn reset_signal_dispositions(signals: &[Signal], action: &SigAction) {
     for signal in signals {
-        // SAFETY: `signal` comes from the fixed supported-signal tables and
-        // `action` stays live for each disposition update.
-        unsafe { sigaction(*signal, action, ptr::null_mut()) };
+        // SAFETY: callers install only SigDfl or SigIgn, never a Rust handler.
+        // The initialized action stays live; sigaction is async-signal-safe,
+        // does not allocate or lock, and is also used by the post-fork child.
+        let _ = unsafe { nix::sys::signal::sigaction(*signal, action) };
     }
 }
 
-unsafe fn signal_action(handler: __sighandler_t) -> sigaction {
-    let mut action: sigaction = std::mem::zeroed();
-    sigemptyset(&raw mut action.sa_mask);
-    action.sa_flags = SA_RESTART;
-    action
-        .__sigaction_handler
-        .sa_handler = handler;
-    action
-}
-
-pub fn proc_set_signals(process: &mut Process, signal_callback: SignalCallback) {
-    process.signal_callback = Some(signal_callback);
-    // SAFETY: POSIX defines the function-pointer value 1 as SIG_IGN on this
-    // fixed libc ABI; the signal table only contains supported signals.
-    let ignore = unsafe { std::mem::transmute::<usize, __sighandler_t>(1) };
-    let action = unsafe { signal_action(ignore) };
-    reset_signal_dispositions(PROC_SIGNAL_IGNORED, &action);
+impl Process {
+    fn set_signals(&mut self, signal_callback: SignalCallback) {
+        self.signal_callback = Some(signal_callback);
+        let action = SigAction::new(SigHandler::SigIgn, SaFlags::SA_RESTART, SigSet::empty());
+        reset_signal_dispositions(PROC_SIGNAL_IGNORED, &action);
+    }
 }
 
 pub fn proc_clear_signals(defaults: bool) {
-    // SAFETY: SIG_DFL is a valid disposition and both fixed signal tables only
-    // contain process signals supported by this build.
-    let action = unsafe { signal_action(SIG_DFL) };
+    let action = SigAction::new(SigHandler::SigDfl, SaFlags::SA_RESTART, SigSet::empty());
     reset_signal_dispositions(PROC_SIGNAL_DEFAULTS_BEFORE_BACKEND, &action);
     if defaults {
         reset_signal_dispositions(PROC_SIGNAL_DEFAULTS_AFTER_BACKEND, &action);
@@ -533,11 +543,11 @@ pub unsafe fn proc_add_peer(
     let stream = UnixStream::from_std(std_stream)
         .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::last(), "register peer stream"));
     let connection = AcceptedConnection::new(stream);
-    proc_add_peer_connection(process, connection, dispatch, driver)
+    proc_add_peer_connection(&mut *process, connection, dispatch, driver)
 }
 
-pub(crate) unsafe fn proc_add_peer_connection(
-    process: *mut Process,
+pub(crate) fn proc_add_peer_connection(
+    process: &mut Process,
     connection: AcceptedConnection,
     dispatch: PeerDispatch,
     driver: &mut RoleDriver,
@@ -564,7 +574,7 @@ pub(crate) unsafe fn proc_add_peer_connection(
         (resource, source, PeerLink::new(source, stream, io.peer_ready()), credentials)
     };
     let credentials = credentials.unwrap_or(PeerCredentials::Unavailable);
-    let mut peer = Box::new(Peer {
+    let peer = Box::new(Peer {
         credentials,
         bad: false,
         dispatch: Some(dispatch),
@@ -575,11 +585,10 @@ pub(crate) unsafe fn proc_add_peer_connection(
         removed: false,
         process_id: std::process::id(),
     });
-    let peer_pointer = &mut *peer as *mut Peer;
-    (*process)
+    crate::log_debug!("add peer {:p}", &*peer);
+    process
         .peers
         .push(peer);
-    crate::log_debug!("add peer {peer_pointer:p}");
     PeerId(source)
 }
 
@@ -695,34 +704,33 @@ pub(crate) async unsafe fn proc_shutdown(tp: *mut Process, driver: &mut RoleDriv
     Ok(())
 }
 
-pub unsafe fn proc_toggle_log(process: *mut Process) {
-    log_toggle(&(*process).name);
-}
-
 pub(crate) enum DaemonFork {
-    Parent(i32),
-    Child(i32),
+    Parent(OwnedFd),
+    Child(OwnedFd),
 }
 
+/// # Safety
+/// Called before the role runtime starts, with no other threads or held locks.
+/// The daemon child resumes Rust only under that single-threaded bootstrap contract.
 pub unsafe fn proc_fork_and_daemon() -> DaemonFork {
-    let mut pair = [0; 2];
-    if socketpair(AF_UNIX, __socket_type::SOCK_STREAM.0 as i32, PF_UNSPEC, pair.as_mut_ptr()) != 0 {
-        crate::fatal!(nix::errno::Errno::last(), "socketpair failed");
-    }
-    match fork() {
-        -1 => {
-            crate::fatal!(nix::errno::Errno::last(), "fork failed");
+    let (parent, child) =
+        rustix::net::socketpair(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::empty(), None)
+            .unwrap_or_else(|_| crate::fatal!(nix::errno::Errno::last(), "socketpair failed"));
+    // SAFETY: the caller has unbound the core before this pre-runtime fork;
+    // no other thread or lock can be inherited. Each branch drops only its
+    // unused socket owner, closing it exactly once without allocation.
+    match nix::unistd::fork() {
+        Err(error) => crate::fatal!(error, "fork failed"),
+        Ok(ForkResult::Child) => {
+            drop(parent);
+            nix::unistd::daemon(true, false).unwrap_or_else(|error| crate::fatal!(error, "daemon failed"));
+            DaemonFork::Child(child)
         }
-        0 => {
-            close(pair[0usize]);
-            if daemon(1, 0) != 0 {
-                crate::fatal!(nix::errno::Errno::last(), "daemon failed");
-            }
-            DaemonFork::Child(pair[1])
-        }
-        _ => {
-            close(pair[1usize]);
-            DaemonFork::Parent(pair[0])
+        Ok(ForkResult::Parent {
+            ..
+        }) => {
+            drop(child);
+            DaemonFork::Parent(parent)
         }
     }
 }
@@ -971,7 +979,7 @@ mod fused_peer_tests {
         }));
         let leases = live_counts().leases;
         let peer_id = proc_add_peer_connection(
-            tp,
+            &mut *tp,
             AcceptedConnection::new(stream),
             PeerDispatch::Test(Box::new(move |message, _driver| unsafe { record(recorder, message) })),
             driver,
@@ -1193,7 +1201,7 @@ mod fused_peer_tests {
             let mut driver = RoleDriver::start(crate::app::core::test_core())?;
             let baseline = live_counts();
             unsafe {
-                let mut process = proc_prepare(b"fused-peer-test");
+                let mut process = Process::prepare(b"fused-peer-test");
                 process.signal_callback = Some(ignore_signal);
                 let tp = process.as_mut() as *mut Process;
                 data_is_dispatched_before_the_end_of_the_peer(tp, &mut driver).await?;

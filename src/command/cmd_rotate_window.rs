@@ -1,14 +1,6 @@
-use crate::app::server_fn::server_redraw_window;
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
-pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_find::cmd_find_from_winlink_pane;
-pub use crate::mux::window::{Pane, WinLink, Window};
-use crate::mux::window::{
-    window_pane_first, window_pane_last, window_pane_next, window_pane_previous, window_pane_resize,
-    window_pop_zoom, window_push_zoom, window_set_active_pane,
-};
+use crate::mux::window::{window_pane_resize, window_pop_zoom, window_push_zoom, window_set_active_pane};
 use crate::ui::screen_redraw::redraw_invalidate_scene;
-use std::ptr;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -34,114 +26,117 @@ pub static cmd_rotate_window_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_rotate_window_exec,
 };
-unsafe fn cmd_rotate_window_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain live for the command execution.
-    let arguments = &*crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
-    let mut current: *mut FindState = ctx.current();
+fn cmd_rotate_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
+    let core = ctx.core();
     let target = ctx.target();
-    let mut wl: *mut WinLink = target.winlink();
-    let winlink = &*wl;
-    let mut w: *mut Window = winlink.window();
-    let mut wp: *mut Pane = ptr::null_mut();
-    let mut wp2: *mut Pane = ptr::null_mut();
-    let mut layout_cell = None;
-    let mut sx: u32 = 0;
-    let mut sy: u32 = 0;
-    let mut xoff: u32 = 0;
-    let mut yoff: u32 = 0;
-    window_push_zoom(w, 0 as i32, i32::from(arguments.flag_count(b'Z') != 0));
-    if arguments.flag_count(b'D') != 0 {
-        (*w).panes
-            .rotate_right(1);
-        wp = window_pane_first(w);
-        layout_cell = (*wp).layout_cell();
-        xoff = (*wp).xoff as u32;
-        yoff = (*wp).yoff as u32;
-        sx = (*wp).sx;
-        sy = (*wp).sy;
-        wp = window_pane_first(w);
-        while !wp.is_null() {
-            wp2 = window_pane_next(w, wp);
-            if wp2.is_null() {
-                break;
-            }
-            let cell = (*wp2).layout_cell();
-            (*wp).set_layout_cell(cell);
+    let window_key = target
+        .window_key()
+        .expect("resolved target has a window");
+    let down = arguments.flag_count(b'D') != 0;
+    window_push_zoom(core, window_key, false, arguments.flag_count(b'Z') != 0);
+    let panes = core.with_registry_mut(|registry| {
+        let window = registry
+            .window_mut(window_key)
+            .expect("target window is registered");
+        if down {
+            window
+                .panes
+                .rotate_right(1);
+        } else {
+            window
+                .panes
+                .rotate_left(1);
+        }
+        let mut panes: Vec<_> = window
+            .pane_keys()
+            .collect();
+        if !down {
+            panes.reverse();
+        }
+        panes
+    });
+    let geometry = core.with_registry(|registry| {
+        panes
+            .iter()
+            .map(|&key| {
+                let pane = registry
+                    .pane(key)
+                    .expect("window pane is registered");
+                (
+                    pane.layout_cell(),
+                    crate::geometry::Point {
+                        x: pane.xoff,
+                        y: pane.yoff,
+                    },
+                    crate::geometry::Size {
+                        width: pane.sx,
+                        height: pane.sy,
+                    },
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    // Each pane takes its neighbor's old position; the saved first position closes the rotation.
+    for (index, &pane_key) in panes
+        .iter()
+        .enumerate()
+    {
+        let (cell, offset, size) = geometry[(index + 1) % geometry.len()];
+        core.with_registry_mut(|registry| {
+            let pane = registry
+                .pane_mut(pane_key)
+                .expect("rotated pane is registered");
+            pane.set_layout_cell(cell);
+            pane.xoff = offset.x;
+            pane.yoff = offset.y;
             if let Some(cell) = cell {
-                (*w).layout
-                    .set_pane(cell, Some((*wp).model_key()));
+                registry
+                    .window_mut(window_key)
+                    .expect("target window is registered")
+                    .layout
+                    .set_pane(cell, Some(pane_key));
             }
-            (*wp).xoff = (*wp2).xoff;
-            (*wp).yoff = (*wp2).yoff;
-            window_pane_resize(wp, (*wp2).sx, (*wp2).sy);
-            wp = window_pane_next(w, wp);
-        }
-        (*wp).set_layout_cell(layout_cell);
-        if let Some(cell) = layout_cell {
-            (*w).layout
-                .set_pane(cell, Some((*wp).model_key()));
-        }
-        (*wp).xoff = xoff as i32;
-        (*wp).yoff = yoff as i32;
-        window_pane_resize(wp, sx, sy);
-        let active_pane = {
-            let window = &*w;
-            window.active()
-        };
-        wp = window_pane_previous(w, active_pane);
-        if wp.is_null() {
-            wp = window_pane_last(w);
-        }
-    } else {
-        (*w).panes
-            .rotate_left(1);
-        wp = window_pane_last(w);
-        layout_cell = (*wp).layout_cell();
-        xoff = (*wp).xoff as u32;
-        yoff = (*wp).yoff as u32;
-        sx = (*wp).sx;
-        sy = (*wp).sy;
-        wp = window_pane_last(w);
-        while !wp.is_null() {
-            wp2 = window_pane_previous(w, wp);
-            if wp2.is_null() {
-                break;
-            }
-            let cell = (*wp2).layout_cell();
-            (*wp).set_layout_cell(cell);
-            if let Some(cell) = cell {
-                (*w).layout
-                    .set_pane(cell, Some((*wp).model_key()));
-            }
-            (*wp).xoff = (*wp2).xoff;
-            (*wp).yoff = (*wp2).yoff;
-            window_pane_resize(wp, (*wp2).sx, (*wp2).sy);
-            wp = window_pane_previous(w, wp);
-        }
-        (*wp).set_layout_cell(layout_cell);
-        if let Some(cell) = layout_cell {
-            (*w).layout
-                .set_pane(cell, Some((*wp).model_key()));
-        }
-        (*wp).xoff = xoff as i32;
-        (*wp).yoff = yoff as i32;
-        window_pane_resize(wp, sx, sy);
-        let active_pane = {
-            let window = &*w;
-            window.active()
-        };
-        wp = window_pane_next(w, active_pane);
-        if wp.is_null() {
-            wp = window_pane_first(w);
-        }
+        });
+        window_pane_resize(core, pane_key, size);
     }
-    window_set_active_pane(w, wp, 1 as i32);
-    cmd_find_from_winlink_pane(&mut *current, wl, wp, FindFlags::empty());
-    window_pop_zoom(w);
-    redraw_invalidate_scene(w);
-    server_redraw_window(w);
+    let active = core.with_registry(|registry| {
+        let window = registry
+            .window(window_key)
+            .expect("target window is registered");
+        let active = window
+            .active_key()
+            .expect("rotated window has an active pane");
+        match window.ordered_pane_neighbor(&window.panes, active, !down) {
+            Some(key) => key,
+            None if down => window
+                .pane_keys()
+                .next_back()
+                .expect("window has a pane"),
+            None => window
+                .pane_keys()
+                .next()
+                .expect("window has a pane"),
+        }
+    });
+    window_set_active_pane(core, window_key, active, true);
+    let mut current = ctx.current_target();
+    current.fill_from_winlink_pane(
+        ctx.core(),
+        target
+            .winlink_key()
+            .expect("rotate link key"),
+        active,
+        FindFlags::empty(),
+    );
+    ctx.set_current_target(current);
+    window_pop_zoom(core, window_key);
+    core.with_registry_mut(|registry| {
+        let window = registry
+            .window_mut(window_key)
+            .expect("rotated window is registered");
+        redraw_invalidate_scene(window);
+    });
+    crate::app::server_actions::ServerActions::new(core).redraw_window(window_key);
     Ok(CmdFlow::Normal)
 }

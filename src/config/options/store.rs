@@ -2,11 +2,16 @@ use super::entry::OptionEntry;
 use super::error::OptionError;
 use super::name::OptionName;
 use super::value::{ArrayKey, OptionValue, text_or_fatal};
+use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::command::cmd::CmdList;
+use crate::command::cmd_parse::CommandParseInput;
+use crate::config::key_string::Key;
 use crate::config::options::{OptionDef, OptionFlags, OptionKind, OptionScope};
 use crate::platform::bytes::{c_string_bytes, try_build_bytes};
-use crate::terminal::style::Style;
+use crate::platform::compat::strtonum::strtonum;
+use crate::terminal::colour::Colour;
+use crate::terminal::style::{Style, StyleHyperlinkStore};
 use bstr::BString;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -19,6 +24,23 @@ pub struct OptionStore {
     /// The global schema scope this local tree inherits when creating an entry.
     inherits: Option<OptionScope>,
     global: bool,
+}
+
+#[cfg(test)]
+mod test_support {
+    use super::{OptionDef, OptionEntry, OptionStore};
+
+    impl OptionStore {
+        /// Builds an empty schema entry for tests of individual option values.
+        pub(crate) fn insert_empty(&mut self, definition: &'static OptionDef) -> &mut OptionEntry {
+            self.insert_entry(
+                definition
+                    .name
+                    .as_bytes(),
+                Some(definition),
+            )
+        }
+    }
 }
 
 impl OptionStore {
@@ -53,21 +75,27 @@ impl OptionStore {
         {
             return Some(entry);
         }
+        let canonical_name = OptionDef::canonical_name(name);
+        if canonical_name == name {
+            return None;
+        }
         self.entries
-            .get(OptionDef::canonical_name(name))
+            .get(canonical_name)
             .map(Box::as_ref)
     }
 
     /// Finds this tree's entry mutably, including an accepted old name.
     pub fn get_only_mut(&mut self, name: &[u8]) -> Option<&mut OptionEntry> {
         let name = c_string_bytes(name);
-        let name = if self
-            .entries
-            .contains_key(name)
+        let canonical_name = OptionDef::canonical_name(name);
+        let name = if canonical_name != name
+            && self
+                .entries
+                .contains_key(name)
         {
             name
         } else {
-            OptionDef::canonical_name(name)
+            canonical_name
         };
         self.entries
             .get_mut(name)
@@ -146,23 +174,16 @@ impl OptionStore {
         entry
     }
 
-    /// Inserts a fresh schema entry without assigning a value.
-    pub fn insert_empty(&mut self, definition: &'static OptionDef) -> &mut OptionEntry {
-        let name = definition
-            .name
-            .as_bytes();
-        self.insert_entry(name, Some(definition))
-    }
-
     /// Inserts a fresh schema entry holding its default value.
-    pub fn set_default(&mut self, definition: &'static OptionDef) -> &mut OptionEntry {
-        let command = definition.default_command();
-        self.set_default_prepared(definition, command)
+    pub fn set_default(&mut self, core: &CoreState, definition: &'static OptionDef) -> &mut OptionEntry {
+        let command = definition.default_command(core);
+        self.set_default_prepared(core, definition, command)
     }
 
     /// Inserts a default after any reentrant parsing has completed.
     pub(crate) fn set_default_prepared(
         &mut self,
+        core: &CoreState,
         definition: &'static OptionDef,
         command: Option<Rc<CmdList>>,
     ) -> &mut OptionEntry {
@@ -180,28 +201,19 @@ impl OptionStore {
                 .is_empty()
             {
                 let _ = option.array_assign(
+                    core,
                     definition
                         .default_text()
                         .as_bytes(),
                 );
             } else {
                 for (index, item) in (0u32..).zip(definition.default_array) {
-                    let _ = option.set_item_text(ArrayKey::Index(index), item.as_bytes(), false);
+                    let _ = option.set_item_text(core, ArrayKey::Index(index), item.as_bytes(), false);
                 }
             }
             return option;
         }
-        match definition.kind {
-            OptionKind::String => {
-                option.value = OptionValue::String(BString::from(definition.default_text()));
-            }
-            OptionKind::Command => {
-                option.value = OptionValue::Command(command);
-            }
-            _ => {
-                option.value = OptionValue::Number(definition.default_number);
-            }
-        }
+        option.value = OptionValue::scalar_default(definition, command);
         option
     }
 
@@ -222,7 +234,10 @@ impl OptionStore {
                 .expect("the existing entry remains in this store");
         }
         let definition = self.parent_definition(name);
-        self.set_default(definition)
+        let entry = self.insert_entry(name, Some(definition));
+        // Scalar setters immediately replace command values; parsing the displaced default would re-enter stores.
+        entry.value = OptionValue::scalar_default(definition, None);
+        entry
     }
 
     /// Inserts a fresh entry for `name`, replacing an existing canonical or aliased entry.
@@ -239,10 +254,10 @@ impl OptionStore {
         }
         let name = BString::from(name);
         self.entries
-            .insert(
-                name.clone(),
+            .entry(name.clone())
+            .or_insert_with(|| {
                 Box::new(OptionEntry {
-                    name: name.clone(),
+                    name,
                     definition,
                     value: OptionValue::empty(definition),
                     cached: false,
@@ -250,11 +265,8 @@ impl OptionStore {
                     monitor: None,
                     fire_count: 0,
                     fire_time: 0,
-                }),
-            );
-        self.entries
-            .get_mut(&name)
-            .expect("the entry was just inserted")
+                })
+            })
     }
 
     fn parent_definition(&self, name: &[u8]) -> &'static OptionDef {
@@ -280,7 +292,7 @@ impl OptionStore {
             .get_only(name)
             .is_none()
         {
-            self.insert_entry(name, Some(definition));
+            return self.insert_entry(name, Some(definition));
         }
         self.get_only_mut(name)
             .expect("the array entry exists")
@@ -289,18 +301,19 @@ impl OptionStore {
     /// Removes this tree's entry for `name`, including an accepted old name.
     pub fn remove(&mut self, name: &[u8]) {
         let name = c_string_bytes(name);
-        let name = if self
+        if self
             .entries
-            .contains_key(name)
+            .remove(name)
+            .is_none()
         {
-            name
-        } else {
-            OptionDef::canonical_name(name)
-        };
-        drop(
-            self.entries
-                .remove(name),
-        );
+            let canonical_name = OptionDef::canonical_name(name);
+            if canonical_name != name {
+                drop(
+                    self.entries
+                        .remove(canonical_name),
+                );
+            }
+        }
     }
 
     /// Stores a parsed command list in a scalar command option.
@@ -318,6 +331,7 @@ impl OptionStore {
     /// Unsets an option or one array item, restoring a global schema default when required.
     pub fn unset(
         &mut self,
+        core: &CoreState,
         name: &[u8],
         key: Option<&[u8]>,
         prepared_default: Option<Option<Rc<CmdList>>>,
@@ -335,17 +349,304 @@ impl OptionStore {
         if self.global
             && let Some(definition) = definition
         {
-            let command = prepared_default.unwrap_or_else(|| definition.default_command());
-            self.set_default_prepared(definition, command);
+            let command = prepared_default.unwrap_or_else(|| definition.default_command(core));
+            self.set_default_prepared(core, definition, command);
         } else {
             self.remove(name);
         }
         Ok(())
     }
+
+    /// Parses and stores text according to an option definition; rejected strings are rolled back.
+    pub fn set_from_text(
+        &mut self,
+        core: &CoreState,
+        links: &StyleHyperlinkStore,
+        definition: Option<&'static OptionDef>,
+        name: &[u8],
+        value: Option<&[u8]>,
+        append: bool,
+        inherited_number: Option<i64>,
+    ) -> Result<(), OptionError> {
+        let name = c_string_bytes(name);
+        let value = value.map(c_string_bytes);
+        let kind = match definition {
+            Some(definition) => definition.kind,
+            None if OptionName::is_user(name) => OptionKind::String,
+            None => return Err("bad option name".into()),
+        };
+        match (kind, definition) {
+            (OptionKind::Flag, _) => return self.set_flag_from_text(name, value, inherited_number),
+            (OptionKind::Choice, Some(definition)) => {
+                return self.set_choice_from_text(definition, name, value, inherited_number);
+            }
+            _ => {}
+        }
+        let Some(value) = value else {
+            return Err("empty value".into());
+        };
+        if matches!(kind, OptionKind::Command) {
+            let mut input = CommandParseInput {
+                core: Some(core.handle()),
+                ..Default::default()
+            };
+            let command = CmdList::parse(core, value, Some(&mut input)).map_err(OptionError::from)?;
+            self.set_command(name, command);
+            return Ok(());
+        }
+        match kind {
+            OptionKind::String => {
+                let old = self
+                    .get_only(name)
+                    .map(|entry| entry.to_bytes(core.utf8(), None, false));
+                let new = self
+                    .set_string(name, value, append)
+                    .to_bytes(core.utf8(), None, false);
+                if let Some(definition) = definition
+                    && let Err(error) = definition.validate(links, new.as_ref())
+                {
+                    match old {
+                        Some(old) => {
+                            self.set_string(name, old, false);
+                        }
+                        None => self.remove(name),
+                    }
+                    return Err(error);
+                }
+            }
+            OptionKind::Number => {
+                let definition = definition.expect("only schema options are numbers");
+                let number = strtonum(value, i64::from(definition.minimum), i64::from(definition.maximum))
+                    .map_err(|error| {
+                        OptionError::new(|message| {
+                            message.bytes(b"value is ");
+                            message.bytes(error.as_bytes());
+                            message.bytes(b": ");
+                            message.bytes(value);
+                        })
+                    })?;
+                self.set_number(name, number);
+            }
+            OptionKind::Key => {
+                let key = match Key::from_name(core.utf8(), value) {
+                    Some(key) if key != Key::UNKNOWN => key,
+                    _ => return Err(OptionError::quoting("bad key", value)),
+                };
+                // The parsed key's bits fit in i64; C stored them as a long long.
+                self.set_number(name, key.bits() as i64);
+            }
+            OptionKind::Colour => {
+                let colour =
+                    Colour::parse_option(value).map_err(|_| OptionError::quoting("bad colour", value))?;
+                self.set_number(name, colour);
+            }
+            OptionKind::Flag | OptionKind::Choice | OptionKind::Command => unreachable!("handled above"),
+        }
+        Ok(())
+    }
+
+    fn set_flag_from_text(
+        &mut self,
+        name: &[u8],
+        value: Option<&[u8]>,
+        inherited_number: Option<i64>,
+    ) -> Result<(), OptionError> {
+        let flag = match value {
+            None | Some(b"") => self.current_number(name, inherited_number) == 0,
+            Some(text)
+                if text == b"1" || text.eq_ignore_ascii_case(b"on") || text.eq_ignore_ascii_case(b"yes") =>
+            {
+                true
+            }
+            Some(text)
+                if text == b"0" || text.eq_ignore_ascii_case(b"off") || text.eq_ignore_ascii_case(b"no") =>
+            {
+                false
+            }
+            Some(text) => return Err(OptionError::quoting("bad value", text)),
+        };
+        self.set_number(name, i64::from(flag));
+        Ok(())
+    }
+
+    fn set_choice_from_text(
+        &mut self,
+        definition: &OptionDef,
+        name: &[u8],
+        value: Option<&[u8]>,
+        inherited_number: Option<i64>,
+    ) -> Result<(), OptionError> {
+        let choice = match value {
+            None => {
+                // C narrows the stored long long to int before toggling a choice.
+                let current = self.current_number(name, inherited_number) as i32;
+                if current < 2 { i32::from(current == 0) } else { current }
+            }
+            Some(value) => definition.choice_index(value)? as i32,
+        };
+        self.set_number(name, i64::from(choice));
+        Ok(())
+    }
+
+    fn current_number(&self, name: &[u8], inherited_number: Option<i64>) -> i64 {
+        if let Some(number) = inherited_number {
+            return number;
+        }
+        if let Some(entry) = self.get_only(name) {
+            return entry.required_number(name);
+        }
+        OptionDef::find(name)
+            .expect("number option has a current value")
+            .default_number
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    mod defaults_and_errors {
+        use super::*;
+        use crate::app::server::tests::message::global_options_guard;
+
+        /// Given a command option, when command text is stored, then it is parsed and
+        /// prints back as the same command bytes.
+        #[test]
+        fn command_text_is_parsed_into_a_command_option() {
+            // Given
+            let core = crate::app::core::test_core();
+            core.global_options()
+                .borrow_mut()
+                .set_default(&core, OptionDef::find(b"command-alias").unwrap());
+            let definition = OptionDef::find(b"default-client-command").unwrap();
+            let mut options = OptionStore::new(None);
+            options.insert_empty(definition);
+
+            // When
+            let result = core.with_style_hyperlinks(|links| {
+                options.set_from_text(
+                    &core,
+                    links,
+                    Some(definition),
+                    b"default-client-command",
+                    Some(b"new-session"),
+                    false,
+                    None,
+                )
+            });
+
+            // Then
+            assert!(result.is_ok(), "{result:?}");
+            let command = options
+                .get_only(b"default-client-command")
+                .unwrap()
+                .to_bytes(core.utf8(), None, false);
+            assert_eq!(command, b"new-session", "{command:?}");
+        }
+
+        /// Given a modified scalar and array, when defaulted again, then their schema values replace them.
+        #[test]
+        fn defaults_replace_scalar_values_and_array_items() {
+            // Given
+            let _guard = global_options_guard();
+            let _core = crate::app::core::test_core();
+            let mut options = OptionStore::new(Some(OptionScope::SESSION));
+            let scalar = OptionDef::find(b"status-left").expect("status-left schema");
+            let array = OptionDef::find(b"update-environment").expect("update-environment schema");
+            options.set_string(b"status-left", b"changed", false);
+            options
+                .set_default(&_core, array)
+                .array_set(&_core, b"99", b"extra", false)
+                .unwrap();
+
+            // When
+            options.set_default(&_core, scalar);
+            let entry = options.set_default(&_core, array);
+
+            // Then
+            assert_eq!(entry.to_bytes(_core.utf8(), None, false), array.default_text(), "array defaults");
+            assert!(
+                entry
+                    .array_item_at(99)
+                    .is_none(),
+                "reset retained an extra item"
+            );
+            assert_eq!(
+                options
+                    .get_only(b"status-left")
+                    .unwrap()
+                    .to_bytes(_core.utf8(), None, false),
+                scalar.default_text(),
+                "scalar default"
+            );
+        }
+
+        /// Given invalid text, when parsed, then errors preserve their exact bytes and rejected values stay unset.
+        #[test]
+        fn rejected_values_keep_error_text_and_do_not_create_entries() {
+            // Given
+            let _guard = global_options_guard();
+            let core = crate::app::core::test_core();
+            let mut options = OptionStore::new(Some(OptionScope::SESSION));
+            let cases: [(&[u8], Option<&[u8]>, &[u8]); 5] = [
+                (b"missing", Some(b"x"), b"bad option name"),
+                (b"status-left", None, b"empty value"),
+                (b"base-index", Some(b"-1"), b"value is too small: -1"),
+                (b"base-index", Some(b"\xff"), b"value is invalid: \xff"),
+                (b"status", Some(b"sometimes"), b"unknown value: sometimes"),
+            ];
+            for (name, value, expected) in cases {
+                // When
+                let error = core
+                    .with_style_hyperlinks(|links| {
+                        options.set_from_text(&core, links, OptionDef::find(name), name, value, false, None)
+                    })
+                    .expect_err("invalid option text was accepted");
+
+                // Then
+                assert_eq!(error.message(), expected, "option {name:?}");
+                assert!(
+                    options
+                        .get_only(name)
+                        .is_none(),
+                    "rejected option {name:?} was inserted"
+                );
+            }
+        }
+
+        /// Given byte names inserted out of order, when listed, then names and non-UTF-8 values keep C ordering.
+        #[test]
+        fn entries_sort_by_name_and_preserve_non_utf8_values() {
+            // Given
+            let mut options = OptionStore::new(None);
+            options.set_string(b"@\xff", b"\xfe\0ignored", false);
+            options.set_string(b"@z", b"last-ascii", false);
+            options.set_string(b"@a", b"first", false);
+
+            // When
+            let values: Vec<_> = options
+                .entries()
+                .map(|entry| {
+                    (
+                        BString::from(entry.name()),
+                        entry.to_bytes(&crate::terminal::utf8::Utf8State::default(), None, false),
+                    )
+                })
+                .collect();
+
+            // Then
+            assert_eq!(
+                values,
+                [
+                    (BString::from("@a"), BString::from("first")),
+                    (BString::from("@z"), BString::from("last-ascii")),
+                    (BString::from(b"@\xff".as_slice()), BString::from(b"\xfe".as_slice())),
+                ],
+                "ordered byte entries {values:?}"
+            );
+        }
+    }
+
     mod byte_api {
         use crate::app::core::CoreState;
         use crate::app::server::tests::message::global_options_guard;
@@ -385,13 +686,13 @@ mod tests {
             let raw_name = [b'@', 0xff, b'n', 0, b'x'];
             let entry = options.set_string(&raw_name, [0xfe, b'v', 0, b'x'], false);
             assert_eq!(entry.name(), &[b'@', 0xff, b'n']);
-            assert_eq!(bytes(&entry.to_bytes(None, false)), &[0xfe, b'v']);
+            assert_eq!(bytes(&entry.to_bytes(core.utf8(), None, false)), &[0xfe, b'v']);
             let initial_name = BString::from(entry.name());
-            let initial_value = entry.to_bytes(None, false);
+            let initial_value = entry.to_bytes(core.utf8(), None, false);
             assert_eq!(
                 options
                     .get_only(&raw_name)
-                    .map(|entry| (BString::from(entry.name()), entry.to_bytes(None, false))),
+                    .map(|entry| (BString::from(entry.name()), entry.to_bytes(core.utf8(), None, false))),
                 Some((initial_name, initial_value))
             );
             assert!(
@@ -413,14 +714,14 @@ mod tests {
             let entry = options
                 .get_only(&raw_name)
                 .expect("raw option is still present");
-            assert_eq!(bytes(&entry.to_bytes(None, false)), &[0xfe, b'v', b't', b'a', b'i', b'l']);
+            assert_eq!(bytes(&entry.to_bytes(core.utf8(), None, false)), &[0xfe, b'v', b't', b'a', b'i', b'l']);
             assert!(!entry.cached, "the shared setter path must invalidate the style cache");
             options.set_string(b"@empty", b"", false);
             assert_eq!(
                 options
                     .get_only(b"@empty")
                     .expect("empty option is present")
-                    .to_bytes(None, false),
+                    .to_bytes(core.utf8(), None, false),
                 b""
             );
 
@@ -480,13 +781,13 @@ mod tests {
             let raw_key = [0xff, b'k'];
             let raw_value = [0xfe, b'v'];
             array
-                .array_set(&raw_key, &raw_value, false)
+                .array_set(&core, &raw_key, &raw_value, false)
                 .expect("raw array item");
             array
-                .array_set(b"0", b"zero", false)
+                .array_set(&core, b"0", b"zero", false)
                 .expect("indexed array item");
             array
-                .array_set(b"empty", b"", false)
+                .array_set(&core, b"empty", b"", false)
                 .expect("empty array value");
 
             let snapshot = options.array_items(b"test-array");
@@ -542,7 +843,7 @@ mod tests {
                     .is_none()
             );
             array
-                .array_set(&raw_key, b"changed", false)
+                .array_set(&core, &raw_key, b"changed", false)
                 .expect("replace raw array item");
             assert_eq!(bytes(&owned_key), &[0xff, b'k']);
             assert_eq!(bytes(&owned_value), &[0xfe, b'v']);
@@ -713,31 +1014,31 @@ mod tests {
                     .scope
                     .contains(OptionScope::SERVER)
                 {
-                    let prepared = oe.default_command();
+                    let prepared = oe.default_command(core);
                     let mut options = core
                         .global_options()
                         .borrow_mut();
-                    options.set_default_prepared(oe, prepared);
+                    options.set_default_prepared(core, oe, prepared);
                 }
                 if oe
                     .scope
                     .contains(OptionScope::SESSION)
                 {
-                    let prepared = oe.default_command();
+                    let prepared = oe.default_command(core);
                     let mut options = core
                         .global_session_options()
                         .borrow_mut();
-                    options.set_default_prepared(oe, prepared);
+                    options.set_default_prepared(core, oe, prepared);
                 }
                 if oe
                     .scope
                     .contains(OptionScope::WINDOW)
                 {
-                    let prepared = oe.default_command();
+                    let prepared = oe.default_command(core);
                     let mut options = core
                         .global_window_options()
                         .borrow_mut();
-                    options.set_default_prepared(oe, prepared);
+                    options.set_default_prepared(core, oe, prepared);
                 }
             }
 
@@ -796,7 +1097,6 @@ mod tests {
                 creation_time: SessionTime::default(),
                 last_attached_time: SessionTime::default(),
                 activity_time: SessionTime::default(),
-                last_activity_time: SessionTime::default(),
                 lock_deadline_order: None,
                 curw: None,
                 lastw: WinLinkStack::new(),
@@ -809,6 +1109,82 @@ mod tests {
                 tio: None,
                 environ: Box::new(Environment::default()),
             }
+        }
+
+        /// Given a session without a local value, when read and then overridden/unset, then inheritance stays live.
+        #[test]
+        fn session_lookups_fall_back_to_global_and_local_values_take_precedence() {
+            // Given
+            let _guard = global_options_guard();
+            let core = crate::app::core::test_core();
+            let trees = build_trees(&core);
+            let session = core.options(trees[SESSION]);
+            core.global_session_options()
+                .borrow_mut()
+                .set_string(b"status-left", b"global\xff", false);
+
+            // When / Then
+            assert_eq!(session.string(b"status-left"), b"global\xff", "global fallback");
+            session.find_text(b"status-left", true, |found| {
+                assert!(found.is_none(), "local-only lookup inherited")
+            });
+            session.find_text(b"status-left", false, |found| {
+                assert_eq!(
+                    found
+                        .unwrap()
+                        .0
+                        .to_bytes(core.utf8(), None, false),
+                    b"global\xff",
+                    "resolved fallback"
+                );
+            });
+            with_store_mut(&core, trees[SESSION], |options| {
+                options.set_string(b"status-left", b"local", false);
+            });
+            assert_eq!(session.string(b"status-left"), b"local", "local precedence");
+            with_store_mut(&core, trees[SESSION], |options| {
+                options
+                    .unset(&core, b"status-left", None, None)
+                    .unwrap()
+            });
+            assert_eq!(session.string(b"status-left"), b"global\xff", "fallback after unset");
+        }
+
+        /// Given an inherited style, when parsed twice, then the cached style is unchanged and a setter invalidates it.
+        #[test]
+        fn inherited_style_cache_is_invalidated_by_a_new_value() {
+            // Given
+            let _guard = global_options_guard();
+            let core = crate::app::core::test_core();
+            let trees = build_trees(&core);
+            let window = core.options(trees[WINDOW]);
+            core.global_window_options()
+                .borrow_mut()
+                .set_string(b"window-status-style", b"fg=red", false);
+
+            // When
+            let first = window
+                .style(b"window-status-style", None)
+                .expect("valid red style");
+            let cached = window
+                .style(b"window-status-style", None)
+                .expect("cached red style");
+            core.global_window_options()
+                .borrow_mut()
+                .set_string(b"window-status-style", b"fg=blue", false);
+            let changed = window
+                .style(b"window-status-style", None)
+                .expect("valid blue style");
+
+            // Then
+            core.with_style_hyperlinks(|links| {
+                assert_eq!(first.to_bytes(links), cached.to_bytes(links), "cached style changed");
+                assert_ne!(
+                    first.to_bytes(links),
+                    changed.to_bytes(links),
+                    "style setter retained the old cache"
+                );
+            });
         }
 
         fn with_store<R>(core: &CoreState, owner: OptionOwner, read: impl FnOnce(&OptionStore) -> R) -> R {
@@ -959,6 +1335,7 @@ mod tests {
             let result = core.with_style_hyperlinks(|links| {
                 with_store_mut(core, owner, |options| {
                     options.set_from_text(
+                        core,
                         links,
                         definition,
                         name.to_bytes(),
@@ -998,7 +1375,7 @@ mod tests {
             let result = with_store_mut(core, owner, |options| {
                 let option = own_array(options, name);
                 match value {
-                    Some(value) => option.array_set(key.to_bytes(), value.to_bytes(), append),
+                    Some(value) => option.array_set(core, key.to_bytes(), value.to_bytes(), append),
                     None => option.array_unset(key.to_bytes()),
                 }
             });
@@ -1006,8 +1383,9 @@ mod tests {
         }
 
         fn array_assign(out: &mut Vec<u8>, core: &CoreState, owner: OptionOwner, name: &CStr, value: &CStr) {
-            let result =
-                with_store_mut(core, owner, |options| own_array(options, name).array_assign(value.to_bytes()));
+            let result = with_store_mut(core, owner, |options| {
+                own_array(options, name).array_assign(core, value.to_bytes())
+            });
             record_result(out, "array-assign", value, result);
         }
 
@@ -1022,7 +1400,7 @@ mod tests {
                 return;
             }
             let result = with_store_mut(core, owner, |options| {
-                options.unset(name.to_bytes(), key.map(CStr::to_bytes), None)
+                options.unset(core, name.to_bytes(), key.map(CStr::to_bytes), None)
             });
             record_result(out, "unset", name, result);
         }
@@ -1075,14 +1453,14 @@ mod tests {
                         for item in entry.array_items() {
                             let key = item.key();
                             let key_c = build_c_string_or_fatal(|value| value.bytes(&key));
-                            let value = entry.to_bytes(Some(key_c.to_bytes()), false);
+                            let value = entry.to_bytes(core.utf8(), Some(key_c.to_bytes()), false);
                             writeln!(out, "{option:?}[{key:?}] = {value:?}").unwrap();
                         }
-                        let joined = entry.to_bytes(None, false);
+                        let joined = entry.to_bytes(core.utf8(), None, false);
                         writeln!(out, "{option:?} = {joined:?}").unwrap();
                     } else {
-                        let plain = entry.to_bytes(None, false);
-                        let numeric = entry.to_bytes(None, true);
+                        let plain = entry.to_bytes(core.utf8(), None, false);
+                        let numeric = entry.to_bytes(core.utf8(), None, true);
                         writeln!(out, "{option:?} = {plain:?} / {numeric:?}").unwrap();
                     }
                 }
@@ -1103,7 +1481,9 @@ mod tests {
             ] {
                 let value = core
                     .options(trees[from])
-                    .with_entry(name.to_bytes(), |option| option.map(|option| option.to_bytes(None, false)));
+                    .with_entry(name.to_bytes(), |option| {
+                        option.map(|option| option.to_bytes(core.utf8(), None, false))
+                    });
                 let Some(value) = value else {
                     writeln!(out, "get {} {name:?} -> missing", LABELS[from]).unwrap();
                     continue;

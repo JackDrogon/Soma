@@ -10,11 +10,12 @@
 //! is the same for every site: same interposer, same arming protocol, same
 //! timestamped `fatal` line. Only the environment names still say "control",
 //! after the first site that needed this.
+#![allow(unsafe_code)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use crate::platform::libc_bindings::setenv;
+use nix::libc::setenv;
 
 const ARMED_ENV: &[u8] = b"SOMA_CONTROL_ALLOC_ARMED\0";
 const FAIL_SIZE_ENV: &str = "SOMA_CONTROL_ALLOC_FAIL_SIZE";

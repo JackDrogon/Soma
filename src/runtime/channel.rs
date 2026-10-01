@@ -152,11 +152,6 @@ impl<T: Queued> Sender<T> {
         })
     }
 
-    pub(crate) fn is_closed(&self) -> bool {
-        self.inner
-            .is_closed()
-    }
-
     fn carry(&self, message: T) -> Carried<T> {
         Carried {
             slot: Slot::occupy(&self.ledger, &message),
@@ -193,11 +188,6 @@ impl<T: Queued> Receiver<T> {
     pub(crate) fn is_closed(&self) -> bool {
         self.inner
             .is_closed()
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.inner
-            .is_empty()
     }
 
     #[cfg(test)]
@@ -505,18 +495,20 @@ mod ledger {
     };
 }
 
-#[cfg(all(test, soma_internal_resource_probe))]
+#[cfg(test)]
 mod tests {
     //! Negative controls for owner-channel accounting.
     //!
     //! Every assertion here drives a real bounded channel and then reads the
     //! ledger back. Nothing edits a count: a slot may only be released by a
     //! message really leaving the channel, by a reservation really being let go,
-    //! or by the channel itself discarding what it was holding.
+    //! or by the channel itself discarding what it was holding. Only the probe
+    //! build counts, so the whole module needs it.
     //!
     //! The registry is per-thread and cumulative, so aggregate assertions are made
     //! against a baseline taken at the start of the test rather than an absolute
     //! zero.
+    #![cfg(soma_internal_resource_probe)]
 
     use std::future::Future;
     use std::sync::Arc;

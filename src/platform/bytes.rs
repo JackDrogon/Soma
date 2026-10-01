@@ -15,9 +15,8 @@
 //! unchanged; only literals and numbers go through `write!`, where Rust's
 //! integer formatting matches C for the widths the callers actually pass.
 
-use core::ffi::c_char;
 use std::collections::TryReserveError;
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::fmt;
 
 /// Builds one complete message, or reports why its allocation failed.
@@ -125,26 +124,6 @@ impl ByteWriter {
         self.bytes(&bytes[..taken]);
     }
 
-    /// Appends a NUL-terminated string's bytes, the old `%s`.
-    ///
-    /// # Safety
-    /// `value` must point at a NUL-terminated string that stays valid and
-    /// unmodified for this call.
-    pub(crate) unsafe fn c_str(&mut self, value: *const c_char) {
-        self.bytes(CStr::from_ptr(value).to_bytes());
-    }
-
-    /// Appends at most `precision` leading bytes of a NUL-terminated string,
-    /// the old `%.*s`. C reads the precision as a signed `int` and ignores a
-    /// negative one, which then prints the whole string.
-    ///
-    /// # Safety
-    /// Same requirement on `value` as [`Self::c_str`].
-    pub(crate) unsafe fn c_str_precision(&mut self, value: *const c_char, precision: i32) {
-        let available = CStr::from_ptr(value).to_bytes();
-        self.bytes_precision(available, precision);
-    }
-
     /// Appends one byte narrowed from an integer, the old `%c`. This is C's
     /// conversion to `unsigned char`, not a Rust `char`.
     pub(crate) fn narrow_char(&mut self, value: i32) {
@@ -207,37 +186,12 @@ mod tests {
     //! The writer replaced a C formatter, so the important question is not whether
     //! it looks reasonable but whether it emits the same bytes. Every message shape
     //! the migrated `cmdq_print` and `cmdq_error` callers use is therefore compared
-    //! against the C library formatting the original format string with the
-    //! original arguments.
+    //! against frozen C-library outputs from the original format strings and
+    //! arguments, without a live variadic formatting oracle.
 
-    use core::ffi::{c_char, c_int, c_long};
     use std::ffi::{CStr, CString};
 
     use crate::platform::bytes::{c_string_bytes, try_build_bytes, try_build_c_string};
-    use crate::platform::libc_bindings::snprintf;
-
-    /// Formats with the C library exactly as the retired `cmdq_print` did.
-    ///
-    /// The reference is read back as a C string because `xvasprintf` produced one;
-    /// tests that care about bytes past a NUL check the writer output directly.
-    macro_rules! c_reference {
-        ($format:expr $(, $argument:expr)* $(,)?) => {{
-            let mut buffer = [0 as c_char; 512];
-            let written = unsafe {
-                snprintf(
-                    buffer.as_mut_ptr(),
-                    buffer.len(),
-                    $format.as_ptr().cast::<c_char>()
-                    $(, $argument)*
-                )
-            };
-            assert!(
-                written >= 0 && (written as usize) < buffer.len(),
-                "C reference did not fit in the test buffer"
-            );
-            unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_bytes().to_vec()
-        }};
-    }
 
     /// Builds a message and returns it as the sink would see it.
     fn built(build: impl FnOnce(&mut crate::platform::bytes::ByteWriter)) -> Vec<u8> {
@@ -245,13 +199,49 @@ mod tests {
         c_string_bytes(&message).to_vec()
     }
 
+    mod byte_arguments {
+        use super::*;
+
+        /// Given raw argument bytes, when appended as a C-string view, then only the argument is truncated.
+        #[test]
+        fn argument_nul_does_not_discard_the_following_literal() {
+            // Given
+            let argument = b"\xffhead\0tail";
+
+            // When
+            let message = built(|writer| {
+                writer.bytes(c_string_bytes(argument));
+                writer.bytes(b"\n");
+            });
+
+            // Then
+            assert_eq!(message, b"\xffhead\n");
+        }
+
+        /// Given byte precisions, when a terminated view is appended, then negative means the whole argument.
+        #[test]
+        fn precision_bounds_bytes_without_requiring_utf8() {
+            // Given
+            let argument = c_string_bytes(b"\xffab\0tail");
+            let cases: [(i32, &[u8]); 5] =
+                [(0, b""), (1, b"\xff"), (3, b"\xffab"), (8, b"\xffab"), (-1, b"\xffab")];
+
+            for (precision, expected) in cases {
+                // When
+                let message = built(|writer| writer.bytes_precision(argument, precision));
+
+                // Then
+                assert_eq!(message, expected, "precision {precision}");
+            }
+        }
+    }
+
     #[test]
     fn plain_string_keeps_non_utf8_bytes() {
         let value = CString::new(b"caf\xe9 \xff".as_slice()).unwrap();
 
-        let native = built(|writer| unsafe { writer.c_str(value.as_ptr()) });
+        let native = built(|writer| writer.bytes(value.as_bytes()));
 
-        assert_eq!(native, c_reference!(b"%s\0", value.as_ptr()));
         assert_eq!(native, b"caf\xe9 \xff");
     }
 
@@ -259,15 +249,17 @@ mod tests {
     fn acl_entry_narrows_the_type_character() {
         let name = CString::new("alice").unwrap();
 
-        for kind in [b'U' as c_int, b'G' as c_int, 0x141] {
-            let native = built(|writer| unsafe {
-                writer.c_str(name.as_ptr());
+        let cases: &[(i32, &[u8])] =
+            &[(i32::from(b'U'), b"alice (U,R)"), (i32::from(b'G'), b"alice (G,R)"), (0x141, b"alice (A,R)")];
+        for &(kind, expected) in cases {
+            let native = built(|writer| {
+                writer.bytes(name.as_bytes());
                 writer.bytes(b" (");
                 writer.narrow_char(kind);
                 writer.bytes(b",R)");
             });
 
-            assert_eq!(native, c_reference!(b"%s (%c,R)\0", name.as_ptr(), kind));
+            assert_eq!(native, expected, "kind {kind}");
         }
     }
 
@@ -280,18 +272,21 @@ mod tests {
         // padding. -1 only confirms agreement: C ignores a negative precision, and
         // reading it as a huge unsigned one happens to clamp to the same 10 bytes,
         // so this case cannot tell the two readings apart.
-        for precision in [0, 3, 10, 20, -1] {
-            let native = built(|writer| unsafe {
+        let cases: &[(i32, &[u8])] = &[
+            (0, b"#value"),
+            (3, b"#   value"),
+            (10, b"#          value"),
+            (20, b"#          value"),
+            (-1, b"#          value"),
+        ];
+        for &(precision, expected) in cases {
+            let native = built(|writer| {
                 writer.bytes(b"#");
-                writer.c_str_precision(spaces.as_ptr(), precision);
-                writer.c_str(text.as_ptr());
+                writer.bytes_precision(spaces.as_bytes(), precision);
+                writer.bytes(text.as_bytes());
             });
 
-            assert_eq!(
-                native,
-                c_reference!(b"#%.*s%s\0", precision, spaces.as_ptr(), text.as_ptr()),
-                "precision {precision}"
-            );
+            assert_eq!(native, expected, "precision {precision}");
         }
     }
 
@@ -312,13 +307,13 @@ mod tests {
         let name = CString::new("PATH").unwrap();
         let value = CString::new(b"/bin:\xc3\x28".as_slice()).unwrap();
 
-        let native = built(|writer| unsafe {
-            writer.c_str(name.as_ptr());
+        let native = built(|writer| {
+            writer.bytes(name.as_bytes());
             writer.bytes(b"=");
-            writer.c_str(value.as_ptr());
+            writer.bytes(value.as_bytes());
         });
 
-        assert_eq!(native, c_reference!(b"%s=%s\0", name.as_ptr(), value.as_ptr()));
+        assert_eq!(native, b"PATH=/bin:\xc3\x28");
     }
 
     #[test]
@@ -326,31 +321,28 @@ mod tests {
         let name = CString::new("EDITOR").unwrap();
         let escaped = CString::new("vi\\ x").unwrap();
 
-        let exported = built(|writer| unsafe {
-            writer.c_str(name.as_ptr());
+        let exported = built(|writer| {
+            writer.bytes(name.as_bytes());
             writer.bytes(b"=\"");
-            writer.c_str(escaped.as_ptr());
+            writer.bytes(escaped.as_bytes());
             writer.bytes(b"\"; export ");
-            writer.c_str(name.as_ptr());
+            writer.bytes(name.as_bytes());
             writer.bytes(b";");
         });
-        assert_eq!(
-            exported,
-            c_reference!(b"%s=\"%s\"; export %s;\0", name.as_ptr(), escaped.as_ptr(), name.as_ptr())
-        );
+        assert_eq!(exported, b"EDITOR=\"vi\\ x\"; export EDITOR;");
 
-        let removed = built(|writer| unsafe {
+        let removed = built(|writer| {
             writer.bytes(b"-");
-            writer.c_str(name.as_ptr());
+            writer.bytes(name.as_bytes());
         });
-        assert_eq!(removed, c_reference!(b"-%s\0", name.as_ptr()));
+        assert_eq!(removed, b"-EDITOR");
 
-        let unset = built(|writer| unsafe {
+        let unset = built(|writer| {
             writer.bytes(b"unset ");
-            writer.c_str(name.as_ptr());
+            writer.bytes(name.as_bytes());
             writer.bytes(b";");
         });
-        assert_eq!(unset, c_reference!(b"unset %s;\0", name.as_ptr()));
+        assert_eq!(unset, b"unset EDITOR;");
     }
 
     #[test]
@@ -359,13 +351,15 @@ mod tests {
 
         // The C call passed an unsigned index through `%d`, so the signed
         // reinterpretation at the top of the range has to survive.
-        for index in [0u32, 1, u32::MAX] {
+        let cases: &[(u32, &[u8])] =
+            &[(0, b"0: resize-pane"), (1, b"1: resize-pane"), (u32::MAX, b"-1: resize-pane")];
+        for &(index, expected) in cases {
             let native = built(|writer| {
-                write!(writer, "{}: ", index as c_int);
-                unsafe { writer.c_str(value.as_ptr()) };
+                write!(writer, "{}: ", index as i32);
+                writer.bytes(value.as_bytes());
             });
 
-            assert_eq!(native, c_reference!(b"%d: %s\0", index as c_int, value.as_ptr()), "index {index}");
+            assert_eq!(native, expected, "index {index}");
         }
     }
 
@@ -375,11 +369,11 @@ mod tests {
 
         let native = built(|writer| {
             writer.bytes(b"History for ");
-            unsafe { writer.c_str(kind.as_ptr()) };
+            writer.bytes(kind.as_bytes());
             writer.bytes(b":\n");
         });
 
-        assert_eq!(native, c_reference!(b"History for %s:\n\0", kind.as_ptr()));
+        assert_eq!(native, b"History for command:\n");
     }
 
     #[test]
@@ -388,26 +382,21 @@ mod tests {
         let client = CString::new("/dev/pts/7").unwrap();
 
         // Terminal flags are a signed `int` that `%x` reinterprets as unsigned.
-        for flags in [0 as c_int, 0x42, -1] {
+        let cases: &[(i32, &[u8])] = &[
+            (0, b"Terminal 3: screen-256color for /dev/pts/7, flags=0x0:"),
+            (0x42, b"Terminal 3: screen-256color for /dev/pts/7, flags=0x42:"),
+            (-1, b"Terminal 3: screen-256color for /dev/pts/7, flags=0xffffffff:"),
+        ];
+        for &(flags, expected) in cases {
             let native = built(|writer| {
                 write!(writer, "Terminal {}: ", 3u32);
-                unsafe { writer.c_str(term.as_ptr()) };
+                writer.bytes(term.as_bytes());
                 writer.bytes(b" for ");
-                unsafe { writer.c_str(client.as_ptr()) };
+                writer.bytes(client.as_bytes());
                 write!(writer, ", flags=0x{:x}:", flags as u32);
             });
 
-            assert_eq!(
-                native,
-                c_reference!(
-                    b"Terminal %u: %s for %s, flags=0x%x:\0",
-                    3u32,
-                    term.as_ptr(),
-                    client.as_ptr(),
-                    flags
-                ),
-                "flags {flags}"
-            );
+            assert_eq!(native, expected, "flags {flags}");
         }
     }
 
@@ -416,23 +405,24 @@ mod tests {
         let file = CString::new("/etc/tmux.conf").unwrap();
         let printed = CString::new("set -g status on").unwrap();
 
-        for line in [0u32, 17, u32::MAX] {
+        let cases: &[(u32, &[u8], &[u8])] = &[
+            (0, b"/etc/tmux.conf:0: set -g status on", b"0: set -g status on"),
+            (17, b"/etc/tmux.conf:17: set -g status on", b"17: set -g status on"),
+            (u32::MAX, b"/etc/tmux.conf:4294967295: set -g status on", b"4294967295: set -g status on"),
+        ];
+        for &(line, expected_with_file, expected_without_file) in cases {
             let with_file = built(|writer| {
-                unsafe { writer.c_str(file.as_ptr()) };
+                writer.bytes(file.as_bytes());
                 write!(writer, ":{line}: ");
-                unsafe { writer.c_str(printed.as_ptr()) };
+                writer.bytes(printed.as_bytes());
             });
-            assert_eq!(
-                with_file,
-                c_reference!(b"%s:%u: %s\0", file.as_ptr(), line, printed.as_ptr()),
-                "line {line}"
-            );
+            assert_eq!(with_file, expected_with_file, "line {line}");
 
             let without_file = built(|writer| {
                 write!(writer, "{line}: ");
-                unsafe { writer.c_str(printed.as_ptr()) };
+                writer.bytes(printed.as_bytes());
             });
-            assert_eq!(without_file, c_reference!(b"%u: %s\0", line, printed.as_ptr()), "line {line}");
+            assert_eq!(without_file, expected_without_file, "line {line}");
         }
     }
 
@@ -440,27 +430,24 @@ mod tests {
     fn job_summary_matches_c() {
         let command = CString::new("echo hi").unwrap();
 
-        for (descriptor, pid, status) in
-            [(-1 as c_int, 0 as c_long, 0 as c_int), (12, 4242, 256), (c_int::MAX, c_long::MIN, c_int::MIN)]
-        {
+        let cases: &[(i32, i64, i32, &[u8])] = &[
+            (-1, 0, 0, b"Job 5: echo hi [fd=-1, pid=0, status=0]"),
+            (12, 4242, 256, b"Job 5: echo hi [fd=12, pid=4242, status=256]"),
+            (
+                i32::MAX,
+                i64::MIN,
+                i32::MIN,
+                b"Job 5: echo hi [fd=2147483647, pid=-9223372036854775808, status=-2147483648]",
+            ),
+        ];
+        for &(descriptor, pid, status, expected) in cases {
             let native = built(|writer| {
                 write!(writer, "Job {}: ", 5u32);
                 writer.bytes(command.as_bytes());
                 write!(writer, " [fd={descriptor}, pid={pid}, status={status}]");
             });
 
-            assert_eq!(
-                native,
-                c_reference!(
-                    b"Job %u: %s [fd=%d, pid=%ld, status=%d]\0",
-                    5u32,
-                    command.as_ptr(),
-                    descriptor,
-                    pid,
-                    status
-                ),
-                "fd {descriptor}"
-            );
+            assert_eq!(native, expected, "fd {descriptor}");
         }
     }
 
@@ -483,12 +470,12 @@ mod tests {
     fn error_prefix_then_string_matches_c() {
         let argument = CString::new(b"opt\xff".as_slice()).unwrap();
 
-        let native = built(|writer| unsafe {
+        let native = built(|writer| {
             writer.bytes(b"invalid option: ");
-            writer.c_str(argument.as_ptr());
+            writer.bytes(argument.as_bytes());
         });
 
-        assert_eq!(native, c_reference!(b"invalid option: %s\0", argument.as_ptr()));
+        assert_eq!(native, b"invalid option: opt\xff");
     }
 
     /// The `"%s: %s"` shape, as `cmd_source_file` and `cmd_load_buffer` build it
@@ -498,13 +485,13 @@ mod tests {
         let reason = CString::new("No such file or directory").unwrap();
         let path = CString::new(b"/tmp/\xfe.conf".as_slice()).unwrap();
 
-        let native = built(|writer| unsafe {
-            writer.c_str(reason.as_ptr());
+        let native = built(|writer| {
+            writer.bytes(reason.as_bytes());
             writer.bytes(b": ");
-            writer.c_str(path.as_ptr());
+            writer.bytes(path.as_bytes());
         });
 
-        assert_eq!(native, c_reference!(b"%s: %s\0", reason.as_ptr(), path.as_ptr()));
+        assert_eq!(native, b"No such file or directory: /tmp/\xfe.conf");
     }
 
     /// The `"%s %s not found"` shape from `cmd_server_access`, where both strings
@@ -514,24 +501,31 @@ mod tests {
         let kind = CString::new("user").unwrap();
         let name = CString::new("alice").unwrap();
 
-        let native = built(|writer| unsafe {
-            writer.c_str(kind.as_ptr());
+        let native = built(|writer| {
+            writer.bytes(kind.as_bytes());
             writer.bytes(b" ");
-            writer.c_str(name.as_ptr());
+            writer.bytes(name.as_bytes());
             writer.bytes(b" not found");
         });
 
-        assert_eq!(native, c_reference!(b"%s %s not found\0", kind.as_ptr(), name.as_ptr()));
+        assert_eq!(native, b"user alice not found");
     }
 
     /// The one `%d` among the error formats, from `cmd_break_pane`. The index is a
     /// signed `int`, so the negative ends of the range are checked too.
     #[test]
     fn error_index_in_use_matches_c() {
-        for index in [0 as c_int, 9, -1, c_int::MIN, c_int::MAX] {
+        let cases: &[(i32, &[u8])] = &[
+            (0, b"index in use: 0"),
+            (9, b"index in use: 9"),
+            (-1, b"index in use: -1"),
+            (i32::MIN, b"index in use: -2147483648"),
+            (i32::MAX, b"index in use: 2147483647"),
+        ];
+        for &(index, expected) in cases {
             let native = built(|writer| write!(writer, "index in use: {index}"));
 
-            assert_eq!(native, c_reference!(b"index in use: %d\0", index), "index {index}");
+            assert_eq!(native, expected, "index {index}");
         }
     }
 
@@ -548,14 +542,9 @@ mod tests {
 
         assert_eq!(message, b"head\0");
         assert_eq!(
-            unsafe {
-                CStr::from_ptr(
-                    message
-                        .as_ptr()
-                        .cast::<c_char>(),
-                )
-            }
-            .to_bytes(),
+            CStr::from_bytes_with_nul(&message)
+                .expect("the builder supplies exactly one trailing NUL")
+                .to_bytes(),
             b"head"
         );
     }
@@ -588,12 +577,11 @@ mod tests {
     fn file_print_string_then_newline_matches_c() {
         let value = CString::new(b"hello\xff".as_slice()).unwrap();
 
-        let native = built(|writer| unsafe {
-            writer.c_str(value.as_ptr());
+        let native = built(|writer| {
+            writer.bytes(value.as_bytes());
             writer.bytes(b"\n");
         });
 
-        assert_eq!(native, c_reference!(b"%s\n\0", value.as_ptr()));
         assert_eq!(native, b"hello\xff\n");
     }
 
@@ -601,24 +589,11 @@ mod tests {
     fn file_print_string_then_newline_stops_at_argument_nul() {
         let value = b"head\0tail\0";
 
-        let native = built(|writer| unsafe {
-            writer.c_str(
-                value
-                    .as_ptr()
-                    .cast(),
-            );
+        let native = built(|writer| {
+            writer.bytes(c_string_bytes(value));
             writer.bytes(b"\n");
         });
 
-        assert_eq!(
-            native,
-            c_reference!(
-                b"%s\n\0",
-                value
-                    .as_ptr()
-                    .cast::<c_char>()
-            )
-        );
         assert_eq!(native, b"head\n");
     }
 
@@ -627,7 +602,6 @@ mod tests {
     fn file_print_newline_only_matches_c() {
         let native = built(|writer| writer.bytes(b"\n"));
 
-        assert_eq!(native, c_reference!(b"\n\0"));
         assert_eq!(native, b"\n");
     }
 

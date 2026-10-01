@@ -1,10 +1,8 @@
-pub use crate::app::server_client::Client;
-use crate::app::server_fn::{server_redraw_window, server_redraw_window_borders, server_unzoom_window};
+use crate::app::core::CoreState;
+use crate::app::server_actions::ServerActions;
 use crate::command::arguments::parse_number;
-use crate::events::{Notification, NotificationData, events_fire};
-use crate::platform::libc_bindings::free;
+use crate::events::{Notification, NotificationData};
 use crate::terminal::tty_keys::MouseEvent;
-use std::ptr;
 
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command, cmd_mouse_pane, cmd_mouse_window};
 use crate::command::cmd_queue::CmdCtx;
@@ -12,13 +10,9 @@ use crate::mux::layout::{
     layout_fix_offsets, layout_fix_panes, layout_resize_floating_pane, layout_resize_floating_pane_to,
     layout_resize_layout, layout_resize_pane, layout_resize_pane_to, layout_search_by_border,
 };
-use crate::mux::model::LayoutNodeKey;
-pub use crate::mux::session::Session;
-pub use crate::mux::window::{LayoutCellKind, Pane, WinLink, Window};
-use crate::mux::window::{
-    window_get_pane_status, window_pane_is_floating, window_pane_scrollbar_reserve, window_redraw_active_switch,
-    window_set_active_pane, window_unzoom, window_zoom,
-};
+use crate::mux::model::{ClientKey, LayoutNodeKey};
+use crate::mux::window::{LayoutCellKind, WinLink};
+use crate::mux::window::{window_redraw_active_switch, window_set_active_pane, window_unzoom, window_zoom};
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -52,76 +46,88 @@ pub static cmd_resize_pane_entry: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_resize_pane_exec,
 };
-unsafe fn cmd_resize_pane_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    // SAFETY: command arguments remain live for the command execution.
-    let arguments = &*crate::command::cmd::cmd_get_args((command as *const Command).cast_mut());
-    let target = ctx.target();
-    let mut wp: *mut Pane = target.pane();
-    let mut wl: *mut WinLink = target.winlink();
-    let mut w: *mut Window = {
-        let winlink = &*wl;
-        winlink.window()
-    };
-    let mut layout_cell = (*wp).layout_cell();
-    let mut r#type: LayoutCellKind = LayoutCellKind::LAYOUT_LEFTRIGHT;
-    let flags: [u8; 4] = [b'U', b'D', b'L', b'R'];
-    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut adjust: i32 = 0;
-    let mut x: i32 = 0;
-    let mut y: i32 = 0;
-    let mut status: i32 = 0;
-    let mut opposite: i32 = 0;
+fn cmd_resize_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
     if arguments.flag_count(b'T') != 0 {
-        if (*wp)
-            .current_mode_id()
-            .is_some()
-        {
-            return Ok(CmdFlow::Normal);
-        }
-        let cursor_y = (*wp)
-            .base
-            .cursor_y;
-        let grid = (*wp)
-            .base
-            .grid_mut();
-        adjust = (grid.height - 1 - cursor_y) as i32;
-        if adjust > grid.history_size as i32 {
-            adjust = grid.history_size as i32;
-        }
-        grid.remove_history(adjust as u32);
-        (*wp)
-            .base
-            .cursor_y += adjust as u32;
-        (*wp)
-            .flags
-            .insert(crate::mux::window::PaneFlags::REDRAW);
+        let pane_key = ctx
+            .target()
+            .pane_key()
+            .expect("trim target has a pane");
+        ctx.core()
+            .with_registry_mut(|registry| {
+                let pane = registry
+                    .pane_mut(pane_key)
+                    .expect("trim target is registered");
+                if pane
+                    .current_mode_id()
+                    .is_some()
+                {
+                    return;
+                }
+                let cursor_y = pane
+                    .base()
+                    .cursor_y;
+                let grid = pane
+                    .base_mut()
+                    .grid_mut();
+                let adjustment = (grid.height - 1 - cursor_y).min(grid.history_size);
+                grid.remove_history(adjustment);
+                pane.base_mut()
+                    .cursor_y += adjustment;
+                pane.flags
+                    .insert(crate::mux::window::PaneFlags::REDRAW);
+            });
         return Ok(CmdFlow::Normal);
     }
+    let core = ctx.core();
+    let target = ctx.target();
+    let pane_key = target
+        .pane_key()
+        .expect("resize target has a pane");
+    let window_key = target
+        .window_key()
+        .expect("resize target has a window");
+    let mut opposite = false;
     if arguments.flag_count(b'M') != 0 {
         return cmd_resize_pane_mouse_update(ctx);
     }
     if arguments.flag_count(b'Z') != 0 {
-        if (*w).flags & WINDOW_ZOOMED != 0 {
-            window_unzoom(w, 1 as i32);
+        let zoomed = core.with_registry(|registry| {
+            registry
+                .window(window_key)
+                .expect("resize window is registered")
+                .flags
+                & WINDOW_ZOOMED
+                != 0
+        });
+        if zoomed {
+            window_unzoom(core, window_key, true);
         } else {
-            window_zoom(wp);
+            window_zoom(core, pane_key);
         }
-        server_redraw_window(w);
+        ServerActions::new(ctx.core()).redraw_window(
+            target
+                .window_key()
+                .expect("target window key"),
+        );
         return Ok(CmdFlow::Normal);
     }
-    server_unzoom_window(w);
-    layout_cell = (*wp).layout_cell();
+    ServerActions::new(ctx.core()).unzoom_window(
+        target
+            .window_key()
+            .expect("resize target window key"),
+    );
+    let (layout_cell, floating, window_width, window_height) = core.with_registry(|registry| {
+        let pane = registry
+            .pane(pane_key)
+            .expect("resize pane is registered");
+        let window = registry
+            .window(window_key)
+            .expect("resize window is registered");
+        (pane.layout_cell(), pane.is_floating(&window.layout), window.sx, window.sy)
+    });
     if arguments.flag_count(b'x') != 0 {
-        x = match arguments.percentage(
-            b'x',
-            0,
-            PANE_MAXIMUM.into(),
-            (*w).sx
-                .into(),
-        ) {
+        let width = match arguments.percentage(b'x', 0, PANE_MAXIMUM.into(), window_width.into()) {
             Ok(value) => value as i32,
             Err(error) => {
                 ctx.error_fmt(|message| {
@@ -131,29 +137,25 @@ unsafe fn cmd_resize_pane_exec(
                 return Err(CmdError);
             }
         };
-        if window_pane_is_floating(wp) != 0 {
-            if layout_resize_floating_pane_to(&*wp, LayoutCellKind::LAYOUT_LEFTRIGHT, x as u32, &raw mut cause)
-                != 0 as i32
-            {
+        if floating {
+            if let Err(error) = layout_resize_floating_pane_to(
+                ctx.core(),
+                pane_key,
+                LayoutCellKind::LAYOUT_LEFTRIGHT,
+                width as u32,
+            ) {
                 ctx.error_fmt(|message| {
                     message.bytes(b"size ");
-                    message.c_str(cause);
+                    message.bytes(error.message());
                 });
-                free(cause as *mut ::core::ffi::c_void);
                 return Err(CmdError);
             }
         } else {
-            layout_resize_pane_to(&*wp, LayoutCellKind::LAYOUT_LEFTRIGHT, x as u32);
+            layout_resize_pane_to(ctx.core(), pane_key, LayoutCellKind::LAYOUT_LEFTRIGHT, width as u32);
         }
     }
     if arguments.flag_count(b'y') != 0 {
-        y = match arguments.percentage(
-            b'y',
-            0,
-            PANE_MAXIMUM.into(),
-            (*w).sy
-                .into(),
-        ) {
+        let mut height = match arguments.percentage(b'y', 0, PANE_MAXIMUM.into(), window_height.into()) {
             Ok(value) => value as i32,
             Err(error) => {
                 ctx.error_fmt(|message| {
@@ -163,36 +165,42 @@ unsafe fn cmd_resize_pane_exec(
                 return Err(CmdError);
             }
         };
-        status = window_get_pane_status(w);
+        let status: i32 = core
+            .window_pane_status(window_key)
+            .into();
+        let (pane_y, pane_height) = core.with_registry(|registry| {
+            let pane = registry
+                .pane(pane_key)
+                .expect("resize pane is registered");
+            (pane.yoff, pane.sy)
+        });
         match status {
-            PANE_STATUS_TOP => {
-                if y != INT_MAX && (*wp).yoff == 1 as i32 {
-                    y += 1;
-                }
-            }
-            PANE_STATUS_BOTTOM => {
-                if y != INT_MAX && (*wp).yoff >= 0 && (*wp).yoff as u32 + (*wp).sy == (*w).sy - 1 {
-                    y += 1;
-                }
+            PANE_STATUS_TOP if height != INT_MAX && pane_y == 1 => height += 1,
+            PANE_STATUS_BOTTOM
+                if height != INT_MAX && pane_y >= 0 && pane_y as u32 + pane_height == window_height - 1 =>
+            {
+                height += 1;
             }
             _ => {}
         }
-        if window_pane_is_floating(wp) != 0 {
-            if layout_resize_floating_pane_to(&*wp, LayoutCellKind::LAYOUT_TOPBOTTOM, y as u32, &raw mut cause)
-                != 0 as i32
-            {
+        if floating {
+            if let Err(error) = layout_resize_floating_pane_to(
+                ctx.core(),
+                pane_key,
+                LayoutCellKind::LAYOUT_TOPBOTTOM,
+                height as u32,
+            ) {
                 ctx.error_fmt(|message| {
                     message.bytes(b"size ");
-                    message.c_str(cause);
+                    message.bytes(error.message());
                 });
-                free(cause as *mut ::core::ffi::c_void);
                 return Err(CmdError);
             }
         } else {
-            layout_resize_pane_to(&*wp, LayoutCellKind::LAYOUT_TOPBOTTOM, y as u32);
+            layout_resize_pane_to(ctx.core(), pane_key, LayoutCellKind::LAYOUT_TOPBOTTOM, height as u32);
         }
     }
-    for flag in flags {
+    for flag in *b"UDLR" {
         if arguments.flag_count(flag) == 0 {
             continue;
         }
@@ -200,8 +208,7 @@ unsafe fn cmd_resize_pane_exec(
             Some(value) => value,
             None => {
                 if arguments.count() == 0 {
-                    b"1".as_slice()
-                        .into()
+                    b"1"
                 } else {
                     arguments
                         .string(0)
@@ -209,7 +216,7 @@ unsafe fn cmd_resize_pane_exec(
                 }
             }
         };
-        adjust = match parse_number(argument, INT_MIN.into(), INT_MAX.into()) {
+        let mut adjustment = match parse_number(argument, INT_MIN.into(), INT_MAX.into()) {
             Ok(value) => value as i32,
             Err(error) => {
                 ctx.error_fmt(|message| {
@@ -219,324 +226,358 @@ unsafe fn cmd_resize_pane_exec(
                 return Err(CmdError);
             }
         };
-        r#type = LayoutCellKind::LAYOUT_TOPBOTTOM;
-        if flag == b'L' || flag == b'R' {
-            r#type = LayoutCellKind::LAYOUT_LEFTRIGHT;
-        }
-        if window_pane_is_floating(wp) != 0 {
+        let kind = if flag == b'L' || flag == b'R' {
+            LayoutCellKind::LAYOUT_LEFTRIGHT
+        } else {
+            LayoutCellKind::LAYOUT_TOPBOTTOM
+        };
+        if floating {
             if flag == b'L' || flag == b'U' {
-                opposite = 1;
+                opposite = true;
             }
-            if layout_resize_floating_pane(&*wp, r#type, adjust, opposite != 0, &raw mut cause) != 0 {
+            if let Err(error) = layout_resize_floating_pane(core, pane_key, kind, adjustment, opposite) {
                 ctx.error_fmt(|message| {
                     message.bytes(b"adjustment ");
-                    message.c_str(cause);
+                    message.bytes(error.message());
                 });
-                free(cause as *mut ::core::ffi::c_void);
                 return Err(CmdError);
             }
         } else {
             if flag == b'L' || flag == b'U' {
-                adjust = -adjust;
+                adjustment = -adjustment;
             }
-            layout_resize_pane(&*wp, r#type, adjust, true);
+            layout_resize_pane(core, pane_key, kind, adjustment, true);
         }
     }
     if let Some(cell) = layout_cell {
-        if (*w)
-            .layout
-            .parent(cell)
-            .is_some()
-        {
-            layout_fix_offsets(&mut *w);
-        }
+        core.with_registry_mut(|registry| {
+            let window = registry
+                .window_mut(window_key)
+                .expect("resize window is registered");
+            if window
+                .layout
+                .parent(cell)
+                .is_some()
+            {
+                layout_fix_offsets(window);
+            }
+        });
     }
-    layout_fix_panes(&mut *w, None);
-    events_fire(Notification::WindowLayoutChanged(NotificationData::for_window(&mut *w)));
-    server_redraw_window(w);
+    layout_fix_panes(core, window_key, None);
+    core.events()
+        .fire(Notification::WindowLayoutChanged(NotificationData::for_window(core, window_key)));
+    ServerActions::new(ctx.core()).redraw_window(
+        target
+            .window_key()
+            .expect("target window key"),
+    );
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_resize_pane_mouse_update(ctx: &CmdCtx<'_, '_>) -> CmdResult {
-    let target = ctx.target();
-    let event = &mut *ctx.event();
-    let mut wp: *mut Pane = target.pane();
-    let mut wl: *mut WinLink = target.winlink();
-    let mut w: *mut Window = {
-        let winlink = &*wl;
-        winlink.window()
+fn cmd_resize_pane_mouse_update(ctx: &CmdCtx<'_, '_>) -> CmdResult {
+    let core = ctx.core();
+    let (_, mouse) = ctx.input_event();
+    if !mouse.valid {
+        return Ok(CmdFlow::Normal);
+    }
+    let Some(client_key) = ctx.client_key() else {
+        return Ok(CmdFlow::Normal);
     };
-    let mut c: *mut Client = ctx.client();
-    let mut s: *mut Session = target.session();
-    if !event
-        .m
-        .valid
-    {
+    let Some((pane_key, session_key, mouse_winlink)) = cmd_mouse_pane(core, &mouse) else {
+        return Ok(CmdFlow::Normal);
+    };
+    let window_key = ctx
+        .target()
+        .window_key()
+        .expect("resize target has a window");
+    let matches_session = core.with_registry(|registry| {
+        registry
+            .client(client_key)
+            .expect("resize client is registered")
+            .session_key()
+            == Some(session_key)
+    });
+    if !matches_session {
         return Ok(CmdFlow::Normal);
     }
-    wp = cmd_mouse_pane(&raw mut event.m, &raw mut s, ptr::null_mut());
-    if wp.is_null() || c.is_null() || (*c).session() != s {
-        return Ok(CmdFlow::Normal);
+    let floating = core.with_registry(|registry| {
+        let pane = registry
+            .pane(pane_key)
+            .expect("mouse pane is registered");
+        let mouse_window = registry
+            .winlink(mouse_winlink)
+            .expect("mouse winlink is registered")
+            .window_key()
+            .expect("mouse winlink has a window");
+        let window = registry
+            .window(mouse_window)
+            .expect("mouse window is registered");
+        pane.is_floating(&window.layout)
+    });
+    let callback = if floating {
+        cmd_resize_pane_mouse_resize_move_floating
+    } else {
+        cmd_resize_pane_mouse_resize_tiled
+    };
+    if floating {
+        window_redraw_active_switch(core, window_key, pane_key);
+        window_set_active_pane(core, window_key, pane_key, true);
     }
-    if window_pane_is_floating(wp) == 0 {
-        (*c).tty
-            .mouse_drag_update = Some(cmd_resize_pane_mouse_resize_tiled);
-        cmd_resize_pane_mouse_resize_tiled(c, &raw mut event.m);
-        return Ok(CmdFlow::Normal);
-    }
-    window_redraw_active_switch(w, wp);
-    window_set_active_pane(w, wp, 1 as i32);
-    (*c).tty
-        .mouse_drag_update = Some(cmd_resize_pane_mouse_resize_move_floating);
-    cmd_resize_pane_mouse_resize_move_floating(c, &raw mut event.m);
+    core.with_registry_mut(|registry| {
+        registry
+            .client_mut(client_key)
+            .expect("resize client is registered")
+            .tty
+            .mouse_drag_update = Some(callback);
+    });
+    callback(core, client_key, &mouse);
     Ok(CmdFlow::Normal)
 }
-unsafe fn cmd_resize_pane_mouse_resize_move_floating(mut c: *mut Client, mut m: *mut MouseEvent) {
-    let mut wl: *mut WinLink = ptr::null_mut();
-    let mut w: *mut Window = ptr::null_mut();
-    let mut wp: *mut Pane = ptr::null_mut();
-    let mut layout_cell = None;
-    let mut y: i32 = 0;
-    let mut ly: i32 = 0;
-    let mut x: i32 = 0;
-    let mut lx: i32 = 0;
-    let mut sx: i32 = 0;
-    let mut sy: i32 = 0;
-    let mut new_sx: i32 = 0;
-    let mut new_sy: i32 = 0;
-    let mut left: i32 = 0;
-    let mut right: i32 = 0;
-    let mut new_xoff: i32 = 0;
-    let mut new_yoff: i32 = 0;
-    let mut resizes: i32 = 0 as i32;
-    wp = cmd_mouse_pane(m, ptr::null_mut(), &raw mut wl);
-    if wp.is_null() {
-        (*c).tty
-            .mouse_drag_update = None;
+fn cmd_resize_pane_mouse_resize_move_floating(core: &CoreState, client: ClientKey, mouse: &MouseEvent) {
+    let Some((pane_key, _, winlink)) = cmd_mouse_pane(core, mouse) else {
+        core.with_registry_mut(|registry| {
+            registry
+                .client_mut(client)
+                .expect("drag client is registered")
+                .tty
+                .mouse_drag_update = None;
+        });
+        return;
+    };
+    let (window_key, cell, geometry, pane_y, pane_height, left, right) = core.with_registry(|registry| {
+        let window_key = registry
+            .winlink(winlink)
+            .expect("mouse winlink is registered")
+            .window_key()
+            .expect("mouse winlink has a window");
+        let pane = registry
+            .pane(pane_key)
+            .expect("mouse pane is registered");
+        let window = registry
+            .window(window_key)
+            .expect("mouse window is registered");
+        let cell = pane
+            .layout_cell()
+            .expect("pane must have a layout cell");
+        let mut left = pane.xoff - 1;
+        let mut right = pane.xoff + pane.sx as i32;
+        if pane.reserves_scrollbar(window, registry) {
+            let scrollbar = pane
+                .scrollbar_style
+                .scrollbar_width()
+                + pane
+                    .scrollbar_style
+                    .scrollbar_pad();
+            if window.sb_pos == PANE_SCROLLBARS_LEFT {
+                left -= scrollbar;
+            } else if window.sb_pos == PANE_SCROLLBARS_RIGHT {
+                right += scrollbar;
+            }
+        }
+        (
+            window_key,
+            cell,
+            window
+                .layout
+                .geometry(cell),
+            pane.yoff,
+            pane.sy as i32,
+            left,
+            right,
+        )
+    });
+    // Mouse reports may exceed i32; retain C's unsigned sum before signed drag deltas.
+    let mut y = mouse
+        .y
+        .wrapping_add(mouse.offset_y) as i32;
+    let x = mouse
+        .x
+        .wrapping_add(mouse.offset_x) as i32;
+    let mut last_y = mouse
+        .last_y
+        .wrapping_add(mouse.offset_y) as i32;
+    let last_x = mouse
+        .last_x
+        .wrapping_add(mouse.offset_x) as i32;
+    for row in [&mut y, &mut last_y] {
+        if mouse.status_at == 0 && *row >= mouse.status_lines as i32 {
+            *row -= mouse.status_lines as i32;
+        } else if mouse.status_at > 0 && *row >= mouse.status_at {
+            *row = mouse.status_at - 1;
+        }
+    }
+    let (width, height, offset_x, offset_y) = if (last_x == left || last_x == left + 1) && last_y == pane_y - 1 {
+        (
+            (geometry.sx as i32 + (last_x - x)).max(PANE_MINIMUM),
+            (geometry.sy as i32 + (last_y - y)).max(PANE_MINIMUM),
+            x + 1,
+            y + 1,
+        )
+    } else if (last_x == right + 1 || last_x == right) && last_y == pane_y - 1 {
+        (
+            (x - geometry.xoff).max(PANE_MINIMUM),
+            (geometry.sy as i32 + (last_y - y)).max(PANE_MINIMUM),
+            geometry.xoff,
+            y + 1,
+        )
+    } else if (last_x == left || last_x == left + 1) && last_y == pane_y + pane_height {
+        ((geometry.sx as i32 + (last_x - x)).max(PANE_MINIMUM), y - geometry.yoff, x + 1, geometry.yoff)
+    } else if (last_x == right + 1 || last_x == right) && last_y == pane_y + pane_height {
+        ((x - geometry.xoff).max(PANE_MINIMUM), y - geometry.yoff, geometry.xoff, geometry.yoff)
+    } else if last_x == right {
+        (x - geometry.xoff, geometry.sy as i32, geometry.xoff, geometry.yoff)
+    } else if last_x == left {
+        (geometry.sx as i32 + (last_x - x), geometry.sy as i32, x + 1, geometry.yoff)
+    } else if last_y == pane_y + pane_height {
+        (geometry.sx as i32, y - geometry.yoff, geometry.xoff, geometry.yoff)
+    } else if last_y == pane_y - 1 {
+        (geometry.sx as i32, geometry.sy as i32, geometry.xoff + (x - last_x), y + 1)
+    } else {
+        return;
+    };
+    if width < PANE_MINIMUM || height < PANE_MINIMUM {
         return;
     }
-    let winlink = &*wl;
-    w = winlink.window();
-    layout_cell = (*wp).layout_cell();
-    let cell = layout_cell.expect("pane must have a layout cell");
-    let geometry = (*w)
-        .layout
-        .geometry(cell);
-    sx = (*wp).sx as i32;
-    sy = (*wp).sy as i32;
-    left = (*wp).xoff - 1 as i32;
-    right = (*wp).xoff + sx;
-    if window_pane_scrollbar_reserve(wp) != 0 && (*w).sb_pos == PANE_SCROLLBARS_LEFT {
-        left -= (*wp)
-            .scrollbar_style
-            .scrollbar_width()
-            + (*wp)
-                .scrollbar_style
-                .scrollbar_pad();
-    } else if window_pane_scrollbar_reserve(wp) != 0 && (*w).sb_pos == PANE_SCROLLBARS_RIGHT {
-        right += (*wp)
-            .scrollbar_style
-            .scrollbar_width()
-            + (*wp)
-                .scrollbar_style
-                .scrollbar_pad();
-    }
-    // Mouse reports may exceed i32; retain C's unsigned sum before signed drag deltas.
-    y = (*m)
+    core.with_registry_mut(|registry| {
+        registry
+            .window_mut(window_key)
+            .expect("resized window is registered")
+            .layout
+            .set_size(cell, width as u32, height as u32, offset_x, offset_y);
+    });
+    layout_fix_panes(core, window_key, None);
+    ServerActions::new(core).redraw_window(window_key);
+    ServerActions::new(core).redraw_window_borders(window_key);
+}
+fn cmd_resize_pane_mouse_resize_tiled(core: &CoreState, client: ClientKey, mouse: &MouseEvent) {
+    let Some(window_key) = cmd_mouse_window(core, mouse).and_then(|(winlink, _)| {
+        core.with_registry(|registry| {
+            registry
+                .winlink(winlink)
+                .and_then(WinLink::window_key)
+        })
+    }) else {
+        core.with_registry_mut(|registry| {
+            registry
+                .client_mut(client)
+                .expect("drag client is registered")
+                .tty
+                .mouse_drag_update = None;
+        });
+        return;
+    };
+    // Wraps like C: mouse reports can be unbounded before the window offset is applied.
+    let mut y = mouse
         .y
-        .wrapping_add((*m).offset_y) as i32;
-    x = (*m)
+        .wrapping_add(mouse.offset_y);
+    let x = mouse
         .x
-        .wrapping_add((*m).offset_x) as i32;
-    if (*m).status_at == 0 as i32 && y >= (*m).status_lines as i32 {
-        y -= (*m).status_lines as i32;
-    } else if (*m).status_at > 0 as i32 && y >= (*m).status_at {
-        y = (*m).status_at - 1 as i32;
-    }
-    ly = (*m)
+        .wrapping_add(mouse.offset_x);
+    let mut last_y = mouse
         .last_y
-        .wrapping_add((*m).offset_y) as i32;
-    lx = (*m)
+        .wrapping_add(mouse.offset_y);
+    let last_x = mouse
         .last_x
-        .wrapping_add((*m).offset_x) as i32;
-    if (*m).status_at == 0 as i32 && ly >= (*m).status_lines as i32 {
-        ly -= (*m).status_lines as i32;
-    } else if (*m).status_at > 0 as i32 && ly >= (*m).status_at {
-        ly = (*m).status_at - 1 as i32;
+        .wrapping_add(mouse.offset_x);
+    for row in [&mut y, &mut last_y] {
+        if mouse.status_at == 0 && *row >= mouse.status_lines {
+            *row -= mouse.status_lines;
+        } else if mouse.status_at > 0 && *row >= mouse.status_at as u32 {
+            *row = (mouse.status_at - 1) as u32;
+        }
     }
-    if (lx == left || lx == left + 1 as i32) && ly == (*wp).yoff - 1 as i32 {
-        new_sx = geometry.sx as i32 + (lx - x);
-        if new_sx < PANE_MINIMUM {
-            new_sx = PANE_MINIMUM;
+    const OFFSETS: [[i32; 2]; 5] = [[0, 0], [0, 1], [1, 0], [0, -1], [-1, 0]];
+    let cells: smallvec::SmallVec<[LayoutNodeKey; 5]> = core.with_registry(|registry| {
+        let window = registry
+            .window(window_key)
+            .expect("mouse window is registered");
+        let mut cells = smallvec::SmallVec::new();
+        for offset in OFFSETS {
+            // Wraps like C: external mouse coordinates may cross either unsigned border.
+            let border_x = last_x.wrapping_add_signed(offset[0]);
+            let border_y = last_y.wrapping_add_signed(offset[1]);
+            let key = match window.layout_root() {
+                Some(root) => layout_search_by_border(&window.layout, root, border_x, border_y),
+                None => None,
+            };
+            let Some(cell) = key else {
+                continue;
+            };
+            if !cells.contains(&cell) {
+                cells.push(cell);
+            }
         }
-        new_sy = geometry.sy as i32 + (ly - y);
-        if new_sy < PANE_MINIMUM {
-            new_sy = PANE_MINIMUM;
-        }
-        new_xoff = x + 1 as i32;
-        new_yoff = y + 1 as i32;
-        (*w).layout
-            .set_size(cell, new_sx as u32, new_sy as u32, new_xoff, new_yoff);
-        resizes += 1;
-    } else if (lx == right + 1 as i32 || lx == right) && ly == (*wp).yoff - 1 as i32 {
-        new_sx = x - geometry.xoff;
-        if new_sx < PANE_MINIMUM {
-            new_sx = PANE_MINIMUM;
-        }
-        new_sy = geometry.sy as i32 + (ly - y);
-        if new_sy < PANE_MINIMUM {
-            new_sy = PANE_MINIMUM;
-        }
-        new_yoff = y + 1 as i32;
-        (*w).layout
-            .set_size(cell, new_sx as u32, new_sy as u32, geometry.xoff, new_yoff);
-        resizes += 1;
-    } else if (lx == left || lx == left + 1 as i32) && ly == (*wp).yoff + sy {
-        new_sx = geometry.sx as i32 + (lx - x);
-        if new_sx < PANE_MINIMUM {
-            new_sx = PANE_MINIMUM;
-        }
-        new_sy = y - geometry.yoff;
-        if new_sy < PANE_MINIMUM {
-            return;
-        }
-        new_xoff = x + 1 as i32;
-        (*w).layout
-            .set_size(cell, new_sx as u32, new_sy as u32, new_xoff, geometry.yoff);
-        resizes += 1;
-    } else if (lx == right + 1 as i32 || lx == right) && ly == (*wp).yoff + sy {
-        new_sx = x - geometry.xoff;
-        if new_sx < PANE_MINIMUM {
-            new_sx = PANE_MINIMUM;
-        }
-        new_sy = y - geometry.yoff;
-        if new_sy < PANE_MINIMUM {
-            new_sy = PANE_MINIMUM;
-        }
-        (*w).layout
-            .set_size(cell, new_sx as u32, new_sy as u32, geometry.xoff, geometry.yoff);
-        resizes += 1;
-    } else if lx == right {
-        new_sx = x - geometry.xoff;
-        if new_sx < PANE_MINIMUM {
-            return;
-        }
-        (*w).layout
-            .set_size(cell, new_sx as u32, geometry.sy, geometry.xoff, geometry.yoff);
-        resizes += 1;
-    } else if lx == left {
-        new_sx = geometry.sx as i32 + (lx - x);
-        if new_sx < PANE_MINIMUM {
-            return;
-        }
-        new_xoff = x + 1 as i32;
-        (*w).layout
-            .set_size(cell, new_sx as u32, geometry.sy, new_xoff, geometry.yoff);
-        resizes += 1;
-    } else if ly == (*wp).yoff + sy {
-        new_sy = y - geometry.yoff;
-        if new_sy < PANE_MINIMUM {
-            return;
-        }
-        (*w).layout
-            .set_size(cell, geometry.sx, new_sy as u32, geometry.xoff, geometry.yoff);
-        resizes += 1;
-    } else if ly == (*wp).yoff - 1 as i32 {
-        new_xoff = geometry.xoff + (x - lx);
-        new_yoff = y + 1 as i32;
-        (*w).layout
-            .set_size(cell, geometry.sx, geometry.sy, new_xoff, new_yoff);
-        resizes += 1;
+        cells
+    });
+    let mut resized = false;
+    for cell in cells {
+        let kind = core.with_registry(|registry| {
+            let window = registry
+                .window(window_key)
+                .expect("mouse window is registered");
+            let parent = window
+                .layout
+                .parent(cell)
+                .expect("border cell must have a parent");
+            window
+                .layout
+                .kind(parent)
+        });
+        let adjustment = if y != last_y && kind == LayoutCellKind::LAYOUT_TOPBOTTOM {
+            super::assign_i32(i64::from(y) - i64::from(last_y))
+        } else if x != last_x && kind == LayoutCellKind::LAYOUT_LEFTRIGHT {
+            super::assign_i32(i64::from(x) - i64::from(last_x))
+        } else {
+            continue;
+        };
+        layout_resize_layout(core, window_key, cell, kind, adjustment, false);
+        resized = true;
     }
-    if resizes != 0 as i32 {
-        layout_fix_panes(&mut *w, None);
-        server_redraw_window(w);
-        server_redraw_window_borders(w);
+    if resized {
+        ServerActions::new(core).redraw_window(window_key);
     }
 }
-unsafe fn cmd_resize_pane_mouse_resize_tiled(mut c: *mut Client, mut m: *mut MouseEvent) {
-    let mut wl: *mut WinLink = ptr::null_mut();
-    let mut w: *mut Window = ptr::null_mut();
-    let mut y: u32 = 0;
-    let mut ly: u32 = 0;
-    let mut x: u32 = 0;
-    let mut lx: u32 = 0;
-    const OFFSETS: [[i32; 2]; 5] = [[0, 0], [0, 1], [1, 0], [0, -1], [-1, 0]];
-    let mut cells: [Option<LayoutNodeKey>; 5] = [None; 5];
-    let mut ncells: u32 = 0;
-    let mut resizes: u32 = 0;
-    let mut r#type: LayoutCellKind = LayoutCellKind::LAYOUT_LEFTRIGHT;
-    wl = cmd_mouse_window(m, ptr::null_mut());
-    if wl.is_null() {
-        (*c).tty
-            .mouse_drag_update = None;
-        return;
-    }
-    let winlink = &*wl;
-    w = winlink.window();
-    // Wraps like C: mouse reports can be unbounded before the window offset is applied.
-    y = (*m)
-        .y
-        .wrapping_add((*m).offset_y);
-    x = (*m)
-        .x
-        .wrapping_add((*m).offset_x);
-    if (*m).status_at == 0 as i32 && y >= (*m).status_lines {
-        y -= (*m).status_lines;
-    } else if (*m).status_at > 0 as i32 && y >= (*m).status_at as u32 {
-        y = ((*m).status_at - 1 as i32) as u32;
-    }
-    ly = (*m)
-        .last_y
-        .wrapping_add((*m).offset_y);
-    lx = (*m)
-        .last_x
-        .wrapping_add((*m).offset_x);
-    if (*m).status_at == 0 as i32 && ly >= (*m).status_lines {
-        ly -= (*m).status_lines;
-    } else if (*m).status_at > 0 as i32 && ly >= (*m).status_at as u32 {
-        ly = ((*m).status_at - 1 as i32) as u32;
-    }
-    for offset in OFFSETS {
-        // Wraps like C: external mouse coordinates may cross either unsigned border.
-        let border_x = lx.wrapping_add_signed(offset[0]);
-        let border_y = ly.wrapping_add_signed(offset[1]);
-        let window = &mut *w;
-        let key = match window.layout_root() {
-            Some(root) => layout_search_by_border(&window.layout, root, border_x, border_y),
-            None => None,
-        };
-        let Some(cell) = key else {
-            continue;
-        };
-        let stored = ncells as usize;
-        if cells[..stored].contains(&Some(cell)) {
-            continue;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::server_client::Client;
+
+    mod mouse_targets {
+        use super::*;
+
+        /// Given an invalid mouse report, when a drag continues, then both resize callbacks clear the drag.
+        #[test]
+        fn invalid_reports_stop_tiled_and_floating_drags() {
+            // Given
+            let core = crate::app::core::test_core();
+            let client = core.with_registry_mut(|registry| {
+                registry
+                    .try_insert_client(Box::new(Client::empty()))
+                    .ok()
+                    .unwrap()
+            });
+            let mouse = MouseEvent::default();
+            for callback in [cmd_resize_pane_mouse_resize_tiled, cmd_resize_pane_mouse_resize_move_floating] {
+                core.with_registry_mut(|registry| {
+                    registry
+                        .client_mut(client)
+                        .unwrap()
+                        .tty
+                        .mouse_drag_update = Some(callback);
+                });
+                // When
+                callback(&core, client, &mouse);
+                // Then
+                assert!(
+                    core.with_registry(|registry| registry
+                        .client(client)
+                        .unwrap()
+                        .tty
+                        .mouse_drag_update
+                        .is_none()),
+                    "invalid report kept a drag callback"
+                );
+            }
         }
-        cells[stored] = Some(cell);
-        ncells += 1;
-    }
-    if ncells == 0 {
-        return;
-    }
-    let stored = ncells as usize;
-    for cell in &cells[..stored] {
-        let cell = cell.expect("stored border cell");
-        let parent = (*w)
-            .layout
-            .parent(cell)
-            .expect("border cell must have a parent");
-        r#type = (*w)
-            .layout
-            .kind(parent);
-        if y != ly && r#type.0 == LayoutCellKind::LAYOUT_TOPBOTTOM.0 {
-            layout_resize_layout(&mut *w, cell, r#type, super::assign_i32(i64::from(y) - i64::from(ly)), false);
-            resizes += 1;
-        } else if x != lx && r#type.0 == LayoutCellKind::LAYOUT_LEFTRIGHT.0 {
-            layout_resize_layout(&mut *w, cell, r#type, super::assign_i32(i64::from(x) - i64::from(lx)), false);
-            resizes += 1;
-        }
-    }
-    if resizes != 0 as u32 {
-        server_redraw_window(w);
     }
 }

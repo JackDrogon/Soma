@@ -1,5 +1,4 @@
 //! Cell attribute names (tmux `attributes.c`): the lists styles print and read.
-#![deny(unsafe_code)]
 
 use crate::terminal::grid::CellAttributes;
 use core::fmt;

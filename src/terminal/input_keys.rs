@@ -3,17 +3,16 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::ptr;
 use std::sync::LazyLock;
 
+use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
-use crate::command::cmd::cmd_mouse_at;
 use crate::config::key_string::{C0Control, Key, KeyModifiers};
-use crate::mux::window::{Pane, window_pane_is_visible, window_pane_write};
+use crate::mux::model::PaneKey;
 use crate::terminal::grid::PackedUtf8Char;
 use crate::terminal::screen::{Screen, ScreenMode};
 use crate::terminal::tty_keys::{MOUSE_MASK_BUTTONS, MOUSE_PARAM_BTN_OFF, MOUSE_PARAM_POS_OFF, MouseEvent};
-use crate::terminal::utf8::{Utf8Char, character_to_wide, unpack_character, until_nul};
+use crate::terminal::utf8::{Utf8Char, Utf8State, character_to_wide, until_nul};
 
 /// The largest parameter the legacy mouse encoding carries in one byte.
 const MOUSE_PARAM_MAX: u32 = 0xff;
@@ -437,12 +436,12 @@ static INPUT_KEYS: LazyLock<BTreeMap<Key, Cow<'static, [u8]>>> = LazyLock::new(|
 
 /// Builds the table of fixed key sequences and logs it; the server calls this
 /// once as it starts.
-pub fn input_key_build() {
+pub(crate) fn input_key_build(utf8: &Utf8State) {
     for (key, sequence) in INPUT_KEYS.iter() {
         crate::log_debug!(
             "input_key_build: 0x{:x} ({}) is {}",
             u64::from(*key),
-            LogBytes(&key.name(true)),
+            LogBytes(&key.name(utf8, true)),
             LogBytes(sequence),
         );
     }
@@ -450,7 +449,7 @@ pub fn input_key_build() {
 
 /// Where encoded key bytes go.
 enum InputKeyOutput<'a> {
-    Pane(&'a mut Pane),
+    Pane(&'a CoreState, PaneKey),
     Bytes(&'a mut Vec<u8>),
 }
 
@@ -459,10 +458,12 @@ impl InputKeyOutput<'_> {
     fn write(&mut self, writer: &str, bytes: &[u8]) {
         crate::log_debug!("{writer}: {}", LogBytes(until_nul(bytes)));
         match self {
-            Self::Pane(pane) => {
-                // SAFETY: the output holds an exclusive reference to the live pane.
-                unsafe { window_pane_write(ptr::from_mut(&mut **pane), bytes) };
-            }
+            Self::Pane(core, key) => core.with_registry_mut(|registry| {
+                let pane = registry
+                    .pane_mut(*key)
+                    .expect("key output pane disappeared");
+                pane.write(bytes);
+            }),
             Self::Bytes(output) => output.extend_from_slice(bytes),
         }
     }
@@ -470,56 +471,61 @@ impl InputKeyOutput<'_> {
 
 /// Writes `key` to `pane` in the encoding its application asked for. A mouse
 /// key is written only with the `mouse` event that happened over this pane.
-///
-/// # Safety
-/// `pane` must be a live pane with a screen.
-pub unsafe fn input_key_pane(
-    pane: *mut Pane,
+pub(crate) fn input_key_pane(
+    core: &CoreState,
+    pane_key: PaneKey,
     key: Key,
     mouse: Option<&MouseEvent>,
 ) -> Result<(), UnencodableKey> {
+    let (pane_id, mode) = core.with_registry(|registry| {
+        let pane = registry
+            .pane(pane_key)
+            .expect("key input pane disappeared");
+        let mode = pane.with_screen(|screen| screen.mode);
+        let pane_id = pane.id;
+        (pane_id.get(), mode)
+    });
+    let utf8 = core.utf8();
     crate::log_debug!(
         "writing key 0x{:x} ({}) to %{}",
         u64::from(key),
-        LogBytes(&key.name(true)),
-        (*pane)
-            .id
-            .get(),
+        LogBytes(&key.name(utf8, true)),
+        pane_id,
     );
     if key.is_mouse() {
         if let Some(mouse) = mouse
             && mouse.pane_id != -1
-            && mouse.pane_id as u32
-                == (*pane)
-                    .id
-                    .get()
+            && mouse.pane_id as u32 == pane_id
         {
-            input_key_mouse(pane, mouse);
+            input_key_mouse(core, pane_key, mode, mouse);
         }
         return Ok(());
     }
-    let pane = &mut *pane;
-    let mode = (*pane.screen()).mode;
-    input_key_to(mode, &mut InputKeyOutput::Pane(pane), key)
+    input_key_to(core, mode, &mut InputKeyOutput::Pane(core, pane_key), key)
 }
 
 /// The bytes `key` sends in the modes of `screen`; nothing for a key the
 /// modes have no encoding for.
 #[must_use]
-pub fn input_key_bytes(screen: &Screen, key: Key) -> Vec<u8> {
+pub fn input_key_bytes(core: &CoreState, screen: &Screen, key: Key) -> Vec<u8> {
     let mut bytes = Vec::new();
     // Byte output has no pane; the server has already initialized global options.
-    let _ = input_key_to(screen.mode, &mut InputKeyOutput::Bytes(&mut bytes), key);
+    let _ = input_key_to(core, screen.mode, &mut InputKeyOutput::Bytes(&mut bytes), key);
     bytes
 }
 
 /// The character of a Unicode key, which packs it in its low 32 bits.
-fn key_character(key: Key) -> Utf8Char {
-    unpack_character(u64::from(key) as PackedUtf8Char)
+fn key_character(utf8: &Utf8State, key: Key) -> Utf8Char {
+    utf8.unpack(u64::from(key) as PackedUtf8Char)
 }
 
 /// Encodes `key` for an application in screen modes `mode`.
-fn input_key_to(mode: ScreenMode, output: &mut InputKeyOutput<'_>, key: Key) -> Result<(), UnencodableKey> {
+fn input_key_to(
+    core: &CoreState,
+    mode: ScreenMode,
+    output: &mut InputKeyOutput<'_>,
+    key: Key,
+) -> Result<(), UnencodableKey> {
     let mut key = key;
     // Mouse keys are written by input_key_mouse.
     if key.is_mouse() {
@@ -532,12 +538,8 @@ fn input_key_to(mode: ScreenMode, output: &mut InputKeyOutput<'_>, key: Key) -> 
         return Ok(());
     }
     if key.base() == Key::BSPACE {
-        // SAFETY: key encoding runs on the role thread, whose core stays alive for this borrow.
-        let core = crate::app::core::current_core();
-        let state = unsafe { core.state() };
         let replacement = Key::from(
-            state
-                .options(crate::config::options::OptionOwner::Global)
+            core.options(crate::config::options::OptionOwner::Global)
                 .number(b"backspace") as u64,
         );
         crate::log_debug!(
@@ -574,7 +576,7 @@ fn input_key_to(mode: ScreenMode, output: &mut InputKeyOutput<'_>, key: Key) -> 
             return Ok(());
         }
         if key.is_unicode() {
-            output.write("input_key", key_character(key).as_bytes());
+            output.write("input_key", key_character(core.utf8(), key).as_bytes());
             return Ok(());
         }
     }
@@ -605,9 +607,11 @@ fn input_key_to(mode: ScreenMode, output: &mut InputKeyOutput<'_>, key: Key) -> 
 
     // Step 3: everything else in the key mode the application chose.
     match mode & ScreenMode::EXTENDED_KEY_MODES {
-        ScreenMode::EXTENDED_KEYS_2 => input_key_extended(output, key),
-        ScreenMode::EXTENDED_KEYS => input_key_mode1(output, key).or_else(|_| input_key_extended(output, key)),
-        _ => input_key_vt10x(output, key),
+        ScreenMode::EXTENDED_KEYS_2 => input_key_extended(core, output, key),
+        ScreenMode::EXTENDED_KEYS => {
+            input_key_mode1(core.utf8(), output, key).or_else(|_| input_key_extended(core, output, key))
+        }
+        _ => input_key_vt10x(core.utf8(), output, key),
     }
 }
 
@@ -653,7 +657,11 @@ fn input_key_sequence(key: Key) -> Option<&'static [u8]> {
 }
 
 /// Extended key mode 2: `CSI 27;m;k~` or `CSI k;mu` by `extended-keys-format`.
-fn input_key_extended(output: &mut InputKeyOutput<'_>, key: Key) -> Result<(), UnencodableKey> {
+fn input_key_extended(
+    core: &CoreState,
+    output: &mut InputKeyOutput<'_>,
+    key: Key,
+) -> Result<(), UnencodableKey> {
     const SHIFT_META: KeyModifiers = KeyModifiers::SHIFT.union(KeyModifiers::META);
     const SHIFT_CTRL: KeyModifiers = KeyModifiers::SHIFT.union(KeyModifiers::CTRL);
     const META_CTRL: KeyModifiers = KeyModifiers::META.union(KeyModifiers::CTRL);
@@ -669,7 +677,7 @@ fn input_key_extended(output: &mut InputKeyOutput<'_>, key: Key) -> Result<(), U
         _ => return Err(UnencodableKey),
     };
     let number = if key.is_unicode() {
-        let Some(code_point) = character_to_wide(&key_character(key)) else {
+        let Some(code_point) = character_to_wide(&key_character(core.utf8(), key)) else {
             return Err(UnencodableKey);
         };
         // A negative wchar_t widens as C's conversion to key_code did.
@@ -677,10 +685,7 @@ fn input_key_extended(output: &mut InputKeyOutput<'_>, key: Key) -> Result<(), U
     } else {
         u64::from(key.base())
     };
-    // SAFETY: key encoding runs on the role thread, whose core stays alive for this borrow.
-    let core = crate::app::core::current_core();
-    let state = unsafe { core.state() };
-    let sequence = if state
+    let sequence = if core
         .options(crate::config::options::OptionOwner::Global)
         .number(b"extended-keys-format")
         == 1
@@ -694,7 +699,7 @@ fn input_key_extended(output: &mut InputKeyOutput<'_>, key: Key) -> Result<(), U
 }
 
 /// Standard (VT10x) mode: Meta as an ESC prefix and Ctrl as a control code.
-fn input_key_vt10x(output: &mut InputKeyOutput<'_>, key: Key) -> Result<(), UnencodableKey> {
+fn input_key_vt10x(utf8: &Utf8State, output: &mut InputKeyOutput<'_>, key: Key) -> Result<(), UnencodableKey> {
     let mut key = key;
     crate::log_debug!("input_key_vt10x: key in {:x}", u64::from(key));
     if key.has(KeyModifiers::META) {
@@ -702,7 +707,7 @@ fn input_key_vt10x(output: &mut InputKeyOutput<'_>, key: Key) -> Result<(), Unen
     }
     // Standard mode cannot report modifiers of a Unicode key; they are lost.
     if key.is_unicode() {
-        output.write("input_key_vt10x", key_character(key).as_bytes());
+        output.write("input_key_vt10x", key_character(utf8, key).as_bytes());
         return Ok(());
     }
     let only_key = u64::from(key.base());
@@ -743,15 +748,15 @@ fn control_code(only_key: u64) -> Result<u8, UnencodableKey> {
 
 /// Extended key mode 1: the keys standard mode encodes unambiguously go as
 /// in standard mode, the rest as extended keys.
-fn input_key_mode1(output: &mut InputKeyOutput<'_>, key: Key) -> Result<(), UnencodableKey> {
+fn input_key_mode1(utf8: &Utf8State, output: &mut InputKeyOutput<'_>, key: Key) -> Result<(), UnencodableKey> {
     crate::log_debug!("input_key_mode1: key in {:x}", u64::from(key));
     if key.has(KeyModifiers::META) && !key.has(KeyModifiers::CTRL) {
-        return input_key_vt10x(output, key);
+        return input_key_vt10x(utf8, output, key);
     }
     let standard_control =
         matches!(u8::try_from(u64::from(key.base())), Ok(b' ' | b'/' | b'2'..=b'8' | b'@'..=b'~'));
     if key.has(KeyModifiers::CTRL) && standard_control {
-        return input_key_vt10x(output, key);
+        return input_key_vt10x(utf8, output, key);
     }
     Err(UnencodableKey)
 }
@@ -771,7 +776,10 @@ fn is_mouse_release(button: u32) -> bool {
 /// its encoding cannot carry it.
 #[must_use]
 pub fn input_key_get_mouse(screen: &Screen, mouse: &MouseEvent, x: u32, y: u32) -> Option<Vec<u8>> {
-    let mode = screen.mode;
+    mouse_sequence(screen.mode, mouse, x, y)
+}
+
+fn mouse_sequence(mode: ScreenMode, mouse: &MouseEvent, x: u32, y: u32) -> Option<Vec<u8>> {
     // Step 1: the events the application asked for. Motion needs button or
     // all mode; a release outside all mode is dropped. SGR tells a release
     // by its final byte, the other encodings only by the last button being
@@ -845,40 +853,70 @@ fn push_utf8_mouse_parameter(sequence: &mut Vec<u8>, parameter: u32) {
 
 /// Writes `mouse` to `pane` if it is over the visible pane and the
 /// application wants it.
-unsafe fn input_key_mouse(pane: *mut Pane, mouse: &MouseEvent) {
-    let screen = (&*pane).screen();
-    if mouse.ignore
-        || !(*screen)
-            .mode
-            .intersects(ScreenMode::ALL_MOUSE_MODES)
-    {
+fn input_key_mouse(core: &CoreState, pane_key: PaneKey, mode: ScreenMode, mouse: &MouseEvent) {
+    if mouse.ignore || !mode.intersects(ScreenMode::ALL_MOUSE_MODES) {
         return;
     }
-    let (mut x, mut y) = (0, 0);
-    // `cmd_mouse_at` only reads the event.
-    let event = ptr::from_ref(mouse).cast_mut();
-    if cmd_mouse_at(pane, event, &raw mut x, &raw mut y, 0) != 0 {
-        return;
-    }
-    if window_pane_is_visible(pane) == 0 {
-        return;
-    }
-    let Some(sequence) = input_key_get_mouse(&*screen, mouse, x, y) else {
+    let position = core.with_registry(|registry| {
+        let pane = registry
+            .pane(pane_key)
+            .expect("mouse pane disappeared");
+        let (x, y) = pane.mouse_position(mouse, false)?;
+        let window = registry
+            .window_storage(
+                pane.window_key()
+                    .expect("mouse pane has a window"),
+            )
+            .expect("mouse pane window is registered");
+        if !pane.is_visible(window) {
+            return None;
+        }
+        Some((
+            pane.id
+                .get(),
+            x,
+            y,
+        ))
+    });
+    let Some((pane_id, x, y)) = position else {
         return;
     };
-    crate::log_debug!(
-        "writing mouse {} to %{}",
-        LogBytes(until_nul(&sequence)),
-        (*pane)
-            .id
-            .get(),
-    );
-    InputKeyOutput::Pane(&mut *pane).write("input_key_mouse", &sequence);
+    let Some(sequence) = mouse_sequence(mode, mouse, x, y) else {
+        return;
+    };
+    crate::log_debug!("writing mouse {} to %{}", LogBytes(until_nul(&sequence)), pane_id,);
+    InputKeyOutput::Pane(core, pane_key).write("input_key_mouse", &sequence);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod pane_output {
+        use super::*;
+        use crate::mux::window::Pane;
+
+        /// Given a pane, when a mouse key has no matching event, then no report is required.
+        #[test]
+        fn mouse_keys_without_a_matching_event_are_ignored() {
+            // Given
+            let core = crate::app::core::test_core();
+            let pane = core.with_registry_mut(|registry| {
+                registry
+                    .try_insert_pane(Box::new(Pane::empty()))
+                    .ok()
+                    .unwrap()
+            });
+            let mouse = MouseEvent {
+                pane_id: -1,
+                ..MouseEvent::default()
+            };
+
+            // When / Then
+            assert_eq!(input_key_pane(&core, pane, Key::MOUSE, None), Ok(()));
+            assert_eq!(input_key_pane(&core, pane, Key::MOUSE, Some(&mouse)), Ok(()));
+        }
+    }
 
     #[test]
     fn modifier_templates_expand_to_a_key_per_parameter() {
@@ -930,11 +968,9 @@ mod tests {
 
         use std::fmt::Write as _;
 
+        use super::super::*;
         use crate::app::server::tests::message::global_options_guard;
         use crate::config::options::OptionDef;
-        use crate::terminal::utf8::pack_character;
-
-        use super::super::*;
 
         const EXPECTED_KEY_HASH: u64 = 15_406_548_727_891_774_682;
         const EXPECTED_MOUSE_HASH: u64 = 1_645_717_945_627_706_903;
@@ -965,11 +1001,6 @@ mod tests {
             }
         }
 
-        fn unicode_key(bytes: &[u8]) -> Key {
-            let packed = pack_character(&Utf8Char::from_parts(bytes, 1)).expect("test registry has room");
-            Key::from(u64::from(packed))
-        }
-
         /// Every mode combination the key encoders look at.
         fn key_modes() -> Vec<ScreenMode> {
             let bits = [
@@ -989,7 +1020,7 @@ mod tests {
                 .collect()
         }
 
-        fn keys() -> Vec<Key> {
+        fn keys(utf8: &Utf8State) -> Vec<Key> {
             let mut bases: Vec<Key> = (0..=0x17f)
                 .map(Key::from)
                 .collect();
@@ -999,7 +1030,12 @@ mod tests {
             bases.extend(
                 [b"\xc3\xa9".as_slice(), b"\xe2\x82\xac", b"\xf0\x9f\x98\x80"]
                     .into_iter()
-                    .map(unicode_key),
+                    .map(|bytes| {
+                        let packed = utf8
+                            .pack(&Utf8Char::from_parts(bytes, 1))
+                            .expect("test registry has room");
+                        Key::from(u64::from(packed))
+                    }),
             );
             bases.extend([Key::from(0x80), Key::from(0xffff), Key::from(0x0100_0100)]);
             let modifier_sets = [
@@ -1041,9 +1077,9 @@ mod tests {
             0x41 | 0x1000_0000_0000,
         ];
 
-        fn encode(mode: ScreenMode, key: Key) -> String {
+        fn encode(core: &CoreState, mode: ScreenMode, key: Key) -> String {
             let mut bytes = Vec::new();
-            let result = input_key_to(mode, &mut InputKeyOutput::Bytes(&mut bytes), key);
+            let result = input_key_to(core, mode, &mut InputKeyOutput::Bytes(&mut bytes), key);
             let result = if result.is_ok() { "ok" } else { "err" };
             format!("{result} {}", hex(&bytes))
         }
@@ -1053,25 +1089,20 @@ mod tests {
             let _guard = global_options_guard();
             let core = crate::app::core::test_core();
             let mut transcript = String::new();
-            unsafe {
+            {
                 {
                     let mut global_options = core
-                        .handle()
-                        .state()
                         .global_options()
                         .borrow_mut();
                     for name in [c"backspace", c"extended-keys-format"] {
                         let definition = OptionDef::find(name.to_bytes()).expect("key option is in the schema");
-                        global_options.set_default(definition);
+                        global_options.set_default(&core, definition);
                     }
                 }
-                input_key_build();
-                let keys = keys();
+                input_key_build(core.utf8());
+                let keys = keys(core.utf8());
                 for format in [0, 1] {
-                    let options = core
-                        .handle()
-                        .state()
-                        .global_options();
+                    let options = core.global_options();
                     options
                         .borrow_mut()
                         .set_number(b"extended-keys-format", format);
@@ -1082,16 +1113,13 @@ mod tests {
                                 "{format} {:x} {:x}: {}",
                                 mode.bits(),
                                 u64::from(*key),
-                                encode(mode, *key)
+                                encode(&core, mode, *key)
                             );
                         }
                     }
                 }
                 for backspace in BACKSPACE_VALUES {
-                    let options = core
-                        .handle()
-                        .state()
-                        .global_options();
+                    let options = core.global_options();
                     options
                         .borrow_mut()
                         .set_number(b"backspace", backspace as i64);
@@ -1103,7 +1131,7 @@ mod tests {
                                 "bspace {backspace:x} {:x} {:x}: {}",
                                 mode.bits(),
                                 u64::from(key),
-                                encode(mode, key)
+                                encode(&core, mode, key)
                             );
                         }
                     }

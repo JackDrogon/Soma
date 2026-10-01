@@ -288,7 +288,7 @@ impl PeerLink {
             len: received.bytes,
             consumed: 0,
             capacity,
-            descriptors: ReceivedDescriptors::new(received.descriptors, received.truncated),
+            descriptors: ReceivedDescriptors::new(received.descriptors),
         });
         if stream
             .poll_read_ready(&mut context)
@@ -562,6 +562,7 @@ mod tests {
     use crate::runtime::build_current_thread;
     use crate::runtime::flow::data_entry;
     use crate::runtime::io::{IoResources, ModelLink, UnregisteredResource};
+    #[cfg(soma_internal_resource_probe)]
     use crate::runtime::witness::live_counts;
 
     static LISTENER_TEST_ID: AtomicUsize = AtomicUsize::new(0);
@@ -822,7 +823,7 @@ mod tests {
         let mut frames: VecDeque<_> =
             [encoded(1, b"aaaa", false), encoded(2, b"bbbb", false), encoded(3, b"cccc", false)].into();
         let frame_len = frames[0]
-            .bytes()
+            .remaining_bytes()
             .len();
 
         // The whole first frame and part of the second.
@@ -1191,7 +1192,7 @@ mod tests {
             drop(peer);
             let mut fused = fuse(stream);
 
-            let messages = fused
+            let mut messages = fused
                 .receive(1)
                 .await;
             assert_eq!(
@@ -1206,7 +1207,7 @@ mod tests {
             assert_eq!(messages[0].payload(), payload);
             assert!(
                 messages[0]
-                    .descriptor()
+                    .take_descriptor()
                     .is_none()
             );
 
@@ -1229,6 +1230,7 @@ mod tests {
     }
 
     /// Whether a passed descriptor still has an open copy somewhere.
+    #[cfg(soma_internal_resource_probe)]
     fn passed_descriptor_is_open(peer: &mut StdUnixStream) -> bool {
         peer.set_nonblocking(true)
             .expect("failed to make the passed descriptor peer nonblocking");
@@ -1241,6 +1243,7 @@ mod tests {
     /// bytes. The wait is bounded rather than instantaneous because a test
     /// child forked on another thread can briefly inherit a copy, which delays
     /// the EOF without making the close any less real.
+    #[cfg(soma_internal_resource_probe)]
     fn assert_passed_descriptor_closed(peer: &mut StdUnixStream) {
         peer.set_nonblocking(false)
             .expect("failed to make the passed descriptor peer blocking");
@@ -1306,21 +1309,19 @@ mod tests {
             // frame the role holds the only copy left.
             drop(inbound_fd);
 
-            let inbound = fused
+            let mut inbound = fused
                 .receive(1)
                 .await
                 .pop()
                 .unwrap();
             assert_eq!(inbound.payload(), b"in");
-            assert!(
-                inbound
-                    .descriptor()
-                    .is_some()
-            );
+            let inbound_descriptor = inbound.take_descriptor();
+            assert!(inbound_descriptor.is_some());
             assert_eq!(live_counts().descriptors - inbound_baseline, 1);
             assert!(passed_descriptor_is_open(&mut inbound_peer), "the role holds the only remaining copy");
 
             drop(inbound);
+            drop(inbound_descriptor);
             assert_eq!(live_counts().descriptors - inbound_baseline, 0);
             assert_passed_descriptor_closed(&mut inbound_peer);
         });
@@ -1346,9 +1347,9 @@ mod tests {
             assert_eq!(message_types(&messages), [14, 15]);
             assert!(
                 messages
-                    .iter()
-                    .all(|message| message
-                        .descriptor()
+                    .into_iter()
+                    .all(|mut message| message
+                        .take_descriptor()
                         .is_some())
             );
         });
@@ -1397,11 +1398,13 @@ mod tests {
     }
 
     /// Bytes and storage counted on this thread beyond `baseline`.
+    #[cfg(soma_internal_resource_probe)]
     fn counted_payload(baseline: (usize, usize)) -> (usize, usize) {
         let counts = live_counts();
         (counts.payload_bytes - baseline.0, counts.payload_storage - baseline.1)
     }
 
+    #[cfg(soma_internal_resource_probe)]
     fn payload_baseline() -> (usize, usize) {
         let counts = live_counts();
         (counts.payload_bytes, counts.payload_storage)

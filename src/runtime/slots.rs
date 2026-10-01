@@ -212,11 +212,6 @@ impl<T> Default for ResourceSlots<T> {
 }
 
 impl<T> ResourceSlots<T> {
-    pub(super) fn reserve(&mut self, value: T) -> Result<ResourceId, ()> {
-        self.try_reserve(value)
-            .map_err(drop)
-    }
-
     pub(super) fn try_reserve(&mut self, value: T) -> Result<ResourceId, T> {
         self.slots
             .try_insert(value)
@@ -240,11 +235,6 @@ impl<T> ResourceSlots<T> {
     pub(super) fn is_removed(&self, id: ResourceId) -> bool {
         self.slots
             .is_removed(id)
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.slots
-            .len()
     }
 
     #[cfg(test)]
@@ -274,7 +264,7 @@ mod tests {
 
     fn reserve_resource(slots: &mut ResourceSlots<&'static str>, value: &'static str) -> ResourceId {
         slots
-            .reserve(value)
+            .try_reserve(value)
             .expect("resource reservation failed")
     }
 
@@ -282,7 +272,13 @@ mod tests {
     fn resource_slots_reject_stale_ids_after_reuse() {
         let mut slots = ResourceSlots::default();
         let first = reserve_resource(&mut slots, "first");
-        assert_eq!(slots.len(), 1);
+        assert_eq!(
+            slots
+                .slots
+                .values()
+                .count(),
+            1
+        );
         assert_eq!(slots.get(first), Some(&"first"));
         *slots
             .get_mut(first)

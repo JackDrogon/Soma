@@ -1,21 +1,4 @@
-use super::*;
-
-/// Current and saved layouts share one window-owned arena.
-#[derive(Default)]
-pub struct LayoutTree {
-    pub(crate) nodes: GenerationalSlots<LayoutNodeKey, LayoutNode>,
-    pub(crate) model: Option<ModelHandle>,
-}
-
-pub(crate) struct LayoutNode {
-    pub(crate) kind: LayoutCellKind,
-    pub(crate) floating: bool,
-    pub(crate) parent: Option<LayoutNodeKey>,
-    pub(crate) children: Vec<LayoutNodeKey>,
-    pub(crate) geometry: LayoutGeometry,
-    pub(crate) floating_geometry: LayoutGeometry,
-    pub(crate) pane: Option<PaneKey>,
-}
+pub use crate::mux::layout::LayoutTree;
 
 #[derive(Copy, Clone)]
 #[repr(C)]

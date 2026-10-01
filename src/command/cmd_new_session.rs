@@ -1,47 +1,34 @@
-use crate::app::server::server_proc;
-pub use crate::app::server_client::Client;
 use crate::app::server_client::{
-    server_client_check_nested, server_client_get_cwd, server_client_open, server_client_set_flags,
-    server_client_set_key_table, server_client_set_session,
+    ClientFlags, ClientView, server_client_get_cwd, server_client_open, server_client_set_key_table,
 };
-use crate::command::cmd_attach_session::cmd_attach_session;
+use crate::command::cmd_attach_session::{AttachRequest, cmd_attach_session};
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_find::cmd_find_from_session;
 use crate::config::options::OptionStore;
 use crate::environment::Environment;
-pub use crate::mux::session::{
-    Session, session_create, session_destroy, session_find, session_group, session_group_add,
-    session_group_contains, session_group_find, session_group_new, session_group_synchronize_to, session_select,
-};
-use crate::mux::window::winlinks_first;
-use crate::platform::libc_bindings::{free, sscanf, tcgetattr};
+use crate::mux::resize::parse_window_size;
+use crate::mux::session::SessionInit;
+use crate::platform::libc_bindings::{USHRT_MAX, termios, termios_input_speed, termios_output_speed};
 pub use crate::process::proc::MessageType;
+use nix::sys::termios::tcgetattr;
 use std::ffi::CStr;
 use std::ptr;
 
-use crate::command::arguments::Args;
 use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::format::format_single;
+use crate::format::FormatTree;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
 pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 
 use crate::app::tmux::{check_name, clean_name};
-use crate::command::cmd::cmd_get_args;
 use crate::command::cmd::{CMD_TARGET_SESSION_USAGE, CmdEntryFlags};
 use crate::command::cmd_queue::QueueStateFlags;
 use crate::config::cfg::{ConfigState, cfg_show_causes};
 use crate::config::options::{OptionOwner, OptionScope, number as option_number, string as option_string};
-use crate::environment::environ_update;
-use crate::events::{Notification, NotificationData, events_fire};
+use crate::events::{Events, Notification, NotificationData};
 use crate::mux::spawn::{SpawnContext, spawn_window};
-use crate::platform::bytes::build_c_string_or_fatal;
-pub use crate::platform::libc_bindings::{
-    USHRT_MAX, termios, termios_input_speed as C2Rust_Unnamed_0, termios_output_speed as C2Rust_Unnamed,
-};
+use crate::platform::bytes::c_string_bytes;
 use bstr::BString;
-use std::ffi::CString;
 
 pub const NEW_SESSION_TEMPLATE: &CStr = c"#{session_name}:";
 pub static cmd_new_session_entry: CommandEntry = CommandEntry {
@@ -83,65 +70,22 @@ pub static cmd_has_session_entry: CommandEntry = CommandEntry {
     exec: cmd_new_session_exec,
 };
 
-unsafe fn cmd_new_session_exec(
-    command: &Command,
-    ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>,
-) -> CmdResult {
-    let args: *mut Args = cmd_get_args((command as *const Command).cast_mut());
-    // SAFETY: command arguments outlive this handler and are only read here.
-    let arguments = &*args;
-    let mut current: *mut FindState = ctx.current();
+fn cmd_new_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
+    let arguments = command.args();
+    let core = ctx.core();
+    let mut current = ctx.current_target();
     let target = ctx.target();
-    let mut c: *mut Client = ctx.client();
-    let core = ctx.core_handle();
-    let no_session: *mut Session = ptr::null_mut();
-    let no_winlink = ptr::null_mut();
-    let no_pane = ptr::null_mut();
+    let client_key = ctx.client_key();
+    let client_view = client_key.map(|key| ClientView::new(core, key));
     let item = ctx.item_id();
-    let expand_name_format = |format| format_single(core, item, format, c, no_session, no_winlink, no_pane);
-    let argument_c_string = |flag| {
-        arguments
-            .get(flag)
-            .map(|value| build_c_string_or_fatal(|output| output.bytes(value)))
-    };
-    let c_string_pointer = |value: &Option<CString>| match value {
-        Some(value) => value.as_ptr(),
-        None => ptr::null(),
-    };
-    let mut s: *mut Session = ptr::null_mut();
-    let mut r#as: *mut Session = ptr::null_mut();
-    let mut groupwith: *mut Session = ptr::null_mut();
-    let mut options: Option<Box<OptionStore>> = None;
-    let mut tio: termios = termios {
-        c_iflag: 0,
-        c_oflag: 0,
-        c_cflag: 0,
-        c_lflag: 0,
-        c_line: 0,
-        c_cc: [0; 32],
-        c2rust_unnamed: C2Rust_Unnamed_0 {
-            __ispeed: 0,
-        },
-        c2rust_unnamed_0: C2Rust_Unnamed {
-            __ospeed: 0,
-        },
-    };
-    let mut tiop: *mut termios = ptr::null_mut();
-    let mut sg: *mut session_group = ptr::null_mut();
-    let mut cause: *mut ::core::ffi::c_char = ptr::null_mut();
-    let mut session_cwd: Option<BString> = None;
+    let expand_name_format =
+        |format| FormatTree::expand_single(core, item, format, client_key, None, None, None);
+    let mut grouped_session_key = None;
+    let mut session_group_key = None;
     let mut window_name: Option<BString> = None;
     let mut session_name: Option<BString> = None;
     let mut group_prefix: Option<BString> = None;
-    let mut detached: i32 = 0;
-    let mut already_attached: i32 = 0;
-    let mut is_control: i32 = 0 as i32;
-    let mut sx: u32 = 0;
-    let mut sy: u32 = 0;
-    let mut dsx: u32 = 0;
-    let mut dsy: u32 = 0;
     let count = arguments.count();
-    let mut sc = SpawnContext::default();
     let mut hook_target = FindState::default();
     if ptr::eq(command.entry(), &cmd_has_session_entry) {
         return Ok(CmdFlow::Normal);
@@ -161,341 +105,568 @@ unsafe fn cmd_new_session_exec(
         }
         window_name = clean_name(&expanded, false);
     }
-    '_fail: {
-        if let Some(name_format) = arguments.get(b's') {
-            let expanded = expand_name_format(name_format);
-            if !check_name(&expanded) {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"invalid session name: ");
-                    message.bytes(&expanded);
-                });
-                break '_fail;
-            } else {
-                session_name = clean_name(&expanded, false);
-            }
-        }
-        if arguments.flag_count(b'A') != 0 {
-            if let Some(name) = &session_name {
-                r#as = session_find(ctx.core(), name);
-            } else {
-                r#as = target.session();
-            }
-            if !r#as.is_null() {
-                let working_directory = argument_c_string(b'c');
-                let flags = argument_c_string(b'f');
-                let session = &*r#as;
-                let session_name = build_c_string_or_fatal(|value| value.bytes(&session.name));
-                let result = cmd_attach_session(
-                    ctx,
-                    session_name.as_ptr(),
-                    arguments.flag_count(b'D') as i32,
-                    arguments.flag_count(b'X') as i32,
-                    0 as i32,
-                    c_string_pointer(&working_directory),
-                    arguments.flag_count(b'E') as i32,
-                    c_string_pointer(&flags),
-                );
-                return result;
-            }
-        }
-        if let Some(duplicate_name) = &session_name
-            && !session_find(ctx.core(), duplicate_name).is_null()
-        {
+    if let Some(name_format) = arguments.get(b's') {
+        let expanded = expand_name_format(name_format);
+        if !check_name(&expanded) {
             ctx.error_fmt(|message| {
-                message.bytes(b"duplicate session: ");
-                message.bytes(duplicate_name);
+                message.bytes(b"invalid session name: ");
+                message.bytes(&expanded);
             });
+            return Err(CmdError);
+        }
+        session_name = clean_name(&expanded, false);
+    }
+    if arguments.flag_count(b'A') != 0 {
+        let existing_session = if let Some(name) = &session_name {
+            ctx.core()
+                .sessions()
+                .find(name)
         } else {
-            let group = arguments.get(b't');
-            if let Some(group) = group {
-                groupwith = target.session();
-                if groupwith.is_null() {
-                    sg = session_group_find(ctx.core_handle(), group);
-                } else {
-                    sg = session_group_contains(groupwith);
-                }
-                if !sg.is_null() {
-                    let session_group = &*sg;
-                    let name = session_group
-                        .name
-                        .as_slice();
-                    group_prefix = Some(name.into());
-                } else if !groupwith.is_null() {
-                    let grouped_session = &*groupwith;
-                    let name = grouped_session
-                        .name
-                        .as_slice();
-                    group_prefix = Some(name.into());
-                } else if !check_name(group) {
-                    ctx.error_fmt(|message| {
-                        message.bytes(b"invalid session group name: ");
-                        message.bytes(group);
-                    });
-                    break '_fail;
-                } else {
-                    group_prefix = clean_name(group, false);
-                }
-            }
-            detached = arguments.flag_count(b'd') as i32;
-            if c.is_null() {
-                detached = 1 as i32;
-            } else if (*c)
-                .flags
-                .intersects(crate::app::server_client::ClientFlags::CONTROL)
-            {
-                is_control = 1 as i32;
-            }
-            already_attached = 0 as i32;
-            if !c.is_null()
-                && !(*c)
-                    .session()
-                    .is_null()
-            {
-                already_attached = 1 as i32;
-            }
-            if let Some(cwd_format) = arguments.get(b'c') {
-                session_cwd = Some(expand_name_format(cwd_format));
-            } else {
-                session_cwd = Some(server_client_get_cwd(c, ptr::null_mut()));
-            }
-            if detached == 0
-                && already_attached == 0
-                && (*c).fd != -1 as i32
-                && !(*c)
-                    .flags
-                    .intersects(crate::app::server_client::ClientFlags::CONTROL)
-            {
-                if server_client_check_nested(ctx.client()) {
-                    ctx.error_fmt(|message| {
-                        message.bytes(b"sessions should be nested with care, unset $TMUX to force")
-                    });
-                    break '_fail;
-                } else {
-                    if tcgetattr((*c).fd, &raw mut tio) != 0 as i32 {
-                        crate::fatal!(nix::errno::Errno::last(), "tcgetattr failed");
-                    }
-                    tiop = &raw mut tio;
-                }
-            } else {
-                tiop = ptr::null_mut();
-            }
-            if detached == 0 && already_attached == 0 {
-                if let Err(open_cause) = server_client_open(c) {
-                    ctx.error_fmt(|message| {
-                        message.bytes(b"open terminal failed: ");
-                        message.bytes(&open_cause);
-                    });
-                    break '_fail;
-                }
-            }
-            let (client_width, client_height) = if c.is_null() {
-                (80, 24)
-            } else {
-                let tty = &(*c).tty;
-                (tty.width, tty.height)
-            };
-            let parse_dimension = |flag, default_value, client_value, label: &[u8]| {
-                let parsed = if arguments.flag_count(flag) == 0 {
-                    Ok(default_value)
-                } else if matches!(arguments.get(flag), Some(value) if value == b"-") {
-                    Ok(client_value)
-                } else {
-                    arguments
-                        .number(flag, 1, USHRT_MAX as i64)
-                        .map(|value| value as u32)
-                };
-                parsed.map_err(|error| {
-                    ctx.error_fmt(|message| {
-                        message.bytes(label);
-                        message.bytes(error);
-                    });
+            ctx.core()
+                .with_registry(|registry| {
+                    target
+                        .session_in(registry)
+                        .and_then(|session| session.key)
                 })
-            };
-            dsx = match parse_dimension(b'x', 80, client_width, b"width ") {
-                Ok(value) => value,
-                Err(()) => break '_fail,
-            };
-            dsy = match parse_dimension(b'y', 24, client_height, b"height ") {
-                Ok(value) => value,
-                Err(()) => break '_fail,
-            };
-            {
-                let core_state = ctx.core();
-                if detached == 0 && is_control == 0 {
-                    sx = (*c)
-                        .tty
-                        .width;
-                    sy = (*c)
-                        .tty
-                        .height;
-                    if sy > 0 as u32 && option_number(core_state, OptionOwner::GlobalSession, b"status") != 0 {
-                        sy -= 1;
-                    }
-                } else {
-                    let default_size = option_string(core_state, OptionOwner::GlobalSession, b"default-size");
-                    if sscanf(
-                        build_c_string_or_fatal(|value| value.bytes(&default_size)).as_ptr(),
-                        b"%ux%u\0".as_ptr() as *const ::core::ffi::c_char,
-                        &raw mut sx,
-                        &raw mut sy,
-                    ) != 2 as i32
-                    {
-                        sx = dsx;
-                        sy = dsy;
-                    } else {
-                        if arguments.flag_count(b'x') != 0 {
-                            sx = dsx;
-                        }
-                        if arguments.flag_count(b'y') != 0 {
-                            sy = dsy;
-                        }
-                    }
-                }
-            }
-            if sx == 0 as u32 {
-                sx = 1 as u32;
-            }
-            if sy == 0 as u32 {
-                sy = 1 as u32;
-            }
-            options = Some(Box::new(OptionStore::new(Some(OptionScope::SESSION))));
-            if arguments.flag_count(b'x') != 0 || arguments.flag_count(b'y') != 0 {
-                if arguments.flag_count(b'x') == 0 {
-                    dsx = sx;
-                }
-                if arguments.flag_count(b'y') == 0 {
-                    dsy = sy;
-                }
-                let session_options = options
-                    .as_deref_mut()
-                    .expect("new session options were just created");
-                let default_size = format!("{dsx}x{dsy}");
-                session_options.set_string(b"default-size", default_size.as_bytes(), false);
-            }
-            let mut environment = Box::<Environment>::default();
-            if !c.is_null() && arguments.flag_count(b'E') == 0 {
-                environ_update(
-                    core.state()
-                        .options(OptionOwner::GlobalSession),
-                    &(*c).environ,
-                    &mut environment,
-                );
-            }
-            for value in arguments.flag_values(b'e') {
-                let variable = value
-                    .string()
-                    .expect("environment flag must be a string");
-                environment.put(variable, false);
-            }
-            s = session_create(
-                ctx.io()
-                    .model_handle(),
-                group_prefix
-                    .as_ref()
-                    .map(|value| value.as_slice()),
-                session_name
-                    .as_ref()
-                    .map(|value| value.as_slice()),
-                session_cwd
-                    .as_ref()
-                    .map(|value| value.as_slice()),
-                environment,
-                options
-                    .take()
-                    .expect("new session options were initialized"),
-                tiop,
-            );
-            sc.set_session(s.as_ref());
-            sc.name = window_name;
-            sc.set_arguments(arguments);
-            sc.index = -1 as i32;
-            sc.cwd = arguments
-                .get(b'c')
-                .map(BString::from);
-            sc.flags = 0 as i32;
-            let spawn_client = if detached == 0 { c } else { ptr::null_mut() };
-            if spawn_window(&raw mut sc, &raw mut cause, Some(ctx.item_id()), spawn_client).is_null() {
-                session_destroy(s, 0 as i32, b"cmd_new_session_exec\0".as_ptr() as *const ::core::ffi::c_char);
-                ctx.error_fmt(|message| {
-                    message.bytes(b"create window failed: ");
-                    message.c_str(cause);
+        };
+        if let Some(session) = existing_session {
+            let session_name = ctx
+                .core()
+                .with_registry(|registry| {
+                    registry
+                        .session(session)
+                        .expect("existing session is live")
+                        .name
+                        .clone()
                 });
-                free(cause as *mut ::core::ffi::c_void);
-            } else {
-                if group.is_some() {
-                    if sg.is_null() {
-                        if !groupwith.is_null() {
-                            let grouped_session = &*groupwith;
-                            sg = session_group_new(
-                                ctx.core_handle(),
-                                grouped_session
-                                    .name
-                                    .as_slice(),
-                            );
-                            session_group_add(sg, groupwith);
-                        } else {
-                            let group = group.expect("group flag was present");
-                            sg = session_group_new(ctx.core_handle(), group);
-                        }
-                    }
-                    session_group_add(sg, s);
-                    session_group_synchronize_to(s);
-                    session_select(s, (*winlinks_first(&raw mut (*s).windows)).idx);
-                }
-                events_fire(Notification::SessionCreated(NotificationData::for_session(&mut *s)));
-                if detached == 0 {
-                    if let Some(flags) = arguments.get(b'f') {
-                        server_client_set_flags(c, flags);
-                    }
-                    if already_attached == 0 {
-                        if !(*c)
-                            .flags
-                            .intersects(crate::app::server_client::ClientFlags::CONTROL)
-                        {
-                            let _ = (*c).send(&mut *server_proc(), MessageType::MSG_READY, &[]);
-                        }
-                    } else if !(*c)
-                        .session()
-                        .is_null()
-                    {
-                        let previous_session = (&*c).session();
-                        (&mut *c).set_last_session(previous_session.as_ref());
-                    }
-                    server_client_set_session(c, s);
-                    if !ctx
-                        .flags()
-                        .contains(QueueStateFlags::REPEAT)
-                    {
-                        server_client_set_key_table(c, ptr::null());
-                    }
-                }
-                if arguments.flag_count(b'P') != 0 {
-                    let template = arguments
-                        .get(b'F')
-                        .map_or(NEW_SESSION_TEMPLATE.to_bytes(), AsRef::as_ref);
-                    let session = &*s;
-                    let current_winlink = session.current();
-                    let expanded = format_single(core, ctx.item_id(), template, c, s, current_winlink, no_pane);
-                    ctx.print_data(&expanded);
-                }
-                if detached == 0 {
-                    (*c).flags
-                        .insert(crate::app::server_client::ClientFlags::ATTACHED);
-                }
-                if arguments.flag_count(b'd') == 0 {
-                    cmd_find_from_session(&mut *current, s, FindFlags::empty());
-                }
-                cmd_find_from_session(&mut hook_target, s, FindFlags::empty());
-                ctx.insert_hook(Some(&hook_target), |name| name.bytes(b"after-new-session"));
-                if core
-                    .state()
-                    .with_config_state(ConfigState::is_finished)
-                {
-                    cfg_show_causes(s);
-                }
-                return Ok(CmdFlow::Normal);
-            }
+            return cmd_attach_session(
+                ctx,
+                AttachRequest {
+                    target: Some(&session_name),
+                    detach_others: arguments.flag_count(b'D') != 0,
+                    kill_others: arguments.flag_count(b'X') != 0,
+                    cwd: arguments
+                        .get(b'c')
+                        .map(AsRef::as_ref),
+                    keep_environment: arguments.flag_count(b'E') != 0,
+                    flags: arguments
+                        .get(b'f')
+                        .map(AsRef::as_ref),
+                    ..Default::default()
+                },
+            );
         }
     }
-    Err(CmdError)
+    if let Some(duplicate_name) = &session_name
+        && core
+            .sessions()
+            .find(duplicate_name)
+            .is_some()
+    {
+        ctx.error_fmt(|message| {
+            message.bytes(b"duplicate session: ");
+            message.bytes(duplicate_name);
+        });
+        return Err(CmdError);
+    }
+    let group = arguments.get(b't');
+    if let Some(group) = group {
+        (grouped_session_key, session_group_key, group_prefix) = core.with_registry(|registry| {
+            let session = target.session_in(registry);
+            let session_key = session.and_then(|session| session.key);
+            let group_key = match session_key {
+                Some(key) => registry
+                    .session_records()
+                    .group_for(key),
+                None => registry.group_key(c_string_bytes(group)),
+            };
+            let prefix = match group_key {
+                Some(key) => Some(
+                    registry
+                        .group(key)
+                        .expect("indexed group is registered")
+                        .name
+                        .clone(),
+                ),
+                None => session.map(|session| {
+                    session
+                        .name
+                        .clone()
+                }),
+            };
+            (session_key, group_key, prefix)
+        });
+        if group_prefix.is_none() {
+            if !check_name(group) {
+                ctx.error_fmt(|message| {
+                    message.bytes(b"invalid session group name: ");
+                    message.bytes(group);
+                });
+                return Err(CmdError);
+            }
+            group_prefix = clean_name(group, false);
+        }
+    }
+    let detached = arguments.flag_count(b'd') != 0 || client_key.is_none();
+    let (is_control, previous_session, client_fd, tty_resource) = match &client_view {
+        Some(view) => view.read(|client| {
+            (
+                client
+                    .flags
+                    .contains(ClientFlags::CONTROL),
+                client.session_key(),
+                client.fd,
+                client
+                    .tty
+                    .native
+                    .resource,
+            )
+        }),
+        None => (false, None, -1, None),
+    };
+    let already_attached = core.with_registry(|registry| {
+        previous_session
+            .and_then(|key| registry.session(key))
+            .is_some()
+    });
+    let session_cwd = match arguments.get(b'c') {
+        Some(cwd_format) => expand_name_format(cwd_format),
+        None => server_client_get_cwd(core, client_key, None),
+    };
+    let save_termios = !detached && !already_attached && client_fd != -1 && !is_control;
+    if save_termios
+        && client_view
+            .as_ref()
+            .expect("attached client exists")
+            .is_nested()
+    {
+        ctx.error_fmt(|message| message.bytes(b"sessions should be nested with care, unset $TMUX to force"));
+        return Err(CmdError);
+    }
+
+    let (session_termios, sx, sy, mut dsx, mut dsy) = {
+        let session_termios = if save_termios {
+            let resources = ctx
+                .io()
+                .resources();
+            let fd = resources
+                .descriptor(tty_resource.expect("live client fd has a TTY resource"))
+                .expect("client TTY resource has a descriptor");
+            let settings: nix::libc::termios = match tcgetattr(fd) {
+                Ok(settings) => settings.into(),
+                Err(error) => crate::fatal!(error, "tcgetattr failed"),
+            };
+            // Session storage still uses the fixed Linux mirror; preserve every field at this boundary.
+            Some(termios {
+                c_iflag: settings.c_iflag,
+                c_oflag: settings.c_oflag,
+                c_cflag: settings.c_cflag,
+                c_lflag: settings.c_lflag,
+                c_line: settings.c_line,
+                c_cc: settings.c_cc,
+                c2rust_unnamed: termios_input_speed {
+                    __ispeed: settings.c_ispeed,
+                },
+                c2rust_unnamed_0: termios_output_speed {
+                    __ospeed: settings.c_ospeed,
+                },
+            })
+        } else {
+            None
+        };
+        if !detached && !already_attached {
+            let key = client_key.expect("attached client exists");
+            if let Err(open_cause) = server_client_open(core, key) {
+                ctx.error_fmt(|message| {
+                    message.bytes(b"open terminal failed: ");
+                    message.bytes(&open_cause);
+                });
+                return Err(CmdError);
+            }
+        }
+        // Opening the terminal can update its size, so read the tty only after it succeeds.
+        let (client_width, client_height) = match &client_view {
+            Some(view) => view.read(|client| {
+                (
+                    client
+                        .tty
+                        .width,
+                    client
+                        .tty
+                        .height,
+                )
+            }),
+            None => (80, 24),
+        };
+        let parse_dimension = |flag, default_value, client_value, label: &[u8]| {
+            let parsed = if arguments.flag_count(flag) == 0 {
+                Ok(default_value)
+            } else if matches!(arguments.get(flag), Some(value) if value == b"-") {
+                Ok(client_value)
+            } else {
+                arguments
+                    .number(flag, 1, i64::from(USHRT_MAX))
+                    .map(|value| value as u32)
+            };
+            parsed.map_err(|error| {
+                ctx.error_fmt(|message| {
+                    message.bytes(label);
+                    message.bytes(error);
+                });
+                CmdError
+            })
+        };
+        let dsx = parse_dimension(b'x', 80, client_width, b"width ")?;
+        let dsy = parse_dimension(b'y', 24, client_height, b"height ")?;
+        let (mut sx, mut sy) = (0u32, 0u32);
+        if !detached && !is_control {
+            sx = client_width;
+            sy = client_height;
+            if sy > 0 && option_number(core, OptionOwner::GlobalSession, b"status") != 0 {
+                sy -= 1;
+            }
+        } else {
+            let default_size = option_string(core, OptionOwner::GlobalSession, b"default-size");
+            let parsed = parse_window_size(&default_size);
+            if let Some(size) = parsed {
+                sx = size.width;
+                sy = size.height;
+            }
+            if parsed.is_none() || arguments.flag_count(b'x') != 0 {
+                sx = dsx;
+            }
+            if parsed.is_none() || arguments.flag_count(b'y') != 0 {
+                sy = dsy;
+            }
+        }
+        (session_termios, sx.max(1), sy.max(1), dsx, dsy)
+    };
+    let mut options = Box::new(OptionStore::new(Some(OptionScope::SESSION)));
+    if arguments.flag_count(b'x') != 0 || arguments.flag_count(b'y') != 0 {
+        if arguments.flag_count(b'x') == 0 {
+            dsx = sx;
+        }
+        if arguments.flag_count(b'y') == 0 {
+            dsy = sy;
+        }
+        let default_size = format!("{dsx}x{dsy}");
+        options.set_string(b"default-size", default_size.as_bytes(), false);
+    }
+    let mut environment = Box::<Environment>::default();
+    if let Some(view) = &client_view
+        && arguments.flag_count(b'E') == 0
+    {
+        view.read(|client| {
+            environment.update_from(core.options(OptionOwner::GlobalSession), &client.environ);
+        });
+    }
+    for value in arguments.flag_values(b'e') {
+        let variable = value
+            .string()
+            .expect("environment flag must be a string");
+        environment.put(variable, false);
+    }
+    let session_key = core
+        .sessions()
+        .create(SessionInit {
+            prefix: group_prefix
+                .as_ref()
+                .map(|value| value.as_slice()),
+            name: session_name
+                .as_ref()
+                .map(|value| value.as_slice()),
+            cwd: Some(&session_cwd),
+            environment,
+            options,
+            termios: session_termios,
+        });
+    let mut spawn = SpawnContext::default();
+    core.with_registry(|registry| {
+        spawn.set_session(Some(
+            registry
+                .session(session_key)
+                .expect("new session is registered"),
+        ));
+    });
+    spawn.name = window_name;
+    spawn.set_arguments(arguments);
+    spawn.index = -1;
+    spawn.cwd = arguments
+        .get(b'c')
+        .map(BString::from);
+    spawn.flags = 0;
+    let spawn_client = if detached { None } else { client_key };
+    if let Err(cause) = spawn_window(core, &mut spawn, Some(ctx.item_id()), spawn_client) {
+        core.sessions()
+            .destroy(session_key, false, "cmd_new_session_exec");
+        ctx.error_fmt(|message| {
+            message.bytes(b"create window failed: ");
+            message.bytes(&cause);
+        });
+        return Err(CmdError);
+    }
+    if let Some(group) = group {
+        if session_group_key.is_none() {
+            if let Some(grouped_session_key) = grouped_session_key {
+                let name = core.with_registry(|registry| {
+                    registry
+                        .session(grouped_session_key)
+                        .expect("group target is registered")
+                        .name
+                        .clone()
+                });
+                let key = core
+                    .session_groups()
+                    .ensure(&name);
+                core.session_groups()
+                    .add(key, grouped_session_key);
+                session_group_key = Some(key);
+            } else {
+                session_group_key = Some(
+                    core.session_groups()
+                        .ensure(group),
+                );
+            }
+        }
+        // The spawned current window must exist before joining and synchronizing the group.
+        core.session_groups()
+            .add(session_group_key.expect("group was ensured"), session_key);
+        core.session_groups()
+            .synchronize_to(session_key);
+        let first_index = core.with_registry(|registry| {
+            let session = registry
+                .session(session_key)
+                .expect("created session is registered");
+            let first = session
+                .winlink_keys()
+                .next()
+                .expect("spawned session has a window");
+            registry
+                .winlink(first)
+                .expect("first winlink is registered")
+                .idx
+        });
+        core.sessions()
+            .select(session_key, first_index);
+    }
+    Events::new(core).fire(Notification::SessionCreated(NotificationData::for_session(core, session_key)));
+    if !detached {
+        let view = client_view
+            .as_ref()
+            .expect("attached client exists");
+        if let Some(flags) = arguments.get(b'f') {
+            view.set_flags(flags);
+        }
+        if already_attached {
+            let previous = view.read(|client| client.session_key());
+            let previous = core.with_registry(|registry| {
+                previous.and_then(|key| {
+                    registry
+                        .session(key)?
+                        .key
+                })
+            });
+            if previous.is_some() {
+                view.update(|client| client.set_last_session_key(previous));
+            }
+        } else if !view.read(|client| {
+            client
+                .flags
+                .contains(ClientFlags::CONTROL)
+        }) {
+            let _ = view.send(MessageType::MSG_READY, &[]);
+        }
+        view.set_session(Some(session_key));
+        if !ctx
+            .flags()
+            .contains(QueueStateFlags::REPEAT)
+        {
+            server_client_set_key_table(core, client_key.expect("attached client exists"), None);
+        }
+    }
+    if arguments.flag_count(b'P') != 0 {
+        let template = arguments
+            .get(b'F')
+            .map_or(NEW_SESSION_TEMPLATE.to_bytes(), AsRef::as_ref);
+        let current_winlink = core.with_registry(|registry| {
+            registry
+                .session(session_key)
+                .expect("new session is registered")
+                .current_key()
+        });
+        let expanded = FormatTree::expand_single(
+            core,
+            ctx.item_id(),
+            template,
+            client_key,
+            Some(session_key),
+            current_winlink,
+            None,
+        );
+        ctx.print_data(&expanded);
+    }
+    if !detached {
+        client_view
+            .as_ref()
+            .expect("attached client exists")
+            .update(|client| {
+                client
+                    .flags
+                    .insert(ClientFlags::ATTACHED);
+            });
+    }
+    if arguments.flag_count(b'd') == 0 {
+        current.fill_from_session(core, session_key, FindFlags::empty());
+        ctx.set_current_target(current);
+    }
+    hook_target.fill_from_session(core, session_key, FindFlags::empty());
+    ctx.insert_hook(Some(&hook_target), |name| name.bytes(b"after-new-session"));
+    if core.with_config_state(ConfigState::is_finished) {
+        cfg_show_causes(core, Some(session_key));
+    }
+    Ok(CmdFlow::Normal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::core::test_core;
+    use crate::app::server_client::test_support::session;
+
+    mod terminal_capture {
+        use super::*;
+        use crate::command::cmd::CmdList;
+        use crate::command::cmd_queue::{cmdq_get_command, cmdq_next};
+        use crate::runtime::io::{ModelLink, UnregisteredResource};
+        use std::os::fd::AsRawFd;
+
+        /// Given a live PTY on a nonterminal client, when creating a session, then termios is read before open fails.
+        #[test]
+        fn a_live_pty_reaches_the_terminal_open_error_without_creating_a_session() {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let core = test_core();
+                let root = core.shared_state();
+                let definition = crate::config::options::OptionDef::find(b"message-limit").unwrap();
+                root.global_options()
+                    .borrow_mut()
+                    .set_default(&root, definition);
+                let client = crate::control::test_support::queued_client(&root);
+                let pty = nix::pty::openpty(None, None).unwrap();
+                let fd = pty
+                    .slave
+                    .as_raw_fd();
+                let mut driver = crate::app::driver::RoleDriver::start(core).unwrap();
+                let mut io = driver.io_context();
+                let resource = io
+                    .resources_mut()
+                    .try_register(UnregisteredResource::fd(pty.slave), ModelLink::Role)
+                    .unwrap();
+                root.with_registry_mut(|registry| {
+                    let client = registry
+                        .client_mut(client)
+                        .unwrap();
+                    client.fd = fd;
+                    client
+                        .tty
+                        .native
+                        .resource = Some(resource);
+                });
+                let commands = CmdList::parse(&root, b"new-session -s termios-capture -X", None)
+                    .unwrap_or_else(|error| panic!("new-session fixture: {:?}", error.message()));
+                root.command_queues()
+                    .append(Some(client), cmdq_get_command(commands, None));
+                // When
+                let completed = cmdq_next(Some(client), &mut io);
+                // Then
+                assert_eq!(completed, 1, "new-session did not finish its open failure");
+                assert_eq!(
+                    root.sessions()
+                        .find(b"termios-capture"),
+                    None
+                );
+                root.with_registry(|registry| {
+                    assert_eq!(
+                        registry
+                            .client(client)
+                            .unwrap()
+                            .retval,
+                        1,
+                        "open failure did not set exit status"
+                    );
+                });
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+    }
+
+    mod session_lookup {
+        use super::*;
+
+        /// Given a non-UTF-8 session name, when looking it up, then bytes and C-string termination are preserved.
+        #[test]
+        fn lookup_preserves_name_bytes_and_stops_at_nul() {
+            // Given
+            let core = test_core();
+            let key = session(&core, b"named-\xff");
+
+            // When / Then
+            assert_eq!(
+                core.sessions()
+                    .find(b"named-\xff"),
+                Some(key)
+            );
+            assert_eq!(
+                core.sessions()
+                    .find(b"named-\xff\0ignored"),
+                Some(key)
+            );
+            assert_eq!(
+                core.sessions()
+                    .find(b"missing"),
+                None
+            );
+        }
+
+        /// Given an empty or populated target, when resolving a session, then only the registered target exists.
+        #[test]
+        fn session_target_resolves_only_registered_sessions() {
+            // Given
+            let core = test_core();
+            let key = session(&core, b"group-source");
+            let mut target = FindState::EMPTY;
+            assert!(core.with_registry(|registry| {
+                target
+                    .session_in(registry)
+                    .is_none()
+            }));
+
+            // When
+            core.with_registry(|registry| target.set_session(registry.session(key)));
+
+            // Then
+            core.with_registry(|registry| {
+                let resolved = target
+                    .session_in(registry)
+                    .expect("target session exists");
+                assert_eq!(resolved.key, Some(key));
+                assert_eq!(
+                    resolved
+                        .name
+                        .as_slice(),
+                    b"group-source"
+                );
+                assert_eq!(
+                    registry
+                        .session_records()
+                        .group_for(key),
+                    None
+                );
+            });
+        }
+    }
 }

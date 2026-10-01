@@ -1,15 +1,18 @@
+use nix::errno::Errno;
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::unistd::read;
+use smallvec::SmallVec;
+use std::cell::{Ref, RefCell, RefMut};
 use std::fs::File;
-use std::io::Read;
-use std::mem::ManuallyDrop;
-use std::os::fd::{AsFd, FromRawFd, OwnedFd};
-use std::ptr;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::rc::Rc;
 
+use crate::app::core::CoreState;
 use crate::app::driver::{CoreStep, IoContext};
-use crate::app::endpoint::{EndpointEvent, EndpointHandle, NativeEndpoint, begin_close_set, poll_close_set};
-use crate::app::server::server_clients;
-use crate::app::server_client::{Client, ClientFlags, server_client_control_closed};
+use crate::app::endpoint::{EndpointEvent, NativeEndpoint, begin_close_set, poll_close_set};
+use crate::app::server_client::{ClientFlags, server_client_control_closed};
 use crate::events::monitor::{monitor_create_client, monitor_destroy};
-use crate::platform::libc_bindings::{__errno_location, EAGAIN, EINTR, INFTIM, POLLIN, nfds_t, poll, pollfd};
+use crate::mux::model::ClientKey;
 use crate::runtime::BufferLineEnding;
 use crate::runtime::buffer::Buffer;
 use crate::runtime::fd::{FdClass, classify};
@@ -17,24 +20,52 @@ use crate::runtime::flow::ResourceEpoch;
 use crate::runtime::io::ModelLink;
 use crate::runtime::witness::Descriptor;
 
-use super::ControlCtx;
 use super::input::control_read_lines;
-use super::output::control_encode_at_low_watermark;
-use super::state::{ControlState, ImmediateControlOutput, control_core};
+use super::output::ControlOutputQueue;
+use super::state::{ControlState, ImmediateControlOutput};
 use super::subscription::control_sub_change;
 
 pub(super) enum ControlOutput {
     Unavailable,
-    Endpoint(EndpointHandle),
+    Endpoint(ControlEndpoint),
     Immediate(Box<ImmediateControlOutput>),
 }
 
 impl ControlOutput {
-    pub(super) fn endpoint(&self) -> EndpointHandle {
+    pub(super) fn endpoint(&self) -> Option<&ControlEndpoint> {
         match self {
-            Self::Endpoint(endpoint) => *endpoint,
-            Self::Unavailable | Self::Immediate(_) => EndpointHandle::NULL,
+            Self::Endpoint(endpoint) => Some(endpoint),
+            Self::Unavailable | Self::Immediate(_) => None,
         }
+    }
+}
+
+/// Owns a stable endpoint through its close barrier; `-CC` shares one owner between both directions.
+#[derive(Clone)]
+pub(super) struct ControlEndpoint {
+    endpoint: Rc<RefCell<NativeEndpoint>>,
+}
+
+impl ControlEndpoint {
+    fn new(fd: OwnedFd, model: ModelLink, read: bool, write: bool) -> Self {
+        let endpoint = NativeEndpoint::create(fd, model, read, write);
+        Self {
+            endpoint: Rc::new(RefCell::new(endpoint)),
+        }
+    }
+
+    pub(super) fn borrow(&self) -> Ref<'_, NativeEndpoint> {
+        self.endpoint
+            .borrow()
+    }
+
+    pub(super) fn borrow_mut(&self) -> RefMut<'_, NativeEndpoint> {
+        self.endpoint
+            .borrow_mut()
+    }
+
+    pub(super) fn shares_owner(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.endpoint, &other.endpoint)
     }
 }
 
@@ -55,34 +86,44 @@ pub(super) fn control_create_write_target(fd: OwnedFd, model: ModelLink) -> Cont
         });
         return ControlOutput::Immediate(output);
     }
-    ControlOutput::Endpoint(EndpointHandle::new(NativeEndpoint::create(fd, model, false, true)))
+    ControlOutput::Endpoint(ControlEndpoint::new(fd, model, false, true))
 }
 
-pub(crate) unsafe fn control_dispatch() {
-    for client in server_clients!(snapshot) {
-        let Some(state) = (*client).control_state_mut() else {
+pub(crate) fn control_dispatch(core: &CoreState) {
+    let clients = core.with_registry(|registry| registry.client_keys());
+    for key in clients {
+        let pending = core.with_registry_mut(|registry| {
+            let client = registry.client_mut(key)?;
+            let state = client.control_state_mut()?;
+            let immediate_failed = match &state.output {
+                ControlOutput::Immediate(output) => output.failed,
+                ControlOutput::Unavailable | ControlOutput::Endpoint(_) => false,
+            };
+            let encode_requested = state.encode_requested;
+            state.encode_requested = false;
+            let read_eof_pending = state.read_eof_pending;
+            state.read_eof_pending = false;
+            if immediate_failed {
+                client
+                    .flags
+                    .insert(ClientFlags::EXIT);
+            }
+            Some((encode_requested, read_eof_pending))
+        });
+        let Some((encode_requested, read_eof_pending)) = pending else {
             continue;
         };
-        let immediate_failed = match &state.output {
-            ControlOutput::Immediate(output) => output.failed,
-            ControlOutput::Unavailable | ControlOutput::Endpoint(_) => false,
-        };
-        let encode_requested = state.encode_requested;
-        state.encode_requested = false;
-        let read_eof_pending = state.read_eof_pending;
-        state.read_eof_pending = false;
-        if immediate_failed {
-            (*client)
-                .flags
-                .insert(ClientFlags::EXIT);
-        }
         if encode_requested {
-            control_encode_at_low_watermark(client);
+            ControlOutputQueue::new(core, key).encode_at_low_watermark();
         }
         if read_eof_pending {
-            (*client)
-                .flags
-                .insert(ClientFlags::EXIT);
+            core.with_registry_mut(|registry| {
+                if let Some(client) = registry.client_mut(key) {
+                    client
+                        .flags
+                        .insert(ClientFlags::EXIT);
+                }
+            });
         }
     }
 }
@@ -90,97 +131,144 @@ pub(crate) unsafe fn control_dispatch() {
 /// Open and close control endpoints from their owning server turn. Clients
 /// remain registered after leaving the active list until every endpoint root
 /// of theirs is retired.
-pub(crate) unsafe fn control_lifecycle_dispatch(io: &mut IoContext<'_>) {
-    let client_pointers = io
-        .model_handle()
-        .with_registry(|registry| registry.client_pointers());
-    for client in client_pointers {
-        let Some(state) = (*client).control_state() else {
+pub(crate) fn control_lifecycle_dispatch(io: &mut IoContext<'_>) {
+    let core = io.core();
+    let clients: Vec<_> = core.with_registry(|registry| {
+        registry
+            .client_storage_keys()
+            .collect()
+    });
+    for key in clients {
+        let transport = ControlTransport::new(core, key);
+        let snapshot = core.with_registry(|registry| {
+            let state = registry
+                .client(key)?
+                .control_state()?;
+            Some((
+                state
+                    .endpoints()
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                state.lifecycle,
+                state
+                    .read_endpoint
+                    .clone(),
+                state
+                    .output
+                    .endpoint()
+                    .cloned(),
+                state.read_ready,
+            ))
+        });
+        let Some((endpoints, lifecycle, read, write, read_ready)) = snapshot else {
             continue;
         };
-        let endpoints = state.unique_endpoints();
-        let lifecycle = state.lifecycle;
-        let read = state
-            .read_endpoint
-            .get();
-        let write = state
-            .output
-            .endpoint()
-            .get();
-        let read_ready = state.read_ready;
+        let shared = match (&read, &write) {
+            (Some(read), Some(write)) => read.shares_owner(write),
+            _ => false,
+        };
         match lifecycle {
             ControlLifecycle::OpenPending => {
-                for &endpoint in &endpoints {
-                    if endpoint == read && read != write && !read_ready {
+                for endpoint in &endpoints {
+                    if !read_ready
+                        && !shared
+                        && read
+                            .as_ref()
+                            .is_some_and(|read| read.shares_owner(endpoint))
+                    {
                         continue;
                     }
-                    (*endpoint).open(io);
+                    endpoint
+                        .borrow_mut()
+                        .open(io);
                 }
-                if let Some(state) = (*client).control_state_mut() {
-                    state.lifecycle = ControlLifecycle::Active;
-                }
-                if endpoints
+                let failed = endpoints
                     .iter()
                     .any(|endpoint| {
-                        (**endpoint)
+                        endpoint
+                            .borrow()
                             .terminal
                             .is_some()
-                    })
-                {
-                    eprintln!("control endpoint open failed");
-                    (*client)
-                        .flags
-                        .insert(ClientFlags::EXIT);
+                    });
+                core.with_registry_mut(|registry| {
+                    if let Some(client) = registry.client_mut(key)
+                        && let Some(state) = client.control_state_mut()
+                    {
+                        state.lifecycle = ControlLifecycle::Active;
+                    }
+                });
+                if failed {
+                    transport.report_open_failure();
                 }
             }
             ControlLifecycle::Active => {
                 if read_ready
-                    && !read.is_null()
-                    && read != write
-                    && (*read)
+                    && !shared
+                    && let Some(read) = &read
+                    && read
+                        .borrow()
                         .source()
                         .is_none()
                 {
-                    (*read).open(io);
-                    if (*read)
+                    read.borrow_mut()
+                        .open(io);
+                    if read
+                        .borrow()
                         .terminal
                         .is_some()
                     {
-                        eprintln!("control endpoint open failed");
-                        (*client)
-                            .flags
-                            .insert(ClientFlags::EXIT);
+                        transport.report_open_failure();
                     }
                 }
             }
             ControlLifecycle::CloseRequested | ControlLifecycle::Closing | ControlLifecycle::CloseUnopened => {
                 let close_unopened = lifecycle == ControlLifecycle::CloseUnopened;
-                let close_endpoints: Vec<_> = endpoints
+                if lifecycle != ControlLifecycle::Closing {
+                    core.with_registry_mut(|registry| {
+                        if let Some(state) = registry
+                            .client_mut(key)
+                            .and_then(|client| client.control_state_mut())
+                        {
+                            state.lifecycle = ControlLifecycle::Closing;
+                        }
+                    });
+                }
+                let mut borrowed: SmallVec<[_; 2]> = endpoints
                     .iter()
-                    .copied()
                     .filter(|endpoint| {
                         close_unopened
-                            || (**endpoint)
+                            || endpoint
+                                .borrow()
                                 .source()
                                 .is_some()
                     })
+                    .map(ControlEndpoint::borrow_mut)
+                    .collect();
+                let mut close_endpoints: SmallVec<[_; 2]> = borrowed
+                    .iter_mut()
+                    .map(|endpoint| &mut **endpoint)
                     .collect();
                 let result = if lifecycle != ControlLifecycle::Closing {
-                    if let Some(state) = (*client).control_state_mut() {
-                        state.lifecycle = ControlLifecycle::Closing;
-                    }
-                    begin_close_set(io, &close_endpoints)
+                    begin_close_set(io, &mut close_endpoints)
                 } else {
-                    poll_close_set(io, &close_endpoints)
+                    poll_close_set(io, &mut close_endpoints)
                 };
+                drop(close_endpoints);
+                drop(borrowed);
                 match result {
-                    Ok(CoreStep::Complete) => control_finalize(client, endpoints),
-                    Ok(CoreStep::Pending(_)) => {}
-                    Err(error) => {
-                        if let Some(state) = (*client).control_state_mut() {
+                    Ok(CoreStep::Complete) => {
+                        drop(read);
+                        drop(write);
+                        control_finalize(core, key, endpoints);
+                    }
+                    Err(error) => core.with_registry_mut(|registry| {
+                        if let Some(state) = registry
+                            .client_mut(key)
+                            .and_then(|client| client.control_state_mut())
+                        {
                             state.report_close_failure(&error);
                         }
-                    }
+                    }),
                 }
             }
         }
@@ -188,70 +276,70 @@ pub(crate) unsafe fn control_lifecycle_dispatch(io: &mut IoContext<'_>) {
 }
 
 /// Route an endpoint event to the control client owning `source`.
-pub(crate) unsafe fn control_endpoint_event(
+pub(crate) fn control_endpoint_event(
     io: &mut IoContext<'_>,
+    key: ClientKey,
     source: ResourceEpoch,
     event: &EndpointEvent,
-) -> bool {
-    let client_pointers = io
-        .model_handle()
-        .with_registry(|registry| registry.client_pointers());
-    for client in client_pointers {
-        if let Some(state) = (*client).control_state() {
-            let read = state
-                .read_endpoint
-                .get();
-            let write = state
-                .output
-                .endpoint()
-                .get();
-            let is_read = !read.is_null() && (*read).is_source(source);
-            let is_write = !write.is_null() && (*write).is_source(source);
-            if is_read || is_write {
-                let client_key = (*client)
-                    .model_key
-                    .expect("control client missing model key");
-                match event {
-                    EndpointEvent::Output if is_read => control_read_lines(io, client_key),
-                    EndpointEvent::Output => {}
-                    EndpointEvent::WriteProgress {
-                        ..
-                    } if is_write => {
-                        control_encode_at_low_watermark(client);
-                    }
-                    EndpointEvent::WriteProgress {
-                        ..
-                    } => {}
-                    EndpointEvent::Terminal {
-                        ..
-                    } if is_read => {
-                        if !(*client)
-                            .flags
-                            .intersects(ClientFlags::DEAD)
-                        {
-                            if let Some(state) = (*client).control_state_mut() {
-                                state.read_eof_pending = true;
-                            }
-                        }
-                    }
-                    EndpointEvent::Terminal {
-                        ..
-                    } => {
-                        if !(*client)
-                            .flags
-                            .intersects(ClientFlags::DEAD)
-                        {
-                            (*client)
-                                .flags
-                                .insert(ClientFlags::EXIT);
-                        }
-                    }
-                }
-                return true;
-            }
-        }
+) {
+    let core = io.core();
+    let directions = core.with_registry(|registry| {
+        let state = registry
+            .client(key)?
+            .control_state()?;
+        let is_read = state
+            .read_endpoint
+            .as_ref()
+            .is_some_and(|read| {
+                read.borrow()
+                    .is_source(source)
+            });
+        let is_write = state
+            .output
+            .endpoint()
+            .is_some_and(|write| {
+                write
+                    .borrow()
+                    .is_source(source)
+            });
+        Some((is_read, is_write))
+    });
+    let Some((is_read, is_write)) = directions else { return };
+    if !is_read && !is_write {
+        return;
     }
-    false
+    match event {
+        EndpointEvent::Output if is_read => control_read_lines(io, key),
+        EndpointEvent::WriteProgress {
+            ..
+        } if is_write => {
+            ControlOutputQueue::new(core, key).encode_at_low_watermark();
+        }
+        EndpointEvent::Terminal {
+            ..
+        } => core.with_registry_mut(|registry| {
+            let Some(client) = registry.client_mut(key) else { return };
+            if client
+                .flags
+                .contains(ClientFlags::DEAD)
+            {
+                return;
+            }
+            if is_read {
+                if let Some(state) = client.control_state_mut() {
+                    state.read_eof_pending = true;
+                }
+            } else {
+                client
+                    .flags
+                    .insert(ClientFlags::EXIT);
+            }
+        }),
+        EndpointEvent::Output
+        | EndpointEvent::WriteProgress {
+            ..
+        } => {}
+    }
 }
 
 fn control_wait_exit_line(buffer: &mut Buffer) -> Result<bool, std::collections::TryReserveError> {
@@ -263,13 +351,8 @@ fn control_wait_exit_line(buffer: &mut Buffer) -> Result<bool, std::collections:
     Ok(false)
 }
 
-pub unsafe fn control_wait_exit(fd: i32) {
-    let mut pfd: pollfd = pollfd {
-        fd: 0,
-        events: 0,
-        revents: 0,
-    };
-    let mut input = ManuallyDrop::new(File::from_raw_fd(fd));
+pub fn control_wait_exit(fd: BorrowedFd<'_>) {
+    let mut descriptors = [PollFd::new(fd, PollFlags::POLLIN)];
     let mut buffer = Buffer::new();
     let mut bytes = [0; 8192];
     loop {
@@ -279,17 +362,13 @@ pub unsafe fn control_wait_exit(fd: i32) {
             Ok(false) => {}
         }
 
-        pfd.fd = fd;
-        pfd.events = POLLIN as ::core::ffi::c_short;
-        pfd.revents = 0;
-        if poll(&raw mut pfd, 1 as nfds_t, INFTIM) == -1 as ::core::ffi::c_int {
-            if *__errno_location() != EINTR {
-                break;
-            }
-            continue;
+        match poll(&mut descriptors, PollTimeout::NONE) {
+            Err(Errno::EINTR) => continue,
+            Err(_) => break,
+            Ok(_) => {}
         }
 
-        match input.read(&mut bytes) {
+        match read(fd, &mut bytes) {
             Ok(0) => break,
             Ok(n) => {
                 if buffer
@@ -299,15 +378,40 @@ pub unsafe fn control_wait_exit(fd: i32) {
                     crate::fatalx!("out of memory");
                 }
             }
-            Err(error) if matches!(error.raw_os_error(), Some(errno) if errno == EAGAIN || errno == EINTR) => {
-                continue;
-            }
+            Err(Errno::EAGAIN | Errno::EINTR) => continue,
             Err(_) => break,
         }
     }
 }
 
-impl ControlCtx<'_> {
+/// Endpoint lifecycle orchestration for one registered control client.
+#[derive(Clone, Copy)]
+pub(super) struct ControlTransport<'a> {
+    core: &'a CoreState,
+    client: ClientKey,
+}
+
+impl<'a> ControlTransport<'a> {
+    /// Borrows transport orchestration without retaining descriptors or the client.
+    pub(super) fn new(core: &'a CoreState, client: ClientKey) -> Self {
+        Self {
+            core,
+            client,
+        }
+    }
+
+    fn report_open_failure(&self) {
+        eprintln!("control endpoint open failed");
+        self.core
+            .with_registry_mut(|registry| {
+                if let Some(client) = registry.client_mut(self.client) {
+                    client
+                        .flags
+                        .insert(ClientFlags::EXIT);
+                }
+            });
+    }
+
     /// Takes identified descriptors and installs this client's control endpoints.
     pub(crate) fn start(&self) {
         let (control_control, stdin, mut stdout) = self
@@ -336,34 +440,19 @@ impl ControlCtx<'_> {
             stdout = None;
         }
 
-        let client = self
-            .core
-            .with_registry_mut(|registry| {
-                let client = registry
-                    .client_mut(self.client)
-                    .expect("control context client is not registered");
-                ptr::from_mut(client)
-            });
-        // SAFETY: the boxed registry owner keeps this client stable; the bridge reads its typed
-        // identity immediately and does not retain the pointer.
-        let subscription =
-            unsafe { monitor_create_client(client, |core, change| control_sub_change(core, change)) };
+        let subscription = monitor_create_client(self.core, self.client, control_sub_change);
 
         let mut state = ControlState::new();
         state.subs = Some(subscription);
         // Reading is enabled by `ready`. The owner pump opens and closes the
         // endpoints that exist; an unidentified direction simply has none.
-        state.read_endpoint = match stdin {
-            Some(stdin) => EndpointHandle::new(NativeEndpoint::create(
-                stdin.release_ownership(),
-                ModelLink::Control(self.client),
-                false,
-                true,
-            )),
-            None => EndpointHandle::NULL,
-        };
+        state.read_endpoint = stdin.map(|stdin| {
+            ControlEndpoint::new(stdin.release_ownership(), ModelLink::Control(self.client), false, true)
+        });
         if control_control {
-            state.output = ControlOutput::Endpoint(state.read_endpoint);
+            if let Some(read) = &state.read_endpoint {
+                state.output = ControlOutput::Endpoint(read.clone());
+            }
         } else if let Some(stdout) = stdout {
             state.output =
                 control_create_write_target(stdout.release_ownership(), ModelLink::Control(self.client));
@@ -392,12 +481,9 @@ impl ControlCtx<'_> {
                     .control_state_mut()
                     .expect("control client missing state");
                 state.read_ready = true;
-                let read = state
-                    .read_endpoint
-                    .get();
-                if !read.is_null() {
-                    // SAFETY: the control state owns the read endpoint until the close barrier completes.
-                    unsafe { (*read).set_read_enabled(true) };
+                if let Some(read) = &state.read_endpoint {
+                    read.borrow_mut()
+                        .set_read_enabled(true);
                 }
             });
     }
@@ -422,12 +508,9 @@ impl ControlCtx<'_> {
                     .subs
                     .take();
                 state.encode_requested = false;
-                let read = state
-                    .read_endpoint
-                    .get();
-                if !read.is_null() {
-                    // SAFETY: the control state owns the read endpoint until the close barrier completes.
-                    unsafe { (*read).set_read_enabled(false) };
+                if let Some(read) = &state.read_endpoint {
+                    read.borrow_mut()
+                        .set_read_enabled(false);
                 }
                 state.lifecycle = if state.lifecycle == ControlLifecycle::OpenPending {
                     ControlLifecycle::CloseUnopened
@@ -437,49 +520,221 @@ impl ControlCtx<'_> {
                 subscription
             });
         if let Some(subscription) = subscription {
-            // SAFETY: the subscription was taken from this live control client and is destroyed once.
-            unsafe {
-                monitor_destroy(
-                    self.core
-                        .handle(),
-                    subscription,
-                )
-            };
+            monitor_destroy(self.core, subscription);
         }
     }
 }
 
-unsafe fn control_finalize(client: *mut Client, endpoints: Vec<*mut NativeEndpoint>) {
-    let Some(state) = (*client).control_state_mut() else {
-        return;
-    };
-    let subscription = state
-        .subs
-        .take();
+fn control_finalize(
+    core: &CoreState,
+    client_key: crate::mux::model::ClientKey,
+    endpoints: Vec<ControlEndpoint>,
+) {
+    let subscription = core.with_registry_mut(|registry| {
+        registry
+            .client_mut(client_key)?
+            .control_state_mut()?
+            .subs
+            .take()
+    });
     if let Some(key) = subscription {
-        monitor_destroy(control_core(client), key);
+        monitor_destroy(core, key);
     }
-    let state = (*client)
-        .control_state_mut()
-        .expect("control state disappeared during finalize");
-    state.read_endpoint = EndpointHandle::NULL;
-    state.output = ControlOutput::Unavailable;
-    state.reset_offsets();
-    let state = (*client)
-        .control_state
-        .take()
-        .expect("control state disappeared during finalize");
-    drop(state);
-    for endpoint in endpoints {
-        drop(Box::from_raw(endpoint));
+    let state = core.with_registry_mut(|registry| {
+        let state = registry
+            .client_mut(client_key)?
+            .control_state
+            .take()?;
+        Some(state)
+    });
+    if let Some(mut state) = state {
+        state.reset_offsets();
+        drop(state);
+        drop(endpoints);
+        server_client_control_closed(core, client_key);
     }
-    server_client_control_closed(client);
 }
 
 #[cfg(test)]
 mod tests {
     use super::control_wait_exit_line;
     use crate::runtime::buffer::Buffer;
+
+    /// Given shared or separate control directions, when owners are visited, then each endpoint is visited once.
+    #[test]
+    fn shared_endpoint_is_visited_once() {
+        use super::{ControlEndpoint, ControlOutput, ModelLink};
+        use crate::app::endpoint::EndpointOwner;
+        use std::os::unix::net::UnixStream;
+
+        crate::app::driver::run_role(|| async {
+            let core = crate::app::core::test_core();
+            let root = core.shared_state();
+            let key = crate::control::test_support::queued_client(&root);
+            let mut driver = crate::app::driver::RoleDriver::start(core).expect("test driver");
+            for shared in [true, false] {
+                // Given
+                let (read_socket, _read_peer) = UnixStream::pair().expect("control read socket");
+                let (write_socket, _write_peer) = UnixStream::pair().expect("control write socket");
+                let read = ControlEndpoint::new(read_socket.into(), ModelLink::Control(key), true, shared);
+                let write = if shared {
+                    read.clone()
+                } else {
+                    ControlEndpoint::new(write_socket.into(), ModelLink::Control(key), false, true)
+                };
+                read.borrow_mut()
+                    .ingress
+                    .extend_from_slice(b"read");
+                if !shared {
+                    write
+                        .borrow_mut()
+                        .ingress
+                        .extend_from_slice(b"write");
+                }
+                root.with_registry_mut(|registry| {
+                    let client = registry
+                        .client_mut(key)
+                        .expect("control client");
+                    let state = client
+                        .control_state_mut()
+                        .expect("control state");
+                    state.read_endpoint = Some(read);
+                    state.output = ControlOutput::Endpoint(write);
+                });
+                // When
+                let mut visited = Vec::new();
+                driver
+                    .io_context()
+                    .visit_owned_endpoints(|owner, endpoint| {
+                        assert_eq!(owner, EndpointOwner::Control(key));
+                        visited.push(
+                            endpoint
+                                .ingress
+                                .clone(),
+                        );
+                        false
+                    });
+
+                // Then
+                let expected: Vec<Vec<u8>> = if shared {
+                    vec![b"read".to_vec()]
+                } else {
+                    vec![b"read".to_vec(), b"write".to_vec()]
+                };
+                assert_eq!(visited, expected, "shared={shared}");
+                let mut stopped = 0;
+                driver
+                    .io_context()
+                    .visit_owned_endpoints(|_, _| {
+                        stopped += 1;
+                        true
+                    });
+                assert_eq!(stopped, 1, "visitor ignored its stop result");
+            }
+            driver
+                .shutdown()
+                .await
+                .expect("test shutdown");
+        })
+        .expect("test runtime");
+    }
+
+    /// Given an empty control line and a partial tail, when lines are read, then exit is requested and the tail remains.
+    #[test]
+    fn read_lines_exit_on_empty_line_and_keep_the_partial_tail() {
+        use super::{ClientFlags, ControlEndpoint, ModelLink, control_read_lines};
+        use std::os::unix::net::UnixStream;
+
+        // Given
+        crate::app::driver::run_role(|| async {
+            let core = crate::app::core::test_core();
+            let root = core.shared_state();
+            let key = crate::control::test_support::queued_client(&root);
+            let (socket, _peer) = UnixStream::pair().expect("control socket");
+            let read = ControlEndpoint::new(socket.into(), ModelLink::Control(key), true, false);
+            read.borrow_mut()
+                .ingress
+                .extend_from_slice(b"\npartial");
+            root.with_registry_mut(|registry| {
+                let client = registry
+                    .client_mut(key)
+                    .expect("control client");
+                client
+                    .control_state_mut()
+                    .expect("control state")
+                    .read_endpoint = Some(read.clone());
+            });
+            let mut driver = crate::app::driver::RoleDriver::start(core).expect("test driver");
+
+            // When
+            control_read_lines(&mut driver.io_context(), key);
+
+            // Then
+            root.with_registry(|registry| {
+                let client = registry
+                    .client(key)
+                    .expect("control client");
+                assert!(
+                    client
+                        .flags
+                        .contains(ClientFlags::EXIT),
+                    "empty line did not request exit"
+                );
+            });
+            assert_eq!(
+                read.borrow()
+                    .ingress,
+                b"partial"
+            );
+            driver
+                .shutdown()
+                .await
+                .expect("test shutdown");
+        })
+        .expect("test runtime");
+    }
+
+    mod exit_wait {
+        use std::io::Write;
+        use std::os::fd::AsFd;
+        use std::os::unix::net::UnixStream;
+
+        /// Given a partial raw line and peer EOF, when waiting exits, then the descriptor stays owned by its caller.
+        #[test]
+        fn eof_after_a_partial_non_utf8_line_returns_without_closing_the_descriptor() {
+            // Given
+            let (input, mut peer) = UnixStream::pair().unwrap();
+            peer.write_all(b"partial-\xff")
+                .unwrap();
+            peer.shutdown(std::net::Shutdown::Write)
+                .unwrap();
+            // When
+            super::super::control_wait_exit(input.as_fd());
+            // Then
+            assert!(nix::fcntl::fcntl(&input, nix::fcntl::FcntlArg::F_GETFD).is_ok());
+        }
+
+        /// Given a completed exit line, when waiting finishes, then the borrowed descriptor remains open.
+        #[test]
+        fn empty_line_keeps_the_callers_descriptor_open() {
+            // Given
+            let (mut input, mut peer) = UnixStream::pair().unwrap();
+            input
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            peer.write_all(b"ignored-\xff\n\n")
+                .unwrap();
+            // When
+            super::super::control_wait_exit(input.as_fd());
+            // Then
+            input
+                .write_all(b"alive")
+                .unwrap();
+            let mut received = [0; 5];
+            std::io::Read::read_exact(&mut peer, &mut received).unwrap();
+            assert_eq!(&received, b"alive");
+        }
+    }
 
     #[test]
     fn wait_exit_lines_preserve_split_non_utf8_and_stop_on_empty_line() {
@@ -526,11 +781,12 @@ mod tests {
 
         let (stream, _peer) = UnixStream::pair().expect("failed to create pollable control output");
         let output = control_create_write_target(stream.into(), ModelLink::Role);
-        let endpoint = output.endpoint();
-        assert!(!endpoint.is_null());
+        assert!(
+            output
+                .endpoint()
+                .is_some()
+        );
         assert!(matches!(output, ControlOutput::Endpoint(_)));
-        unsafe {
-            drop(Box::from_raw(endpoint.get()));
-        }
+        drop(output);
     }
 }

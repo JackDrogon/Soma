@@ -495,66 +495,61 @@ impl Colour {
         let dim = |component: u8| (u32::from(component) * (100 - percent) / 100) as u8;
         Colour::Rgb(dim(red), dim(green), dim(blue))
     }
-}
-/// The SGR sequence that selects `colour` as the foreground or background
-/// (`colour_toescape`), downgraded to what the client's terminal supports.
-///
-/// Theme colours resolve through the client, or to their terminal colour without
-/// one. `None` when the downgraded colour has no plain SGR form.
-///
-/// # Safety
-/// `client` is null or points at a live client.
-pub unsafe fn colour_toescape(client: *mut Client, colour: Colour, background: bool) -> Option<String> {
-    let base: u32 = if background { 40 } else { 30 };
-    let mut term_flags = TermFlags::COLOURS_256 | TermFlags::RGB_COLOURS;
-    if !client.is_null()
-        && (*client)
-            .tty
-            .flags
-            .contains(TtyFlags::OPENED)
-        && let Some(term) = (*client)
-            .tty
-            .term
-            .as_deref()
-    {
-        term_flags = term.flags;
-    }
+    /// The foreground or background SGR sequence, downgraded to the client's colour depth.
+    /// Theme colours use the client's palette, or their terminal colour without a client.
+    /// Returns `None` when the downgraded colour has no plain SGR form.
+    pub(crate) fn to_escape(self, client: Option<&Client>, background: bool) -> Option<String> {
+        let base: u32 = if background { 40 } else { 30 };
+        let mut term_flags = TermFlags::COLOURS_256 | TermFlags::RGB_COLOURS;
+        if let Some(client) = client
+            && client
+                .tty
+                .flags
+                .contains(TtyFlags::OPENED)
+            && let Some(term) = client
+                .tty
+                .term
+                .as_deref()
+        {
+            term_flags = term.flags;
+        }
 
-    // Step 1: resolve a theme colour. tmux's -1 carries the theme flag with an
-    // index past the theme table, which resolves to the default colour.
-    let colour = match colour {
-        Colour::Theme(theme) if !client.is_null() => (*client).theme_colours[theme.index()],
-        Colour::Theme(theme) => Colour::Basic(theme.terminal_colour()),
-        Colour::Unset => Colour::Default,
-        other => other,
-    };
-    if matches!(colour, Colour::Default | Colour::Terminal) {
-        return Some(format!("\x1b[{}m", base + 9));
-    }
+        // Step 1: resolve a theme colour. tmux's -1 carries the theme flag with an
+        // index past the theme table, which resolves to the default colour.
+        let colour = match (self, client) {
+            (Colour::Theme(theme), Some(client)) => client.theme_colours[theme.index()],
+            (Colour::Theme(theme), None) => Colour::Basic(theme.terminal_colour()),
+            (Colour::Unset, _) => Colour::Default,
+            (other, _) => other,
+        };
+        if matches!(colour, Colour::Default | Colour::Terminal) {
+            return Some(format!("\x1b[{}m", base + 9));
+        }
 
-    // Step 2: downgrade to the terminal's colour depth.
-    let mut colour = colour;
-    if !term_flags.contains(TermFlags::RGB_COLOURS)
-        && let Colour::Rgb(red, green, blue) = colour
-    {
-        colour = Colour::Palette(nearest_palette_index(red, green, blue));
-    }
-    if !term_flags.contains(TermFlags::COLOURS_256)
-        && let Colour::Palette(index) = colour
-    {
-        // As in tmux, only the eight normal colours of the 16-colour result
-        // have an escape here; the bright half gets none.
-        let sixteen = palette_to_sixteen(index);
-        return (sixteen < 8).then(|| format!("\x1b[{}m", base + u32::from(sixteen)));
-    }
+        // Step 2: downgrade to the terminal's colour depth.
+        let mut colour = colour;
+        if !term_flags.contains(TermFlags::RGB_COLOURS)
+            && let Colour::Rgb(red, green, blue) = colour
+        {
+            colour = Colour::Palette(nearest_palette_index(red, green, blue));
+        }
+        if !term_flags.contains(TermFlags::COLOURS_256)
+            && let Colour::Palette(index) = colour
+        {
+            // As in tmux, only the eight normal colours of the 16-colour result
+            // have an escape here; the bright half gets none.
+            let sixteen = palette_to_sixteen(index);
+            return (sixteen < 8).then(|| format!("\x1b[{}m", base + u32::from(sixteen)));
+        }
 
-    // Step 3: format.
-    match colour {
-        Colour::Rgb(red, green, blue) => Some(format!("\x1b[{};2;{red};{green};{blue}m", base + 8)),
-        Colour::Palette(index) => Some(format!("\x1b[{};5;{index}m", base + 8)),
-        Colour::Basic(ansi) => Some(format!("\x1b[{}m", base + u32::from(ansi.index()))),
-        Colour::Bright(ansi) => Some(format!("\x1b[{}m", base + 60 + u32::from(ansi.index()))),
-        Colour::Default | Colour::Terminal | Colour::Theme(_) | Colour::Unset => None,
+        // Step 3: format.
+        match colour {
+            Colour::Rgb(red, green, blue) => Some(format!("\x1b[{};2;{red};{green};{blue}m", base + 8)),
+            Colour::Palette(index) => Some(format!("\x1b[{};5;{index}m", base + 8)),
+            Colour::Basic(ansi) => Some(format!("\x1b[{}m", base + u32::from(ansi.index()))),
+            Colour::Bright(ansi) => Some(format!("\x1b[{}m", base + 60 + u32::from(ansi.index()))),
+            Colour::Default | Colour::Terminal | Colour::Theme(_) | Colour::Unset => None,
+        }
     }
 }
 
@@ -1696,7 +1691,6 @@ impl ColourPalette {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ptr;
 
     fn parse(name: &str) -> Result<Colour, InvalidColour> {
         Colour::try_from(name.as_bytes())
@@ -1761,11 +1755,10 @@ mod tests {
         }
 
         #[test]
-        fn zeroed_memory_is_the_c_zero_colour() {
-            // SAFETY: repr(u8) makes the zero tag Basic and the zero AnsiColour Black.
-            let zeroed: Colour = unsafe { core::mem::zeroed() };
-            assert_eq!(zeroed, Colour::Basic(AnsiColour::Black));
-            assert_eq!(i32::from(zeroed), 0);
+        fn the_c_zero_encoding_is_black() {
+            let colour = Colour::try_from(0).unwrap();
+            assert_eq!(colour, Colour::Basic(AnsiColour::Black));
+            assert_eq!(i32::from(colour), 0);
         }
 
         #[test]
@@ -2003,7 +1996,7 @@ mod tests {
 
         #[test]
         fn escapes_without_a_client() {
-            let escape = |colour, background| unsafe { colour_toescape(ptr::null_mut(), colour, background) };
+            let escape = |colour: Colour, background| colour.to_escape(None, background);
             let theme = Colour::Theme(ThemeColour::Green);
             assert_eq!(escape(theme, false).as_deref(), Some("\x1b[32m"));
             assert_eq!(escape(Colour::Default, true).as_deref(), Some("\x1b[49m"));

@@ -3,12 +3,13 @@ use std::mem;
 use bstr::BString;
 use nix::errno::Errno;
 
+use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::app::server_client::Client;
+use crate::mux::model::ClientKey;
 use crate::platform::bytes::{ByteWriter, c_string_bytes, try_build_bytes};
 use crate::runtime::probe;
 
-use super::ControlCtx;
 use super::output::control_request_encode;
 use super::state::control_out_of_memory;
 
@@ -83,6 +84,7 @@ impl ControlLine {
         &self.0
     }
 
+    #[cfg(soma_internal_resource_probe)]
     pub(super) fn capacity(&self) -> usize {
         self.0
             .capacity()
@@ -143,8 +145,7 @@ fn control_write_line(client: &mut Client, line: ControlLine) {
         probe::observe_control_queue(client_pid, "control_write_line", probe_before, || {
             state.write_queue_bytes()
         });
-        // SAFETY: the registered client and its control endpoint remain live for this operation.
-        unsafe { control_request_encode(client) };
+        control_request_encode(client);
         return;
     }
 
@@ -161,8 +162,7 @@ fn control_write_line(client: &mut Client, line: ControlLine) {
     state.append_block(super::state::ControlBlockKind::Reply(line));
     state.queued_reply_bytes += charge;
     probe::observe_control_queue(client_pid, "control_write_line", probe_before, || state.write_queue_bytes());
-    // SAFETY: the registered client and its control endpoint remain live for this operation.
-    unsafe { control_request_encode(client) };
+    control_request_encode(client);
 }
 
 /// Releases the notifications a guard block held back, in the order they were
@@ -240,7 +240,22 @@ pub(super) fn control_notify_line(client: &mut Client, line: ControlLine) {
         .push_back(line);
 }
 
-impl ControlCtx<'_> {
+/// Command framing and notification deferral for one registered control client.
+#[derive(Clone, Copy)]
+pub(super) struct ControlReplies<'a> {
+    core: &'a CoreState,
+    client: ClientKey,
+}
+
+impl<'a> ControlReplies<'a> {
+    /// Borrows reply orchestration without extending the client's lifetime.
+    pub(super) fn new(core: &'a CoreState, client: ClientKey) -> Self {
+        Self {
+            core,
+            client,
+        }
+    }
+
     /// Writes arbitrary command output without interpreting its bytes as control framing.
     pub(crate) fn write_fmt(&self, build: impl FnOnce(&mut ByteWriter)) {
         let line = ControlLine::new(build);
@@ -313,6 +328,116 @@ impl ControlCtx<'_> {
 #[cfg(test)]
 mod tests {
     use super::{ControlGuard, ControlLine, control_log_precision};
+
+    mod framing {
+        use super::*;
+        use crate::app::core::test_core;
+        use crate::control::test_support::{queued_client, replies};
+
+        /// Given an open command guard, when notifications arrive, then end/error precedes them in arrival order.
+        #[test]
+        fn closing_guards_precede_deferred_notifications() {
+            for closing in [ControlGuard::End, ControlGuard::Error] {
+                // Given
+                let core = test_core();
+                let client = queued_client(&core);
+                let control = core
+                    .control_clients()
+                    .context(client);
+                control.write_guard(ControlGuard::Begin, 10, 2, 1);
+
+                // When
+                control.notify_fmt(|line| line.bytes(b"%window-add @1"));
+                control.write_fmt(|line| line.bytes(b"command\xff"));
+                control.notify_fmt(|line| line.bytes(b"%window-add @2"));
+                control.write_guard(closing, 10, 2, 1);
+
+                // Then
+                let expected = vec![
+                    b"%begin 10 2 1".to_vec(),
+                    b"command\xff".to_vec(),
+                    closing
+                        .line(10, 2, 1)
+                        .as_bytes()
+                        .to_vec(),
+                    b"%window-add @1".to_vec(),
+                    b"%window-add @2".to_vec(),
+                ];
+                assert_eq!(replies(&core, client), expected, "closing {closing:?}");
+            }
+        }
+
+        /// Given nested guards, when the inner guard closes, then notifications wait for the outer close.
+        #[test]
+        fn nested_guards_flush_only_after_the_outer_close() {
+            // Given
+            let core = test_core();
+            let client = queued_client(&core);
+            let control = core
+                .control_clients()
+                .context(client);
+            control.write_guard(ControlGuard::Begin, 10, 1, 0);
+            control.write_guard(ControlGuard::Begin, 10, 2, 0);
+            control.notify_fmt(|line| line.bytes(b"%window-add @1"));
+
+            // When
+            control.write_guard(ControlGuard::End, 10, 2, 0);
+            assert_eq!(replies(&core, client).len(), 3, "inner close must not release notifications");
+            control.write_guard(ControlGuard::Error, 10, 1, 0);
+
+            // Then
+            assert_eq!(
+                replies(&core, client),
+                [
+                    b"%begin 10 1 0".to_vec(),
+                    b"%begin 10 2 0".to_vec(),
+                    b"%end 10 2 0".to_vec(),
+                    b"%error 10 1 0".to_vec(),
+                    b"%window-add @1".to_vec(),
+                ]
+            );
+        }
+    }
+
+    mod backpressure {
+        use super::*;
+        use crate::app::server_client::{Client, ClientFlags};
+        use crate::control::state::ControlState;
+
+        /// Given replies at the 64 MiB boundary, when a line is charged, then the boundary disconnects exactly.
+        #[test]
+        fn reply_limit_includes_the_line_terminator() {
+            for (queued, discarded) in [
+                (super::super::CONTROL_MAXIMUM_REPLY_BUFFER - 2, false),
+                (super::super::CONTROL_MAXIMUM_REPLY_BUFFER - 1, true),
+            ] {
+                // Given
+                let mut client = Client::empty();
+                let mut state = ControlState::new();
+                state.queued_reply_bytes = queued;
+                client.control_state = Some(state);
+
+                // When
+                super::super::control_write_line(&mut client, ControlLine::new(|_| {}));
+
+                // Then
+                assert_eq!(
+                    client
+                        .flags
+                        .contains(ClientFlags::CONTROL_DISCARD),
+                    discarded,
+                    "queued {queued}"
+                );
+                assert_eq!(
+                    client
+                        .flags
+                        .contains(ClientFlags::EXIT),
+                    discarded,
+                    "queued {queued}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn guard_lines_spell_the_command_identity_the_way_the_protocol_does() {
