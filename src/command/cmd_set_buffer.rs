@@ -1,7 +1,9 @@
 use crate::app::paste::{paste_free_bytes, paste_get, paste_get_top, paste_rename_bytes, paste_set_bytes};
 use crate::app::server_client::dispatch_client_tty_output;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{CommandError, Error, PasteBufferLookup, ServerError};
 use crate::terminal::tty::TtyOutputCommand;
+use bstr::BString;
 use std::ptr;
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -55,15 +57,14 @@ fn cmd_set_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
             paste_get_top(core)
         };
         let Some(buffer) = buffer else {
-            if let Some(name) = requested_name {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"unknown buffer: ");
-                    message.bytes(name);
-                });
-            } else {
-                ctx.error_fmt(|message| message.bytes(b"no buffer"));
-            }
-            return Err(CmdError);
+            let error = Error::from(ServerError::PasteBufferMissing {
+                lookup: match requested_name {
+                    Some(name) => PasteBufferLookup::Unknown(BString::from(name)),
+                    None => PasteBufferLookup::Top,
+                },
+            });
+            ctx.report(&error);
+            return Err(error);
         };
         paste_free_bytes(core, buffer.name(), buffer.order());
         return Ok(CmdFlow::Normal);
@@ -76,27 +77,26 @@ fn cmd_set_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
             paste_get_top(core)
         };
         let Some(buffer) = buffer else {
-            if let Some(name) = requested_name {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"unknown buffer: ");
-                    message.bytes(name);
-                });
-            } else {
-                ctx.error_fmt(|message| message.bytes(b"no buffer"));
-            }
-            return Err(CmdError);
+            let error = Error::from(ServerError::PasteBufferMissing {
+                lookup: match requested_name {
+                    Some(name) => PasteBufferLookup::Unknown(BString::from(name)),
+                    None => PasteBufferLookup::Top,
+                },
+            });
+            ctx.report(&error);
+            return Err(error);
         };
         if let Err(error) = paste_rename_bytes(core, buffer.name(), new_name) {
-            let cause = error.message();
-            ctx.error_fmt(|message| message.bytes(&cause));
-            return Err(CmdError);
+            ctx.report(&error);
+            return Err(error);
         }
         return Ok(CmdFlow::Normal);
     }
 
     let Some(data) = arguments.string(0) else {
-        ctx.error_fmt(|message| message.bytes(b"no data specified"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsDataMissing);
+        ctx.report(&error);
+        return Err(error);
     };
     if data.is_empty() {
         return Ok(CmdFlow::Normal);
@@ -115,9 +115,8 @@ fn cmd_set_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
     };
     let requested_name: Option<&[u8]> = requested_name.map(|name| name.as_ref());
     if let Err(error) = paste_set_bytes(core, new_data, requested_name) {
-        let cause = error.message();
-        ctx.error_fmt(|message| message.bytes(&cause));
-        return Err(CmdError);
+        ctx.report(&error);
+        return Err(error);
     }
     if let Some((client, selection)) = selection {
         dispatch_client_tty_output(core, client, TtyOutputCommand::Selection(b"", &selection));

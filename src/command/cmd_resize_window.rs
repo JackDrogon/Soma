@@ -1,5 +1,6 @@
 use crate::command::arguments::parse_number;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{CommandError, Error, NumberArgument};
 use crate::mux::resize::{WINDOW_MAXIMUM, WINDOW_MINIMUM, WindowResizes, WindowSizePolicy, default_window_size};
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -41,12 +42,13 @@ fn cmd_resize_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue
             .expect("the argument count was checked");
         match parse_number(adjustment, 1, i64::from(i32::MAX)) {
             Ok(adjustment) => adjustment as u32,
-            Err(cause) => {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"adjustment ");
-                    message.bytes(cause);
+            Err(refusal) => {
+                let error = Error::from(CommandError::ArgumentsNumber {
+                    argument: NumberArgument::Adjustment,
+                    refusal,
                 });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         }
     };
@@ -60,24 +62,26 @@ fn cmd_resize_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue
     if arguments.flag_count(b'x') != 0 {
         sx = match arguments.number(b'x', WINDOW_MINIMUM as i64, WINDOW_MAXIMUM as i64) {
             Ok(width) => width as u32,
-            Err(cause) => {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"width ");
-                    message.bytes(cause);
+            Err(refusal) => {
+                let error = Error::from(CommandError::ArgumentsNumber {
+                    argument: NumberArgument::Width,
+                    refusal,
                 });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         };
     }
     if arguments.flag_count(b'y') != 0 {
         sy = match arguments.number(b'y', WINDOW_MINIMUM as i64, WINDOW_MAXIMUM as i64) {
             Ok(height) => height as u32,
-            Err(cause) => {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"height ");
-                    message.bytes(cause);
+            Err(refusal) => {
+                let error = Error::from(CommandError::ArgumentsNumber {
+                    argument: NumberArgument::Height,
+                    refusal,
                 });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         };
     }
@@ -138,6 +142,7 @@ fn cmd_resize_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Message;
 
     mod client_size_selection {
         use super::*;
@@ -242,14 +247,8 @@ mod tests {
                     (b"resize-window -Aa".as_slice(), large),
                 ] {
                     // When
-                    let list = CmdList::parse(core, text, None).unwrap_or_else(|error| {
-                        panic!(
-                            "{}",
-                            error
-                                .message()
-                                .to_string_lossy()
-                        )
-                    });
+                    let list = CmdList::parse(core, text, None)
+                        .unwrap_or_else(|error| panic!("{}", String::from_utf8_lossy(&error.message())));
                     let state = Rc::new(QueueState::new(core, Some(&target), None, QueueStateFlags::NO_HOOKS));
                     CommandQueues::new(core).append(None, cmdq_get_command(list, Some(state)));
                     assert_eq!(cmdq_next(None, &mut driver.io_context()), 1, "command {text:?}");

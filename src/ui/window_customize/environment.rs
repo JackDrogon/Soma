@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::{Error, Message, UiError};
 
 /// Environment rows and their preview share the same owner revalidation rules.
 pub(super) struct CustomizeEnvironment<'a> {
@@ -390,10 +391,10 @@ pub(super) fn window_customize_add_environment_callback(
     }
     if let Some(name) = input.strip_prefix(b"-") {
         if name.is_empty() || name.contains(&b'=') {
-            status_message_plain(core, client, |message| {
-                message.bytes(b"Bad environment variable: ");
-                message.bytes(input);
+            let error = Error::from(UiError::ModeEnvironmentRemovalInvalid {
+                input: BString::from(input),
             });
+            status_message_plain(core, client, |message| message.bytes(&error.message()));
             return PromptResult::PROMPT_CLOSE;
         }
         item.owner
@@ -405,9 +406,8 @@ pub(super) fn window_customize_add_environment_callback(
         {
             Some(separator) if separator != 0 => separator,
             _ => {
-                status_message_plain(core, client, |message| {
-                    message.bytes(b"Environment variable must be NAME=value")
-                });
+                let error = Error::from(UiError::ModeEnvironmentAssignmentInvalid);
+                status_message_plain(core, client, |message| message.bytes(&error.message()));
                 return PromptResult::PROMPT_CLOSE;
             }
         };

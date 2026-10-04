@@ -1,12 +1,13 @@
 use crate::app::server_actions::ServerActions;
 use crate::app::tmux::{check_name, clean_name};
 pub use crate::command::cmd_find::FindState;
+use crate::error::{Error, MuxError};
 use crate::events::{Events, Notification, NotificationData};
 use crate::format::format_single_from_target;
 use crate::platform::bytes::c_string_bytes;
 use bstr::BString;
 
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -48,11 +49,11 @@ fn cmd_rename_session_exec(command: &Command, ctx: &mut crate::command::cmd_queu
             .expect("rename-session requires a name"),
     );
     if !check_name(&expanded) {
-        ctx.error_fmt(|message| {
-            message.bytes(b"invalid session name: ");
-            message.bytes(&expanded);
+        let error = Error::from(MuxError::SessionNameInvalid {
+            name: expanded,
         });
-        return Err(CmdError);
+        ctx.report(&error);
+        return Err(error);
     }
     let new_name = clean_name(core.utf8(), &expanded, false).expect("validated session name must be cleanable");
     let new_name = c_string_bytes(&new_name);
@@ -72,11 +73,11 @@ fn cmd_rename_session_exec(command: &Command, ctx: &mut crate::command::cmd_queu
         .find(new_name)
         .is_some()
     {
-        ctx.error_fmt(|message| {
-            message.bytes(b"duplicate session: ");
-            message.bytes(new_name);
+        let error = Error::from(MuxError::SessionDuplicate {
+            name: BString::from(new_name),
         });
-        return Err(CmdError);
+        ctx.report(&error);
+        return Err(error);
     }
     let mut event = NotificationData::new();
     event_target.fill_from_session(core, session_key, FindFlags::empty());

@@ -51,9 +51,14 @@
   `execve`/`_exit`/`close_range`、锁屏 `system`、`getpwuid_r`）只经 `nix`
   的 `libc` 重导出调用，每处带 `// SAFETY:`；不手写 `extern "C"` 声明，新增直接 libc 调用须先说明 typed API
   为何不满足契约。
-- 错误以 `Result` 传递，领域错误类型为 `std::io::Error`（`io::Result`）。`Errno` 只出现在边界：系统调用处用 `?`
-  转换；std 没有 stable `ErrorKind` 的 errno（EIO、ENOEXEC、ECHILD、ELOOP 等）按原始数值比较；私有文件协议里
-  编解码的 errno 数值。用户可见的错误原因用 `ByteWriter::os_error`（C locale 的 `strerror` 文本）。
+- 会报告给用户的失败只有一种类型：`crate::error::Error`（xerror，定义全在 `src/error.rs`）。`Code` 的变体是限界上下文，
+  上下文枚举的变体是 kind（聚合在前命名，如 `MuxError::PaneModal`），字段只放数据；文本由 `Message` 渲染成 tmux 原文
+  字节，不存字符串。命令里构造、报告、失败分三句写：`let error = Error::from(..); ctx.report(&error); return Err(error);`。
+  `src/error.rs` 只依赖 std、`bstr`、`xerror` 与 `ByteWriter`（源码规则 `error-deps`）；生产代码不写
+  `Result<_, BString|String|Vec<u8>|()|&str>`（源码规则 `stringly-errors`），不上报的内部失败用有名字的本地类型。
+- OS 边界的错误类型为 `std::io::Error`（`io::Result`），上报时作为 kind 的 `source` 字段。`Errno` 只出现在边界：系统
+  调用处用 `?` 转换；std 没有 stable `ErrorKind` 的 errno（EIO、ENOEXEC、ECHILD、ELOOP 等）按原始数值比较；私有文件
+  协议里编解码的 errno 数值。用户可见的错误原因用 `ByteWriter::os_error`（C locale 的 `strerror` 文本）。
 - 事件基础设施已完成定向替换：`src/runtime/` 的 Tokio 后端是唯一产品实现，legacy 后端、
   `tokio-backend` feature、过渡期私有 FFI 和原生 libevent 链接都已删除。新增代码不得引入
   后端选择开关或运行时 fallback。使用原版

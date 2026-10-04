@@ -1,6 +1,7 @@
 use crate::app::core::CoreState;
 pub use crate::app::server_client::Client;
 use crate::command::cmd_queue::QueueItemId;
+use crate::error::{Error, Message, ServerError};
 use crate::platform::account;
 use bstr::BString;
 use rustix::process::{Gid, Uid, getuid};
@@ -145,7 +146,12 @@ impl<'a> ServerAcl<'a> {
                         .expect("checked client disappeared");
                     match access {
                         None => {
-                            client.exit_with_message(BString::from(b"access not allowed"));
+                            let error = Error::from(ServerError::AclAccessDenied);
+                            client.exit_with_message(
+                                error
+                                    .message()
+                                    .into(),
+                            );
                         }
                         Some(read_only) => client.set_read_only(read_only),
                     }

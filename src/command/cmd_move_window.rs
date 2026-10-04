@@ -1,9 +1,10 @@
 use std::ptr;
 
 use crate::app::server_actions::ServerActions;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_find::find_target_bytes;
 use crate::config::options::{OptionOwner, number as option_number};
+use crate::error::{Error, MuxError};
 use crate::mux::resize::WindowResizes;
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -95,7 +96,8 @@ fn cmd_move_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                         .current_key()
                 }),
         };
-        let link = link.ok_or(CmdError)?;
+        // tmux fails these two without a message.
+        let link = link.ok_or_else(|| Error::from(MuxError::WinLinkMissing))?;
         index = Some(
             ctx.core()
                 .with_registry_mut(|registry| {
@@ -103,7 +105,7 @@ fn cmd_move_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                         .winlinks_mut()
                         .shuffle_winlinks_up(destination_session, link, before)
                 })
-                .ok_or(CmdError)?,
+                .ok_or_else(|| Error::from(MuxError::WinLinkShuffleFull))?,
         );
     }
     if let Err(cause) = ServerActions::new(ctx.core()).link_window(
@@ -120,8 +122,8 @@ fn cmd_move_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         arguments.flag_count(b'k') != 0,
         arguments.flag_count(b'd') == 0,
     ) {
-        ctx.error_fmt(|message| message.bytes(&cause));
-        return Err(CmdError);
+        ctx.report(&cause);
+        return Err(cause);
     }
     if ptr::eq(command.entry(), &CMD_MOVE_WINDOW_ENTRY) {
         ServerActions::new(ctx.core()).unlink_window(

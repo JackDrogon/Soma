@@ -1,8 +1,9 @@
 use crate::app::server_actions::ServerActions;
 use crate::app::server_client::ClientFlags;
 use crate::app::server_sessions::ServerSessions;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
+use crate::error::{CommandError, Error};
 pub use crate::format::FormatTree;
 use crate::format::{FormatContext, FormatFlags, FormatTag, format_true};
 use crate::mux::model::SessionKey;
@@ -41,8 +42,12 @@ fn cmd_kill_session_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
     let core = ctx.core();
     let filter = arguments.get(b'f');
     if filter.is_some() && (arguments.flag_count(b'a') == 0 || arguments.flag_count(b'C') != 0) {
-        ctx.error_fmt(|message| message.bytes(b"-f only valid with -a"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsFlagRequires {
+            flag: b'f',
+            required: b'a',
+        });
+        ctx.report(&error);
+        return Err(error);
     }
     if arguments.flag_count(b'C') != 0 {
         core.with_registry_mut(|registry| {

@@ -50,6 +50,8 @@ regex = { version = "1.13.1", default-features = false, features = ["std", "perf
 jiff = { version = "0.2.37", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 pure-rust-locales = "0.8.2"
 unicode-width = "0.2"
+# Domain errors (`#[xerror::code]`); not published on crates.io, so pinned to a revision.
+xerror = { git = "https://github.com/JackDrogon/xerror-rs", rev = "82f176f55b00255a81e6e244168f5537a124100b" }
 
 [dev-dependencies]
 tokio = { version = "1.53.1", default-features = false, features = ["test-util"] }

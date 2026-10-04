@@ -175,6 +175,36 @@ class RunnerTests(unittest.TestCase):
             self.root, "path-attributes", deadline
         )), {'src/a.rs\t#[path = "x.rs"]'})
 
+    def test_error_deps_flags_paths_outside_the_kernel(self):
+        (self.root / "Cargo.toml").write_text(
+            '[dependencies]\nbstr = "1"\nxerror = "1"\nnix = "0.31"\nunicode-width = "0.2"\n'
+        )
+        (self.root / "src/error.rs").write_text(
+            "use std::{fmt, io};\nuse bstr::BString;\nuse crate::platform::bytes::ByteWriter;\n"
+            "type E = xerror::Error<crate::error::Code>;\n// crate::mux::Pane in a comment\n"
+            "use crate::mux::Pane;\nuse crate::{platform::bytes::ByteWriter};\nuse regex::bytes::Regex;\n"
+            "fn f() { nix::unistd::getpid(); unicode_width::UnicodeWidthChar::width('a'); }\n"
+            "mod tests { use super::*; }\n"
+        )
+        self.assertEqual(check.normalize("error-deps", check.scan_error_deps(self.root)), {
+            "src/error.rs\tcrate::mux::Pane", "src/error.rs\tcrate::{", "src/error.rs\tuse regex",
+            "src/error.rs\tnix::", "src/error.rs\tunicode_width::",
+        })
+
+    def test_stringly_errors_skip_test_modules(self):
+        (self.root / "src/a.rs").write_text(
+            "fn a() -> Result<(), BString> {}\nfn b() -> Result<u8, ()> {}\n"
+            "fn c() -> std::result::Result<u8, &'static str> {}\n"
+            "fn d() -> Result<u8, Error> {}  // Result<u8, String>\n"
+            "#[cfg(test)]\nmod tests {\n    fn t() -> Result<u8, String> {}\n}\n"
+            "fn e() -> Result<Vec<u8>, Vec<u8>> {}\n"
+        )
+        found = check.normalize("stringly-errors", check.scan_stringly_errors(self.root, time.monotonic() + 5))
+        self.assertEqual(found, {
+            "src/a.rs\tResult<_, BString>", "src/a.rs\tResult<_, ()>", "src/a.rs\tResult<_, &'static str>",
+            "src/a.rs\tResult<_, Vec<u8>>",
+        })
+
     def test_result_exit_codes_and_error_precedence(self):
         for statuses, expected in ((["PASS", "PASS"], 0), (["PASS", "FAIL"], 1), (["FAIL", "ERROR"], 2)):
             with self.subTest(statuses=statuses), \

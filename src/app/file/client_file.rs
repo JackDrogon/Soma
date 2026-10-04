@@ -14,6 +14,7 @@ use crate::app::file_driver::{
     FileDriverEvent, FileOutputSender, FileTaskMode, FileTransport, file_output_channel,
 };
 use crate::app::log::LogBytes;
+use crate::error::ClientError;
 use crate::mux::model::{ClientFileKey, ClientKey, FileScope};
 use crate::platform::bytes::c_string_bytes;
 use crate::runtime::fd::{FdClass, classify};
@@ -1025,24 +1026,13 @@ pub fn file_read_cancel(io: &mut IoContext<'_>, message: &PeerMessage) {
         ClientFiles::new(core).request_completion(key, Ok(()), FileTerminalCallback::Silent);
     }
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct InvalidFileMessage;
-
-impl std::fmt::Display for InvalidFileMessage {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("invalid client file message")
-    }
-}
-
-impl std::error::Error for InvalidFileMessage {}
-
-pub fn file_write_ready(
+pub(crate) fn file_write_ready(
     core: &CoreState,
     scope: FileScope,
     message: &PeerMessage,
-) -> Result<(), InvalidFileMessage> {
+) -> crate::error::Result<()> {
     let Some((stream, result)) = decode_file_result(message.payload()) else {
-        return Err(InvalidFileMessage);
+        return Err(ClientError::FileMessageInvalid.into());
     };
     let Some(key) = ClientFiles::new(core).key_for_stream(scope, stream) else {
         return Ok(());
@@ -1054,13 +1044,13 @@ pub fn file_write_ready(
     }
     Ok(())
 }
-pub fn file_write_done(
+pub(crate) fn file_write_done(
     core: &CoreState,
     scope: FileScope,
     message: &PeerMessage,
-) -> Result<(), InvalidFileMessage> {
+) -> crate::error::Result<()> {
     let Some((stream, result)) = decode_file_result(message.payload()) else {
-        return Err(InvalidFileMessage);
+        return Err(ClientError::FileMessageInvalid.into());
     };
     let Some(key) = ClientFiles::new(core).key_for_stream(scope, stream) else {
         return Ok(());
@@ -1078,13 +1068,13 @@ pub fn file_write_done(
     ClientFiles::new(core).request_completion(key, result, FileTerminalCallback::Done);
     Ok(())
 }
-pub fn file_read_data(
+pub(crate) fn file_read_data(
     core: &CoreState,
     scope: FileScope,
     message: &PeerMessage,
-) -> Result<(), InvalidFileMessage> {
+) -> crate::error::Result<()> {
     let Some(([stream], bytes)) = decode_file_message(message.payload()) else {
-        return Err(InvalidFileMessage);
+        return Err(ClientError::FileMessageInvalid.into());
     };
     let stream = FileStream(stream);
     let Some(key) = ClientFiles::new(core).key_for_stream(scope, stream) else {
@@ -1124,13 +1114,13 @@ pub fn file_read_data(
     }
     Ok(())
 }
-pub fn file_read_done(
+pub(crate) fn file_read_done(
     core: &CoreState,
     scope: FileScope,
     message: &PeerMessage,
-) -> Result<(), InvalidFileMessage> {
+) -> crate::error::Result<()> {
     let Some((stream, result)) = decode_file_result(message.payload()) else {
-        return Err(InvalidFileMessage);
+        return Err(ClientError::FileMessageInvalid.into());
     };
     let Some(key) = ClientFiles::new(core).key_for_stream(scope, stream) else {
         return Ok(());
@@ -1357,6 +1347,44 @@ pub(crate) fn file_dispatch(driver: &mut crate::app::driver::RoleDriver, remaini
 
 #[cfg(test)]
 mod tests {
+
+    mod messages {
+        use super::super::*;
+        use crate::error::{Code, Message};
+        use crate::ipc::owned::PeerMessageHeader;
+
+        /// Given truncated file frames, when dispatched, then all four entry points reject them.
+        #[test]
+        fn malformed_payloads_rejected() {
+            let core = crate::app::core::test_support::test_core();
+            for length in 0..WIRE_INT_SIZE * 2 {
+                let message = PeerMessage::new(
+                    PeerMessageHeader {
+                        message_type: 0,
+                        encoded_len: 0,
+                        peer_id: 8,
+                        process_id: 0,
+                    },
+                    &vec![0; length],
+                    None,
+                );
+                for result in [
+                    file_write_ready(&core, FileScope::Role, &message),
+                    file_write_done(&core, FileScope::Role, &message),
+                    file_read_done(&core, FileScope::Role, &message),
+                ] {
+                    let error = result.unwrap_err();
+                    assert!(matches!(error.code(), Code::Client(ClientError::FileMessageInvalid)));
+                    assert_eq!(error.message(), b"invalid client file message");
+                }
+                if length < WIRE_INT_SIZE {
+                    let error = file_read_data(&core, FileScope::Role, &message).unwrap_err();
+                    assert!(matches!(error.code(), Code::Client(ClientError::FileMessageInvalid)));
+                    assert_eq!(error.message(), b"invalid client file message");
+                }
+            }
+        }
+    }
 
     mod open_targets {
         use super::super::*;
@@ -1631,7 +1659,7 @@ mod tests {
 
         /// Given a file without a process or peer, when sent, then absence reaches the caller as an error.
         #[test]
-        fn missing_peer_is_reported_without_a_process_borrow() {
+        fn missing_peer_rejected() {
             // Given
             let core = crate::app::core::test_support::test_core();
             let key = core.with_registry_mut(|registry| {
@@ -1645,7 +1673,10 @@ mod tests {
             });
 
             // When / Then
-            assert_eq!(ClientFiles::new(&core).send(key, MessageType::MSG_READ, &[]), Err(()));
+            assert_eq!(
+                ClientFiles::new(&core).send(key, MessageType::MSG_READ, &[]),
+                Err(client_files::FileSendFailed)
+            );
         }
     }
 

@@ -7,10 +7,11 @@ use smallvec::SmallVec;
 
 use crate::app::core::CoreState;
 use crate::command::arguments::Args;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::{CmdCtx, QueueItemId};
 use crate::command::command_queues::CommandQueues;
 use crate::command::wait_channels::WaitChannels;
+use crate::error::{CommandError, Error, EventsError};
 use crate::format::{FormatFlags, FormatTag, FormatTree, format_true};
 
 use crate::events::hooks::hooks_valid_event_name;
@@ -201,16 +202,17 @@ impl WaitForState {
         })
     }
 
-    pub(super) fn unlock(&mut self, name: &[u8]) -> Result<Option<QueueItemId>, ChannelNotLocked> {
+    pub(super) fn unlock(&mut self, name: &[u8]) -> crate::error::Result<Option<QueueItemId>> {
         let Some(channel) = self
             .channels
             .get_mut::<[u8]>(name)
+            .filter(|channel| channel.locked)
         else {
-            return Err(ChannelNotLocked);
+            let error = Error::from(CommandError::WaitChannelNotLocked {
+                name: BString::from(name),
+            });
+            return Err(error);
         };
-        if !channel.locked {
-            return Err(ChannelNotLocked);
-        }
         if let Some(item) = channel
             .lockers
             .pop_front()
@@ -281,17 +283,6 @@ impl WaitForState {
             .remove::<[u8]>(name);
     }
 }
-
-#[derive(Debug)]
-pub(crate) struct ChannelNotLocked;
-
-impl std::fmt::Display for ChannelNotLocked {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("channel not locked")
-    }
-}
-
-impl std::error::Error for ChannelNotLocked {}
 
 use crate::command::cmd::CmdEntryFlags;
 pub static CMD_WAIT_FOR_ENTRY: CommandEntry = CommandEntry {
@@ -389,11 +380,11 @@ fn cmd_wait_for_event_cb(context: &EventContext<'_>, item: QueueItemId) {
 fn cmd_wait_for_event(ctx: &CmdCtx<'_, '_>, name: &[u8], arguments: &Args) -> CmdResult {
     let filter = arguments.get(b'F');
     if !hooks_valid_event_name(name) {
-        ctx.error_fmt(|message| {
-            message.bytes(b"invalid event: ");
-            message.bytes(name);
+        let error = Error::from(EventsError::EventInvalid {
+            name: BString::from(name),
         });
-        return Err(CmdError);
+        ctx.report(&error);
+        return Err(error);
     }
     if arguments.flag_count(b'l') != 0 {
         return cmd_wait_for_event_list(ctx, name);
@@ -401,12 +392,11 @@ fn cmd_wait_for_event(ctx: &CmdCtx<'_, '_>, name: &[u8], arguments: &Args) -> Cm
     if arguments.flag_count(b'w') != 0 {
         return cmd_wait_for_event_wake(ctx, name, arguments);
     }
-    if ctx
-        .client_key()
-        .is_none()
-    {
-        ctx.error_fmt(|message| message.bytes(b"not able to wait"));
-        return Err(CmdError);
+    let client = ctx.client_key();
+    if client.is_none() {
+        let error = Error::from(CommandError::WaitChannelWaitUnavailable);
+        ctx.report(&error);
+        return Err(error);
     }
     let owned_name = BString::from(name);
     let filter = filter.map(|filter| {
@@ -461,12 +451,11 @@ fn cmd_wait_for_event_wake(ctx: &CmdCtx<'_, '_>, name: &[u8], arguments: &Args) 
             return Ok(CmdFlow::Normal);
         }
     }
-    ctx.error_fmt(|message| {
-        message.bytes(b"waiter ");
-        message.bytes(client_name);
-        message.bytes(b" not found");
+    let error = Error::from(CommandError::WaitChannelWaiterMissing {
+        name: BString::from(client_name),
     });
-    Err(CmdError)
+    ctx.report(&error);
+    Err(error)
 }
 fn cmd_wait_for_list(ctx: &CmdCtx<'_, '_>, name: &[u8]) -> CmdResult {
     let items = ctx
@@ -506,12 +495,11 @@ fn cmd_wait_for_signal(ctx: &CmdCtx<'_, '_>, name: &[u8]) -> CmdResult {
 }
 
 fn cmd_wait_for_wait(ctx: &CmdCtx<'_, '_>, name: &[u8]) -> CmdResult {
-    if ctx
-        .client_key()
-        .is_none()
-    {
-        ctx.error_fmt(|message| message.bytes(b"not able to wait"));
-        return Err(CmdError);
+    let client = ctx.client_key();
+    if client.is_none() {
+        let error = Error::from(CommandError::WaitChannelWaitUnavailable);
+        ctx.report(&error);
+        return Err(error);
     }
     Ok(ctx
         .core()
@@ -519,12 +507,11 @@ fn cmd_wait_for_wait(ctx: &CmdCtx<'_, '_>, name: &[u8]) -> CmdResult {
 }
 
 fn cmd_wait_for_lock(ctx: &CmdCtx<'_, '_>, name: &[u8]) -> CmdResult {
-    if ctx
-        .client_key()
-        .is_none()
-    {
-        ctx.error_fmt(|message| message.bytes(b"not able to lock"));
-        return Err(CmdError);
+    let client = ctx.client_key();
+    if client.is_none() {
+        let error = Error::from(CommandError::WaitChannelLockUnavailable);
+        ctx.report(&error);
+        return Err(error);
     }
     Ok(ctx
         .core()
@@ -532,16 +519,9 @@ fn cmd_wait_for_lock(ctx: &CmdCtx<'_, '_>, name: &[u8]) -> CmdResult {
 }
 
 fn cmd_wait_for_unlock(ctx: &CmdCtx<'_, '_>, name: &[u8]) -> CmdResult {
-    if WaitChannels::new(ctx.core())
-        .unlock(name)
-        .is_err()
-    {
-        ctx.error_fmt(|message| {
-            message.bytes(b"channel ");
-            message.bytes(name);
-            message.bytes(b" not locked");
-        });
-        return Err(CmdError);
+    if let Err(error) = WaitChannels::new(ctx.core()).unlock(name) {
+        ctx.report(&error);
+        return Err(error);
     }
     Ok(CmdFlow::Normal)
 }
@@ -550,6 +530,7 @@ fn cmd_wait_for_unlock(ctx: &CmdCtx<'_, '_>, name: &[u8]) -> CmdResult {
 mod tests {
     use super::*;
     use crate::command::cmd_queue::test_support::{completed_item, completed_items};
+    use crate::error::Message;
 
     mod waiter_names {
         use super::*;
@@ -727,7 +708,7 @@ mod tests {
 
         /// Given a held lock and two lockers, when unlocked repeatedly, then ownership transfers in FIFO order.
         #[test]
-        fn unlock_transfers_ownership_without_releasing_the_lock() {
+        fn lockers_take_fifo_ownership() {
             // Given
             let mut state = WaitForState::default();
             let [first, second, owner] = completed_items();
@@ -761,8 +742,8 @@ mod tests {
                 state
                     .unlock(b"lock")
                     .unwrap_err()
-                    .to_string(),
-                "channel not locked"
+                    .message(),
+                b"channel lock not locked"
             );
         }
     }

@@ -1,3 +1,4 @@
+use crate::error::ConfigError;
 use crate::geometry::Size;
 use crate::platform::fnmatch;
 use bstr::BString;
@@ -75,14 +76,15 @@ pub(crate) fn has_pending_data(fd: BorrowedFd<'_>) -> bool {
     rustix::io::ioctl_fionread(fd).is_ok_and(|bytes| bytes > 0)
 }
 
-pub(crate) enum GlobError {
-    NoMatch,
-}
-
 /// Expands path segments with glob flags=0 semantics, but orders the resulting paths by bytes.
-pub(crate) fn glob_matches(pattern: &[u8]) -> Result<Vec<BString>, GlobError> {
+/// `path` is the original source-file argument, before quoting or joining the cwd.
+pub(crate) fn glob_matches(pattern: &[u8], path: &[u8]) -> crate::error::Result<Vec<BString>> {
     if pattern.is_empty() {
-        return Err(GlobError::NoMatch);
+        return Err(ConfigError::ConfigFilePatternUnmatched {
+            path: BString::from(path),
+            source: rustix::io::Errno::NOENT.into(),
+        }
+        .into());
     }
     let mut paths = vec![BString::default()];
     let mut last_segment_is_pattern = false;
@@ -103,7 +105,11 @@ pub(crate) fn glob_matches(pattern: &[u8]) -> Result<Vec<BString>, GlobError> {
             last_segment_is_pattern = true;
         }
         if paths.is_empty() {
-            return Err(GlobError::NoMatch);
+            return Err(ConfigError::ConfigFilePatternUnmatched {
+                path: BString::from(path),
+                source: rustix::io::Errno::NOENT.into(),
+            }
+            .into());
         }
     }
 
@@ -127,7 +133,11 @@ pub(crate) fn glob_matches(pattern: &[u8]) -> Result<Vec<BString>, GlobError> {
         });
     }
     if paths.is_empty() {
-        return Err(GlobError::NoMatch);
+        return Err(ConfigError::ConfigFilePatternUnmatched {
+            path: BString::from(path),
+            source: rustix::io::Errno::NOENT.into(),
+        }
+        .into());
     }
     paths.sort_unstable();
     Ok(paths)
@@ -264,8 +274,8 @@ mod tests {
                 )
             }
 
-            fn expand(&self, pattern: &[u8]) -> Result<Vec<BString>, GlobError> {
-                glob_matches(&self.path(pattern))
+            fn expand(&self, pattern: &[u8]) -> crate::error::Result<Vec<BString>> {
+                glob_matches(&self.path(pattern), pattern)
             }
 
             fn expect_paths(&self, pattern: &[u8], names: &[&[u8]]) {
@@ -296,7 +306,11 @@ mod tests {
             files.expect_paths(b".*.conf", &[b".hidden.conf"]);
             files.expect_paths(b"\\.hidden.conf", &[b".hidden.conf"]);
             files.expect_paths(b".*", &[b".", b"..", b".hidden.conf"]);
-            assert!(matches!(files.expand(b"[.]hidden.conf"), Err(GlobError::NoMatch)));
+            assert!(
+                files
+                    .expand(b"[.]hidden.conf")
+                    .is_err()
+            );
         }
 
         /// Given nested directories, a hidden directory and a file, when expanded, then traversal stays by segment.
@@ -315,7 +329,11 @@ mod tests {
             // When / Then
             files.expect_paths(b"*/inner/*.conf", &[b"a/inner/a.conf", b"link/inner/a.conf", b"z/inner/b.conf"]);
             files.expect_paths(b".*/inner/*.conf", &[b".hidden/inner/c.conf"]);
-            assert!(matches!(files.expand(b"file/*.conf"), Err(GlobError::NoMatch)));
+            assert!(
+                files
+                    .expand(b"file/*.conf")
+                    .is_err()
+            );
         }
 
         /// Given literal metacharacters and incomplete brackets, when quoted or unmatched, then names stay literal.
@@ -370,7 +388,7 @@ mod tests {
             let files = Files::new("growth", &name_views);
             // When / Then
             files.expect_paths(b"dir-*/*.conf", &name_views);
-            assert!(matches!(glob_matches(b""), Err(GlobError::NoMatch)));
+            assert!(glob_matches(b"", b"").is_err());
         }
 
         /// Given literal files, dangling links and directories, when globbed, then libc's slash handling is retained.
@@ -391,8 +409,16 @@ mod tests {
             files.expect_paths(b"d*/", &[b"dir/"]);
             files.expect_paths(b"dir/", &[b"dir/"]);
             files.expect_paths(b"dir/a.conf/", &[b"dir/a.conf"]);
-            assert!(matches!(files.expand(b"missing"), Err(GlobError::NoMatch)));
-            assert!(matches!(files.expand(b"missing*"), Err(GlobError::NoMatch)));
+            assert!(
+                files
+                    .expand(b"missing")
+                    .is_err()
+            );
+            assert!(
+                files
+                    .expand(b"missing*")
+                    .is_err()
+            );
         }
 
         /// Given names with shell expansion syntax, when globbed, then neither braces nor tilde are expanded.
@@ -403,7 +429,11 @@ mod tests {
             // When / Then
             files.expect_paths(b"{a,b}.conf", &[b"{a,b}.conf"]);
             files.expect_paths(b"~.conf", &[b"~.conf"]);
-            assert!(matches!(files.expand(b"{a,z}.conf"), Err(GlobError::NoMatch)));
+            assert!(
+                files
+                    .expand(b"{a,z}.conf")
+                    .is_err()
+            );
         }
 
         /// Given readable and unreadable directories, when expanded without GLOB_ERR, then failures are skipped.
@@ -428,7 +458,7 @@ mod tests {
             // Then
             assert_eq!(denied, Some(std::io::ErrorKind::PermissionDenied), "fixture must deny directory reads");
             assert_eq!(actual.ok(), Some(vec![files.path(b"readable/b.conf")]));
-            assert!(matches!(no_match, Err(GlobError::NoMatch)));
+            assert!(no_match.is_err());
         }
     }
 

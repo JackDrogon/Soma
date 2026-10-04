@@ -1,9 +1,8 @@
-# Accepted OS-boundary census: 20 real production lines plus tmux's "unsafe permissions" error text.
-# Test-only OS calls account for 12 lines. Per-file ceilings may decrease, never increase.
+# Accepted OS-boundary census: 20 real production lines (string literals such as tmux's "unsafe permissions"
+# error text are not counted). Test-only OS calls account for 12 lines. Per-file ceilings may decrease, never increase.
 production	src/app/client.rs	2
 production	src/app/endpoint.rs	1
 production	src/app/server.rs	1
-production	src/app/tmux.rs	1
 production	src/command/cmd_pipe_pane.rs	1
 production	src/mux/spawn.rs	2
 production	src/platform/account.rs	1

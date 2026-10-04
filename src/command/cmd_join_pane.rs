@@ -2,6 +2,7 @@ use crate::app::core::CoreState;
 use crate::app::server_actions::ServerActions;
 use crate::command::arguments::parse_number;
 pub use crate::command::cmd_find::FindState;
+use crate::error::{CommandError, Error, MuxError, NumberArgument, NumberRefusal};
 use crate::events::{Events, Notification, NotificationData};
 use crate::mux::layout::{
     layout_assign_pane, layout_close_pane, layout_fix_panes, layout_get_tiled_cell, layout_insert_tile,
@@ -11,10 +12,11 @@ use crate::mux::spawn::SpawnFlags;
 use crate::mux::window::WindowRegistryMut;
 use crate::mux::window::{PaneFlags, WindowFlags, window_fire_pane_moved};
 use crate::terminal::tty_keys::MouseEvent;
+use bstr::BString;
 use std::{mem, ptr};
 
 use crate::command::arguments::Args;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
 use crate::command::target_finder::TargetFinder;
 use crate::config::options::{OptionOwner, number as option_number};
@@ -133,11 +135,11 @@ fn cmd_join_pane_place(ctx: &CmdCtx<'_, '_>, position: &[u8]) -> CmdResult {
         }
         _ if cmd_join_pane_position_z_order(ctx, position) => (geometry.xoff, geometry.yoff),
         _ => {
-            ctx.error_fmt(|message| {
-                message.bytes(b"unknown position: ");
-                message.bytes(position);
+            let error = Error::from(CommandError::ArgumentsPositionUnknown {
+                position: BString::from(position),
             });
-            return Err(CmdError);
+            ctx.report(&error);
+            return Err(error);
         }
     };
     if xoff != geometry.xoff || yoff != geometry.yoff {
@@ -269,12 +271,13 @@ fn cmd_join_pane_move(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> CmdResult {
     // This path is entered only for a floating pane, whose own border option applies.
     let lines =
         PaneBorderLines::from_option(option_number(core, OptionOwner::Pane(pane_key), b"pane-border-lines"));
-    let position_error = |error: &bstr::BStr| {
-        ctx.error_fmt(|message| {
-            message.bytes(b"position ");
-            message.bytes(error);
+    let position_error = |refusal: NumberRefusal| {
+        let error = Error::from(CommandError::ArgumentsNumber {
+            argument: NumberArgument::Position,
+            refusal,
         });
-        CmdError
+        ctx.report(&error);
+        error
     };
     if arguments.flag_count(b'X') != 0 {
         xoff = arguments
@@ -313,12 +316,13 @@ fn cmd_join_pane_move(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> CmdResult {
         let value = arguments
             .get(flag)
             .map_or(&b"1"[..], AsRef::as_ref);
-        let adjust = parse_number(value, i32::MIN.into(), i32::MAX.into()).map_err(|error| {
-            ctx.error_fmt(|message| {
-                message.bytes(b"offset ");
-                message.bytes(error);
+        let adjust = parse_number(value, i32::MIN.into(), i32::MAX.into()).map_err(|refusal| {
+            let error = Error::from(CommandError::ArgumentsNumber {
+                argument: NumberArgument::Offset,
+                refusal,
             });
-            CmdError
+            ctx.report(&error);
+            error
         })? as i32;
         if flag == b'U' {
             yoff -= adjust;
@@ -461,12 +465,13 @@ fn cmd_join_pane_mouse_move(core: &CoreState, client: crate::mux::model::ClientK
 fn cmd_join_pane_zindex(ctx: &CmdCtx<'_, '_>, value: &[u8]) -> CmdResult {
     let z = match parse_number(value, 0, u32::MAX.into()) {
         Ok(index) => index as u32,
-        Err(error) => {
-            ctx.error_fmt(|message| {
-                message.bytes(b"z-index ");
-                message.bytes(error);
+        Err(refusal) => {
+            let error = Error::from(CommandError::ArgumentsNumber {
+                argument: NumberArgument::ZIndex,
+                refusal,
             });
-            return Err(CmdError);
+            ctx.report(&error);
+            return Err(error);
         }
     };
     let window_key = ctx
@@ -557,12 +562,14 @@ fn cmd_join_pane_tile(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> CmdResult {
         )
     });
     if !floating {
-        ctx.error_fmt(|message| message.bytes(b"pane is not floating"));
-        return Err(CmdError);
+        let error = Error::from(MuxError::PaneNotFloating);
+        ctx.report(&error);
+        return Err(error);
     }
     if zoomed {
-        ctx.error_fmt(|message| message.bytes(b"can't tile a pane while window is zoomed"));
-        return Err(CmdError);
+        let error = Error::from(MuxError::LayoutTileZoomed);
+        ctx.report(&error);
+        return Err(error);
     }
     core.with_registry_mut(|registry| {
         registry
@@ -572,8 +579,9 @@ fn cmd_join_pane_tile(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> CmdResult {
             .set_floating_geometry(cell, geometry);
     });
     if !layout_insert_tile(core, window_key, cell) {
-        ctx.error_fmt(|message| message.bytes(b"no space for a new pane"));
-        return Err(CmdError);
+        let error = Error::from(MuxError::LayoutNoSpace);
+        ctx.report(&error);
+        return Err(error);
     }
     core.with_registry_mut(|registry| {
         let window = registry
@@ -651,8 +659,9 @@ fn cmd_join_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
                 pane.is_floating(window.layout())
             });
             if !floating {
-                ctx.error_fmt(|message| message.bytes(b"pane is not floating"));
-                return Err(CmdError);
+                let error = Error::from(MuxError::PaneNotFloating);
+                ctx.report(&error);
+                return Err(error);
             }
             actions.unzoom_window(destination_window);
             if let Some(position) = arguments.get(b'P') {
@@ -681,8 +690,9 @@ fn cmd_join_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
             || destination_window.modal_key() == Some(destination_pane)
     });
     if modal {
-        ctx.error_fmt(|message| message.bytes(b"pane is modal"));
-        return Err(CmdError);
+        let error = Error::from(MuxError::PaneModal);
+        ctx.report(&error);
+        return Err(error);
     }
     actions.unzoom_window(destination_window);
     actions.unzoom_window(source_window);
@@ -699,8 +709,9 @@ fn cmd_join_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         if floating {
             return cmd_join_pane_tile(ctx, arguments);
         }
-        ctx.error_fmt(|message| message.bytes(b"source and target panes must be different"));
-        return Err(CmdError);
+        let error = Error::from(MuxError::PaneSameTarget);
+        ctx.report(&error);
+        return Err(error);
     }
 
     let mut flags = SpawnFlags::empty();
@@ -717,12 +728,12 @@ fn cmd_join_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         match layout_get_tiled_cell(core, ctx.item_id(), arguments, destination_window, destination_pane, flags)
         {
             Ok(cell) => cell,
-            Err(error) => {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"size or position ");
-                    message.bytes(&error);
+            Err(cause) => {
+                let error = Error::from(CommandError::ArgumentsSizeOrPosition {
+                    cause: Box::new(cause),
                 });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         };
     layout_close_pane(core, source_pane);
@@ -834,4 +845,196 @@ fn cmd_join_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
     Events::new(core)
         .fire(Notification::WindowLayoutChanged(NotificationData::for_window(core, destination_window)));
     Ok(CmdFlow::Normal)
+}
+
+#[cfg(test)]
+mod tests {
+    mod command_errors {
+        use crate::app::core::CoreState;
+        use crate::app::driver::{RoleDriver, run_role};
+        use crate::app::server_actions::ServerActions;
+        use crate::command::arguments::ArgValue;
+        use crate::command::cmd::{CmdList, Command};
+        use crate::command::cmd_parse::CmdParseFlags;
+        use crate::command::cmd_queue::{cmdq_get_command, cmdq_next};
+        use crate::command::command_queues::CommandQueues;
+        use crate::geometry::Size;
+        use crate::mux::model::{PaneKey, WindowKey};
+        use crate::mux::spawn::SpawnFlags;
+
+        type Report<'a> = (&'a [&'a [u8]], Option<&'a [u8]>);
+
+        /// A linked single-pane window; argv keeps invalid UTF-8 intact through the real command queue.
+        fn check_reports(cases: &[Report<'_>], prepare: impl FnOnce(&CoreState, WindowKey, PaneKey)) {
+            run_role(|| async {
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let mut driver = RoleDriver::start(owner).unwrap();
+                crate::config::cfg::test_support::finish_loading(&mut driver.io_context());
+                let window = crate::command::test_support::window(
+                    &core,
+                    Size {
+                        width: 80,
+                        height: 24,
+                    },
+                );
+                let pane = core
+                    .panes()
+                    .add(window, None, 0, SpawnFlags::empty());
+                crate::mux::layout::layout_init(&core, window, pane);
+                let session = crate::app::server_client::test_support::session(&core, b"panes");
+                let link = core.with_registry_mut(|registry| {
+                    let link = registry
+                        .winlinks_mut()
+                        .add_winlink(session, 0)
+                        .unwrap();
+                    registry
+                        .session_mut(session)
+                        .unwrap()
+                        .set_current_key(Some(link));
+                    registry
+                        .window_mut(window)
+                        .unwrap()
+                        .set_active(Some(pane));
+                    link
+                });
+                core.windows()
+                    .set_link_window(link, window);
+                prepare(&core, window, pane);
+                for &(words, expected) in cases {
+                    let mut values = vec![
+                        ArgValue::String(words[0].into()),
+                        ArgValue::String("-t".into()),
+                        ArgValue::String("panes:0".into()),
+                    ];
+                    values.extend(
+                        words[1..]
+                            .iter()
+                            .map(|word| ArgValue::String((*word).into())),
+                    );
+                    let command = Command::parse(&values, None, 0, CmdParseFlags::empty())
+                        .unwrap_or_else(|_| panic!("invalid command fixture: {words:?}"));
+                    let mut list = CmdList::new(&core);
+                    list.append(command);
+                    CommandQueues::new(&core).append(None, cmdq_get_command(std::rc::Rc::new(list), None));
+                    let before = ServerActions::new(&core)
+                        .messages_newest_first()
+                        .len();
+
+                    // When
+                    cmdq_next(None, &mut driver.io_context());
+
+                    // Then
+                    let messages = ServerActions::new(&core).messages_newest_first();
+                    assert_eq!(messages.len(), before + 1 + usize::from(expected.is_some()), "{words:?}");
+                    if let Some(expected) = expected {
+                        assert_eq!(
+                            messages[0]
+                                .text
+                                .as_slice(),
+                            [b"message: ".as_slice(), expected].concat(),
+                            "{words:?}"
+                        );
+                    }
+                    let command_message = &messages[usize::from(expected.is_some())].text;
+                    assert!(command_message.starts_with(b"command: "), "{words:?}");
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Given tiled panes, when invalid commands run, then each refusal is reported once with its exact bytes.
+        #[test]
+        fn tiled_refusals_report_once() {
+            // Given
+            let cases: &[Report<'_>] = &[
+                (&[b"join-pane", b"-s", b"panes:0"], Some(b"source and target panes must be different")),
+                (&[b"move-pane", b"-P", b"centre"], Some(b"pane is not floating")),
+                (&[b"new-pane", b"-L", b"-O"], Some(b"modal pane must be floating")),
+                (&[b"split-window", b"-E", b"echo"], Some(b"command cannot be given for empty pane")),
+                (&[b"kill-pane", b"-f", b"1"], Some(b"-f only valid with -a")),
+                (&[b"list-panes", b"-O", b"unknown"], Some(b"invalid sort order")),
+                (&[b"select-pane", b"-l"], Some(b"no last pane")),
+                (&[b"break-pane", b"-n", b"bad.name-\xff"], Some(b"invalid window name: bad.name-\xff")),
+                (&[b"capture-pane", b"-a"], Some(b"no alternate screen")),
+            ];
+            // When / Then
+            check_reports(cases, |_, _, _| {});
+        }
+
+        /// Given floating panes, when position or directional swapping is invalid, then raw arguments and direction survive.
+        #[test]
+        fn floating_refusals_keep_arguments() {
+            // Given
+            let cases: &[Report<'_>] = &[
+                (&[b"move-pane", b"-P", b"unknown-\xff"], Some(b"unknown position: unknown-\xff")),
+                (&[b"swap-pane", b"-D"], Some(b"cannot swap down on floating pane")),
+                (&[b"swap-pane", b"-U"], Some(b"cannot swap up on floating pane")),
+                (&[b"break-pane", b"-W"], Some(b"pane is already floating")),
+            ];
+            // When / Then
+            check_reports(cases, |core, window, pane| {
+                core.with_registry_mut(|registry| {
+                    let pane = registry
+                        .pane(pane)
+                        .unwrap();
+                    let cell = pane
+                        .layout_cell()
+                        .unwrap();
+                    let window = registry
+                        .window_mut(window)
+                        .unwrap();
+                    window
+                        .layout_mut()
+                        .set_floating(cell, true);
+                });
+            });
+        }
+
+        /// Given a modal pane, when it is moved, broken or swapped, then the modal guard wins over later validation.
+        #[test]
+        fn modal_refusals_take_precedence() {
+            // Given
+            let cases: &[Report<'_>] = &[
+                (&[b"join-pane", b"-s", b"panes:0"], Some(b"pane is modal")),
+                (&[b"break-pane", b"-n", b"bad.name"], Some(b"pane is modal")),
+                (&[b"swap-pane", b"-D"], Some(b"pane is modal")),
+                (&[b"new-pane", b"-O"], Some(b"window already has a modal pane")),
+            ];
+            // When / Then
+            check_reports(cases, |core, window, pane| {
+                core.with_registry_mut(|registry| {
+                    registry
+                        .window_mut(window)
+                        .unwrap()
+                        .begin_modal(pane);
+                });
+            });
+        }
+
+        /// Given no alternate screen, when quiet capture runs, then it succeeds without reporting the missing screen.
+        #[test]
+        fn quiet_capture_stays_silent() {
+            // Given / When / Then
+            check_reports(&[(&[b"capture-pane", b"-a", b"-q"], None)], |_, _, _| {});
+        }
+
+        /// Given an exited pane, when pipe-pane runs, then the exit guard reports before preparing a pipe.
+        #[test]
+        fn exited_pipe_is_refused() {
+            // Given / When / Then
+            check_reports(&[(&[b"pipe-pane", b"cat"], Some(b"target pane has exited"))], |core, _, pane| {
+                core.with_registry_mut(|registry| {
+                    registry
+                        .pane_mut(pane)
+                        .unwrap()
+                        .record_exit_status(0);
+                });
+            });
+        }
+    }
 }

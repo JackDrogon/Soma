@@ -68,6 +68,6 @@
 - 默认 window 尺寸由 `default_window_size` 接收显式根与 session/window/client key 并返回 `WindowSize`；editor 完成由 pane key 取走状态，在 registry 借用结束后读取固定采样长度的原始字节并交付拥有型 `Vec<u8>`，失败仍交付空替换。
 - selection/group 的修改先提交 registry 状态、结束借用，再通知或刷新；group 移除通知仍在成员删除前构造，group sync 的 linked 通知仍先于 alert flags 复制。
 - 布局树由所属 window 独占：`window.layout_root()` 返回的 `LayoutNodeKey` 只能用于签发它的那棵 `LayoutTree`。布局变化后要让屏幕 scene 失效（`Window::bump_redraw_scene_generation`）。
-- 自定义布局入口显式接收 `&CoreState`：`layout_dump` 接收 window key 与 unzoomed 选择并返回 `Option<BString>`，先快照 pane 元数据，再在短独占借用内序列化；`layout_parse` 接收 window key 与原始字节并返回原错误文本。tile 移除/插入同样接收 window key，规则在树借用前计算一次，递归不再查询 registry。
-- pane 布局初始化、赋值、选择及 resize/spread 编排显式接收 `&CoreState` 和 registry key；先快照和提交几何，结束借用后再 resize 或投递通知。布局选择接收 `&Args` 并以 `Result` 返回原错误字节；清理 pane cell 的根借用沿 `Window::clear_layout` 显式传递。没有 layout cell 的 pane 必须在读取 `pane-border-status` 前跳过；浮动 resize 通过 `FloatingResizeError` 保留原错误文本。
+- 自定义布局入口显式接收 `&CoreState`：`layout_dump` 接收 window key 与 unzoomed 选择并返回 `Option<BString>`，先快照 pane 元数据，再在短独占借用内序列化；`layout_parse` 接收 window key 与原始字节并返回 `crate::error::Result`（`MuxError::Layout*`）。tile 移除/插入同样接收 window key，规则在树借用前计算一次，递归不再查询 registry。
+- pane 布局初始化、赋值、选择及 resize/spread 编排显式接收 `&CoreState` 和 registry key；先快照和提交几何，结束借用后再 resize 或投递通知。布局选择接收 `&Args` 并返回 `crate::error::Result`；清理 pane cell 的根借用沿 `Window::clear_layout` 显式传递。没有 layout cell 的 pane 必须在读取 `pane-border-status` 前跳过；浮动 resize 的拒绝是 `MuxError` 的 kind，前缀（`size `/`adjustment `）由命令层的 `CommandError` kind 加。
 - 生命周期与布局的真实 PTY 契约分别由 `tests/e2e/lifecycle-contracts.sh` 和 `tests/e2e/layout-contracts.sh`（`just layout-contracts`）覆盖；改 link/pin、kill、detach 或布局时先跑对应脚本。

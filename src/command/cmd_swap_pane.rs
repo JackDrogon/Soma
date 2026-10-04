@@ -1,6 +1,7 @@
 use crate::app::core::CoreState;
 use crate::app::server_actions::ServerActions;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{Error, MuxError};
 use crate::events::{Events, Notification, NotificationData};
 use crate::mux::layout::layout_fix_panes;
 use crate::mux::model::{PaneKey, WindowKey};
@@ -117,8 +118,9 @@ fn cmd_swap_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         )
     });
     if modal {
-        ctx.error_fmt(|message| message.bytes(b"pane is modal"));
-        return Err(CmdError);
+        let error = Error::from(MuxError::PaneModal);
+        ctx.report(&error);
+        return Err(error);
     }
     let actions = ServerActions::new(core);
     if core
@@ -139,14 +141,11 @@ fn cmd_swap_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
             pane.is_floating(window.layout())
         });
         if floating {
-            ctx.error_fmt(|message| {
-                message.bytes(if forward {
-                    b"cannot swap down on floating pane"
-                } else {
-                    b"cannot swap up on floating pane"
-                })
+            let error = Error::from(MuxError::PaneFloatingSwap {
+                down: forward,
             });
-            return Err(CmdError);
+            ctx.report(&error);
+            return Err(error);
         }
         source_window = destination_window;
         source_pane = tiled_neighbor(core, destination_window, destination_pane, forward);

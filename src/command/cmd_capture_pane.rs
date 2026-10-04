@@ -1,7 +1,8 @@
 use crate::app::core::CoreState;
 use crate::app::file::FileOutput;
 use crate::command::arguments::Args;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{ClientError, EmulatorError, Error, UiError};
 
 use crate::terminal::grid::{CellFlags, Grid, GridStringFlags, LineFlags};
 pub use crate::terminal::screen::Screen;
@@ -268,7 +269,7 @@ fn with_capture_mode_screen<R>(core: &CoreState, mode_id: ModeId, read: impl FnO
     Some(read(&screen))
 }
 
-fn cmd_capture_pane_history(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> Option<Vec<u8>> {
+fn cmd_capture_pane_history(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> crate::error::Result<Option<Vec<u8>>> {
     let core = ctx.core();
     let target = ctx.target();
     let alternate = arguments.flag_count(b'a') != 0;
@@ -290,10 +291,11 @@ fn cmd_capture_pane_history(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> Option<Ve
     });
     let Some((mut mode_id, mut history_size, mut height, width)) = selection else {
         if arguments.flag_count(b'q') == 0 {
-            ctx.error_fmt(|message| message.bytes(b"no alternate screen"));
-            return None;
+            let error = Error::from(EmulatorError::ScreenAlternateMissing);
+            ctx.report(&error);
+            return Err(error);
         }
-        return Some(Vec::new());
+        return Ok(Some(Vec::new()));
     };
     if let Some(id) = mode_id {
         match with_capture_mode_screen(core, id, |screen| {
@@ -324,16 +326,16 @@ fn cmd_capture_pane_history(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> Option<Ve
 
     // Lines retain the pane's width; the hyperlink table belongs to the selected screen.
     if let Some(id) = mode_id {
-        return with_capture_mode_screen(core, id, |screen| {
+        return Ok(with_capture_mode_screen(core, id, |screen| {
             capture_history_lines(core, screen, false, width, top..=bottom, arguments)
-        });
+        }));
     }
-    Some(core.with_registry(|registry| {
+    Ok(Some(core.with_registry(|registry| {
         let pane = target
             .pane_in(registry)
             .expect("capture pane is live");
         capture_history_lines(core, pane.base(), alternate, width, top..=bottom, arguments)
-    }))
+    })))
 }
 
 fn capture_history_lines(
@@ -469,16 +471,16 @@ fn cmd_capture_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         })
         .expect("capture parser is registered")
     } else {
-        cmd_capture_pane_history(ctx, arguments).ok_or(CmdError)?
+        // The mode can exit while `-S`/`-E` expand; capture then fails without a message.
+        cmd_capture_pane_history(ctx, arguments)?.ok_or_else(|| Error::from(UiError::ModeInactive))?
     };
     if arguments.flag_count(b'p') == 0 {
         let name = arguments
             .get(b'b')
             .map(AsRef::as_ref);
         if let Err(error) = paste_set_bytes(core, buffer, name) {
-            let cause = error.message();
-            ctx.error_fmt(|message| message.bytes(&cause));
-            return Err(CmdError);
+            ctx.report(&error);
+            return Err(error);
         }
         return Ok(CmdFlow::Normal);
     }
@@ -506,8 +508,9 @@ fn cmd_capture_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
             .write_fmt(|line| line.bytes(&buffer));
     } else {
         if !can_print {
-            ctx.error_fmt(|message| message.bytes(b"can't write to client"));
-            return Err(CmdError);
+            let error = Error::from(ClientError::ConnectionWriteUnavailable);
+            ctx.report(&error);
+            return Err(error);
         }
         core.client_files()
             .print_file_bytes(client, FileOutput::Stdout, &buffer);

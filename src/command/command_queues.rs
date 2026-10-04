@@ -5,7 +5,7 @@ use crate::app::log::LogBytes;
 use crate::app::server_actions::ServerActions;
 use crate::app::server_client::{ClientFlags, ClientView};
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
-use crate::config::cfg::{ConfigState, cfg_add_cause};
+use crate::config::cfg::ConfigState;
 use crate::config::key_string::Key;
 use crate::mux::model::ClientKey;
 use crate::platform::account;
@@ -116,7 +116,7 @@ impl<'a> CommandQueues<'a> {
             message.bytes(text);
         };
         if !core.with_config_state(ConfigState::is_finished) {
-            cfg_add_cause(core, write_source);
+            core.with_config_state(|state| state.push_cause(build_bytes(write_source)));
             return;
         }
         ServerActions::new(core).add_message(|message| {
@@ -306,7 +306,7 @@ impl<'a> CommandQueues<'a> {
 
     /// Finishes deferred effects and drains the item's queue, including a lost client's retained queue.
     pub(crate) fn complete_pending(&self, item: QueueItemId, result: CmdResult, io: &mut IoContext<'_>) -> bool {
-        if result == Ok(CmdFlow::Wait) {
+        if matches!(result, Ok(CmdFlow::Wait)) {
             return false;
         }
         let core = self.core;
@@ -318,7 +318,7 @@ impl<'a> CommandQueues<'a> {
         // Keep the queue's client alive until draining ends, even when it has detached.
         self.retain_client(queue_client, 1);
         self.item(item)
-            .finish_command(result, completion.client(), false);
+            .finish_command(&result, completion.client(), false);
         if result.is_err() {
             drop(commands.remove_group(item));
         }

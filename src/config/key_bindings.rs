@@ -2,10 +2,11 @@ use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::app::server_client::ClientView;
 pub use crate::app::server_client::KeyEvent;
-use crate::command::cmd::{CmdEntryFlags, CmdError, CmdFlow, CmdList, CmdListPrint, CmdResult};
+use crate::command::cmd::{CmdEntryFlags, CmdFlow, CmdList, CmdListPrint, CmdResult};
 pub use crate::command::cmd_find::FindState;
 use crate::command::cmd_queue::{QueueItemBatch, QueueItemId, QueueState, QueueStateFlags, cmdq_get_command};
 pub use crate::config::key_string::Key;
+use crate::error::{ClientError, Error, Message};
 use crate::platform::bytes::c_string_bytes;
 use crate::terminal::utf8::Utf8State;
 use bstr::{BStr, BString};
@@ -720,14 +721,7 @@ pub fn key_bindings_init(core: &crate::app::core::CoreState) {
         let list = match CmdList::parse(core, binding.to_bytes(), None) {
             Ok(list) => list,
             Err(error) => {
-                crate::log_debug!(
-                    "{}",
-                    LogBytes(
-                        error
-                            .message()
-                            .to_bytes()
-                    )
-                );
+                crate::log_debug!("{}", LogBytes(&error.message()));
                 crate::fatalx!("bad default key: {}", LogBytes(binding.to_bytes()));
             }
         };
@@ -751,11 +745,12 @@ pub fn key_bindings_init(core: &crate::app::core::CoreState) {
         );
 }
 fn key_bindings_read_only(item: QueueItemId, io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
+    let error = Error::from(ClientError::ConnectionReadOnly);
     io.core()
         .command_queues()
         .item(item)
-        .error_fmt(|message| message.bytes(b"client is read-only"));
-    Err(CmdError)
+        .report(&error);
+    Err(error)
 }
 /// Queues `binding`'s commands for `client`, after `item` when there is one.
 /// A read-only client gets an error instead, unless every command is allowed

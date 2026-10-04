@@ -7,9 +7,10 @@ use crate::terminal::tty::{TtyClient, TtyViewport};
 use crate::terminal::tty_keys::tty_keys_colours;
 
 use crate::command::arguments::{Args, parse_number};
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
 use crate::control::ControlWindowSize;
+use crate::error::{ClientError, CommandError, Error, NumberArgument};
 use crate::events::monitor::monitor_parse;
 use crate::geometry::Size;
 use crate::mux::PaneId;
@@ -124,8 +125,9 @@ fn apply_control_size(arguments: &Args, ctx: &CmdCtx<'_, '_>) -> CmdResult {
         .get(b'C')
         .expect("the -C flag requires a value");
     let Some(update) = parse_control_size(value) else {
-        ctx.error_fmt(|message| message.bytes(b"bad size argument"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsSizeInvalid);
+        ctx.report(&error);
+        return Err(error);
     };
     let size = match update {
         ControlSizeUpdate::Window(_, size) => size,
@@ -135,8 +137,9 @@ fn apply_control_size(arguments: &Args, ctx: &CmdCtx<'_, '_>) -> CmdResult {
         && (!(WINDOW_MINIMUM..=WINDOW_MAXIMUM).contains(&size.width)
             || !(WINDOW_MINIMUM..=WINDOW_MAXIMUM).contains(&size.height))
     {
-        ctx.error_fmt(|message| message.bytes(b"size too small or too big"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsSizeOutOfRange);
+        ctx.report(&error);
+        return Err(error);
     }
     let core = ctx.core();
     let (target_client, _) = core
@@ -280,12 +283,13 @@ fn cmd_refresh_client_exec(command: &Command, ctx: &mut crate::command::cmd_queu
                 .expect("the argument count was checked");
             match parse_number(adjustment, 1, i64::from(i32::MAX)) {
                 Ok(adjustment) => adjustment as u32,
-                Err(cause) => {
-                    ctx.error_fmt(|message| {
-                        message.bytes(b"adjustment ");
-                        message.bytes(cause);
+                Err(refusal) => {
+                    let error = Error::from(CommandError::ArgumentsNumber {
+                        argument: NumberArgument::Adjustment,
+                        refusal,
                     });
-                    return Err(CmdError);
+                    ctx.report(&error);
+                    return Err(error);
                 }
             }
         };
@@ -381,8 +385,9 @@ fn cmd_refresh_client_exec(command: &Command, ctx: &mut crate::command::cmd_queu
             .flags()
             .contains(crate::app::server_client::ClientFlags::CONTROL)
     }) {
-        ctx.error_fmt(|message| message.bytes(b"not a control client"));
-        return Err(CmdError);
+        let error = Error::from(ClientError::ConnectionControlRequired);
+        ctx.report(&error);
+        return Err(error);
     }
     if !has(b'A') && !has(b'B') {
         let result = apply_control_size(arguments, ctx);

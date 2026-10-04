@@ -1,11 +1,12 @@
 use super::*;
 
 fn server_client_read_only(item: QueueItemId, io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
+    let error = Error::from(ClientError::ConnectionReadOnly);
     io.core()
         .command_queues()
         .item(item)
-        .error_fmt(|message| message.bytes(b"client is read-only"));
-    Err(CmdError)
+        .report(&error);
+    Err(error)
 }
 
 fn server_client_default_command(item: QueueItemId, io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
@@ -86,9 +87,12 @@ pub(super) fn server_client_dispatch_command(
 
     let command = match CommandMessage::decode(message) {
         Ok(command) => command,
-        Err(CommandMessageDecodeError::InvalidPayload) => return Err(InvalidClientMessage),
-        Err(CommandMessageDecodeError::InvalidArguments(_)) => {
-            ClientView::new(core, client).queue_command_error(b"command too long");
+        Err(error) if matches!(error.code(), Code::Ipc(IpcError::CommandPayloadInvalid)) => {
+            return Err(IpcError::ClientMessageInvalid.into());
+        }
+        Err(_) => {
+            let error = Error::from(ClientError::ConnectionCommandTooLong);
+            ClientView::new(core, client).queue_command_error(error);
             return Ok(());
         }
     };
@@ -110,11 +114,7 @@ pub(super) fn server_client_dispatch_command(
         let list = match cmd_parse_from_arguments(core, &values, None) {
             Ok(list) => list,
             Err(error) => {
-                ClientView::new(core, client).queue_command_error(
-                    error
-                        .message()
-                        .to_bytes(),
-                );
+                ClientView::new(core, client).queue_command_error(error);
                 return Ok(());
             }
         };
@@ -139,7 +139,50 @@ mod tests {
     mod command_errors {
         use super::*;
 
-        /// Given two clients, when a byte error is queued for one, then only that client exits.
+        /// Given a read-only command callback, when its queue runs, then it reports once and fails.
+        #[test]
+        fn read_only_failure_reported() {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                crate::command::test_support::initialize_options(&core);
+                let client = crate::control::test_support::queued_client(&core);
+                core.with_registry_mut(|registry| {
+                    registry
+                        .client_mut(client)
+                        .unwrap()
+                        .apply_flags(ClientFlags::CONTROL, ClientFlags::empty());
+                });
+                core.command_queues()
+                    .append(
+                        Some(client),
+                        QueueItemBatch::callback(b"server_client_read_only", server_client_read_only),
+                    );
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+
+                // When
+                assert_eq!(crate::command::cmd_queue::cmdq_next(Some(client), &mut driver.io_context()), 1);
+
+                // Then
+                let replies = crate::control::test_support::replies(&core, client);
+                assert_eq!(
+                    replies
+                        .iter()
+                        .filter(|line| line.as_slice() == b"client is read-only")
+                        .count(),
+                    1,
+                    "{replies:?}"
+                );
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Given two clients, when an error is queued for one, then only that client exits.
         #[test]
         fn an_error_exits_only_its_command_client() {
             // Given
@@ -155,7 +198,8 @@ mod tests {
             let other = test_support::register_test_client(&core, b"other");
 
             // When
-            ClientView::new(&core, failed).queue_command_error(b"invalid-\xff");
+            ClientView::new(&core, failed)
+                .queue_command_error(Error::from(ClientError::ConnectionCommandTooLong));
 
             // Then
             assert!(ClientView::new(&core, failed).read(|client| {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::{Error, Message, Result, UiError};
 
 /// Option rows are assembled from owned snapshots, with no store borrow across expansion.
 pub(super) struct CustomizeOptions<'a> {
@@ -42,7 +43,7 @@ pub(super) fn window_customize_store_option(
     name_bytes: &[u8],
     array_key: Option<&[u8]>,
     value: &[u8],
-) -> Option<Result<(), OptionError>> {
+) -> Option<Result<()>> {
     let source = window_customize_resolve_owner_option(core, owner, name_bytes, array_key)?;
     let definition = source.definition;
     let is_array = definition.is_some_and(|definition| {
@@ -52,7 +53,7 @@ pub(super) fn window_customize_store_option(
     });
     let kind = definition.map_or(OptionKind::String, |definition| definition.kind);
     let command = if !is_array && kind == OptionKind::Command {
-        match CmdList::parse(core, value, None).map_err(OptionError::from) {
+        match CmdList::parse(core, value, None) {
             Ok(command) => Some(command),
             Err(error) => return Some(Err(error)),
         }
@@ -670,10 +671,8 @@ pub(super) fn window_customize_set_option_callback(
     PromptResult::PROMPT_CLOSE
 }
 /// Why an edit was refused, as the status line shows it: first letter capitalised.
-fn option_error_text(error: &OptionError) -> Vec<u8> {
-    let mut text = error
-        .message()
-        .to_vec();
+fn option_error_text(error: &Error) -> Vec<u8> {
+    let mut text = error.message();
     // tmux insists on a UTF-8 locale, where C toupper() changes only ASCII bytes.
     if let Some(first) = text.first_mut() {
         first.make_ascii_uppercase();
@@ -707,7 +706,8 @@ pub(super) fn window_customize_add_option_callback(
         value = &value[1..];
     }
     if name_length == 0 || value.is_empty() {
-        status_message_plain(core, client, |message| message.bytes(b"User option must be @name value"));
+        let error = Error::from(UiError::ModeUserOptionIncomplete);
+        status_message_plain(core, client, |message| message.bytes(&error.message()));
         return PromptResult::PROMPT_CLOSE;
     }
     let matched = OptionName::resolve(&input[..name_length]);
@@ -722,16 +722,10 @@ pub(super) fn window_customize_add_option_callback(
             name.name()
         }
         _ => {
-            let what: &[u8] = if item.option_type == CustomizeOptionKind::Hooks {
-                b"hook"
-            } else {
-                b"option"
-            };
-            status_message_plain(core, client, |message| {
-                message.bytes(b"User ");
-                message.bytes(what);
-                message.bytes(b" name must start with @");
+            let error = Error::from(UiError::ModeUserNameInvalid {
+                hook: item.option_type == CustomizeOptionKind::Hooks,
             });
+            status_message_plain(core, client, |message| message.bytes(&error.message()));
             return PromptResult::PROMPT_CLOSE;
         }
     };

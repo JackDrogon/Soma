@@ -1,8 +1,8 @@
 use crate::app::core::CoreState;
 use crate::command::cmd_find::FindFlags;
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_parse::ParseError;
 use crate::command::cmd_queue::{QueueItemId, QueueState, QueueStateFlags, cmdq_get_command};
+use crate::error::Message;
 use crate::events::hook_actions::{HookAction, HookActions};
 use crate::events::payload::{Notification, NotificationData};
 use crate::events::{EventContext, EventSinkKey, Events, events_own};
@@ -210,7 +210,7 @@ impl HookData<'_> {
         target: &FindState,
         formats: &FormatTree,
         value: &[u8],
-    ) -> Result<Rc<CmdList>, ParseError> {
+    ) -> crate::error::Result<Rc<CmdList>> {
         if !self.expand {
             return CmdList::parse(self.core, value, None);
         }
@@ -331,12 +331,10 @@ impl HookData<'_> {
         state.add_formats(formats);
         for action in actions {
             match action {
-                Ok(command) => item = Some(self.insert_one(item, command, &state)),
-                Err(value) => match self.parse_command(&target, formats, &value) {
+                HookAction::Command(command) => item = Some(self.insert_one(item, command, &state)),
+                HookAction::Unparsed(value) => match self.parse_command(&target, formats, &value) {
                     Ok(command) => item = Some(self.insert_one(item, command, &state)),
                     Err(error) => {
-                        let error = error.message();
-                        let error = error.to_bytes();
                         if self
                             .name
                             .first()
@@ -345,7 +343,7 @@ impl HookData<'_> {
                             crate::log_debug!(
                                 "hooks_insert: can't parse hook {}: {}",
                                 LogBytes::new(self.name),
-                                LogBytes::new(error),
+                                LogBytes::new(&error.message()),
                             );
                         } else {
                             match item {
@@ -353,11 +351,11 @@ impl HookData<'_> {
                                     .core
                                     .command_queues()
                                     .item(item)
-                                    .error_fmt(|message| message.bytes(error)),
+                                    .report(&error),
                                 None => self
                                     .core
                                     .command_queues()
-                                    .report_queue_error(|message| message.bytes(error)),
+                                    .report_queue_error(|message| message.bytes(&error.message())),
                             }
                         }
                     }

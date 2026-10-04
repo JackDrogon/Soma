@@ -1,9 +1,10 @@
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::command::cmd::{CmdList, CmdListPrint, Command, log_argv_bytes, template_replace};
-use crate::command::cmd_parse::{CommandParseInput, ParseError};
+use crate::command::cmd_parse::CommandParseInput;
 use crate::command::cmd_queue::{QueueItemHandle, QueueItemId, RetainedClient};
 use crate::command::command_queues::CommandQueues;
+use crate::error::{CommandError, NumberRefusal};
 
 use crate::platform::bytes::{ByteWriter, build_bytes, c_string_bytes};
 use crate::platform::compat::strtonum::{StrtonumError, strtonum};
@@ -86,14 +87,20 @@ impl ArgValue {
     }
 
     /// Checks the command's positional kind before copying the parser-owned value.
-    fn parsed_as(&self, kind: ArgumentParseKind, number: usize) -> Result<Self, ArgsError> {
+    fn parsed_as(&self, kind: ArgumentParseKind, number: usize) -> crate::error::Result<Self> {
         match kind {
             ArgumentParseKind::ARGS_PARSE_INVALID => crate::fatalx!("unexpected argument type"),
             ArgumentParseKind::ARGS_PARSE_STRING if !matches!(self, Self::String(_)) => {
-                Err(ArgsError::Cause(format!("argument {number} must be \"string\"").into_bytes()))
+                Err(CommandError::ArgumentsStringRequired {
+                    position: number,
+                }
+                .into())
             }
             ArgumentParseKind::ARGS_PARSE_COMMANDS if !matches!(self, Self::Commands { .. }) => {
-                Err(ArgsError::Cause(format!("argument {number} must be {{ commands }}").into_bytes()))
+                Err(CommandError::ArgumentsCommandsRequired {
+                    position: number,
+                }
+                .into())
             }
             ArgumentParseKind::ARGS_PARSE_STRING
             | ArgumentParseKind::ARGS_PARSE_COMMANDS
@@ -285,7 +292,7 @@ impl ArgumentParseKind {
     pub const ARGS_PARSE_COMMANDS_OR_STRING: Self = Self(2);
     pub const ARGS_PARSE_COMMANDS: Self = Self(3);
 }
-pub type ArgumentParseCallback = Option<fn(&Args, usize) -> Result<ArgumentParseKind, ArgsError>>;
+pub(crate) type ArgumentParseCallback = Option<fn(&Args, usize) -> crate::error::Result<ArgumentParseKind>>;
 #[derive(Copy, Clone)]
 pub struct ArgumentParseSpec {
     pub template: &'static CStr,
@@ -298,7 +305,7 @@ pub struct ArgumentParseSpec {
 
 impl ArgumentParseSpec {
     /// Reads the flag group at `*index`, if present, and advances past its value.
-    fn flags(&self, values: &[ArgValue], args: &mut Args, index: &mut usize) -> Result<FlagWord, ArgsError> {
+    fn flags(&self, values: &[ArgValue], args: &mut Args, index: &mut usize) -> crate::error::Result<FlagWord> {
         let ArgValue::String(word) = &values[*index] else {
             return Ok(FlagWord::End);
         };
@@ -321,17 +328,23 @@ impl ArgumentParseSpec {
             .skip(1)
         {
             if flag == b'?' {
-                return Err(ArgsError::Usage);
+                return Ok(FlagWord::Usage);
             }
             // C asked `isalnum`; see `looks_like_flag` for why ASCII is the same.
             if !flag.is_ascii_alphanumeric() {
-                return Err(flag_error(b"invalid flag ", flag, b""));
+                return Err(CommandError::ArgumentsFlagInvalid {
+                    flag,
+                }
+                .into());
             }
             let Some(found) = template
                 .iter()
                 .position(|&candidate| candidate == flag)
             else {
-                return Err(flag_error(b"unknown flag ", flag, b""));
+                return Err(CommandError::ArgumentsFlagUnknown {
+                    flag,
+                }
+                .into());
             };
             // In the template, `x:` takes a value and `x::` takes an optional one.
             if template.get(found + 1) != Some(&b':') {
@@ -348,7 +361,7 @@ impl ArgumentParseSpec {
     }
 
     /// Returns the kind accepted at positional `index`, preserving the callback's refusal reason.
-    fn callback_type(&self, args: &Args, index: usize) -> Result<ArgumentParseKind, ArgsError> {
+    fn callback_type(&self, args: &Args, index: usize) -> crate::error::Result<ArgumentParseKind> {
         let Some(callback) = self.cb else {
             return Ok(ArgumentParseKind::ARGS_PARSE_STRING);
         };
@@ -357,27 +370,14 @@ impl ArgumentParseSpec {
 }
 use crate::platform::compat::vis::VisFlags;
 
-/// Why [`ArgumentParseSpec::parse`] refused a command's arguments.
-#[derive(Debug, PartialEq, Eq)]
-pub enum ArgsError {
-    /// The arguments do not fit the command; the caller shows its usage.
-    Usage,
-    /// The reason, as the bytes of the message.
-    Cause(Vec<u8>),
-}
-
-/// A refusal naming `flag`, spliced between `before` and `after`. The flag is
-/// its raw byte, as C's `%c` printed it.
-fn flag_error(before: &[u8], flag: u8, after: &[u8]) -> ArgsError {
-    ArgsError::Cause([before, b"-", &[flag], after].concat())
-}
-
 /// How far one argv word took the flag scan.
 enum FlagWord {
     /// A flag group; the scan goes on with the next word.
     Parsed,
     /// Not a flag group, or `--`: the positional arguments start here.
     End,
+    /// The caller supplies the command's canonical name and usage specification.
+    Usage,
 }
 
 /// Whether a word would be read as a flag rather than as an optional value:
@@ -405,7 +405,7 @@ impl Args {
         rest: &[u8],
         flag: u8,
         optional_argument: bool,
-    ) -> Result<(), ArgsError> {
+    ) -> crate::error::Result<()> {
         let value = if !rest.is_empty() {
             ArgValue::String(BString::from(rest))
         } else {
@@ -417,13 +417,21 @@ impl Args {
                 // Nothing follows, or an optional value would take the next flag.
                 Some(ArgValue::String(_)) | None => {
                     if !optional_argument {
-                        return Err(flag_error(b"", flag, b" expects an argument"));
+                        return Err(CommandError::ArgumentsFlagArgumentMissing {
+                            flag,
+                        }
+                        .into());
                     }
                     crate::log_debug!("args_parse_flag_argument: -{} (optional)", LogBytes(&[flag]));
                     self.set(flag, None, true);
                     return Ok(());
                 }
-                Some(_) => return Err(flag_error(b"", flag, b" argument must be a string")),
+                Some(_) => {
+                    return Err(CommandError::ArgumentsFlagArgumentNotString {
+                        flag,
+                    }
+                    .into());
+                }
             }
         };
         crate::log_debug!("args_parse_flag_argument: -{} = {}", LogBytes(&[flag]), LogBytes(value.text()));
@@ -434,7 +442,12 @@ impl Args {
 
 impl ArgumentParseSpec {
     /// Parses command-name-first values against this command's flag and positional rules.
-    pub(crate) fn parse(&self, values: &[ArgValue]) -> Result<Box<Args>, ArgsError> {
+    pub(crate) fn parse(
+        &self,
+        values: &[ArgValue],
+        name: &[u8],
+        usage: &[u8],
+    ) -> crate::error::Result<Box<Args>> {
         let mut args = Box::<Args>::default();
         if values.is_empty() {
             return Ok(args);
@@ -446,6 +459,13 @@ impl ArgumentParseSpec {
             match self.flags(values, &mut args, &mut cursor)? {
                 FlagWord::Parsed => {}
                 FlagWord::End => break,
+                FlagWord::Usage => {
+                    return Err(CommandError::ArgumentsUsage {
+                        name: BString::from(name),
+                        usage: BString::from(usage),
+                    }
+                    .into());
+                }
             }
         }
         crate::log_debug!("args_parse: flags end at {} of {}", cursor, values.len());
@@ -470,12 +490,16 @@ impl ArgumentParseSpec {
             .values
             .len() as u32;
         if count < self.lower {
-            let reason = format!("too few arguments (need at least {})", self.lower);
-            return Err(ArgsError::Cause(reason.into_bytes()));
+            return Err(CommandError::ArgumentsBelowMinimum {
+                minimum: self.lower as usize,
+            }
+            .into());
         }
         if count > self.upper {
-            let reason = format!("too many arguments (need at most {})", self.upper);
-            return Err(ArgsError::Cause(reason.into_bytes()));
+            return Err(CommandError::ArgumentsAboveMaximum {
+                maximum: self.upper as usize,
+            }
+            .into());
         }
         Ok(args)
     }
@@ -780,7 +804,7 @@ impl PreparedCommandState {
         &mut self,
         core: &crate::app::core::CoreState,
         words: &[BString],
-    ) -> Result<Rc<CmdList>, ParseError> {
+    ) -> crate::error::Result<Rc<CmdList>> {
         if let Some(list) = &self.commands {
             if words.is_empty() {
                 return Ok(Rc::clone(list));
@@ -815,24 +839,16 @@ pub(crate) fn args_make_commands_now(
     item: QueueItemId,
     index: usize,
     expand: bool,
-) -> Option<Rc<CmdList>> {
+) -> crate::error::Result<Rc<CmdList>> {
     let queued = CommandQueues::new(core).item(item);
     let mut state = PreparedCommandState::prepare(command, queued, index, None, false, expand);
-    match state.commands(core, &[]) {
-        Ok(list) => Some(list),
-        Err(error) => {
-            CommandQueues::new(core)
-                .item(item)
-                .error_fmt(|message| {
-                    message.bytes(
-                        error
-                            .message()
-                            .to_bytes(),
-                    )
-                });
-            None
-        }
+    let result = state.commands(core, &[]);
+    if let Err(error) = &result {
+        CommandQueues::new(core)
+            .item(item)
+            .report(error);
     }
+    result
 }
 /// Prepares an owned command argument using the queue's borrowed role root.
 pub(crate) fn args_make_commands_prepare(
@@ -874,21 +890,14 @@ impl PreparedCommandState {
         c_string_bytes(name)
     }
 }
-/// Why a number argument is refused: the text tmux prints after the flag.
-type NumberError = &'static BStr;
-
-fn strtonum_error(error: StrtonumError) -> NumberError {
-    BStr::new(error.as_bytes())
-}
-
 impl Args {
     /// The last value of `flag` for the number parsers. A flag that is not
     /// there is "missing"; one given without a value is `valueless`.
-    fn number_text(&self, flag: u8, valueless: NumberError) -> Result<&BStr, NumberError> {
+    fn number_text(&self, flag: u8, valueless: NumberRefusal) -> Result<&BStr, NumberRefusal> {
         let entry = self
             .flags
             .get(&flag)
-            .ok_or(BStr::new(b"missing"))?;
+            .ok_or(NumberRefusal::Missing)?;
         let value = entry
             .values
             .last()
@@ -897,8 +906,8 @@ impl Args {
     }
 
     /// The last value of `flag` parsed as a number in `min_value..=max_value`.
-    pub(crate) fn number(&self, flag: u8, min_value: i64, max_value: i64) -> Result<i64, &'static BStr> {
-        let value = self.number_text(flag, BStr::new(b"missing"))?;
+    pub(crate) fn number(&self, flag: u8, min_value: i64, max_value: i64) -> Result<i64, NumberRefusal> {
+        let value = self.number_text(flag, NumberRefusal::Missing)?;
         parse_number(value, min_value, max_value)
     }
 
@@ -909,8 +918,8 @@ impl Args {
         min_value: i64,
         max_value: i64,
         current_value: i64,
-    ) -> Result<i64, &'static BStr> {
-        let value = self.number_text(flag, BStr::new(b"empty"))?;
+    ) -> Result<i64, NumberRefusal> {
+        let value = self.number_text(flag, NumberRefusal::Empty)?;
         parse_percentage(value, min_value, max_value, current_value)
     }
 
@@ -921,8 +930,8 @@ impl Args {
         flag: u8,
         min_value: i64,
         max_value: i64,
-    ) -> Result<i64, NumberError> {
-        let value = self.number_text(flag, BStr::new(b"missing"))?;
+    ) -> Result<i64, NumberRefusal> {
+        let value = self.number_text(flag, NumberRefusal::Missing)?;
         let expanded = expand_for_target(core, item, value);
         parse_number(&expanded, min_value, max_value)
     }
@@ -937,8 +946,8 @@ impl Args {
         min_value: i64,
         max_value: i64,
         current_value: i64,
-    ) -> Result<i64, NumberError> {
-        let value = self.number_text(flag, BStr::new(b"empty"))?;
+    ) -> Result<i64, NumberRefusal> {
+        let value = self.number_text(flag, NumberRefusal::Empty)?;
         parse_number_or_percentage(value, min_value, max_value, current_value, |text| {
             expand_for_target(core, item, text)
         })
@@ -946,8 +955,12 @@ impl Args {
 }
 
 /// Parses raw bytes as a number in `min_value..=max_value`.
-pub(crate) fn parse_number(value: &[u8], min_value: i64, max_value: i64) -> Result<i64, &'static BStr> {
-    strtonum(value, min_value, max_value).map_err(strtonum_error)
+pub(crate) fn parse_number(value: &[u8], min_value: i64, max_value: i64) -> Result<i64, NumberRefusal> {
+    strtonum(value, min_value, max_value).map_err(|error| match error {
+        StrtonumError::Invalid => NumberRefusal::Invalid,
+        StrtonumError::TooSmall => NumberRefusal::TooSmall,
+        StrtonumError::TooLarge => NumberRefusal::TooLarge,
+    })
 }
 
 /// `value` as a number in `minval..=maxval`, or, when it ends in `%`, as that
@@ -959,17 +972,17 @@ fn parse_number_or_percentage(
     max_value: i64,
     current_value: i64,
     expand: impl FnOnce(&[u8]) -> Vec<u8>,
-) -> Result<i64, NumberError> {
+) -> Result<i64, NumberRefusal> {
     let Some(percentage) = value.strip_suffix(b"%") else {
         return parse_number(&expand(value), min_value, max_value);
     };
     let percentage = parse_number(&expand(percentage), 0, 1000)?;
     let number = current_value * percentage / 100;
     if number < min_value {
-        return Err(BStr::new(b"too small"));
+        return Err(NumberRefusal::TooSmall);
     }
     if number > max_value {
-        return Err(BStr::new(b"too large"));
+        return Err(NumberRefusal::TooLarge);
     }
     Ok(number)
 }
@@ -980,9 +993,9 @@ pub(crate) fn parse_percentage(
     min_value: i64,
     max_value: i64,
     current_value: i64,
-) -> Result<i64, &'static BStr> {
+) -> Result<i64, NumberRefusal> {
     if value.is_empty() {
-        return Err(BStr::new(b"empty"));
+        return Err(NumberRefusal::Empty);
     }
     parse_number_or_percentage(value, min_value, max_value, current_value, <[u8]>::to_vec)
 }
@@ -1008,6 +1021,11 @@ mod tests {
     use std::ffi::{CStr, CString};
 
     use super::*;
+    use crate::error::Message;
+
+    fn number_message(result: Result<i64, NumberRefusal>) -> Result<i64, Vec<u8>> {
+        result.map_err(|refusal| refusal.message())
+    }
 
     mod positional_kinds {
         use super::*;
@@ -1069,7 +1087,7 @@ mod tests {
 
             // When
             let args = spec
-                .parse(&values)
+                .parse(&values, b"cmd", b"[argument]")
                 .unwrap();
 
             // Then
@@ -1106,22 +1124,24 @@ mod tests {
     }
 
     #[test]
-    fn positional_kind_checks_keep_numbered_errors_and_share_command_blocks() {
+    fn numbered_errors_keep_blocks_shared() {
         let _core = crate::app::core::test_support::test_core();
         let string = ArgValue::String(BString::from(b"\xff"));
         assert_eq!(
             string
                 .parsed_as(ArgumentParseKind::ARGS_PARSE_COMMANDS, 2)
-                .err(),
-            Some(ArgsError::Cause(b"argument 2 must be { commands }".to_vec()))
+                .err()
+                .map(|error| error.message()),
+            Some(b"argument 2 must be { commands }".to_vec())
         );
         let list = Rc::new(CmdList::new(&_core));
         let commands = ArgValue::from(Rc::clone(&list));
         assert_eq!(
             commands
                 .parsed_as(ArgumentParseKind::ARGS_PARSE_STRING, 3)
-                .err(),
-            Some(ArgsError::Cause(b"argument 3 must be \"string\"".to_vec()))
+                .err()
+                .map(|error| error.message()),
+            Some(b"argument 3 must be \"string\"".to_vec())
         );
         let copied = commands
             .parsed_as(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING, 1)
@@ -1379,12 +1399,27 @@ mod tests {
                 .iter()
                 .map(|word| ArgValue::from(*word))
                 .collect();
-            spec.parse(&values)
+            spec.parse(&values, b"cmd", b"")
                 .map(|args| args.print(&Utf8State::default()))
         };
-        assert_eq!(parse(&[c"cmd", c"-\xe9"]).err(), Some(flag_error(b"invalid flag ", 0xe9, b"")));
-        assert_eq!(parse(&[c"cmd", c"-a\xaa"]).err(), Some(flag_error(b"invalid flag ", 0xaa, b"")));
-        assert_eq!(parse(&[c"cmd", c"-?"]).err(), Some(ArgsError::Usage));
+        assert_eq!(
+            parse(&[c"cmd", c"-\xe9"])
+                .err()
+                .map(|error| error.message()),
+            Some(b"invalid flag -\xe9".to_vec())
+        );
+        assert_eq!(
+            parse(&[c"cmd", c"-a\xaa"])
+                .err()
+                .map(|error| error.message()),
+            Some(b"invalid flag -\xaa".to_vec())
+        );
+        assert_eq!(
+            parse(&[c"cmd", c"-?"])
+                .err()
+                .map(|error| error.message()),
+            Some(b"usage: cmd ".to_vec())
+        );
         assert_eq!(parse(&[c"cmd", c"-b", c"-\xe9"]).ok(), Some(b"-b -\\351".to_vec()));
     }
 
@@ -1441,20 +1476,20 @@ mod tests {
     }
 
     #[test]
-    fn byte_number_parsers_and_argument_methods_keep_existing_errors() {
+    fn number_messages_stay_distinct() {
         let mut args = Args::default();
         args.set(b'n', Some(ArgValue::from(c" 12")), false);
         args.set(b'p', Some(ArgValue::from(c"50%")), false);
         args.set(b'e', None, false);
 
-        assert_eq!(parse_number(b" 12", 0, 20), Ok(12));
-        assert_eq!(parse_number(b"\xff", 0, 20), Err(BStr::new(b"invalid")));
-        assert_eq!(parse_number(b"12\0ignored", 0, 20), Err(BStr::new(b"invalid")));
-        assert_eq!(parse_percentage(b"50%", 0, 1000, 200), Ok(100));
-        assert_eq!(args.number(b'n', 0, 20), Ok(12));
-        assert_eq!(args.number(b'x', 0, 20), Err(BStr::new(b"missing")));
-        assert_eq!(args.percentage(b'p', 0, 1000, 200), Ok(100));
-        assert_eq!(args.percentage(b'e', 0, 1000, 200), Err(BStr::new(b"empty")));
+        assert_eq!(number_message(parse_number(b" 12", 0, 20)), Ok(12));
+        assert_eq!(number_message(parse_number(b"\xff", 0, 20)), Err(b"invalid".to_vec()));
+        assert_eq!(number_message(parse_number(b"12\0ignored", 0, 20)), Err(b"invalid".to_vec()));
+        assert_eq!(number_message(parse_percentage(b"50%", 0, 1000, 200)), Ok(100));
+        assert_eq!(number_message(args.number(b'n', 0, 20)), Ok(12));
+        assert_eq!(number_message(args.number(b'x', 0, 20)), Err(b"missing".to_vec()));
+        assert_eq!(number_message(args.percentage(b'p', 0, 1000, 200)), Ok(100));
+        assert_eq!(number_message(args.percentage(b'e', 0, 1000, 200)), Err(b"empty".to_vec()));
     }
 
     /// Escaping forms kept from the differential run against the C-shaped
@@ -1496,7 +1531,62 @@ mod tests {
             (b"abc", Err(BStr::new(b"invalid"))),
         ];
         for &(value, expected) in cases {
-            assert_eq!(parse_percentage(value, 0, 1000, 200), expected, "{}", value.escape_ascii());
+            assert_eq!(
+                number_message(parse_percentage(value, 0, 1000, 200)),
+                expected.map_err(|refusal| refusal.to_vec()),
+                "{}",
+                value.escape_ascii()
+            );
+        }
+    }
+
+    mod refusals {
+        use super::*;
+
+        /// Given invalid command arguments, when parsed, then the reported bytes retain their command context.
+        #[test]
+        fn messages() {
+            let core = crate::app::core::test_support::test_core();
+            let cases: &[(&[u8], &[u8])] = &[
+                (b"start -?", b"usage: start-server "),
+                (b"kill-server extra", b"command kill-server: too many arguments (need at most 0)"),
+                (b"bind-key", b"command bind-key: too few arguments (need at least 1)"),
+                (b"display-message -Q", b"command display-message: unknown flag -Q"),
+                (b"display-message -\xfe", b"command display-message: invalid flag -\xfe"),
+                (b"display-message -t", b"command display-message: -t expects an argument"),
+                (
+                    b"display-message -t { kill-server }",
+                    b"command display-message: -t argument must be a string",
+                ),
+                (b"display-message { kill-server }", b"command display-message: argument 1 must be \"string\""),
+            ];
+            for &(source, expected) in cases {
+                let error = CmdList::parse(&core, source, None)
+                    .err()
+                    .expect("arguments are refused");
+                assert_eq!(error.message(), expected, "{}", source.escape_ascii());
+            }
+        }
+
+        /// Given numeric boundary inputs, when parsed, then empty, invalid and range errors remain distinct.
+        #[test]
+        fn number_boundaries() {
+            assert_eq!(number_message(parse_number(b"", 0, 10)), Err(b"invalid".to_vec()));
+            assert_eq!(number_message(parse_number(b"-1", 0, 10)), Err(b"too small".to_vec()));
+            assert_eq!(number_message(parse_number(b"11", 0, 10)), Err(b"too large".to_vec()));
+            assert_eq!(number_message(parse_percentage(b"", 0, 10, 10)), Err(b"empty".to_vec()));
+            assert_eq!(
+                number_message(parse_number_or_percentage(b"", 0, 10, 10, <[u8]>::to_vec)),
+                Err(b"invalid".to_vec())
+            );
+            assert_eq!(
+                number_message(parse_number_or_percentage(b"50%", 6, 10, 10, <[u8]>::to_vec)),
+                Err(b"too small".to_vec())
+            );
+            assert_eq!(
+                number_message(parse_number_or_percentage(b"200%", 0, 10, 10, <[u8]>::to_vec)),
+                Err(b"too large".to_vec())
+            );
         }
     }
 
@@ -1515,6 +1605,7 @@ mod tests {
 
         use super::super::*;
         use crate::command::cmd_parse::{CmdParseFlags, CommandParseInput};
+        use crate::error::{Code, Message};
 
         /// Recorded from the old C-shaped argument representation.
         const SNAPSHOT_HASH: u64 = 15_248_573_545_854_796_605;
@@ -1562,25 +1653,28 @@ mod tests {
             &[Word(b"cmd"), Word(b"-bC"), Word(b"x"), Word(b"y")],
         ];
 
-        fn commands_at_zero(_args: &Args, index: usize) -> Result<ArgumentParseKind, ArgsError> {
+        fn commands_at_zero(_args: &Args, index: usize) -> crate::error::Result<ArgumentParseKind> {
             if index == 0 {
                 return Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS);
             }
             Ok(ArgumentParseKind::ARGS_PARSE_STRING)
         }
 
-        fn commands_or_string(_args: &Args, _index: usize) -> Result<ArgumentParseKind, ArgsError> {
+        fn commands_or_string(_args: &Args, _index: usize) -> crate::error::Result<ArgumentParseKind> {
             Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)
         }
 
-        fn refuse_second(_args: &Args, index: usize) -> Result<ArgumentParseKind, ArgsError> {
+        fn refuse_second(_args: &Args, index: usize) -> crate::error::Result<ArgumentParseKind> {
             if index == 1 {
-                return Err(ArgsError::Cause(b"second refused".to_vec()));
+                return Err(CommandError::ArgumentsAboveMaximum {
+                    maximum: 1,
+                }
+                .into());
             }
             Ok(ArgumentParseKind::ARGS_PARSE_STRING)
         }
 
-        fn depends_on_flag(args: &Args, _index: usize) -> Result<ArgumentParseKind, ArgsError> {
+        fn depends_on_flag(args: &Args, _index: usize) -> crate::error::Result<ArgumentParseKind> {
             if args.flag_count(b'C') != 0 {
                 return Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING);
             }
@@ -1644,10 +1738,10 @@ mod tests {
                 .to_string()
         }
 
-        fn shown_number(result: Result<i64, &'static BStr>) -> (i64, String) {
+        fn shown_number(result: Result<i64, NumberRefusal>) -> (i64, String) {
             match result {
                 Ok(number) => (number, "(null)".to_owned()),
-                Err(cause) => (0, shown(cause)),
+                Err(refusal) => (0, shown(&refusal.message())),
             }
         }
 
@@ -1677,12 +1771,16 @@ mod tests {
         /// The parsed arguments, or the refusal as the transcript shows it: the
         /// reason, or "(null)" for a usage error.
         fn parse(core: &CoreState, spec: &ArgumentParseSpec, inputs: &[Input]) -> Result<Box<Args>, String> {
-            spec.parse(&input_values(core, inputs))
-                .map_err(|error| match error {
-                    ArgsError::Usage => "(null)".to_owned(),
-                    ArgsError::Cause(reason) => reason
-                        .escape_ascii()
-                        .to_string(),
+            spec.parse(&input_values(core, inputs), b"cmd", b"")
+                .map_err(|error| match error.code() {
+                    Code::Command(CommandError::ArgumentsUsage {
+                        ..
+                    }) => "(null)".to_owned(),
+                    // Preserve the synthetic callback label in the recorded transcript, not in production errors.
+                    Code::Command(CommandError::ArgumentsAboveMaximum {
+                        maximum: 1,
+                    }) => "second refused".to_owned(),
+                    _ => shown(&error.message()),
                 })
         }
 
@@ -1795,7 +1893,6 @@ mod tests {
                             "error {}",
                             error
                                 .message()
-                                .to_bytes()
                                 .escape_ascii()
                         )
                     }
@@ -1813,7 +1910,7 @@ mod tests {
         }
 
         #[test]
-        fn parse_print_and_accessors_match_the_recorded_transcript() {
+        fn recorded_transcript_unchanged() {
             let transcript = transcript();
             assert_eq!(
                 digest(transcript.as_bytes()),

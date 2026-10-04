@@ -1,4 +1,5 @@
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{CommandError, Error};
 use crate::format::{FormatContext, FormatFlags, FormatTag, FormatTree, format_true};
 use crate::ui::sort::{SortCriteria, SortOrder, sort_get_sessions, sort_order_from_string};
 
@@ -38,8 +39,9 @@ fn cmd_list_sessions_exec(command: &Command, ctx: &mut crate::command::cmd_queue
     };
     let filter = arguments.get(b'f');
     if criteria.order == SortOrder::SORT_END && arguments.flag_count(b'O') != 0 {
-        ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsSortOrderInvalid);
+        ctx.report(&error);
+        return Err(error);
     }
     let core = ctx.core();
     let sessions = sort_get_sessions(core, &criteria);

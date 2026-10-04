@@ -1,11 +1,12 @@
-use crate::app::file::{ClientFileEvent, ClientFiles, write_file_error};
+use crate::app::file::{ClientFileEvent, ClientFiles};
 use crate::app::paste::{paste_get, paste_get_top};
 use crate::command::command_queues::CommandQueues;
+use crate::error::{ClientError, Error, PasteBufferLookup, ServerError};
 use bstr::BString;
 use rustix::fs::OFlags;
 use std::ptr;
 
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::format::format_single_from_target;
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -49,23 +50,18 @@ fn cmd_save_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
     let client = ctx.client_key();
     let buffer_name = arguments.get(b'b');
     let buffer = match buffer_name {
-        None => match paste_get_top(core) {
-            Some(buffer) => buffer,
-            None => {
-                ctx.error_fmt(|message| message.bytes(b"no buffers"));
-                return Err(CmdError);
-            }
-        },
-        Some(buffer_name) => match paste_get(core, buffer_name) {
-            Some(buffer) => buffer,
-            None => {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"no buffer ");
-                    message.bytes(buffer_name);
-                });
-                return Err(CmdError);
-            }
-        },
+        None => paste_get_top(core),
+        Some(name) => paste_get(core, name),
+    };
+    let Some(buffer) = buffer else {
+        let error = Error::from(ServerError::PasteBufferMissing {
+            lookup: match buffer_name {
+                None => PasteBufferLookup::All,
+                Some(name) => PasteBufferLookup::Named(BString::from(name)),
+            },
+        });
+        ctx.report(&error);
+        return Err(error);
     };
     let buffer_data = buffer.data();
     let path = if ptr::eq(command.entry(), &CMD_SHOW_BUFFER_ENTRY) {
@@ -115,10 +111,14 @@ fn cmd_save_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 return 0;
             };
             let queues = CommandQueues::new(core);
-            if let Err(error) = result {
+            if let Err(source) = result {
+                let error = Error::from(ClientError::FileIo {
+                    path: BString::from(path),
+                    source,
+                });
                 queues
                     .item(item)
-                    .error_fmt(|message| write_file_error(message, &error, path));
+                    .report(&error);
             }
             queues.continue_item(item);
             0
@@ -130,13 +130,14 @@ fn cmd_save_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Message;
 
     mod errors {
         use super::*;
 
         /// Given a missing output directory, when save completion fails, then its error and queue continuation survive.
         #[test]
-        fn failed_saves_report_the_path_and_continue_the_queue() {
+        fn failed_saves_report_and_continue() {
             crate::app::driver::run_role(|| async {
                 // Given
                 let owner = crate::app::core::test_support::test_core();

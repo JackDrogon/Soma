@@ -1,16 +1,15 @@
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::app::server_actions::ServerActions;
-use crate::command::cmd::CmdError;
 use crate::command::command_queues::CommandQueues;
 use crate::command::target_finder::TargetFinder;
 use crate::mux::model::{ClientKey, ModelRegistry, PaneKey, SessionKey, WinLinkKey, WindowKey};
 pub use crate::mux::session::Session;
 
 use crate::config::options::OptionOwner;
+use crate::error::{CommandError, Error, Result, TargetObject};
 use crate::mux::window::Direction;
 pub use crate::mux::window::{Pane, WinLink, Window};
-use crate::platform::bytes::ByteWriter;
 use crate::platform::compat::strtonum::strtonum;
 use crate::platform::fnmatch;
 use crate::terminal::tty_keys::MouseEvent;
@@ -372,27 +371,6 @@ enum NameMatch {
     Unique,
     Ambiguous,
 }
-
-/// A lookup that named nothing; any error has been reported already.
-struct TargetNotFound;
-
-/// Why a named target could not be selected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FindError {
-    Missing,
-    Ambiguous,
-}
-
-impl fmt::Display for FindError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Missing => "target not found",
-            Self::Ambiguous => "target is ambiguous",
-        })
-    }
-}
-
-impl std::error::Error for FindError {}
 
 /// Points `state` at the best session holding its window, and at its winlink.
 impl FindState {
@@ -1170,7 +1148,7 @@ pub(crate) fn find_target_bytes(
     target: Option<&[u8]>,
     kind: TargetKind,
     mut flags: FindFlags,
-) -> Result<FindState, CmdError> {
+) -> Result<FindState> {
     if flags.contains(FindFlags::CAN_FAIL) {
         flags |= FindFlags::QUIET;
     }
@@ -1190,13 +1168,13 @@ pub(crate) fn find_target_bytes(
     state.clear(flags);
 
     let resolved = match cmd_find_pick_current(core, item, current, flags) {
-        Some(current) => {
+        Ok(current) => {
             if !current.is_valid(core) {
                 crate::fatalx!("invalid current find state");
             }
             state.resolve(core, item, &current, target.unwrap_or_default(), kind)
         }
-        None => Err(TargetNotFound),
+        Err(error) => Err(error),
     };
 
     match resolved {
@@ -1204,12 +1182,12 @@ pub(crate) fn find_target_bytes(
             state.log(core, "cmd_find_target");
             Ok(state)
         }
-        Err(TargetNotFound) => {
+        Err(error) => {
             crate::log_debug!("cmd_find_target: error");
             if flags.contains(FindFlags::CAN_FAIL) {
                 Ok(state)
             } else {
-                Err(CmdError)
+                Err(error)
             }
         }
     }
@@ -1237,17 +1215,16 @@ fn cmd_find_pick_current(
     item: QueueItemId,
     current: FindState,
     flags: FindFlags,
-) -> Option<FindState> {
+) -> Result<FindState> {
     if ServerActions::new(core).has_valid_mark() && flags.contains(FindFlags::DEFAULT_MARKED) {
         crate::log_debug!("cmd_find_target: current is marked pane");
-        return Some(
-            core.server_state()
-                .marked_pane(),
-        );
+        return Ok(core
+            .server_state()
+            .marked_pane());
     }
     if current.is_valid(core) {
         crate::log_debug!("cmd_find_target: current is from queue");
-        return Some(current);
+        return Ok(current);
     }
     let mut from_client = FindState::default();
     if from_client.fill_from_client(
@@ -1258,25 +1235,20 @@ fn cmd_find_pick_current(
         flags,
     ) {
         crate::log_debug!("cmd_find_target: current is from client");
-        return Some(from_client);
+        return Ok(from_client);
     }
-    cmd_find_report(core, item, flags, |message| message.bytes(b"no current target"));
-    None
+    let error = Error::from(CommandError::TargetCurrentUnavailable);
+    cmd_find_report(core, item, flags, &error);
+    Err(error)
 }
 
 /// Reports a failed lookup, unless `flags` ask for quiet.
-fn cmd_find_report(
-    core: &CoreState,
-    item: QueueItemId,
-    flags: FindFlags,
-    build: impl FnOnce(&mut ByteWriter),
-) -> TargetNotFound {
+fn cmd_find_report(core: &CoreState, item: QueueItemId, flags: FindFlags, error: &Error) {
     if !flags.contains(FindFlags::QUIET) {
         CommandQueues::new(core)
             .item(item)
-            .error_fmt(build);
+            .report(error);
     }
-    TargetNotFound
 }
 
 /// Resolves `target` into `state`, relative to `current`: the current
@@ -1290,7 +1262,7 @@ impl FindState {
         current: &FindState,
         target: &[u8],
         kind: TargetKind,
-    ) -> Result<(), TargetNotFound> {
+    ) -> Result<()> {
         match target {
             b"" => {
                 self.use_current(current);
@@ -1307,10 +1279,13 @@ impl FindState {
                 });
                 let Some(session) = session else {
                     // Reported even when quiet.
+                    let error = Error::from(CommandError::TargetCurrentMissing {
+                        object: TargetObject::Client,
+                    });
                     CommandQueues::new(core)
                         .item(item)
-                        .error_fmt(|message| message.bytes(b"no current client"));
-                    return Err(TargetNotFound);
+                        .report(&error);
+                    return Err(error);
                 };
                 core.with_registry(|registry| {
                     self.winlink = registry
@@ -1331,9 +1306,9 @@ impl FindState {
             b"=" | b"{mouse}" => self.resolve_mouse_target(core, item, kind),
             b"~" | b"{marked}" => {
                 if !ServerActions::new(core).has_valid_mark() {
-                    return Err(cmd_find_report(core, item, self.flags, |message| {
-                        message.bytes(b"no marked target")
-                    }));
+                    let error = Error::from(CommandError::TargetMarkedMissing);
+                    cmd_find_report(core, item, self.flags, &error);
+                    return Err(error);
                 }
                 let marked = core
                     .server_state()
@@ -1356,12 +1331,7 @@ impl FindState {
 
     /// Resolves the mouse target: the pane under the mouse for a pane target,
     /// otherwise its window (or its session's current one) and active pane.
-    fn resolve_mouse_target(
-        &mut self,
-        core: &CoreState,
-        item: QueueItemId,
-        kind: TargetKind,
-    ) -> Result<(), TargetNotFound> {
+    fn resolve_mouse_target(&mut self, core: &CoreState, item: QueueItemId, kind: TargetKind) -> Result<()> {
         let state = CommandQueues::new(core)
             .item(item)
             .state();
@@ -1406,7 +1376,9 @@ impl FindState {
             .pane
             .is_none()
         {
-            return Err(cmd_find_report(core, item, self.flags, |message| message.bytes(b"no mouse target")));
+            let error = Error::from(CommandError::TargetMouseMissing);
+            cmd_find_report(core, item, self.flags, &error);
+            return Err(error);
         }
         Ok(())
     }
@@ -1430,7 +1402,7 @@ impl FindState {
         current: &FindState,
         target: &[u8],
         kind: TargetKind,
-    ) -> Result<(), TargetNotFound> {
+    ) -> Result<()> {
         // Step 1: split the target.
         let spec = TargetSpec::parse(target, kind);
         if spec.exact_session {
@@ -1462,7 +1434,9 @@ impl FindState {
             crate::log_debug!("cmd_find_target: target {} is {}", LogBytes(target), LogBytes(&named),);
         }
         if pane.is_some() && flags.contains(FindFlags::WINDOW_INDEX) {
-            return Err(cmd_find_report(core, item, flags, |message| message.bytes(b"can't specify pane here")));
+            let error = Error::from(CommandError::TargetPaneForbidden);
+            cmd_find_report(core, item, flags, &error);
+            return Err(error);
         }
 
         // Step 2: a session first, then a window and pane inside it; without a
@@ -1470,10 +1444,12 @@ impl FindState {
         if let Some(session) = session
             && !self.get_session(core, session)
         {
-            return Err(cmd_find_report(core, item, flags, |message| {
-                message.bytes(b"can't find session: ");
-                message.bytes(session);
-            }));
+            let error = Error::from(CommandError::TargetNotFound {
+                object: TargetObject::Session,
+                name: BString::from(session.as_slice()),
+            });
+            cmd_find_report(core, item, flags, &error);
+            return Err(error);
         }
         let lookup = match (session, window, pane) {
             (Some(_), None, None) => {
@@ -1532,21 +1508,24 @@ impl FindState {
             (None, None, None) => PartsLookup::Current,
         };
 
-        match lookup {
-            PartsLookup::Found => Ok(()),
+        let failure = match lookup {
+            PartsLookup::Found => return Ok(()),
             PartsLookup::Current => {
                 self.use_current(current);
-                Ok(())
+                return Ok(());
             }
-            PartsLookup::MissingWindow(name) => Err(cmd_find_report(core, item, flags, |message| {
-                message.bytes(b"can't find window: ");
-                message.bytes(name);
-            })),
-            PartsLookup::MissingPane(name) => Err(cmd_find_report(core, item, flags, |message| {
-                message.bytes(b"can't find pane: ");
-                message.bytes(name);
-            })),
-        }
+            PartsLookup::MissingWindow(name) => CommandError::TargetNotFound {
+                object: TargetObject::Window,
+                name: BString::from(name),
+            },
+            PartsLookup::MissingPane(name) => CommandError::TargetNotFound {
+                object: TargetObject::Pane,
+                name: BString::from(name),
+            },
+        };
+        let error = Error::from(failure);
+        cmd_find_report(core, item, flags, &error);
+        Err(error)
     }
 
     /// Takes the active pane of the window the state's winlink shows, when there
@@ -1577,7 +1556,7 @@ pub(super) fn find_client(
     item: QueueItemId,
     target: Option<&[u8]>,
     quiet: bool,
-) -> Option<ClientKey> {
+) -> Result<ClientKey> {
     let name = target
         .map(crate::platform::bytes::c_string_bytes)
         .map(client_target_name);
@@ -1588,18 +1567,26 @@ pub(super) fn find_client(
         Some(name) => TargetFinder::new(registry).client_target(name),
         None => TargetFinder::new(registry).current_client(current),
     });
-    if key.is_none() && !quiet {
-        CommandQueues::new(core)
-            .item(item)
-            .error_fmt(|message| {
-                if let Some(name) = name {
-                    message.bytes(b"can't find client: ");
-                    message.bytes(name);
-                } else {
-                    message.bytes(b"no current client");
-                }
+    let result = match key {
+        Some(key) => Ok(key),
+        None => {
+            let error = Error::from(match name {
+                Some(name) => CommandError::TargetNotFound {
+                    object: TargetObject::Client,
+                    name: BString::from(name),
+                },
+                None => CommandError::TargetCurrentMissing {
+                    object: TargetObject::Client,
+                },
             });
-    }
+            if !quiet {
+                CommandQueues::new(core)
+                    .item(item)
+                    .report(&error);
+            }
+            Err(error)
+        }
+    };
     let found = core.with_registry(|registry| {
         key.and_then(|key| registry.client(key))
             .map_or(ptr::null(), ptr::from_ref)
@@ -1609,7 +1596,7 @@ pub(super) fn find_client(
     } else {
         crate::log_debug!("cmd_find_current_client: no target, return {}", CPointer(found));
     }
-    key
+    result
 }
 
 #[cfg(test)]
@@ -1841,8 +1828,10 @@ mod tests {
                 let finder = TargetFinder::new(registry);
                 assert_eq!(finder.client_target(b"client-\xff:"), Some(client), "byte client name changed");
                 assert_eq!(
-                    finder.session_target(b"client-\xff", FindFlags::EXACT_SESSION),
-                    Ok(session),
+                    finder
+                        .session_target(b"client-\xff", FindFlags::EXACT_SESSION)
+                        .ok(),
+                    Some(session),
                     "attached client no longer selects its session"
                 );
             });
@@ -2299,11 +2288,12 @@ mod tests {
 
     mod errors {
         use super::*;
+        use crate::error::Message;
         use crate::platform::bytes::build_c_string;
 
         /// Given a current session, when session, window or pane lookup fails, then diagnostics retain raw bytes.
         #[test]
-        fn missing_target_messages_preserve_the_named_part() {
+        fn named_parts_report_bytes() {
             crate::app::driver::run_role(|| async {
                 // Given
                 let owner = crate::app::core::test_support::test_core();
@@ -2338,17 +2328,33 @@ mod tests {
 
                 for (target, expected) in [
                     (c"missing".to_bytes(), b"message: can't find session: missing".as_slice()),
+                    (b"missing-\xff".as_slice(), b"message: can't find session: missing-\xff"),
                     (b"live:missing".as_slice(), b"message: can't find window: missing"),
+                    (b"live:missing-\xfe".as_slice(), b"message: can't find window: missing-\xfe"),
                     (b"live:window.\xff".as_slice(), b"message: can't find pane: \xff"),
                 ] {
                     // When
                     let target = build_c_string(|output| output.bytes(target));
-                    let mut state = FindState::default();
-                    let result =
-                        state.resolve_parts(core, item, &current, target.to_bytes(), TargetKind::Session);
+                    let result = find_target_bytes(
+                        core,
+                        item,
+                        current,
+                        Some(target.to_bytes()),
+                        TargetKind::Session,
+                        FindFlags::empty(),
+                    );
 
                     // Then
                     assert!(result.is_err(), "missing target unexpectedly resolved");
+                    let error = result
+                        .err()
+                        .unwrap();
+                    assert_eq!(
+                        error.message(),
+                        expected
+                            .strip_prefix(b"message: ")
+                            .unwrap()
+                    );
                     let messages = crate::app::server_actions::ServerActions::new(core).messages_newest_first();
                     assert_eq!(
                         messages[0]
@@ -2366,6 +2372,247 @@ mod tests {
                     .unwrap();
             })
             .unwrap();
+        }
+
+        /// A live queue item with optional current targets and the real server-message sink.
+        fn with_lookup(live: bool, test: impl FnOnce(&CoreState, QueueItemId, FindState)) {
+            crate::app::driver::run_role(|| async {
+                let owner = crate::app::core::test_support::test_core();
+                let root = owner.shared_state();
+                let core = root.as_ref();
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                crate::config::cfg::test_support::finish_loading(&mut driver.io_context());
+                core.global_options()
+                    .borrow_mut()
+                    .set_default(core, crate::config::options::OptionDef::find(b"message-limit").unwrap());
+                let mut current = FindState::default();
+                if live {
+                    let session = core.with_registry_mut(|registry| insert_session(registry, b"live", 0, 0));
+                    link_window(core, session, 0, b"window");
+                    current.fill_from_session(core, session, FindFlags::empty());
+                }
+                let item = CommandQueues::new(core).append(
+                    None,
+                    crate::command::cmd_queue::QueueItemBatch::callback(b"lookup", |_, _| {
+                        Ok(crate::command::cmd::CmdFlow::Normal)
+                    }),
+                );
+                test(core, item, current);
+                assert_eq!(crate::command::cmd_queue::cmdq_next(None, &mut driver.io_context()), 1);
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Given a live current target, when special targets fail, then the original report is emitted once.
+        #[test]
+        fn special_targets_report_once() {
+            with_lookup(true, |core, item, current| {
+                for (target, flags, expected) in [
+                    (b"~".as_slice(), FindFlags::empty(), b"message: no marked target".as_slice()),
+                    (b"=".as_slice(), FindFlags::empty(), b"message: no mouse target".as_slice()),
+                    (
+                        b"live:window.1".as_slice(),
+                        FindFlags::WINDOW_INDEX,
+                        b"message: can't specify pane here".as_slice(),
+                    ),
+                    (b"@".as_slice(), FindFlags::QUIET, b"message: no current client".as_slice()),
+                    (b"{active}".as_slice(), FindFlags::QUIET, b"message: no current client".as_slice()),
+                    (b"{current}".as_slice(), FindFlags::QUIET, b"message: no current client".as_slice()),
+                ] {
+                    // Given
+                    let before = ServerActions::new(core)
+                        .messages_newest_first()
+                        .len();
+                    // When
+                    let result = find_target_bytes(core, item, current, Some(target), TargetKind::Pane, flags);
+                    // Then
+                    assert!(result.is_err(), "target {target:?} unexpectedly resolved");
+                    let error = result
+                        .err()
+                        .unwrap();
+                    assert_eq!(
+                        error.message(),
+                        expected
+                            .strip_prefix(b"message: ")
+                            .unwrap()
+                    );
+                    let messages = ServerActions::new(core).messages_newest_first();
+                    assert_eq!(messages.len(), before + 1, "target {target:?} report count");
+                    assert_eq!(
+                        messages[0]
+                            .text
+                            .as_slice(),
+                        expected,
+                        "target {target:?}"
+                    );
+                }
+            });
+        }
+
+        /// Given failing lookups, when quiet or allowed to fail, then reports are suppressed without losing state.
+        #[test]
+        fn quiet_keeps_partial_state() {
+            with_lookup(true, |core, item, current| {
+                for (target, extra) in [
+                    (b"missing".as_slice(), FindFlags::empty()),
+                    (b"live:missing".as_slice(), FindFlags::empty()),
+                    (b"live:window.missing".as_slice(), FindFlags::empty()),
+                    (b"~".as_slice(), FindFlags::empty()),
+                    (b"=".as_slice(), FindFlags::empty()),
+                    (b"live:window.1".as_slice(), FindFlags::WINDOW_INDEX),
+                ] {
+                    // When / Then
+                    let quiet = find_target_bytes(
+                        core,
+                        item,
+                        current,
+                        Some(target),
+                        TargetKind::Session,
+                        extra | FindFlags::QUIET,
+                    );
+                    assert!(quiet.is_err(), "quiet lookup {target:?}");
+                    let allowed = find_target_bytes(
+                        core,
+                        item,
+                        current,
+                        Some(target),
+                        TargetKind::Session,
+                        extra | FindFlags::CAN_FAIL,
+                    );
+                    assert!(allowed.is_ok(), "allowed failure {target:?}");
+                }
+                let state = find_target_bytes(
+                    core,
+                    item,
+                    current,
+                    Some(b"live:window.missing"),
+                    TargetKind::Pane,
+                    FindFlags::CAN_FAIL,
+                )
+                .unwrap();
+                assert_eq!(state.session_key(), current.session_key());
+                assert_eq!(state.window_key(), current.window_key());
+                assert_eq!(state.winlink_key(), current.winlink_key());
+                assert_eq!(state.index(), Some(0));
+                assert_eq!(state.pane_key(), None);
+                assert!(
+                    ServerActions::new(core)
+                        .messages_newest_first()
+                        .is_empty()
+                );
+            });
+        }
+
+        /// Given no current target, when a lookup fails, then quiet and allowed failures keep their distinct results.
+        #[test]
+        fn absent_current_respects_flags() {
+            with_lookup(false, |core, item, current| {
+                // When / Then
+                let quiet = find_target_bytes(core, item, current, None, TargetKind::Pane, FindFlags::QUIET);
+                assert!(quiet.is_err());
+                let state =
+                    find_target_bytes(core, item, current, None, TargetKind::Pane, FindFlags::CAN_FAIL).unwrap();
+                assert!(state.is_empty());
+                assert_eq!(state.index(), None);
+                assert!(
+                    ServerActions::new(core)
+                        .messages_newest_first()
+                        .is_empty()
+                );
+                let result = find_target_bytes(core, item, current, None, TargetKind::Pane, FindFlags::empty());
+                assert!(result.is_err());
+                let error = result
+                    .err()
+                    .unwrap();
+                assert!(matches!(
+                    error.code(),
+                    crate::error::Code::Command(CommandError::TargetCurrentUnavailable)
+                ));
+                let messages = ServerActions::new(core).messages_newest_first();
+                assert_eq!(messages.len(), 1);
+                assert_eq!(
+                    messages[0]
+                        .text
+                        .as_slice(),
+                    b"message: no current target"
+                );
+            });
+        }
+
+        /// Given no attached client, when names or the current client fail, then quiet, colon and NUL rules survive.
+        #[test]
+        fn client_messages_keep_bytes() {
+            with_lookup(false, |core, item, _| {
+                for (target, expected) in [
+                    (
+                        Some(b"missing-\xff:\0ignored".as_slice()),
+                        b"message: can't find client: missing-\xff".as_slice(),
+                    ),
+                    (None, b"message: no current client".as_slice()),
+                ] {
+                    // Given
+                    let before = ServerActions::new(core)
+                        .messages_newest_first()
+                        .len();
+                    // When / Then
+                    let error = find_client(core, item, target, true).unwrap_err();
+                    assert_eq!(
+                        error.message(),
+                        expected
+                            .strip_prefix(b"message: ")
+                            .unwrap()
+                    );
+                    assert_eq!(
+                        ServerActions::new(core)
+                            .messages_newest_first()
+                            .len(),
+                        before
+                    );
+                    let error = find_client(core, item, target, false).unwrap_err();
+                    assert_eq!(
+                        error.message(),
+                        expected
+                            .strip_prefix(b"message: ")
+                            .unwrap()
+                    );
+                    let messages = ServerActions::new(core).messages_newest_first();
+                    assert_eq!(messages.len(), before + 1);
+                    assert_eq!(
+                        messages[0]
+                            .text
+                            .as_slice(),
+                        expected
+                    );
+                }
+            });
+        }
+
+        /// Given an attached client, when its name or current client is resolved, then the live key is returned.
+        #[test]
+        fn attached_client_returns_key() {
+            with_lookup(true, |core, item, current| {
+                // Given
+                let client = crate::app::server_client::test_support::register_test_client_with_session(
+                    core,
+                    b"client-\xff",
+                    current
+                        .session_key()
+                        .unwrap(),
+                );
+                for target in [Some(b"client-\xff:".as_slice()), None] {
+                    // When / Then
+                    assert_eq!(find_client(core, item, target, false).unwrap(), client);
+                }
+                assert!(
+                    ServerActions::new(core)
+                        .messages_newest_first()
+                        .is_empty()
+                );
+            });
         }
     }
 
@@ -2448,29 +2695,62 @@ mod tests {
         link
     }
 
+    /// Given indexed byte-named sessions, when resolving names, then exact, client, prefix and pattern order survives.
     #[test]
-    fn session_lookup_keeps_exact_prefix_pattern_id_and_client_precedence() {
+    fn session_lookup_preserves_precedence() {
+        // Given
         let core = crate::app::core::test_support::test_core();
         let alpine = core.with_registry_mut(|registry| {
             let alpha = insert_session(registry, b"alpha", 0, 1);
             let alpine = insert_session(registry, b"alpine", 0, 2);
             let raw = insert_session(registry, b"\xff", 0, 3);
             let flags = FindFlags::empty();
-            assert_eq!(TargetFinder::new(registry).session_target(b"alpha", flags), Ok(alpha));
-            assert_eq!(TargetFinder::new(registry).session_target(b"alph", flags), Ok(alpha));
-            assert_eq!(TargetFinder::new(registry).session_target(b"al", flags), Err(FindError::Ambiguous));
-            assert_eq!(TargetFinder::new(registry).session_target(b"al*", flags), Err(FindError::Ambiguous));
-            assert_eq!(TargetFinder::new(registry).session_target(b"*ne", flags), Ok(alpine));
+            // When / Then
+            let finder = TargetFinder::new(registry);
             assert_eq!(
-                TargetFinder::new(registry).session_target(b"alph", FindFlags::EXACT_SESSION),
-                Err(FindError::Missing)
+                finder
+                    .session_target(b"alpha", flags)
+                    .ok(),
+                Some(alpha)
             );
-            assert_eq!(TargetFinder::new(registry).session_target(b"$0", flags), Ok(alpha));
             assert_eq!(
-                TargetFinder::new(registry).session_target(b"$4294967296", flags),
-                Err(FindError::Missing)
+                finder
+                    .session_target(b"alph", flags)
+                    .ok(),
+                Some(alpha)
             );
-            assert_eq!(TargetFinder::new(registry).session_target(b"\xff", flags), Ok(raw));
+            for name in [b"al".as_slice(), b"al*"] {
+                let error = finder
+                    .session_target(name, flags)
+                    .unwrap_err();
+                assert!(matches!(error.code(), crate::error::Code::Command(CommandError::TargetAmbiguous)));
+            }
+            assert_eq!(
+                finder
+                    .session_target(b"*ne", flags)
+                    .ok(),
+                Some(alpine)
+            );
+            let error = finder
+                .session_target(b"alph", FindFlags::EXACT_SESSION)
+                .unwrap_err();
+            assert!(matches!(error.code(), crate::error::Code::Command(CommandError::TargetMissing)));
+            assert_eq!(
+                finder
+                    .session_target(b"$0", flags)
+                    .ok(),
+                Some(alpha)
+            );
+            let error = finder
+                .session_target(b"$4294967296", flags)
+                .unwrap_err();
+            assert!(matches!(error.code(), crate::error::Code::Command(CommandError::TargetMissing)));
+            assert_eq!(
+                finder
+                    .session_target(b"\xff", flags)
+                    .ok(),
+                Some(raw)
+            );
             alpine
         });
         let client =
@@ -2478,8 +2758,10 @@ mod tests {
         core.with_registry(|registry| {
             assert_eq!(TargetFinder::new(registry).client_target(b"alph:"), Some(client));
             assert_eq!(
-                TargetFinder::new(registry).session_target(b"alph", FindFlags::EXACT_SESSION),
-                Ok(alpine)
+                TargetFinder::new(registry)
+                    .session_target(b"alph", FindFlags::EXACT_SESSION)
+                    .ok(),
+                Some(alpine)
             );
         });
     }

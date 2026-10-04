@@ -1122,10 +1122,21 @@ errno（EIO、ENOEXEC、ECHILD、ELOOP 等）按原始数值比较、私有文�
 ### B19 xerror 统一错误管理（2026-10-04 用户定方向：“这里引入我的https://github.com/JackDrogon/xerror-rs使用统一化的Error管理”；
 范围选“全仓统一（单独批次）”）
 
-B18 之后开始。全仓约 38 个错误类型（含 `CmdError` 259 处）按模块迁到 `#[xerror::code]` 错误域，`io::Error` 包进本地 inner
-枚举。约束：用户可见错误文本仍由 `ByteWriter` 按 typed code 渲染，与 tmux 逐字节一致，xerror 的 `Display` 与 backtrace 只进
-`-v` 日志；WouldBlock/EINTR/PTY EIO/搜索路径上的 ENOENT 等控制流错误不包装；fork 子进程内不构造。依赖用 git 固定 rev。
-细化方案在 B18 合并后编写。
+设计：[`b19-xerror-design.md`](../_ref/progress/rust-idiom-migration/b19-xerror-design.md)（2026-10-04 定稿）。全局唯一
+`crate::Error = xerror::Error<Code>`，全部定义在单文件 `src/error.rs`；按 DDD 草案命名，两层：Category = 限界上下文，
+上下文枚举的变体 = kind，聚合在前命名（`MuxError::PaneModal`）（用户："我希望取名字要按照ddd领域模型来"，"macro 太多、
+拆解过于稀碎"）；只有一个宏 `contexts!`；error.rs 只依赖 std/`bstr`/`xerror`/`ByteWriter`，可下沉为底层 crate；错误不存
+字符串，文本由 `Message` 渲染（"字符串是message，还有kind category等"）；构造、报告、失败分三句写（用户："分开写"）。
+D 内部状态与 E 终止原因不进；`fatalx!` 不变量不在本批。
+
+- [x] **B19.T0 基点**：xerror 依赖；`src/error.rs`（`Code`、`Message`、`contexts!`、空上下文枚举）；命令报告出口与 `-v`
+  日志行；`CmdError` 过渡桥。
+- [x] **B19.T1 目录**：各上下文的 kind，每个上下文一个表驱动 message 字节测试。
+- [x] **B19.T2 调用点**：`error_fmt`、预渲染文本错误、A2/C 类型全部改为 typed 错误。
+- [x] **B19 出口**：过渡桥与 `error_fmt` 删除；`stringly-errors` 规则归零，`error-deps` 规则通过；`DIFF.md` 登记
+  `cmdq_report`；`just verify --full`
+  分段运行 `--report` 退出 0，差分全部 SAME。（2026-10-05 达成：快照 `b19-green`，门禁 `_ref/tmp/verify-b19`；与设计的
+  出入见设计文档 §8。）
 
 ## 8. 待决策事项
 

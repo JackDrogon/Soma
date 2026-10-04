@@ -23,12 +23,13 @@ use crate::app::driver::IoContext;
 use crate::app::server_actions::ServerActions;
 use crate::app::server_client::server_client_get_cwd;
 use crate::command::arguments::{ArgValue, Args};
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, cmd_log_argv, cmd_stringify_words};
+use crate::command::cmd::{CmdFlow, CmdResult, cmd_log_argv, cmd_stringify_words};
 use crate::command::cmd_find::FindFlags;
 pub use crate::command::cmd_find::FindState;
 use crate::command::cmd_queue::QueueItemId;
 use crate::config::options::{OptionOwner, number as option_number, string as option_string};
 use crate::environment::Environment;
+use crate::error::{Error, MuxError, Result, WinLinkIndexFormat};
 use crate::format::FormatTree;
 use crate::mux::layout::{layout_assign_pane, layout_close_pane, layout_floating_pane, layout_init};
 use crate::mux::model::{ClientKey, LayoutNodeKey, PaneKey, SessionKey, WinLinkKey, WindowKey};
@@ -48,7 +49,7 @@ use crate::ui::window_border::WindowBorder;
 
 use crate::app::log::LogBytes;
 use crate::app::tmux::checkshell;
-use crate::platform::bytes::{build_bytes, build_c_string, c_string_bytes};
+use crate::platform::bytes::{build_c_string, c_string_bytes};
 use crate::platform::pty::open_pty;
 use crate::terminal::screen::ScreenMode;
 
@@ -421,20 +422,12 @@ impl Environment {
     }
 }
 
-fn cause_message(prefix: &[u8], name: &[u8], suffix: &[u8]) -> CString {
-    build_c_string(|out| {
-        out.bytes(prefix);
-        out.bytes(name);
-        out.bytes(suffix);
-    })
-}
-
 pub(crate) fn prepare_respawn_request(
     core: &CoreState,
     item: QueueItemId,
     mut context: SpawnContext,
     target: RespawnTarget,
-) -> Result<OwnedRespawnRequest, BString> {
+) -> Result<OwnedRespawnRequest> {
     // Preparing the request pins the session and window; the link itself is only read.
     let session_key = context
         .session_key()
@@ -487,10 +480,12 @@ pub(crate) fn prepare_respawn_request(
                             .pane_index(pane_key, base)
                     })
                     .unwrap_or(0);
-                let suffix = format!(":{window_index}.{pane_index} still active");
-                let cause =
-                    BString::from(cause_message(b"pane ", &session_name, suffix.as_bytes()).into_bytes());
-                return Err(cause);
+                return Err(MuxError::PaneActive {
+                    session: session_name,
+                    window_index,
+                    pane_index,
+                }
+                .into());
             }
             Some(
                 context
@@ -500,10 +495,11 @@ pub(crate) fn prepare_respawn_request(
         }
         RespawnTarget::Window => {
             if !flags.contains(SpawnFlags::KILL) && has_running_pane {
-                let suffix = format!(":{window_index} still active");
-                let cause =
-                    BString::from(cause_message(b"window ", &session_name, suffix.as_bytes()).into_bytes());
-                return Err(cause);
+                return Err(MuxError::WindowActive {
+                    session: session_name,
+                    index: window_index,
+                }
+                .into());
             }
             None
         }
@@ -607,25 +603,27 @@ fn run_respawn_request(core: &CoreState, request: &mut OwnedRespawnRequest) -> C
             })
         }
     } else {
-        Err(BString::from(b"target no longer exists"))
+        Err(MuxError::SpawnTargetGone.into())
     };
     if let Err(cause) = result {
+        let error = Error::from(
+            if request
+                .pane
+                .is_some()
+            {
+                MuxError::PaneRespawn {
+                    cause: Box::new(cause),
+                }
+            } else {
+                MuxError::WindowRespawn {
+                    cause: Box::new(cause),
+                }
+            },
+        );
         core.command_queues()
             .item(request.item)
-            .error_fmt(|message| {
-                message.bytes(
-                    if request
-                        .pane
-                        .is_some()
-                    {
-                        b"respawn pane failed: ".as_slice()
-                    } else {
-                        b"respawn window failed: ".as_slice()
-                    },
-                );
-                message.bytes(&cause);
-            });
-        return Err(CmdError);
+            .report(&error);
+        return Err(error);
     }
     Ok(CmdFlow::Normal)
 }
@@ -673,20 +671,24 @@ pub(crate) fn cancel_respawn_request(request: OwnedRespawnRequest, io: &mut IoCo
     let respawning_pane = request
         .pane
         .is_some();
+    let cause = Box::new(MuxError::SpawnTargetGone.into());
+    let error = Error::from(if respawning_pane {
+        MuxError::PaneRespawn {
+            cause,
+        }
+    } else {
+        MuxError::WindowRespawn {
+            cause,
+        }
+    });
     io.core()
         .command_queues()
         .item(item)
-        .error_fmt(|message| {
-            message.bytes(if respawning_pane {
-                b"respawn pane failed: target no longer exists".as_slice()
-            } else {
-                b"respawn window failed: target no longer exists".as_slice()
-            });
-        });
+        .report(&error);
     drop(request);
     io.core()
         .command_queues()
-        .complete_pending(item, Err(CmdError), io)
+        .complete_pending(item, Err(error), io)
 }
 
 impl SpawnContext {
@@ -807,7 +809,7 @@ pub(crate) fn spawn_window(
     context: &mut SpawnContext,
     item: Option<QueueItemId>,
     client: Option<ClientKey>,
-) -> Result<WinLinkKey, BString> {
+) -> Result<WinLinkKey> {
     let session_key = context
         .session_key()
         .expect("spawn session is registered");
@@ -821,7 +823,7 @@ pub(crate) fn spawn_window(
         let winlink_key = context
             .winlink_key()
             .expect("respawn link is registered");
-        let (window_key, retained_key) = core.with_registry(|registry| {
+        let (window_key, retained_key) = core.with_registry(|registry| -> Result<_> {
             let winlink = registry
                 .winlink(winlink_key)
                 .expect("respawn link is live");
@@ -835,7 +837,12 @@ pub(crate) fn spawn_window(
                 .session(session_key)
                 .expect("spawn session is live");
             let error = if !flags.contains(SpawnFlags::KILL) && window.has_running_pane(registry) {
-                Some(format!(":{} still active", winlink.index()))
+                Some(MuxError::WindowActive {
+                    session: session
+                        .name()
+                        .to_owned(),
+                    index: winlink.index(),
+                })
             } else if window
                 .pane_keys()
                 .any(|key| {
@@ -849,14 +856,17 @@ pub(crate) fn spawn_window(
                             .is_some()
                 })
             {
-                Some(format!(":{} close pending", winlink.index()))
+                Some(MuxError::WindowClosePending {
+                    session: session
+                        .name()
+                        .to_owned(),
+                    index: winlink.index(),
+                })
             } else {
                 None
             };
-            if let Some(suffix) = error {
-                return Err(BString::from(
-                    cause_message(b"window ", session.name(), suffix.as_bytes()).into_bytes(),
-                ));
+            if let Some(error) = error {
+                return Err(error.into());
             }
             Ok((
                 window_key,
@@ -905,7 +915,11 @@ pub(crate) fn spawn_window(
             });
             if let Some(link) = old_link {
                 if !flags.contains(SpawnFlags::KILL) {
-                    return Err(BString::from(format!("index {index} in use")));
+                    return Err(MuxError::WinLinkIndexInUse {
+                        index,
+                        format: WinLinkIndexFormat::Sentence,
+                    }
+                    .into());
                 }
                 core.with_registry_mut(|registry| {
                     registry
@@ -951,7 +965,10 @@ pub(crate) fn spawn_window(
                 .add_winlink(session_key, index)
         });
         let Some(winlink_key) = context.winlink_key() else {
-            return Err(BString::from(format!("couldn't add window {index}")));
+            return Err(MuxError::WinLinkAdd {
+                index,
+            }
+            .into());
         };
         let size = default_window_size(core, client, session_key, None, None);
         let window_key = core
@@ -1036,7 +1053,7 @@ pub(crate) fn spawn_pane(
     context: &mut SpawnContext,
     item: Option<QueueItemId>,
     client: Option<ClientKey>,
-) -> Result<PaneKey, BString> {
+) -> Result<PaneKey> {
     let flags = context.flags;
     let session_key = context
         .session_key()
@@ -1079,10 +1096,10 @@ pub(crate) fn spawn_pane(
     context.log(core, "spawn_pane");
     if flags.contains(SpawnFlags::MODAL) {
         if !flags.contains(SpawnFlags::FLOATING) {
-            return Err(BString::from(b"modal pane must be floating"));
+            return Err(MuxError::PaneModalNotFloating.into());
         }
         if has_modal {
-            return Err(BString::from(b"window already has a modal pane"));
+            return Err(MuxError::WindowModalOccupied.into());
         }
     }
     let cwd = if let Some(cwd_format) = context
@@ -1134,21 +1151,33 @@ pub(crate) fn spawn_pane(
                         .pane_index(pane_key, base)
                 })
                 .unwrap_or(0);
-            let suffix = format!(":{window_index}.{pane_index} still active");
             return Err(core.with_registry(|registry| {
                 let session = registry
                     .session(session_key)
                     .expect("spawn session is live");
-                BString::from(cause_message(b"pane ", session.name(), suffix.as_bytes()).into_bytes())
+                MuxError::PaneActive {
+                    session: session
+                        .name()
+                        .to_owned(),
+                    window_index,
+                    pane_index,
+                }
+                .into()
             }));
         }
         if close_pending {
-            let suffix = format!(":{window_index}.0 close pending");
             return Err(core.with_registry(|registry| {
                 let session = registry
                     .session(session_key)
                     .expect("spawn session is live");
-                BString::from(cause_message(b"pane ", session.name(), suffix.as_bytes()).into_bytes())
+                MuxError::PaneClosePending {
+                    session: session
+                        .name()
+                        .to_owned(),
+                    window_index,
+                    pane_index: 0,
+                }
+                .into()
             }));
         }
         core.modes()
@@ -1381,7 +1410,7 @@ fn start_pane_process(
     command: &SpawnCommand,
     child: &Environment,
     flags: SpawnFlags,
-) -> Result<Option<OwnedFd>, BString> {
+) -> Result<Option<OwnedFd>> {
     let (size, session_termios, pane_id) = core.with_registry(|registry| {
         let pane = registry
             .pane(pane_key)
@@ -1549,10 +1578,9 @@ fn start_pane_process(
                         .raw_os_error()
                         .unwrap_or(0),
                 ));
-                let cause = BString::from(build_bytes(|out| {
-                    out.bytes(b"fork failed: ");
-                    out.os_error(&error);
-                }));
+                let error = Error::from(MuxError::SpawnFork {
+                    source: error,
+                });
                 if !flags.contains(SpawnFlags::RESPAWN) {
                     ServerActions::new(core).remove_pane(pane_id);
                     layout_close_pane(core, pane_key);
@@ -1560,7 +1588,7 @@ fn start_pane_process(
                         .remove_pane(window_key, pane_key);
                 }
                 signal_state.restore_mask();
-                return Err(cause);
+                return Err(error);
             }
         };
         let tty_name =
@@ -1756,6 +1784,7 @@ fn create_editor_file() -> io::Result<(std::fs::File, BString)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Message;
     use bstr::ByteSlice;
 
     mod editor_file {
@@ -1831,7 +1860,7 @@ mod tests {
                 ArgValue::String(BString::default()),
             ];
             let arguments = spec
-                .parse(&values)
+                .parse(&values, b"spawn", b"[argument ...]")
                 .unwrap();
             let mut context = SpawnContext::default();
             context
@@ -2113,7 +2142,7 @@ mod tests {
 
         /// Given an occupied index, when creating without kill, then the original error and link remain.
         #[test]
-        fn occupied_window_index_returns_the_original_error_without_mutation() {
+        fn occupied_index_keeps_window() {
             // Given
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_time()
@@ -2126,8 +2155,10 @@ mod tests {
 
             // When / Then
             assert_eq!(
-                spawn_window(fixture.core(), &mut context, None, None),
-                Err(BString::from(b"index 0 in use"))
+                spawn_window(fixture.core(), &mut context, None, None)
+                    .unwrap_err()
+                    .message(),
+                b"index 0 in use"
             );
             fixture
                 .core()
@@ -2268,7 +2299,7 @@ mod tests {
         /// Given an invalid modal request or an existing modal pane, when spawning, then both guards
         /// return the original result before creating a pane or invoking an editor callback.
         #[test]
-        fn modal_guards_reject_invalid_requests_before_side_effects() {
+        fn modal_guards_prevent_effects() {
             // Given
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_time()
@@ -2282,8 +2313,10 @@ mod tests {
 
             // When / Then
             assert_eq!(
-                spawn_pane(core, &mut context, None, None),
-                Err(BString::from(b"modal pane must be floating"))
+                spawn_pane(core, &mut context, None, None)
+                    .unwrap_err()
+                    .message(),
+                b"modal pane must be floating"
             );
             core.with_registry_mut(|registry| {
                 let pane = registry
@@ -2301,8 +2334,10 @@ mod tests {
                 .flags
                 .insert(SpawnFlags::FLOATING);
             assert_eq!(
-                spawn_pane(core, &mut context, None, None),
-                Err(BString::from(b"window already has a modal pane"))
+                spawn_pane(core, &mut context, None, None)
+                    .unwrap_err()
+                    .message(),
+                b"window already has a modal pane"
             );
             let client = core.with_registry(|registry| registry.client_keys()[0]);
             assert!(
@@ -2366,14 +2401,23 @@ mod tests {
 
         /// Given a raw session name, when reporting a busy target, then its bytes and suffix are exact.
         #[test]
-        fn busy_target_errors_preserve_raw_session_names() {
+        fn busy_targets_keep_raw_names() {
             // Given / When / Then
             assert_eq!(
-                cause_message(b"window ", b"session-\xff", b":3 still active").to_bytes(),
+                MuxError::WindowActive {
+                    session: BString::from(b"session-\xff"),
+                    index: 3
+                }
+                .message(),
                 b"window session-\xff:3 still active"
             );
             assert_eq!(
-                cause_message(b"pane ", b"session-\xfe", b":3.0 close pending").to_bytes(),
+                MuxError::PaneClosePending {
+                    session: BString::from(b"session-\xfe"),
+                    window_index: 3,
+                    pane_index: 0
+                }
+                .message(),
                 b"pane session-\xfe:3.0 close pending"
             );
         }

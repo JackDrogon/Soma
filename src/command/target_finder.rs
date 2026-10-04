@@ -1,4 +1,5 @@
 use crate::app::server_client::Client;
+use crate::error::{Code, CommandError, Result};
 use crate::mux::model::{ClientKey, ModelRegistry, PaneKey, SessionKey, WinLinkKey, WindowKey};
 use crate::mux::session::Session;
 use crate::mux::{PaneId, WindowId};
@@ -6,7 +7,7 @@ use crate::platform::compat::strtonum::strtonum;
 use crate::platform::fnmatch;
 use crate::terminal::tty_keys::MouseEvent;
 
-use super::cmd_find::{FindError, FindFlags, client_target_matches, client_target_name};
+use super::cmd_find::{FindFlags, client_target_matches, client_target_name};
 
 /// Target selection over one registry borrow; relation chains never re-enter the root.
 #[derive(Clone, Copy)]
@@ -290,13 +291,13 @@ impl<'a> TargetFinder<'a> {
     }
 
     /// Resolves by ID, exact name, client, unique prefix, then unique pattern, in that order.
-    pub(super) fn session_target(&self, name: &[u8], flags: FindFlags) -> Result<SessionKey, FindError> {
+    pub(super) fn session_target(&self, name: &[u8], flags: FindFlags) -> Result<SessionKey> {
         if name.starts_with(b"$") {
             return self
                 .registry
                 .session_records()
                 .key_by_id_text(name)
-                .ok_or(FindError::Missing);
+                .ok_or_else(|| CommandError::TargetMissing.into());
         }
         if let Some(key) = self
             .registry
@@ -311,12 +312,12 @@ impl<'a> TargetFinder<'a> {
                 .expect("matched client is live");
             return client
                 .session_key()
-                .ok_or(FindError::Missing);
+                .ok_or_else(|| CommandError::TargetMissing.into());
         }
         if flags.contains(FindFlags::EXACT_SESSION) {
-            return Err(FindError::Missing);
+            return Err(CommandError::TargetMissing.into());
         }
-        let matching = |pattern: bool| {
+        let matching = |pattern: bool| -> Result<SessionKey> {
             let mut found = None;
             for key in self.session_keys() {
                 let session = self
@@ -332,15 +333,15 @@ impl<'a> TargetFinder<'a> {
                 };
                 if matches {
                     if found.is_some() {
-                        return Err(FindError::Ambiguous);
+                        return Err(CommandError::TargetAmbiguous.into());
                     }
                     found = Some(key);
                 }
             }
-            found.ok_or(FindError::Missing)
+            found.ok_or_else(|| CommandError::TargetMissing.into())
         };
         match matching(false) {
-            Err(FindError::Missing) => matching(true),
+            Err(error) if matches!(error.code(), Code::Command(CommandError::TargetMissing)) => matching(true),
             result => result,
         }
     }

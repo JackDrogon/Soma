@@ -4,12 +4,14 @@ use crate::app::server_client::ClientView;
 use crate::config::options::OptionOwner;
 use rustix::process::getuid;
 
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_find::find_target_bytes;
 use crate::command::cmd_queue::QueueStateFlags;
 use crate::config::key_bindings::KeyTableRef;
+use crate::error::{ClientError, CommandError, ConfigError, Error};
 use crate::mux::session::session_adjacent;
 use crate::ui::sort::{SortCriteria, SortOrder, sort_order_from_string};
+use bstr::BString;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -79,8 +81,9 @@ fn cmd_switch_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue
                 client.peer_uid()
             });
             if uid != getuid().as_raw() {
-                ctx.error_fmt(|message| message.bytes(b"client is read-only"));
-                return Err(CmdError);
+                let error = Error::from(ClientError::ConnectionReadOnly);
+                ctx.report(&error);
+                return Err(error);
             }
         }
         core.with_registry_mut(|registry| {
@@ -97,12 +100,11 @@ fn cmd_switch_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue
     }
     if let Some(table_name) = arguments.get(b'T') {
         let Some(key_table) = KeyTableRef::lookup(ctx.core(), table_name, false) else {
-            ctx.error_fmt(|message| {
-                message.bytes(b"table ");
-                message.bytes(table_name);
-                message.bytes(b" doesn't exist");
+            let error = Error::from(ConfigError::KeyTableUnknown {
+                name: BString::from(table_name),
             });
-            return Err(CmdError);
+            ctx.report(&error);
+            return Err(error);
         };
         core.with_registry_mut(|registry| {
             registry
@@ -117,8 +119,9 @@ fn cmd_switch_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue
         None => sort_order_from_string(b""),
     };
     if order == SortOrder::SORT_END && arguments.flag_count(b'O') != 0 {
-        ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsSortOrderInvalid);
+        ctx.report(&error);
+        return Err(error);
     }
     let criteria = SortCriteria {
         order,
@@ -139,13 +142,13 @@ fn cmd_switch_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue
         let adjacent =
             current_session.and_then(|session| session_adjacent(ctx.core(), session, &criteria, forward));
         let Some(adjacent) = adjacent else {
-            let message: &[u8] = if forward {
-                b"can't find next session"
+            let error = Error::from(if forward {
+                CommandError::TargetNextSessionMissing
             } else {
-                b"can't find previous session"
-            };
-            ctx.error_fmt(|output| output.bytes(message));
-            return Err(CmdError);
+                CommandError::TargetPreviousSessionMissing
+            });
+            ctx.report(&error);
+            return Err(error);
         };
         session = adjacent;
     } else if arguments.flag_count(b'l') != 0 {
@@ -164,8 +167,9 @@ fn cmd_switch_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue
                     })
             });
         let Some(last_session) = last_session else {
-            ctx.error_fmt(|message| message.bytes(b"can't find last session"));
-            return Err(CmdError);
+            let error = Error::from(CommandError::TargetLastSessionMissing);
+            ctx.report(&error);
+            return Err(error);
         };
         session = last_session;
     } else {

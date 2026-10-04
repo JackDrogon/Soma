@@ -1,7 +1,8 @@
 use crate::app::server_actions::ServerActions;
 use crate::app::server_sessions::ServerSessions;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
+use crate::error::{CommandError, Error, MuxError};
 pub use crate::format::FormatTree;
 use crate::format::{FormatContext, FormatFlags, FormatTag, format_true};
 use crate::mux::model::{SessionKey, WinLinkKey};
@@ -64,8 +65,12 @@ fn cmd_kill_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         .expect("kill-window target has no session key");
     let filter = arguments.get(b'f');
     if filter.is_some() && arguments.flag_count(b'a') == 0 {
-        ctx.error_fmt(|message| message.bytes(b"-f only valid with -a"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsFlagRequires {
+            flag: b'f',
+            required: b'a',
+        });
+        ctx.report(&error);
+        return Err(error);
     }
     if ptr::eq(command.entry(), &CMD_UNLINK_WINDOW_ENTRY) {
         let linked = ctx
@@ -76,8 +81,9 @@ fn cmd_kill_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                     .window_is_linked(session, window)
             });
         if arguments.flag_count(b'k') == 0 && !linked {
-            ctx.error_fmt(|message| message.bytes(b"window only linked to one session"));
-            return Err(CmdError);
+            let error = Error::from(MuxError::WinLinkSingleSession);
+            ctx.report(&error);
+            return Err(error);
         }
         crate::app::server_actions::ServerActions::new(ctx.core()).unlink_window(
             target

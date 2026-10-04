@@ -19,6 +19,7 @@ use tokio::sync::{mpsc, watch};
 use crate::app::driver::IoContext;
 use crate::app::tmux::{checkshell, shell_argv0};
 use crate::environment::Environment;
+use crate::error::ProcessError;
 use crate::platform::osdep_linux::set_terminal_size;
 use crate::platform::pty::open_pty;
 use crate::process::exec::{ChildExec, PreparedExec};
@@ -415,6 +416,9 @@ pub(crate) fn job_run(io: &mut IoContext<'_>, spec: JobSpec<'_>, callbacks: JobC
         size,
     }
     .start(io, callbacks)
+    // Callers report only JobNotStarted; OS boundary failures have never been printed separately.
+    .ok()
+    .flatten()
 }
 
 struct JobLaunch<'a> {
@@ -427,8 +431,13 @@ struct JobLaunch<'a> {
     size: Size,
 }
 
+enum JobSpawnFailure {
+    Fork(io::Error),
+    Pty(io::Error),
+}
+
 impl JobLaunch<'_> {
-    fn start(self, io: &mut IoContext<'_>, callbacks: JobCallbacks) -> Option<JobId> {
+    fn start(self, io: &mut IoContext<'_>, callbacks: JobCallbacks) -> crate::error::Result<Option<JobId>> {
         let Self {
             command,
             cwd,
@@ -575,9 +584,11 @@ impl JobLaunch<'_> {
                             .raw_os_error()
                             .expect("socketpair OS error"),
                     ));
-                    let _ = error;
                     signal_state.restore_mask();
-                    return None;
+                    return Err(ProcessError::JobSocketPair {
+                        source: error,
+                    }
+                    .into());
                 }
             }
         };
@@ -587,7 +598,7 @@ impl JobLaunch<'_> {
         // Drop. The parent alone keeps the PTY master (the child installs the slave
         // as glibc's forkpty does); the socket owners stay live through fork and
         // each unused end closes once.
-        let spawned: io::Result<_> = unsafe {
+        let spawned = unsafe {
             if let Some((parent, child)) = sockets {
                 let spawn_data = JobSpawnData::prepare(
                     signal_state,
@@ -598,7 +609,7 @@ impl JobLaunch<'_> {
                     environment_candidates,
                 );
                 match nix::unistd::fork() {
-                    Err(error) => Err(error.into()),
+                    Err(error) => Err(JobSpawnFailure::Fork(error.into())),
                     Ok(ForkResult::Child) => job_child_exec(&spawn_data),
                     Ok(ForkResult::Parent {
                         child: pid,
@@ -623,9 +634,9 @@ impl JobLaunch<'_> {
                     environment_candidates,
                 );
                 match open_pty(None, Some(ws)) {
-                    Err(error) => Err(error.into()),
+                    Err(error) => Err(JobSpawnFailure::Pty(error.into())),
                     Ok(pty) => match nix::unistd::fork() {
-                        Err(error) => Err(error.into()),
+                        Err(error) => Err(JobSpawnFailure::Fork(error.into())),
                         Ok(ForkResult::Child) => {
                             if pty
                                 .login()
@@ -645,6 +656,7 @@ impl JobLaunch<'_> {
         };
         #[cfg(feature = "usdt-probes")]
         if let Err(error) = &spawned {
+            let (JobSpawnFailure::Fork(error) | JobSpawnFailure::Pty(error)) = error;
             crate::runtime::trace::probes::spawn__parent!(|| (
                 crate::runtime::trace::SPAWN_JOB,
                 -1,
@@ -676,9 +688,16 @@ impl JobLaunch<'_> {
         }
         let (process_id, descriptor) = match spawned {
             Ok(spawned) => spawned,
-            Err(_) => {
+            Err(error) => {
                 signal_state.restore_mask();
-                return None;
+                return match error {
+                    JobSpawnFailure::Fork(source) => Err(ProcessError::JobFork {
+                        source,
+                    }
+                    .into()),
+                    // PTY allocation is an unreported OS failure, not a fork failure.
+                    JobSpawnFailure::Pty(_source) => Ok(None),
+                };
             }
         };
         #[cfg(feature = "usdt-probes")]
@@ -703,7 +722,7 @@ impl JobLaunch<'_> {
             .next_id()
         else {
             let _ = kill(process_id, Signal::SIGTERM);
-            return None;
+            return Ok(None);
         };
         let (resource, source, transport, task_kind) = if flags.contains(JobFlags::PTY) {
             // Upstream job_run: the PTY master must be nonblocking before
@@ -719,7 +738,7 @@ impl JobLaunch<'_> {
                 Err(error) => {
                     drop(error.into_resource());
                     let _ = kill(process_id, Signal::SIGTERM);
-                    return None;
+                    return Ok(None);
                 }
             };
             let source = io
@@ -738,13 +757,13 @@ impl JobLaunch<'_> {
                 .is_err()
             {
                 let _ = kill(process_id, Signal::SIGTERM);
-                return None;
+                return Ok(None);
             }
             let stream = match UnixStream::from_std(stream) {
                 Ok(stream) => stream,
                 Err(_) => {
                     let _ = kill(process_id, Signal::SIGTERM);
-                    return None;
+                    return Ok(None);
                 }
             };
             let resource = match io
@@ -755,7 +774,7 @@ impl JobLaunch<'_> {
                 Err(error) => {
                     drop(error.into_resource());
                     let _ = kill(process_id, Signal::SIGTERM);
-                    return None;
+                    return Ok(None);
                 }
             };
             let source = io
@@ -802,7 +821,7 @@ impl JobLaunch<'_> {
                 .resources_mut()
                 .finish_quiesce(resource);
             let _ = kill(process_id, Signal::SIGTERM);
-            return None;
+            return Ok(None);
         }
         let native_job = Box::new(Job {
             id,
@@ -826,7 +845,7 @@ impl JobLaunch<'_> {
         crate::log_debug!("run job {job_pointer:p}: {}, pid {process_id}", LogBytes(&native_job.command));
         io.jobs_mut()
             .insert(native_job);
-        Some(id)
+        Ok(Some(id))
     }
 }
 pub fn job_check_died(io: &mut IoContext<'_>, pid: i32, status: i32) {
@@ -1276,6 +1295,7 @@ mod tests {
                             })),
                         },
                     )
+                    .expect("job OS startup")
                     .expect("job startup");
                     if let Some(size) = inputs.resize {
                         driver

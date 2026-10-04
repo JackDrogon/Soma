@@ -2,7 +2,8 @@ use crate::app::server_actions::ServerActions;
 use crate::app::tmux::check_name;
 use crate::format::format_single_from_target;
 
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{Error, MuxError};
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -42,11 +43,11 @@ fn cmd_rename_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue
             .expect("rename-window requires a name"),
     );
     if !check_name(&name) {
-        ctx.error_fmt(|message| {
-            message.bytes(b"invalid window name: ");
-            message.bytes(&name);
+        let error = Error::from(MuxError::WindowNameInvalid {
+            name,
         });
-        return Err(CmdError);
+        ctx.report(&error);
+        return Err(error);
     }
     ctx.core()
         .windows()

@@ -2,7 +2,8 @@ use crate::app::server_actions::ServerActions;
 pub use crate::app::server_client::Client;
 use crate::app::server_client::{ClientFlags, ClientView};
 
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{ClientError, CommandError, Error};
 use crate::events::{Events, Notification, NotificationData};
 use crate::format::FormatTree;
 pub use crate::process::proc::MessageType;
@@ -73,16 +74,18 @@ pub(crate) fn cmd_attach_session(ctx: &CmdCtx<'_, '_>, request: AttachRequest<'_
             .first_session_key()
             .is_none()
     }) {
-        ctx.error_fmt(|message| message.bytes(b"no sessions"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::TargetNoSessions);
+        ctx.report(&error);
+        return Err(error);
     }
     let Some(client_key) = ctx.client_key() else {
         return Ok(CmdFlow::Normal);
     };
     let client = ClientView::new(core, client_key);
     if client.is_nested() {
-        ctx.error_fmt(|message| message.bytes(b"sessions should be nested with care, unset $TMUX to force"));
-        return Err(CmdError);
+        let error = Error::from(ClientError::ConnectionNested);
+        ctx.report(&error);
+        return Err(error);
     }
     let (kind, flags) = request.target_kind();
     let target_name = request
@@ -157,8 +160,9 @@ pub(crate) fn cmd_attach_session(ctx: &CmdCtx<'_, '_>, request: AttachRequest<'_
             )
         });
         if read_only && uid != rustix::process::getuid().as_raw() {
-            ctx.error_fmt(|message| message.bytes(b"client is read-only"));
-            return Err(CmdError);
+            let error = Error::from(ClientError::ConnectionReadOnly);
+            ctx.report(&error);
+            return Err(error);
         }
         client.update(|client| {
             client.apply_flags(ClientFlags::READ_ONLY | ClientFlags::IGNORE_SIZE, ClientFlags::empty())
@@ -195,11 +199,11 @@ pub(crate) fn cmd_attach_session(ctx: &CmdCtx<'_, '_>, request: AttachRequest<'_
     client.update(|client| client.set_last_session_key(previous_session));
     let was_attached = previous_session.is_some();
     if !was_attached && let Err(cause) = client.open() {
-        ctx.error_fmt(|message| {
-            message.bytes(b"open terminal failed: ");
-            message.bytes(&cause);
+        let error = crate::error::Error::from(crate::error::TtyError::TerminalOpen {
+            cause: Box::new(cause),
         });
-        return Err(CmdError);
+        ctx.report(&error);
+        return Err(error);
     }
     detach_other_clients();
     if !request.keep_environment {

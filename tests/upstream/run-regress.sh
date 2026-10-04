@@ -292,16 +292,19 @@ run_case() {
     local started_at started_ns ended_ns ended_at elapsed_ms exit_code status
     stem=${test_case%.sh}
     record="$SANDBOX_RUN_ROOT/evidence/$(printf '%03d' "$index")-$stem"
-    mkdir "$record" "$record/root" "$record/upper" "$record/overlay-work" \
-        "$record/home" "$record/tmp" "$record/sockets"
+    mkdir "$record" "$record/root" "$record/home" "$record/tmp" "$record/sockets"
+    # Each case writes in its own copy of the inputs. Not an overlay: bwrap mounts it
+    # in an unprivileged user namespace, where the kernel cannot decode file handles
+    # and logs "falling back to xino=off" to dmesg once per case. The binary is large
+    # and never written, so it is bound read-only instead of copied.
+    cp -a --reflink=auto "$inputs/regress" "$inputs/tmux.c" "$record/root/"
 
     sandbox_build_bwrap "$record" "$library_path"
     SANDBOX_BWRAP+=(
         --setenv HOME "/tmp/work/home"
         --setenv TMPDIR "/tmp/work/tmp"
         --setenv TMUX_TMPDIR "/tmp/work/sockets"
-        --overlay-src "$inputs"
-        --overlay "$record/upper" "$record/overlay-work" "/tmp/work/root"
+        --ro-bind "$inputs/tmux" "/tmp/work/root/tmux"
         --setenv TEST_TMUX "/tmp/work/root/tmux"
         --chdir "/tmp/work/root/regress"
         -- /bin/sh -x "./$test_case"
@@ -342,8 +345,7 @@ run_case() {
         "$test_case" "$status" "$exit_code" "$elapsed_ms" >"$record/display.txt"
     trace "stage=case-complete case=$test_case status=$status exit=$exit_code elapsed_ms=$elapsed_ms"
     if [[ $status == PASS ]]; then
-        rm -rf -- "${record:?}/root" "${record:?}/upper" "${record:?}/overlay-work" \
-            "${record:?}/home" "${record:?}/tmp" "${record:?}/sockets"
+        rm -rf -- "${record:?}/root" "${record:?}/home" "${record:?}/tmp" "${record:?}/sockets"
     fi
 }
 

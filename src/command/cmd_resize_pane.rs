@@ -1,10 +1,11 @@
 use crate::app::core::CoreState;
 use crate::app::server_actions::ServerActions;
 use crate::command::arguments::parse_number;
+use crate::error::{CommandError, Error, NumberArgument};
 use crate::events::{Notification, NotificationData};
 use crate::terminal::tty_keys::MouseEvent;
 
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
 use crate::command::target_finder::TargetFinder;
 use crate::mux::layout::{
@@ -125,26 +126,27 @@ fn cmd_resize_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
     if arguments.flag_count(b'x') != 0 {
         let width = match arguments.percentage(b'x', 0, MAX_PANE_SIZE.into(), window_width.into()) {
             Ok(value) => value as i32,
-            Err(error) => {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"width ");
-                    message.bytes(error);
+            Err(refusal) => {
+                let error = Error::from(CommandError::ArgumentsNumber {
+                    argument: NumberArgument::Width,
+                    refusal,
                 });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         };
         if floating {
-            if let Err(error) = layout_resize_floating_pane_to(
+            if let Err(cause) = layout_resize_floating_pane_to(
                 ctx.core(),
                 pane_key,
                 LayoutCellKind::LAYOUT_LEFTRIGHT,
                 width as u32,
             ) {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"size ");
-                    message.bytes(error.message());
+                let error = Error::from(CommandError::ArgumentsSizeRefused {
+                    cause: Box::new(cause),
                 });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         } else {
             WindowResizes::new(ctx.core()).resize_pane_to(
@@ -157,12 +159,13 @@ fn cmd_resize_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
     if arguments.flag_count(b'y') != 0 {
         let mut height = match arguments.percentage(b'y', 0, MAX_PANE_SIZE.into(), window_height.into()) {
             Ok(value) => value as i32,
-            Err(error) => {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"height ");
-                    message.bytes(error);
+            Err(refusal) => {
+                let error = Error::from(CommandError::ArgumentsNumber {
+                    argument: NumberArgument::Height,
+                    refusal,
                 });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         };
         let status = core.window_pane_status(window_key);
@@ -187,17 +190,17 @@ fn cmd_resize_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             _ => {}
         }
         if floating {
-            if let Err(error) = layout_resize_floating_pane_to(
+            if let Err(cause) = layout_resize_floating_pane_to(
                 ctx.core(),
                 pane_key,
                 LayoutCellKind::LAYOUT_TOPBOTTOM,
                 height as u32,
             ) {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"size ");
-                    message.bytes(error.message());
+                let error = Error::from(CommandError::ArgumentsSizeRefused {
+                    cause: Box::new(cause),
                 });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         } else {
             WindowResizes::new(ctx.core()).resize_pane_to(
@@ -225,12 +228,13 @@ fn cmd_resize_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         };
         let mut adjustment = match parse_number(argument, i32::MIN.into(), i32::MAX.into()) {
             Ok(value) => value as i32,
-            Err(error) => {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"adjustment ");
-                    message.bytes(error);
+            Err(refusal) => {
+                let error = Error::from(CommandError::ArgumentsNumber {
+                    argument: NumberArgument::Adjustment,
+                    refusal,
                 });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         };
         let kind = if flag == b'L' || flag == b'R' {
@@ -242,12 +246,12 @@ fn cmd_resize_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             if flag == b'L' || flag == b'U' {
                 opposite = true;
             }
-            if let Err(error) = layout_resize_floating_pane(core, pane_key, kind, adjustment, opposite) {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"adjustment ");
-                    message.bytes(error.message());
+            if let Err(cause) = layout_resize_floating_pane(core, pane_key, kind, adjustment, opposite) {
+                let error = Error::from(CommandError::ArgumentsAdjustmentRefused {
+                    cause: Box::new(cause),
                 });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         } else {
             if flag == b'L' || flag == b'U' {
@@ -567,6 +571,186 @@ fn cmd_resize_pane_mouse_resize_tiled(core: &CoreState, client: ClientKey, mouse
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod failures {
+        use super::*;
+        use crate::command::cmd::{CmdList, CmdListPrint};
+        use crate::command::cmd_queue::{cmdq_get_command, cmdq_next};
+        use crate::config::options::OptionDef;
+        use crate::geometry::Size;
+
+        /// Runs a real queued command against linked panes without starting a pane process.
+        fn check_messages(cases: &[(&[u8], &[u8])], floating: bool, size: Size) {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let core = owner.shared_state();
+                let (window, pane, _) =
+                    crate::mux::layout::test_support::split_window(&core, size.width, size.height);
+                let session = crate::app::server_client::test_support::session(&core, b"layout-errors");
+                let link = core.with_registry_mut(|registry| {
+                    let link = registry
+                        .winlinks_mut()
+                        .add_winlink(session, 0)
+                        .unwrap();
+                    registry
+                        .session_mut(session)
+                        .unwrap()
+                        .set_current_key(Some(link));
+                    let _ = registry.index_pane(pane);
+                    let pane = registry
+                        .pane(pane)
+                        .unwrap();
+                    let cell = pane
+                        .layout_cell()
+                        .unwrap();
+                    let window = registry
+                        .window_mut(window)
+                        .unwrap();
+                    window
+                        .layout_mut()
+                        .set_floating(cell, floating);
+                    link
+                });
+                core.windows()
+                    .set_link_window(link, window);
+                core.global_options()
+                    .borrow_mut()
+                    .set_default(&core, OptionDef::find(b"message-limit").unwrap());
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                crate::config::cfg::test_support::finish_loading(&mut driver.io_context());
+                for &(command, expected) in cases {
+                    let list = CmdList::parse(&core, command, None)
+                        .unwrap_or_else(|_| panic!("invalid command fixture: {command:?}"));
+                    let printed = list.print(CmdListPrint::empty());
+                    core.command_queues()
+                        .append(None, cmdq_get_command(list, None));
+                    let message_count = ServerActions::new(&core)
+                        .messages_newest_first()
+                        .len();
+                    let before = core.with_registry(|registry| {
+                        let pane = registry
+                            .pane(pane)
+                            .unwrap();
+                        (pane.size(), pane.position())
+                    });
+
+                    // When
+                    assert_eq!(cmdq_next(None, &mut driver.io_context()), 1);
+
+                    // Then
+                    let messages = ServerActions::new(&core).messages_newest_first();
+                    assert_eq!(messages.len(), message_count + 2, "command {command:?} report count");
+                    assert_eq!(
+                        messages[0]
+                            .text
+                            .as_slice(),
+                        [b"message: ".as_slice(), expected].concat()
+                    );
+                    assert_eq!(
+                        messages[1]
+                            .text
+                            .as_slice(),
+                        [b"command: ".as_slice(), &printed].concat()
+                    );
+                    core.with_registry(|registry| {
+                        let pane = registry
+                            .pane(pane)
+                            .unwrap();
+                        assert_eq!((pane.size(), pane.position()), before, "refused command changed the pane");
+                    });
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Given a floating pane, when size or adjustment is refused, then exactly one prefixed message is reported.
+        #[test]
+        fn resize_messages() {
+            check_messages(
+                &[
+                    (b"resize-pane -t layout-errors:0.0 -x 0", b"size size is too big or too small"),
+                    (b"resize-pane -t layout-errors:0.0 -y 0", b"size size is too big or too small"),
+                    (
+                        b"resize-pane -t layout-errors:0.0 -R 2147483647",
+                        b"adjustment change is too big or too small",
+                    ),
+                    (
+                        b"resize-pane -t layout-errors:0.0 -U -2147483648",
+                        b"adjustment change is too big or too small",
+                    ),
+                    (b"resize-pane -t layout-errors:0.0 -x bad", b"width invalid"),
+                    (b"resize-pane -t layout-errors:0.0 -y bad", b"height invalid"),
+                    (b"resize-pane -t layout-errors:0.0 -R bad", b"adjustment invalid"),
+                ],
+                true,
+                Size {
+                    width: 81,
+                    height: 24,
+                },
+            );
+        }
+
+        /// Given tiled panes, when selection fails, then split reports the cause and join adds its own prefix.
+        #[test]
+        fn tiled_messages() {
+            check_messages(
+                &[
+                    (b"split-window -t layout-errors:0.0 -l bad", b"invalid tiled geometry invalid"),
+                    (b"split-window -t layout-errors:0.0 -p 101", b"invalid tiled geometry too large"),
+                    (b"split-window -h -t layout-errors:0.0", b"no space for a new pane"),
+                    (
+                        b"join-pane -s layout-errors:0.1 -t layout-errors:0.0 -l bad",
+                        b"size or position invalid tiled geometry invalid",
+                    ),
+                    (
+                        b"join-pane -h -s layout-errors:0.1 -t layout-errors:0.0",
+                        b"size or position no space for a new pane",
+                    ),
+                ],
+                false,
+                Size {
+                    width: 5,
+                    height: 3,
+                },
+            );
+        }
+
+        /// Given a window, when a floating pane has invalid dimensions or position, then the cause is reported directly.
+        #[test]
+        fn floating_messages() {
+            check_messages(
+                &[
+                    (b"new-pane -t layout-errors:0.0 -x 1", b"invalid width"),
+                    (b"new-pane -t layout-errors:0.0 -y 1", b"invalid height"),
+                    (b"new-pane -t layout-errors:0.0 -X bad", b"position invalid"),
+                    (b"new-pane -t layout-errors:0.0 -Y bad", b"position invalid"),
+                ],
+                false,
+                Size {
+                    width: 81,
+                    height: 24,
+                },
+            );
+        }
+
+        /// Given a tiny floating pane, when split, then the failure reports no space without resizing the pane.
+        #[test]
+        fn floating_space_refused() {
+            check_messages(
+                &[(b"split-window -h -t layout-errors:0.0", b"no space for a new pane")],
+                true,
+                Size {
+                    width: 5,
+                    height: 3,
+                },
+            );
+        }
+    }
 
     mod mouse_targets {
         use super::*;

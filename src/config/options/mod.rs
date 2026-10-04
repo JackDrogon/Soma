@@ -1,7 +1,6 @@
 //! Option storage, values, names, ownership, and errors.
 
 mod entry;
-mod error;
 mod name;
 mod owner;
 mod schema;
@@ -10,7 +9,6 @@ mod table;
 mod value;
 
 pub use entry::OptionEntry;
-pub use error::{OptionError, OptionMatchError};
 pub use name::OptionName;
 pub use schema::{OptionDef, OptionFlags, OptionKind, OptionScope};
 pub use store::OptionStore;

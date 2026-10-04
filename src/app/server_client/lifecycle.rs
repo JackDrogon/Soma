@@ -162,6 +162,7 @@ mod tests {
 
     mod opening {
         use super::*;
+        use crate::error::Message;
 
         /// Given a control client without a terminal, when opened, then no terminal is required.
         #[test]
@@ -173,12 +174,14 @@ mod tests {
             let key = core.with_registry_mut(|registry| registry.insert_client(Box::new(client)));
 
             // When / Then
-            assert_eq!(ClientView::new(&core, key).open(), Ok(()));
+            ClientView::new(&core, key)
+                .open()
+                .unwrap();
         }
 
         /// Given the server's controlling-terminal path, when opened, then the exact rejection bytes survive.
         #[test]
-        fn controlling_terminal_is_rejected_before_terminal_flags() {
+        fn server_terminal_refused() {
             // Given
             let mut client = Client::empty();
             client.ttyname = Some(BString::from("/dev/tty"));
@@ -186,7 +189,10 @@ mod tests {
             let key = core.with_registry_mut(|registry| registry.insert_client(Box::new(client)));
 
             // When / Then
-            assert_eq!(ClientView::new(&core, key).open(), Err(BString::from("can't use /dev/tty")),);
+            let error = ClientView::new(&core, key)
+                .open()
+                .unwrap_err();
+            assert_eq!(error.message(), b"can't use /dev/tty");
         }
     }
 

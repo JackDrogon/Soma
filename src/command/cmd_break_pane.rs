@@ -1,9 +1,10 @@
 use crate::app::server_actions::ServerActions;
 use crate::app::tmux::{check_name, clean_name};
 use crate::command::arguments::Args;
-use crate::command::cmd::{CmdEntryFlags, CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdEntryFlags, CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
 use crate::config::options::OptionOwner;
+use crate::error::{Error, MuxError, WinLinkIndexFormat};
 use crate::events::{Events, Notification, NotificationData};
 use crate::format::FormatTree;
 use crate::mux::layout::{
@@ -12,6 +13,7 @@ use crate::mux::layout::{
 };
 use crate::mux::window::{PaneFlags, WindowFlags, window_fire_pane_moved};
 use crate::ui::window_border::WindowBorder;
+use bstr::BString;
 use std::ffi::CStr;
 use std::mem;
 
@@ -64,14 +66,14 @@ fn cmd_break_pane_float(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> CmdResult {
             .pane_in(registry)
             .expect("floating pane must be live");
         if pane.is_floating(window.layout()) {
-            return Err(b"pane is already floating".as_slice());
+            return Err(Error::from(MuxError::PaneAlreadyFloating));
         }
         // A zoom hides every other pane's layout cell, so the cell is only read after this check.
         if window
             .flags()
             .contains(WindowFlags::ZOOMED)
         {
-            return Err(b"can't float a pane while window is zoomed".as_slice());
+            return Err(Error::from(MuxError::LayoutFloatZoomed));
         }
         let cell = pane
             .layout_cell()
@@ -86,19 +88,19 @@ fn cmd_break_pane_float(ctx: &CmdCtx<'_, '_>, arguments: &Args) -> CmdResult {
     let (cell, floating_geometry) = match geometry {
         Ok(geometry) => geometry,
         Err(error) => {
-            ctx.error_fmt(|message| message.bytes(error));
-            return Err(CmdError);
+            ctx.report(&error);
+            return Err(error);
         }
     };
     let floating_geometry =
         match layout_floating_args_parse(core, ctx.item_id(), arguments, lines, window_key, floating_geometry) {
             Ok(geometry) => geometry,
-            Err(error) => {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"failed to float pane: ");
-                    message.bytes(&error);
+            Err(cause) => {
+                let error = Error::from(MuxError::LayoutFloat {
+                    cause: Box::new(cause),
                 });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         };
     core.with_registry_mut(|registry| {
@@ -173,8 +175,9 @@ fn cmd_break_pane_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult
         (winlink.index(), window.modal_key() == Some(pane_key))
     });
     if modal {
-        ctx.error_fmt(|message| message.bytes(b"pane is modal"));
-        return Err(CmdError);
+        let error = Error::from(MuxError::PaneModal);
+        ctx.report(&error);
+        return Err(error);
     }
     if arguments.flag_count(b'W') != 0 {
         return cmd_break_pane_float(ctx, arguments);
@@ -182,11 +185,11 @@ fn cmd_break_pane_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult
     if let Some(name) = name
         && !check_name(name)
     {
-        ctx.error_fmt(|message| {
-            message.bytes(b"invalid window name: ");
-            message.bytes(name);
+        let error = Error::from(MuxError::WindowNameInvalid {
+            name: BString::from(name),
         });
-        return Err(CmdError);
+        ctx.report(&error);
+        return Err(error);
     }
     let before = arguments.flag_count(b'b') != 0;
     if arguments.flag_count(b'a') != 0 || before {
@@ -199,14 +202,15 @@ fn cmd_break_pane_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult
                     .current_key()
             }),
         };
-        let link = link.ok_or(CmdError)?;
+        // tmux fails these two without a message.
+        let link = link.ok_or_else(|| Error::from(MuxError::WinLinkMissing))?;
         index = Some(
             core.with_registry_mut(|registry| {
                 registry
                     .winlinks_mut()
                     .shuffle_winlinks_up(destination_session, link, before)
             })
-            .ok_or(CmdError)?,
+            .ok_or_else(|| Error::from(MuxError::WinLinkShuffleFull))?,
         );
     }
     actions.unzoom_window(source_window);
@@ -222,8 +226,8 @@ fn cmd_break_pane_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult
         if let Err(cause) =
             actions.link_window(source_session, source_link, destination_session, index, false, !detached)
         {
-            ctx.error_fmt(|message| message.bytes(&cause));
-            return Err(CmdError);
+            ctx.report(&cause);
+            return Err(cause);
         }
         if let Some(name) = name {
             core.windows()
@@ -251,7 +255,7 @@ fn cmd_break_pane_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult
                     .expect("destination link disappeared");
                 Some((link, winlink.index()))
             })
-            .ok_or(CmdError)?;
+            .ok_or_else(|| Error::from(MuxError::WinLinkMissing))?;
         window_fire_pane_moved(core, pane_key, source_window, old_index, source_window, destination_index);
         link
     } else {
@@ -265,8 +269,12 @@ fn cmd_break_pane_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult
                     .is_some()
             });
             if index_in_use {
-                ctx.error_fmt(|message| write!(message, "index in use: {index}"));
-                return Err(CmdError);
+                let error = Error::from(MuxError::WinLinkIndexInUse {
+                    index,
+                    format: WinLinkIndexFormat::Label,
+                });
+                ctx.report(&error);
+                return Err(error);
             }
         }
         let (pane_id, previous_key, next_key) = core.with_registry_mut(|registry| {

@@ -1,5 +1,5 @@
 use crate::command::cmd::{CMD_TABLE, cmd_find};
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
 pub use crate::format::FormatTree;
 use crate::format::{FormatContext, FormatFlags, FormatTag};
@@ -72,9 +72,9 @@ fn cmd_list_commands(command: &Command, ctx: &mut crate::command::cmd_queue::Cmd
     if let Some(command) = arguments.string(0) {
         match cmd_find(command) {
             Ok(entry) => print_command_entry(entry, &mut tree, template, ctx),
-            Err(cause) => {
-                ctx.error_fmt(|message| message.bytes(&cause));
-                return Err(CmdError);
+            Err(error) => {
+                ctx.report(&error);
+                return Err(error);
             }
         }
     } else {

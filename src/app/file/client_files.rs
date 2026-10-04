@@ -1,5 +1,9 @@
 use super::*;
 
+/// An internal send rejection; file completion supplies the protocol's errno instead of reporting it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct FileSendFailed;
+
 /// File operations over one role core, without holding a registry borrow across effects.
 #[derive(Clone, Copy)]
 pub(crate) struct ClientFiles<'a> {
@@ -57,13 +61,18 @@ impl<'a> ClientFiles<'a> {
     }
 
     /// Sends a peer message only after the file borrow has ended.
-    pub(super) fn send(&self, key: ClientFileKey, message_type: MessageType, payload: &[u8]) -> Result<(), ()> {
+    pub(super) fn send(
+        &self,
+        key: ClientFileKey,
+        message_type: MessageType,
+        payload: &[u8],
+    ) -> Result<(), FileSendFailed> {
         self.with_peer(key, |peer| {
             let Some(peer) = peer else {
-                return Err(());
+                return Err(FileSendFailed);
             };
             peer.send(message_type, payload, None)
-                .map_err(|_| ())
+                .map_err(|_| FileSendFailed)
         })
     }
 

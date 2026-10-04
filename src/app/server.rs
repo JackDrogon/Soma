@@ -9,6 +9,7 @@ use crate::app::server_socket::ServerSocket;
 use crate::command::cmd_find::FindFlags;
 pub use crate::command::cmd_find::FindState;
 use crate::command::cmd_queue::cmdq_next;
+use crate::error::{Error, Message, ServerError};
 use bstr::BString;
 use nix::sys::signal::Signal;
 use rustix::process::{WaitOptions, wait};
@@ -19,8 +20,6 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixListener as StdUnixListener;
 use tokio::net::UnixListener;
 use tokio::sync::watch;
-
-use crate::platform::bytes::build_bytes;
 
 use crate::app::client::ServerLock;
 use crate::app::core::{CoreOwner, CoreState};
@@ -245,7 +244,12 @@ impl ServerListenerState {
                     .expect("new client disappeared");
                 if !ServerAcl::new(core).join(client) {
                     client.set_exit_status(1);
-                    client.exit_with_message(BString::from(b"access not allowed"));
+                    let error = Error::from(ServerError::AclAccessDenied);
+                    client.exit_with_message(
+                        error
+                            .message()
+                            .into(),
+                    );
                 }
             });
             accepted_count += 1;
@@ -287,17 +291,6 @@ fn fatal_io_error(error: io::Error) -> io::Error {
     } else {
         io::Error::from(rustix::io::Errno::INVAL)
     }
-}
-
-pub(super) fn server_socket_error(socket_path: &[u8], error: &io::Error) -> BString {
-    let message = build_bytes(|message| {
-        message.bytes(b"error creating ");
-        message.bytes(socket_path);
-        message.bytes(b" (");
-        message.os_error(error);
-        message.bytes(b")");
-    });
-    BString::from(message)
 }
 
 /// Tidies jobs and rearms the next maintenance deadline. C also calls `malloc_trim(0)` here; Soma does not (DIFF.md).
@@ -395,16 +388,17 @@ async fn server_role_main(
         lock.release();
     }
     if let Some(cause) = socket_error {
+        let message = cause.message();
         if let Some(key) = client_key {
             core_state.with_registry_mut(|registry| {
                 let client = registry
                     .client_mut(key)
                     .expect("new client disappeared");
                 client.set_exit_status(1);
-                client.exit_with_message(cause);
+                client.exit_with_message(message.into());
             });
         } else {
-            write_stderr(&[&cause, b"\n"]);
+            write_stderr(&[&message, b"\n"]);
             std::process::exit(1);
         }
     }
@@ -1102,8 +1096,10 @@ pub(crate) mod tests {
             let Err(message) = result else {
                 panic!("oversized socket path created a listener")
             };
-            let expected = server_socket_error(&path, &io::Error::from(rustix::io::Errno::NAMETOOLONG));
-            assert_eq!(message, expected, "socket path length error");
+            let mut expected = b"error creating ".to_vec();
+            expected.extend_from_slice(&path);
+            expected.extend_from_slice(b" (File name too long)");
+            assert_eq!(message.message(), expected, "socket path length error");
         }
 
         /// Given a non-UTF-8 socket path, when creating an error, then path bytes and error framing stay intact.
@@ -1112,9 +1108,12 @@ pub(crate) mod tests {
             // Given
             let path = b"socket-\xff";
             // When
-            let message = server_socket_error(path, &io::Error::from(rustix::io::Errno::NAMETOOLONG));
+            let error = Error::from(ServerError::SocketCreate {
+                path: BString::from(path.as_slice()),
+                source: rustix::io::Errno::NAMETOOLONG.into(),
+            });
             // Then
-            assert_eq!(&message[..], b"error creating socket-\xff (File name too long)");
+            assert_eq!(error.message(), b"error creating socket-\xff (File name too long)");
         }
 
         /// Given a symlink loop, when its socket error is formatted, then libc wording and raw bytes survive.
@@ -1123,9 +1122,12 @@ pub(crate) mod tests {
             // Given
             let path = b"socket-\xff";
             // When
-            let message = server_socket_error(path, &io::Error::from(rustix::io::Errno::LOOP));
+            let error = Error::from(ServerError::SocketCreate {
+                path: BString::from(path.as_slice()),
+                source: rustix::io::Errno::LOOP.into(),
+            });
             // Then
-            assert_eq!(&message[..], b"error creating socket-\xff (Too many levels of symbolic links)");
+            assert_eq!(error.message(), b"error creating socket-\xff (Too many levels of symbolic links)");
         }
     }
 

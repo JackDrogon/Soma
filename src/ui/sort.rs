@@ -656,7 +656,15 @@ mod tests {
                         // When
                         let args = entry
                             .args
-                            .parse(&values)
+                            .parse(
+                                &values,
+                                entry
+                                    .name
+                                    .to_bytes(),
+                                entry
+                                    .usage
+                                    .to_bytes(),
+                            )
                             .unwrap();
                         let order = sort_order_from_string(
                             args.get(b'O')
@@ -677,7 +685,15 @@ mod tests {
                 }
                 let args = entry
                     .args
-                    .parse(&[ArgValue::from(entry.name)])
+                    .parse(
+                        &[ArgValue::from(entry.name)],
+                        entry
+                            .name
+                            .to_bytes(),
+                        entry
+                            .usage
+                            .to_bytes(),
+                    )
                     .unwrap();
                 assert_eq!(args.flag_count(b'O'), 0);
                 assert!(sort_order_from_string(b"") == SortOrder::SORT_END);

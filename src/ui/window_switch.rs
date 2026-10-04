@@ -1,7 +1,7 @@
 use crate::app::core::CoreState;
 use crate::command::cmd::template_replace;
 pub use crate::command::cmd_find::FindState;
-use crate::command::cmd_parse::cmd_parse_and_append;
+use crate::command::cmd_parse::{capitalized_message, cmd_parse_and_append};
 use crate::command::cmd_queue::{QueueState, QueueStateFlags};
 pub use crate::format::FormatTree;
 use crate::format::draw::format_draw;
@@ -601,10 +601,7 @@ fn window_switch_run_command(context: &mut ModeCtx<'_>, client: Option<ClientKey
         if let Err(error) = cmd_parse_and_append(context.core(), &command, None, client, Some(state))
             && client.is_some()
         {
-            let mut error = std::ffi::CString::from(error).into_bytes();
-            if let Some(first) = error.first_mut() {
-                *first = first.to_ascii_uppercase();
-            }
+            let error = capitalized_message(&error);
             status_message_plain(context.core(), client, |message| message.bytes(&error));
         }
     }

@@ -10,8 +10,9 @@ use crate::config::options::{
     OptionOwner, command as option_command, number as option_number, string as option_string,
 };
 use crate::environment::Environment;
+use crate::error::{ClientError, Code, Error, IpcError};
 use crate::format::{FormatFlags, FormatTag, FormatTree, format_lost_client};
-use crate::ipc::messages::{CommandMessage, CommandMessageDecodeError, InvalidClientMessage};
+use crate::ipc::messages::CommandMessage;
 use crate::ipc::owned::PeerMessage;
 use crate::mux::model::{ClientKey, FileScope, SessionKey, WindowKey};
 pub use crate::mux::session::Session;
@@ -42,7 +43,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use tokio::time::Instant;
 
-use crate::command::cmd::{ArgValue, CmdEntryFlags, CmdError, CmdFlow, CmdResult};
+use crate::command::cmd::{ArgValue, CmdEntryFlags, CmdFlow, CmdResult};
 use crate::command::cmd_parse::cmd_parse_from_arguments;
 pub use crate::config::key_bindings::{KeyBinding, KeyTableRef};
 pub use crate::control::ControlState;
@@ -72,6 +73,9 @@ use crate::platform::bytes::{build_c_string, c_string_bytes};
 use crate::terminal::colour::{Colour, ThemeColour};
 use crate::terminal::tty_features::{TerminalFeatures, default_features, tty_get_features, tty_parse_features};
 use jiff::Timestamp;
+
+/// A peer frame was not queued; the caller decides whether to report or ignore the rejection.
+pub(crate) struct ClientSendFailed;
 
 pub struct Client {
     name: Option<BString>,
@@ -1532,7 +1536,7 @@ impl<'a> ClientView<'a> {
     }
 
     /// Opens this client's terminal while retaining tmux's raw-byte failure text.
-    pub(crate) fn open(&self) -> Result<(), BString> {
+    pub(crate) fn open(&self) -> crate::error::Result<()> {
         let (flags, tty_name) = self.read(|client| (client.flags(), BString::from(client.tty_name())));
         if flags.intersects(ClientFlags::CONTROL) {
             return Ok(());
@@ -1553,12 +1557,13 @@ impl<'a> ClientView<'a> {
             }
         }
         if is_server_terminal {
-            let mut message = BString::from("can't use ");
-            message.extend_from_slice(&tty_name);
-            return Err(message);
+            return Err(ClientError::ConnectionTerminalInUse {
+                name: tty_name,
+            }
+            .into());
         }
         if !flags.contains(ClientFlags::TERMINAL) {
-            return Err(BString::from("not a terminal"));
+            return Err(ClientError::ConnectionTerminalRequired.into());
         }
         TtyClient::new(self.core, self.key).open()
     }
@@ -2074,10 +2079,10 @@ impl<'a> ClientView<'a> {
     }
 
     /// Queues a command failure before requesting this client's exit.
-    pub(super) fn queue_command_error(&self, message: &[u8]) {
+    pub(super) fn queue_command_error(&self, error: crate::error::Error) {
         self.core
             .command_queues()
-            .append(Some(self.key), cmdq_get_error(message));
+            .append(Some(self.key), cmdq_get_error(error));
         self.update(Client::request_exit);
     }
 
@@ -2323,12 +2328,12 @@ impl<'a> ClientView<'a> {
     }
 
     /// Queues a peer frame after the client borrow ends; transport failure remains the caller's decision.
-    pub(crate) fn send(&self, message_type: MessageType, payload: &[u8]) -> Result<(), ()> {
+    pub(crate) fn send(&self, message_type: MessageType, payload: &[u8]) -> Result<(), ClientSendFailed> {
         let peer = self
             .read(Client::peer_sender)
-            .ok_or(())?;
+            .ok_or(ClientSendFailed)?;
         peer.send(message_type, payload, None)
-            .map_err(|_| ())
+            .map_err(|_| ClientSendFailed)
     }
 }
 
@@ -2435,6 +2440,25 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
     use test_support::register_test_client;
+
+    mod peer_send {
+        use super::*;
+
+        /// Given a registered client without a peer, when a frame is sent, then sending fails.
+        #[test]
+        fn missing_peer_refused() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let client = register_test_client(&core, b"no-peer");
+
+            // When / Then
+            assert!(
+                ClientView::new(&core, client)
+                    .send(MessageType::MSG_READY, &[])
+                    .is_err()
+            );
+        }
+    }
 
     mod registration {
         use super::*;
@@ -3411,7 +3435,8 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_non_terminal_returns_raw_error_bytes() {
+    fn terminal_required() {
+        use crate::error::Message;
         let core = crate::app::core::test_support::test_core();
         let key = core.with_registry_mut(|registry| registry.insert_client(Box::new(Client::empty())));
 
@@ -3419,6 +3444,24 @@ mod tests {
             .open()
             .expect_err("non-terminal client opened");
 
-        assert_eq!(error, b"not a terminal");
+        assert!(matches!(error.code(), Code::Client(ClientError::ConnectionTerminalRequired)));
+        assert_eq!(error.message(), b"not a terminal");
+    }
+
+    /// Given the server's controlling terminal, when opened, then rejection precedes terminal flags.
+    #[test]
+    fn server_terminal_refused() {
+        use crate::error::Message;
+        let core = crate::app::core::test_support::test_core();
+        let mut client = Client::empty();
+        client.ttyname = Some(BString::from("/dev/tty"));
+        let key = core.with_registry_mut(|registry| registry.insert_client(Box::new(client)));
+
+        let error = ClientView::new(&core, key)
+            .open()
+            .unwrap_err();
+
+        assert!(matches!(error.code(), Code::Client(ClientError::ConnectionTerminalInUse { .. })));
+        assert_eq!(error.message(), b"can't use /dev/tty");
     }
 }

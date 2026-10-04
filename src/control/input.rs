@@ -5,12 +5,13 @@ use crate::app::log::LogBytes;
 use crate::command::cmd::{CmdFlow, CmdResult};
 use crate::command::cmd_parse::cmd_parse_and_append;
 use crate::command::cmd_queue::{QueueItemBatch, QueueItemId, QueueState, QueueStateFlags};
+use crate::error::{Error, Message};
 use crate::mux::model::ClientKey;
 use crate::platform::bytes::c_string_bytes;
 
 use super::reply::{ControlGuard, ControlReplies};
 
-fn control_error(item: QueueItemId, error: &std::ffi::CStr, io: &mut IoContext<'_>) -> CmdResult {
+fn control_error(item: QueueItemId, error: &Error, io: &mut IoContext<'_>) -> CmdResult {
     let core = io.core();
     let client_key = core
         .command_queues()
@@ -31,7 +32,7 @@ fn control_error(item: QueueItemId, error: &std::ffi::CStr, io: &mut IoContext<'
         .guard(ControlGuard::Begin, true);
     ControlReplies::new(io.core(), client_key).write_fmt(|line| {
         line.bytes(b"parse error: ");
-        line.bytes(error.to_bytes());
+        line.bytes(&error.message());
     });
     io.core()
         .command_queues()
@@ -102,9 +103,6 @@ pub(super) fn control_read_lines(io: &mut IoContext<'_>, client_key: ClientKey) 
         }
         let queue_state = Rc::new(QueueState::new(io.core(), None, None, QueueStateFlags::CONTROL));
         if let Err(error) = cmd_parse_and_append(io.core(), text, None, Some(client_key), Some(queue_state)) {
-            let error = error
-                .message()
-                .to_owned();
             let item =
                 QueueItemBatch::callback(b"control_error", move |item, io| control_error(item, &error, io));
             if io

@@ -1,9 +1,11 @@
 use crate::app::server_client::{ClientView, server_client_get_cwd};
 use crate::command::arguments::Args;
 use crate::command::arguments::{args_make_commands_now, args_make_commands_prepare};
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::command::cmd_parse::capitalized_message;
 use crate::command::cmd_queue::{QueueItemId, cmdq_get_command};
 use crate::command::command_queues::CommandQueues;
+use crate::error::{Error, ProcessError};
 use crate::format::format_single_from_target;
 use crate::mux::model::ClientKey;
 use crate::ui::status::status_message_plain;
@@ -65,10 +67,7 @@ pub static CMD_IF_SHELL_ENTRY: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_if_shell_exec,
 };
-fn cmd_if_shell_args_parse(
-    _args: &Args,
-    index: usize,
-) -> Result<ArgumentParseKind, crate::command::arguments::ArgsError> {
+fn cmd_if_shell_args_parse(_args: &Args, index: usize) -> crate::error::Result<ArgumentParseKind> {
     if index == 1 || index == 2 {
         return Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING);
     }
@@ -85,14 +84,11 @@ fn cmd_if_shell_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cmd
     let shell_command = format_single_from_target(ctx.core(), ctx.item_id(), shell_format);
     if arguments.flag_count(b'F') != 0 {
         let cmdlist = if !shell_command.is_empty() && shell_command[0] != b'0' {
-            args_make_commands_now(ctx.core(), command, ctx.item_id(), 1, false)
+            args_make_commands_now(ctx.core(), command, ctx.item_id(), 1, false)?
         } else if count == 3 {
-            args_make_commands_now(ctx.core(), command, ctx.item_id(), 2, false)
+            args_make_commands_now(ctx.core(), command, ctx.item_id(), 2, false)?
         } else {
             return Ok(CmdFlow::Normal);
-        };
-        let Some(cmdlist) = cmdlist else {
-            return Err(CmdError);
         };
         let new_item = cmdq_get_command(cmdlist, Some(ctx.clone_state()));
         CommandQueues::new(ctx.core()).insert_after(ctx.item_id(), new_item);
@@ -150,12 +146,12 @@ fn cmd_if_shell_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cmd
             }),
     );
     if job.is_none() {
-        ctx.error_fmt(|message| {
-            message.bytes(b"failed to run command: ");
-            message.bytes(&shell_command);
+        let error = Error::from(ProcessError::JobNotStarted {
+            command: shell_command,
         });
+        ctx.report(&error);
         drop(state);
-        return Err(CmdError);
+        return Err(error);
     }
     if !wait {
         return Ok(CmdFlow::Normal);
@@ -194,15 +190,9 @@ fn cmd_if_shell_callback(
                 if let Some(item) = item {
                     CommandQueues::new(core)
                         .item(item)
-                        .error_fmt(|message| {
-                            message.bytes(
-                                error
-                                    .message()
-                                    .to_bytes(),
-                            )
-                        });
+                        .report(&error);
                 } else {
-                    let error = error.capitalized_message();
+                    let error = capitalized_message(&error);
                     status_message_plain(core, client, |message| message.bytes(&error));
                 }
             }

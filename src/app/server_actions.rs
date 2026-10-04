@@ -5,6 +5,7 @@ use crate::app::server_client::{ClientFlags, ClientView};
 use crate::app::server_sessions::ServerSessions;
 use crate::app::tmux::{get_timer, sig2name};
 use crate::config::options::{OptionOwner, number as option_number, string as option_string};
+use crate::error::{MuxError, Result};
 use crate::events::{Events, Notification, NotificationData};
 use crate::format::{FormatTree, draw::format_draw, format_tidy_jobs};
 use crate::geometry::Size;
@@ -962,7 +963,7 @@ impl<'a> ServerActions<'a> {
         destination_index: Option<i32>,
         kill_existing: bool,
         mut select: bool,
-    ) -> Result<(), BString> {
+    ) -> Result<()> {
         let core = self.core;
         let (source_window, source_group, destination_group) = core.with_registry(|registry| {
             let link = registry
@@ -975,7 +976,7 @@ impl<'a> ServerActions<'a> {
             (window, sessions.group_for(source), sessions.group_for(destination))
         });
         if source != destination && source_group.is_some() && source_group == destination_group {
-            return Err(link_window_error(|message| message.bytes(b"sessions are grouped")));
+            return Err(MuxError::SessionGroupWindowLink.into());
         }
         if let Some(index) = destination_index {
             let existing = core.with_registry(|registry| {
@@ -991,9 +992,10 @@ impl<'a> ServerActions<'a> {
             });
             if let Some((existing, window)) = existing {
                 if window == Some(source_window) {
-                    return Err(link_window_error(|message| {
-                        message.write_fmt(format_args!("same index: {index}"))
-                    }));
+                    return Err(MuxError::WinLinkSameIndex {
+                        index,
+                    }
+                    .into());
                 }
                 if kill_existing {
                     let payload = NotificationData::for_winlink_key(core, existing);
@@ -1027,8 +1029,7 @@ impl<'a> ServerActions<'a> {
         };
         let destination_link = core
             .sessions()
-            .attach(destination, source_window, destination_index)
-            .map_err(|error| link_window_error(|message| message.write_fmt(format_args!("{error}"))))?;
+            .attach(destination, source_window, destination_index)?;
         if core
             .with_server_state(ServerState::marked_pane)
             .winlink_key()
@@ -1243,14 +1244,11 @@ impl<'a> ServerActions<'a> {
     }
 }
 
-fn link_window_error(build: impl FnOnce(&mut ByteWriter)) -> BString {
-    BString::from(build_bytes(build))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::server_client::test_support;
+    use crate::error::Message;
     use crate::mux::WindowId;
     use crate::mux::session::SessionTime;
     use crate::mux::session::fixtures::register_session;
@@ -1458,7 +1456,7 @@ mod tests {
 
         /// Given a destination already holding the source window, when linking at that index, then it is rejected.
         #[test]
-        fn the_same_index_error_does_not_replace_the_link() {
+        fn same_index_keeps_link() {
             // Given
             let core = crate::app::core::test_support::test_core();
             let session = session_fixture(&core, 0, b"linked");
@@ -1481,7 +1479,13 @@ mod tests {
             // When
             let result = ServerActions::new(&core).link_window(session, link, session, Some(3), true, true);
             // Then
-            assert_eq!(result, Err(BString::from("same index: 3")), "same-window replacement");
+            assert_eq!(
+                result
+                    .unwrap_err()
+                    .message(),
+                b"same index: 3",
+                "same-window replacement"
+            );
             core.with_registry(|registry| {
                 assert_eq!(
                     registry

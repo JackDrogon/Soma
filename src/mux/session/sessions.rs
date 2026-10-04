@@ -9,6 +9,7 @@ use crate::app::log::LogBytes;
 use crate::command::cmd_find::{FindFlags, FindState};
 use crate::config::options::{OptionOwner, OptionStore, number as option_number};
 use crate::environment::Environment;
+use crate::error::{MuxError, Result, WinLinkIndexFormat};
 use crate::events::{Events, Notification, NotificationData};
 use crate::mux::model::{SessionKey, WinLinkKey, WindowKey};
 use crate::mux::resize::WindowResizes;
@@ -71,19 +72,6 @@ pub struct SessionInit<'a> {
     pub options: Box<OptionStore>,
     pub termios: Option<Termios>,
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SessionAttachError {
-    index: i32,
-}
-
-impl std::fmt::Display for SessionAttachError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "index in use: {}", self.index)
-    }
-}
-
-impl std::error::Error for SessionAttachError {}
 
 impl Sessions<'_> {
     /// Registers a session before initializing its status cache and activity deadline.
@@ -338,12 +326,7 @@ impl Sessions<'_> {
             .with_registry(|registry| registry.session_key_by_id(id))
     }
 
-    pub(crate) fn attach(
-        &self,
-        key: SessionKey,
-        window: WindowKey,
-        index: i32,
-    ) -> Result<WinLinkKey, SessionAttachError> {
+    pub(crate) fn attach(&self, key: SessionKey, window: WindowKey, index: i32) -> Result<WinLinkKey> {
         let link_key = self
             .core
             .with_registry_mut(|registry| {
@@ -351,8 +334,9 @@ impl Sessions<'_> {
                     .winlinks_mut()
                     .add_winlink(key, index)
             })
-            .ok_or(SessionAttachError {
+            .ok_or(MuxError::WinLinkIndexInUse {
                 index,
+                format: WinLinkIndexFormat::Label,
             })?;
         self.core
             .windows()
@@ -1014,6 +998,39 @@ mod tests {
 
     mod window_contracts {
         use super::*;
+
+        /// Given an occupied index, when attaching again, then the error and original link stay unchanged.
+        #[test]
+        fn occupied_index_keeps_link() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let session = core
+                .sessions()
+                .create(session_init());
+            let window = window(&core);
+            let original = core
+                .sessions()
+                .attach(session, window, 3)
+                .unwrap();
+
+            // When
+            let error = core
+                .sessions()
+                .attach(session, window, 3)
+                .unwrap_err();
+
+            // Then
+            assert_eq!(crate::error::Message::message(&error), b"index in use: 3");
+            core.with_registry(|registry| {
+                assert_eq!(
+                    registry
+                        .session(session)
+                        .unwrap()
+                        .winlink_at_index(3),
+                    Some(original)
+                );
+            });
+        }
 
         /// A registered empty window with alert monitoring disabled, so selection has no timer effects.
         fn window(core: &CoreState) -> WindowKey {

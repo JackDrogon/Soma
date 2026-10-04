@@ -2,9 +2,10 @@ use crate::app::core::CoreState;
 use crate::app::server_client::ClientFlags;
 use crate::command::arguments::Args;
 use crate::command::arguments::args_make_commands_now;
-use crate::command::cmd::{CmdError, CmdFlow, CmdList, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdList, CmdResult, Command};
 use crate::command::cmd_queue::{QueueItemId, cmdq_get_command};
 use crate::command::command_queues::CommandQueues;
+use crate::error::{Error, UiError};
 use crate::mux::model::ClientKey;
 use crate::ui::prompt::PromptFlags;
 pub use crate::ui::prompt::{PromptKind, PromptResult};
@@ -39,17 +40,13 @@ pub static CMD_CONFIRM_BEFORE_ENTRY: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::CLIENT_T_FLAG,
     exec: cmd_confirm_before_exec,
 };
-fn cmd_confirm_before_args_parse(
-    _args: &Args,
-    _index: usize,
-) -> Result<ArgumentParseKind, crate::command::arguments::ArgsError> {
+fn cmd_confirm_before_args_parse(_args: &Args, _index: usize) -> crate::error::Result<ArgumentParseKind> {
     Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)
 }
 fn cmd_confirm_before_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
     let arguments = command.args();
     let wait = arguments.flag_count(b'b') == 0;
-    let cmdlist = args_make_commands_now(ctx.core(), command, ctx.item_id(), 0, true);
-    let Some(cmdlist) = cmdlist else { return Err(CmdError) };
+    let cmdlist = args_make_commands_now(ctx.core(), command, ctx.item_id(), 0, true)?;
     let queue_item = ctx
         .core()
         .command_queues()
@@ -64,8 +61,9 @@ fn cmd_confirm_before_exec(command: &Command, ctx: &mut crate::command::cmd_queu
     };
     if let Some(confirm_key) = arguments.get(b'c') {
         if confirm_key.len() != 1 || confirm_key[0] <= 31 || confirm_key[0] >= 127 {
-            ctx.error_fmt(|message| message.bytes(b"invalid confirm key"));
-            return Err(CmdError);
+            let error = Error::from(UiError::PromptConfirmKeyInvalid);
+            ctx.report(&error);
+            return Err(error);
         }
         state.confirm_key = confirm_key[0];
     }

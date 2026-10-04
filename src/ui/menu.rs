@@ -483,11 +483,7 @@ pub(crate) fn menu_key(core: &CoreState, client: ClientKey, window: WindowKey, e
     let state = Rc::new(QueueState::new(core, Some(&target), saved_event.as_ref(), QueueStateFlags::empty()));
     let command = command.expect("selected menu item has a command");
     if let Err(error) = cmd_parse_and_append(core, &command, None, Some(client), Some(state)) {
-        let item = cmdq_get_error(
-            error
-                .message()
-                .to_bytes(),
-        );
+        let item = cmdq_get_error(error);
         core.command_queues()
             .append(Some(client), item);
     }

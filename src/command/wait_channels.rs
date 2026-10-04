@@ -1,6 +1,5 @@
 use crate::app::core::CoreState;
 use crate::command::cmd_queue::QueueItemId;
-use crate::command::cmd_wait_for::ChannelNotLocked;
 use crate::command::command_queues::CommandQueues;
 
 /// Wait-channel orchestration; state borrows end before queues or event sinks are changed.
@@ -37,7 +36,7 @@ impl<'a> WaitChannels<'a> {
     }
 
     /// Transfers ownership to the oldest locker, or releases the lock when none remains.
-    pub(crate) fn unlock(&self, name: &[u8]) -> Result<(), ChannelNotLocked> {
+    pub(crate) fn unlock(&self, name: &[u8]) -> crate::error::Result<()> {
         let waiting_item = self
             .core
             .with_wait_for(|state| state.unlock(name))?;
@@ -70,8 +69,9 @@ mod tests {
 
     mod unlocking {
         use super::*;
+        use crate::error::Message;
 
-        /// Given no wait channel, when unlocked through the root view, then the original error is returned.
+        /// Given no wait channel, when unlocked through the root view, then its raw name is reported.
         #[test]
         fn missing_channel_is_not_locked() {
             // Given
@@ -84,8 +84,8 @@ mod tests {
             assert_eq!(
                 result
                     .unwrap_err()
-                    .to_string(),
-                "channel not locked",
+                    .message(),
+                b"channel missing-\xff not locked",
                 "unlock diagnostic changed"
             );
         }

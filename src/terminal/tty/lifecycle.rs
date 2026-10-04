@@ -58,7 +58,7 @@ impl<'a> TtyClient<'a> {
     }
 
     /// Loads the identified capability snapshot before committing terminal startup.
-    pub(crate) fn open(&self) -> Result<(), BString> {
+    pub(crate) fn open(&self) -> crate::error::Result<()> {
         let core = self.core;
         let handle = TtyClientHandle::new(core, self.key);
         let (name, capabilities) = handle.read(|client| {
@@ -75,7 +75,7 @@ impl<'a> TtyClient<'a> {
         });
         let term = match tty_term_create(core, self.key, &name, &capabilities) {
             Ok(term) => term,
-            Err(message) => {
+            Err(error) => {
                 handle.update(|client| {
                     drop(
                         client
@@ -84,9 +84,7 @@ impl<'a> TtyClient<'a> {
                     );
                 });
                 self.close();
-                return Err(message
-                    .to_bytes()
-                    .into());
+                return Err(error);
             }
         };
         let keys = KeyTrie::for_terminal(core, &term);

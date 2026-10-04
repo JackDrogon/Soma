@@ -1,4 +1,4 @@
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 pub use crate::events::monitor::MonitorTargetKind;
 use crate::format::{FormatContext, FormatFlags, FormatTag, FormatTree, format_single_from_target};
 use crate::mux::model::ClientKey;
@@ -11,9 +11,8 @@ pub use crate::command::cmd::{CommandTargetSpec, FindFlags, TargetKind};
 use crate::command::cmd::CmdEntryFlags;
 use crate::command::cmd_queue::CmdCtx;
 use crate::command::option_target::{SelectedOptionStore, scope_from_flags, scope_from_name};
-use crate::config::options::{
-    OPTIONS_TABLE, OptionEntry, OptionFlags, OptionMatchError, OptionName, OptionScope,
-};
+use crate::config::options::{OPTIONS_TABLE, OptionEntry, OptionFlags, OptionName, OptionScope};
+use crate::error::{Code, ConfigError, Error, OptionName as ErrorOptionName};
 
 use crate::platform::bytes::build_c_string;
 use std::ffi::CStr;
@@ -204,14 +203,8 @@ fn cmd_show_options_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                 if arguments.flag_count(b'q') != 0 {
                     return Ok(CmdFlow::Normal);
                 }
-                ctx.error_fmt(|message| {
-                    message.bytes(
-                        error
-                            .message()
-                            .as_ref(),
-                    )
-                });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         };
         if ptr::eq(command.entry(), &CMD_SHOW_HOOKS_ENTRY) && arguments.flag_count(b'B') != 0 {
@@ -248,19 +241,21 @@ fn cmd_show_options_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
     let matched = match OptionName::resolve(&argument) {
         Ok(matched) => matched,
         Err(error) => {
-            let quiet = arguments.flag_count(b'q') != 0;
-            if !quiet {
-                let what: &[u8] = if error == OptionMatchError::Ambiguous {
-                    b"ambiguous option: "
-                } else {
-                    b"invalid option: "
-                };
-                ctx.error_fmt(|message| {
-                    message.bytes(what);
-                    message.bytes(&argument);
-                });
+            if arguments.flag_count(b'q') != 0 {
+                return Ok(CmdFlow::Normal);
             }
-            return if quiet { Ok(CmdFlow::Normal) } else { Err(CmdError) };
+            let error = Error::from(match error.code() {
+                Code::Config(ConfigError::OptionAmbiguous {
+                    ..
+                }) => ConfigError::OptionAmbiguous {
+                    name: ErrorOptionName::Supplied(argument),
+                },
+                _ => ConfigError::OptionInvalid {
+                    name: argument,
+                },
+            });
+            ctx.report(&error);
+            return Err(error);
         }
     };
     let name_bytes = matched.name();
@@ -271,14 +266,8 @@ fn cmd_show_options_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
             if arguments.flag_count(b'q') != 0 {
                 return Ok(CmdFlow::Normal);
             }
-            ctx.error_fmt(|message| {
-                message.bytes(
-                    error
-                        .message()
-                        .as_ref(),
-                )
-            });
-            return Err(CmdError);
+            ctx.report(&error);
+            return Err(error);
         }
     };
     let owner = options.owner(scope, target);
@@ -329,11 +318,11 @@ fn cmd_show_options_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         }
     }
     if invalid_user_option && arguments.flag_count(b'q') == 0 {
-        ctx.error_fmt(|message| {
-            message.bytes(b"invalid option: ");
-            message.bytes(&argument);
+        let error = Error::from(ConfigError::OptionInvalid {
+            name: argument,
         });
-        return Err(CmdError);
+        ctx.report(&error);
+        return Err(error);
     }
     Ok(CmdFlow::Normal)
 }

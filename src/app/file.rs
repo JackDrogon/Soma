@@ -3,21 +3,10 @@ mod client_file;
 
 pub use client_file::*;
 
-/// Writes the file-command error contract: the C library's reason, then the path.
-pub(crate) fn write_file_error(
-    message: &mut crate::platform::bytes::ByteWriter,
-    error: &std::io::Error,
-    path: &[u8],
-) {
-    message.os_error(error);
-    message.bytes(b": ");
-    message.bytes(path);
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::platform::bytes::build_bytes;
+    use crate::error::{ClientError, Error, Message};
+    use bstr::BString;
     use rustix::io::Errno;
 
     mod errors {
@@ -25,7 +14,7 @@ mod tests {
 
         /// Given file failures and raw paths, when formatted, then libc wording and path bytes survive.
         #[test]
-        fn reasons_and_non_utf8_paths_are_preserved() {
+        fn raw_paths_preserved() {
             // Given
             let cases: &[(Errno, &[u8])] = &[
                 (Errno::NOENT, b"No such file or directory"),
@@ -38,7 +27,11 @@ mod tests {
             ];
             for &(error, reason) in cases {
                 // When
-                let actual = build_bytes(|message| write_file_error(message, &error.into(), b"/path-\xff"));
+                let failure = Error::from(ClientError::FileIo {
+                    path: BString::from(b"/path-\xff"),
+                    source: error.into(),
+                });
+                let actual = failure.message();
                 // Then
                 let mut expected = reason.to_vec();
                 expected.extend_from_slice(b": /path-\xff");

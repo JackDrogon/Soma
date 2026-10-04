@@ -2,8 +2,8 @@ use crate::platform::account;
 use rustix::process::getuid;
 
 use crate::app::server_acl::{ServerAcl, ServerAclPrincipal};
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
-use crate::command::cmd_queue::CmdCtx;
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{AclPrincipalKind, CommandError, Error, ServerError};
 use crate::format::FormatTree;
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -25,25 +25,6 @@ pub static CMD_SERVER_ACCESS_ENTRY: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::CLIENT_CAN_FAIL,
     exec: cmd_server_access_exec,
 };
-fn cmd_server_access_deny(
-    ctx: &CmdCtx<'_, '_>,
-    principal: ServerAclPrincipal,
-    r#type: &[u8],
-    name: &[u8],
-) -> CmdResult {
-    if !ServerAcl::new(ctx.core()).contains(principal) {
-        ctx.error_fmt(|message| {
-            message.bytes(r#type);
-            message.bytes(b" ");
-            message.bytes(name);
-            message.bytes(b" not found");
-        });
-        return Err(CmdError);
-    }
-    ServerAcl::new(ctx.core()).deny(principal);
-    Ok(CmdFlow::Normal)
-}
-
 fn cmd_server_access_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
     let arguments = command.args();
     if arguments.flag_count(b'l') != 0 {
@@ -53,8 +34,9 @@ fn cmd_server_access_exec(command: &Command, ctx: &mut crate::command::cmd_queue
         return Ok(CmdFlow::Normal);
     }
     if arguments.count() == 0 {
-        ctx.error_fmt(|message| message.bytes(b"missing user or group argument"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsUserOrGroupMissing);
+        ctx.report(&error);
+        return Err(error);
     }
     let argument = FormatTree::expand_single(
         ctx.core(),
@@ -67,85 +49,76 @@ fn cmd_server_access_exec(command: &Command, ctx: &mut crate::command::cmd_queue
         None,
         None,
     );
-    let (r#type, principal) = if arguments.flag_count(b'g') != 0 {
-        (
-            b"group".as_slice(),
-            account::group_by_name(&argument).map(|(gid, name)| (ServerAclPrincipal::Group(gid), name)),
-        )
+    let (kind, principal) = if arguments.flag_count(b'g') != 0 {
+        let account = account::group_by_name(&argument);
+        let principal = account.map(|(gid, name)| (ServerAclPrincipal::Group(gid), name));
+        (AclPrincipalKind::Group, principal)
     } else {
-        (
-            b"user".as_slice(),
-            account::user_by_name(&argument).map(|(uid, name)| (ServerAclPrincipal::User(uid), name)),
-        )
+        let account = account::user_by_name(&argument);
+        let principal = account.map(|(uid, name)| (ServerAclPrincipal::User(uid), name));
+        (AclPrincipalKind::User, principal)
     };
     let Some((principal, name)) = principal else {
-        ctx.error_fmt(|message| {
-            message.bytes(b"unknown ");
-            message.bytes(r#type);
-            message.bytes(b": ");
-            message.bytes(&argument);
+        let error = Error::from(ServerError::AclPrincipalUnknown {
+            principal: kind,
+            name: argument,
         });
-        return Err(CmdError);
+        ctx.report(&error);
+        return Err(error);
     };
     if matches!(principal, ServerAclPrincipal::User(uid) if uid.is_root() || uid == getuid()) {
-        ctx.error_fmt(|message| {
-            message.bytes(&name);
-            message.bytes(b" owns the server, can't change access");
+        let error = Error::from(ServerError::AclOwnerAccess {
+            name,
         });
-        return Err(CmdError);
+        ctx.report(&error);
+        return Err(error);
     }
     if arguments.flag_count(b'a') != 0 && arguments.flag_count(b'd') != 0 {
-        ctx.error_fmt(|message| message.bytes(b"-a and -d cannot be used together"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsFlagsConflict {
+            first: b'a',
+            second: b'd',
+        });
+        ctx.report(&error);
+        return Err(error);
     }
     if arguments.flag_count(b'w') != 0 && arguments.flag_count(b'r') != 0 {
-        ctx.error_fmt(|message| message.bytes(b"-r and -w cannot be used together"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsFlagsConflict {
+            first: b'r',
+            second: b'w',
+        });
+        ctx.report(&error);
+        return Err(error);
     }
-    if arguments.flag_count(b'd') != 0 {
-        return cmd_server_access_deny(ctx, principal, r#type, &name);
-    }
-    if arguments.flag_count(b'a') != 0 {
-        if ServerAcl::new(ctx.core()).contains(principal) {
-            ctx.error_fmt(|message| {
-                message.bytes(r#type);
-                message.bytes(b" ");
-                message.bytes(&name);
-                message.bytes(b" is already added");
+    let acl = ServerAcl::new(ctx.core());
+    let denying = arguments.flag_count(b'd') != 0;
+    let read_only = arguments.flag_count(b'r') != 0;
+    let changing_permissions = read_only || arguments.flag_count(b'w') != 0;
+    if !denying && arguments.flag_count(b'a') != 0 {
+        if acl.contains(principal) {
+            let error = Error::from(ServerError::AclPrincipalDuplicate {
+                principal: kind,
+                name,
             });
-            return Err(CmdError);
+            ctx.report(&error);
+            return Err(error);
         }
-        ServerAcl::new(ctx.core()).allow(principal);
-    } else if (arguments.flag_count(b'r') != 0 || arguments.flag_count(b'w') != 0)
-        && !ServerAcl::new(ctx.core()).contains(principal)
-    {
-        ServerAcl::new(ctx.core()).allow(principal);
+        acl.allow(principal);
+    } else if !denying && changing_permissions && !acl.contains(principal) {
+        acl.allow(principal);
     }
-    if arguments.flag_count(b'w') != 0 {
-        if !ServerAcl::new(ctx.core()).contains(principal) {
-            ctx.error_fmt(|message| {
-                message.bytes(r#type);
-                message.bytes(b" ");
-                message.bytes(&name);
-                message.bytes(b" not found");
-            });
-            return Err(CmdError);
-        }
-        ServerAcl::new(ctx.core()).set_read_only(principal, false);
-        return Ok(CmdFlow::Normal);
+    // Permission updates add a missing principal first; denial never grants access.
+    if (denying || changing_permissions) && !acl.contains(principal) {
+        let error = Error::from(ServerError::AclPrincipalNotFound {
+            principal: kind,
+            name,
+        });
+        ctx.report(&error);
+        return Err(error);
     }
-    if arguments.flag_count(b'r') != 0 {
-        if !ServerAcl::new(ctx.core()).contains(principal) {
-            ctx.error_fmt(|message| {
-                message.bytes(r#type);
-                message.bytes(b" ");
-                message.bytes(&name);
-                message.bytes(b" not found");
-            });
-            return Err(CmdError);
-        }
-        ServerAcl::new(ctx.core()).set_read_only(principal, true);
-        return Ok(CmdFlow::Normal);
+    if denying {
+        acl.deny(principal);
+    } else if changing_permissions {
+        acl.set_read_only(principal, read_only);
     }
     Ok(CmdFlow::Normal)
 }
@@ -156,6 +129,7 @@ mod tests {
     use crate::app::server_client::ClientFlags;
     use crate::command::cmd::CmdList;
     use crate::command::cmd_queue::{QueueState, QueueStateFlags, cmdq_get_command, cmdq_next};
+    use crate::error::Message;
     use std::rc::Rc;
 
     mod access_text {
@@ -228,7 +202,7 @@ mod tests {
 
         /// Given invalid ACL updates, when executed, then lookup and owner denial messages stay byte-identical.
         #[test]
-        fn denial_messages_keep_their_wording() {
+        fn denial_messages_keep_bytes() {
             crate::app::driver::run_role(|| async {
                 // Given
                 let core = crate::app::core::test_support::test_core();
@@ -237,6 +211,9 @@ mod tests {
                     .set_default(&core, crate::config::options::OptionDef::find(b"message-limit").unwrap());
                 core.server_acl()
                     .init();
+                let (gid, _) = account::group_by_name(b"root").expect("root group exists");
+                core.server_acl()
+                    .allow(ServerAclPrincipal::Group(gid));
                 let client = crate::control::test_support::queued_client(&core);
                 core.with_registry_mut(|registry| {
                     registry
@@ -252,6 +229,9 @@ mod tests {
                     (b"server-access -g -a soma-no-such-acl-group", b"unknown group: soma-no-such-acl-group"),
                     (b"server-access -r root", b"root owns the server, can't change access"),
                     (b"server-access -d nobody", b"user nobody not found"),
+                    (b"server-access -adg root", b"-a and -d cannot be used together"),
+                    (b"server-access -rwg root", b"-r and -w cannot be used together"),
+                    (b"server-access -ag root", b"group root is already added"),
                 ] {
                     let list = CmdList::parse(&root, command, None)
                         .unwrap_or_else(|error| panic!("ACL command: {:?}", error.message()));
@@ -270,6 +250,12 @@ mod tests {
                             .iter()
                             .any(|line| line == expected),
                         "{command:?}: {replies:?}"
+                    );
+                    assert!(
+                        replies
+                            .iter()
+                            .any(|line| line.starts_with(b"%error ")),
+                        "{replies:?}"
                     );
                 }
                 driver

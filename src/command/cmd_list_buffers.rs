@@ -1,4 +1,5 @@
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{CommandError, Error};
 use crate::format::{FormatContext, FormatFlags, FormatTag, FormatTree, format_true};
 use crate::ui::sort::{SortCriteria, SortOrder, sort_get_buffers, sort_order_from_string};
 
@@ -39,8 +40,9 @@ fn cmd_list_buffers_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         order_seq: &[],
     };
     if criteria.order == SortOrder::SORT_END && arguments.flag_count(b'O') != 0 {
-        ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsSortOrderInvalid);
+        ctx.report(&error);
+        return Err(error);
     }
     let buffers = sort_get_buffers(ctx.core(), &criteria);
     for buffer in buffers {

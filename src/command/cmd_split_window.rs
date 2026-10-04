@@ -5,8 +5,9 @@ use crate::terminal::tty_keys::MouseEvent;
 use std::ffi::CStr;
 use std::ptr;
 
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::config::options::{OptionDef, OptionOwner};
+use crate::error::{CommandError, Error, MuxError, UiError};
 use crate::format::{FormatTree, format_single_from_target};
 use crate::mux::PaneId;
 use crate::mux::layout::{layout_close_pane, layout_fix_panes, layout_get_floating_cell, layout_get_tiled_cell};
@@ -121,12 +122,14 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
     }
     if arguments.flag_count(b'O') != 0 {
         if !is_floating {
-            ctx.error_fmt(|message| message.bytes(b"modal pane must be floating"));
-            return Err(CmdError);
+            let error = Error::from(MuxError::PaneModalNotFloating);
+            ctx.report(&error);
+            return Err(error);
         }
         if modal.is_some() {
-            ctx.error_fmt(|message| message.bytes(b"window already has a modal pane"));
-            return Err(CmdError);
+            let error = Error::from(MuxError::WindowModalOccupied);
+            ctx.report(&error);
+            return Err(error);
         }
     }
     if arguments.flag_count(b'M') != 0
@@ -171,8 +174,9 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
     let has_empty_command = matches!(arguments.string(0), Some(value) if value.is_empty());
     let empty = input || count == 1 && has_empty_command || arguments.flag_count(b'E') != 0;
     if empty && count != 0 && (count != 1 || !has_empty_command) {
-        ctx.error_fmt(|message| message.bytes(b"command cannot be given for empty pane"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsEmptyPaneCommand);
+        ctx.report(&error);
+        return Err(error);
     }
     if empty {
         flags.insert(SpawnFlags::EMPTY);
@@ -181,16 +185,12 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         let definition = OptionDef::find(b"pane-border-lines").expect("pane-border-lines is in the schema");
         match definition.choice_index(border_lines) {
             Ok(choice) => PaneBorderLines::from_option(choice as i64),
-            Err(error) => {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"pane-border-lines ");
-                    message.bytes(
-                        error
-                            .message()
-                            .as_ref(),
-                    );
+            Err(_) => {
+                let error = Error::from(UiError::PaneBorderLinesUnknown {
+                    value: border_lines.into(),
                 });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         }
     } else {
@@ -216,13 +216,13 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
     let layout_cell = match selected_cell {
         Ok(cell) => Some(cell),
         Err(error) => {
-            ctx.error_fmt(|message| message.bytes(&error));
+            ctx.report(&error);
             if restore_zoom {
                 ctx.core()
                     .windows()
                     .pop_zoom(target_window_key);
             }
-            return Err(CmdError);
+            return Err(error);
         }
     };
     let mut spawn = ctx
@@ -243,13 +243,14 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
             .map(|cwd| cwd.to_owned()),
     );
     spawn.set_flags(flags);
-    '_fail: {
+    let error = '_fail: {
         match spawn_pane(ctx.core(), &mut spawn, Some(ctx.item_id()), ctx.target_client_key()) {
             Err(cause) => {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"create pane failed: ");
-                    message.bytes(&cause);
+                let error = Error::from(MuxError::PaneCreate {
+                    cause: Box::new(cause),
                 });
+                ctx.report(&error);
+                break '_fail error;
             }
             Ok(pane_key) => {
                 new_pane_key = Some(pane_key);
@@ -321,8 +322,8 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                 if input {
                     match PaneInputRequest::start(ctx.core(), pane_key, ctx.item_id()) {
                         Err(cause) => {
-                            ctx.error_fmt(|message| message.bytes(cause.as_bytes()));
-                            break '_fail;
+                            ctx.report(&cause);
+                            break '_fail cause;
                         }
                         Ok(false) => input = false,
                         Ok(true) => {}
@@ -428,7 +429,7 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
                 return Ok(CmdFlow::Normal);
             }
         }
-    }
+    };
     if let Some(pane_key) = new_pane_key {
         let pane_id = ctx
             .core()
@@ -469,7 +470,7 @@ fn cmd_split_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
             .windows()
             .pop_zoom(pane_window_key);
     }
-    Err(CmdError)
+    Err(error)
 }
 fn cmd_split_window_mouse_resize(core: &CoreState, client: crate::mux::model::ClientKey, mouse: &MouseEvent) {
     let (last_pane, origin) = core.with_registry(|registry| {

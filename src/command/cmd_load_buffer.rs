@@ -1,10 +1,11 @@
 use crate::app::core::CoreState;
-use crate::app::file::{ClientFileEvent, ClientFiles, write_file_error};
+use crate::app::file::{ClientFileEvent, ClientFiles};
 use crate::app::server_client::ClientView;
 use crate::app::server_client::{ClientFlags, dispatch_client_tty_output};
 use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::QueueItemId;
 use crate::command::command_queues::CommandQueues;
+use crate::error::{ClientError, Error};
 use crate::format::format_single_from_target;
 use crate::mux::model::ClientKey;
 use crate::terminal::tty::TtyOutputCommand;
@@ -45,10 +46,14 @@ struct LoadBufferCompletion {
 impl LoadBufferCompletion {
     fn complete(&self, core: &CoreState, path: &BStr, result: io::Result<&[u8]>) -> usize {
         let item = self.item;
-        if let Err(error) = result {
+        if let Err(source) = result {
+            let error = Error::from(ClientError::FileIo {
+                path: BString::from(path),
+                source,
+            });
             CommandQueues::new(core)
                 .item(item)
-                .error_fmt(|message| write_file_error(message, &error, path));
+                .report(&error);
         } else if let Ok(buffer) = result
             && !buffer.is_empty()
         {
@@ -57,10 +62,9 @@ impl LoadBufferCompletion {
                 .as_ref()
                 .map(BString::as_ref);
             if let Err(error) = paste_set_bytes(core, buffer.to_vec(), name) {
-                let cause = error.message();
                 CommandQueues::new(core)
                     .item(item)
-                    .error_fmt(|message| message.bytes(&cause));
+                    .report(&error);
             } else if let Some(client) = self.client {
                 let attached = core.with_registry(|registry| {
                     let client = registry
@@ -136,7 +140,7 @@ mod tests {
 
         /// Given a failed read with a raw-byte path, when completed, then the error is recorded and no buffer appears.
         #[test]
-        fn failed_reads_keep_the_path_and_do_not_create_a_buffer() {
+        fn failed_reads_keep_path() {
             crate::app::driver::run_role(|| async {
                 // Given
                 let core = crate::app::core::test_support::test_core();
@@ -189,7 +193,7 @@ mod tests {
 
         /// Given an empty or raw-byte file, when reading completes, then only nonempty data creates a buffer.
         #[test]
-        fn empty_files_do_not_create_buffers_and_non_utf8_bytes_survive() {
+        fn empty_files_skip_raw_bytes_survive() {
             // Given
             let core = crate::app::core::test_support::test_core();
             let item = CommandQueues::new(&core).append(

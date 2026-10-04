@@ -1,11 +1,11 @@
 //! Option schema types and the operations defined by that schema.
 
-use super::error::OptionError;
 use super::table::{OPTION_NAME_ALIASES, OPTIONS_TABLE};
 use super::value::owned_text;
 use crate::app::tmux::checkshell;
 use crate::command::cmd::CmdList;
 use crate::config::key_string::Key;
+use crate::error::{ConfigError, KernelError, Result};
 use crate::format::has_format;
 use crate::platform::bytes::{build_bytes, c_string_bytes};
 use crate::platform::fnmatch;
@@ -178,14 +178,20 @@ impl OptionDef {
     }
 
     /// Applies this definition's shell, pattern, style and colour constraints.
-    pub fn validate(&self, links: &StyleHyperlinkStore, value: &[u8]) -> Result<(), OptionError> {
+    pub(crate) fn validate(&self, links: &StyleHyperlinkStore, value: &[u8]) -> Result<()> {
         if self.name == "default-shell" && !checkshell(value) {
-            return Err(OptionError::quoting("not a suitable shell", value));
+            return Err(ConfigError::OptionShellInvalid {
+                value: value.into(),
+            }
+            .into());
         }
         if let Some(pattern) = self.pattern
             && !fnmatch::matches(pattern.as_bytes(), value, false)
         {
-            return Err(OptionError::quoting("value is invalid", value));
+            return Err(ConfigError::OptionValueInvalid {
+                value: value.into(),
+            }
+            .into());
         }
 
         let mut style = Style::default();
@@ -197,7 +203,10 @@ impl OptionDef {
                 .parse(links, GRID_DEFAULT_CELL, value)
                 .is_err()
         {
-            return Err(OptionError::quoting("invalid style", value));
+            return Err(KernelError::StyleInvalid {
+                value: value.into(),
+            }
+            .into());
         }
         if self
             .flags
@@ -207,7 +216,10 @@ impl OptionDef {
                 .parse_colour(GRID_DEFAULT_CELL, value)
                 .is_err()
         {
-            return Err(OptionError::quoting("invalid colour", value));
+            return Err(KernelError::ColourInvalid {
+                value: value.into(),
+            }
+            .into());
         }
         Ok(())
     }
@@ -226,12 +238,17 @@ impl OptionDef {
     }
 
     /// The index of `value` in this choice option's schema entry.
-    pub fn choice_index(&self, value: &[u8]) -> Result<usize, OptionError> {
+    pub(crate) fn choice_index(&self, value: &[u8]) -> Result<usize> {
         // The last match wins, as C's loop kept overwriting its result.
         self.choices
             .iter()
             .rposition(|choice| choice.as_bytes() == value)
-            .ok_or_else(|| OptionError::quoting("unknown value", value))
+            .ok_or_else(|| {
+                ConfigError::OptionChoiceUnknown {
+                    value: value.into(),
+                }
+                .into()
+            })
     }
 
     /// Renders this schema default as owned option text.
@@ -266,6 +283,7 @@ mod tests {
     use super::*;
     use crate::app::server::tests::message::global_options_guard;
     use crate::config::key_string::Key;
+    use crate::error::Message;
 
     fn table_entry(name: &'static str, kind: OptionKind) -> OptionDef {
         OptionDef {
@@ -359,14 +377,22 @@ mod tests {
             choices: &["off", "on"],
             ..OptionDef::UNSPECIFIED
         };
-        assert_eq!(definition.choice_index(b"on"), Ok(1));
-        assert_eq!(definition.choice_index(b"off"), Ok(0));
+        assert_eq!(
+            definition
+                .choice_index(b"on")
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            definition
+                .choice_index(b"off")
+                .unwrap(),
+            0
+        );
         assert_eq!(
             definition
                 .choice_index(b"ON")
-                .map_err(|error| error
-                    .message()
-                    .to_owned()),
+                .map_err(|error| BString::from(error.message())),
             Err(BString::from("unknown value: ON"))
         );
     }
@@ -391,18 +417,8 @@ mod tests {
                 // Then
                 let error = result
                     .err()
-                    .map(|error| {
-                        error
-                            .message()
-                            .to_owned()
-                    });
-                assert_eq!(
-                    error
-                        .as_ref()
-                        .map(|error| error.as_slice()),
-                    expected,
-                    "style {value:?}"
-                );
+                    .map(|error| error.message());
+                assert_eq!(error.as_deref(), expected, "style {value:?}");
             }
         }
     }

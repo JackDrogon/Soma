@@ -2,12 +2,14 @@ use crate::app::core::CoreState;
 use crate::app::paste::{paste_free_bytes, paste_get, paste_get_top};
 use crate::command::arguments::ArgumentParseSpec;
 use crate::command::cmd::{
-    CmdEntryFlags, CmdError, CmdFlow, CmdResult, Command, CommandEntry, CommandTargetSpec, FindFlags, TargetKind,
+    CmdEntryFlags, CmdFlow, CmdResult, Command, CommandEntry, CommandTargetSpec, FindFlags, TargetKind,
 };
+use crate::error::{Error, MuxError, PasteBufferLookup, ServerError};
 use crate::mux::model::PaneKey;
 use crate::mux::window::PaneFlags;
 use crate::platform::compat::vis::VisFlags;
 use crate::terminal::screen::ScreenMode;
+use bstr::BString;
 use std::borrow::Cow;
 
 pub static CMD_PASTE_BUFFER_ENTRY: CommandEntry = CommandEntry {
@@ -59,18 +61,19 @@ fn cmd_paste_buffer_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         (pane.has_exited(), pane.flags())
     });
     if exited {
-        ctx.error_fmt(|message| message.bytes(b"target pane has exited"));
-        return Err(CmdError);
+        let error = Error::from(MuxError::PaneExited);
+        ctx.report(&error);
+        return Err(error);
     }
     let buffer = match arguments.get(b'b') {
         None => paste_get_top(core),
         Some(buffer_name) => {
             let Some(buffer) = paste_get(core, buffer_name) else {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"no buffer ");
-                    message.bytes(buffer_name);
+                let error = Error::from(ServerError::PasteBufferMissing {
+                    lookup: PasteBufferLookup::Named(BString::from(buffer_name)),
                 });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             };
             Some(buffer)
         }

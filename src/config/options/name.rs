@@ -1,6 +1,6 @@
-use super::error::OptionMatchError;
 use super::value::ArrayKey;
 use crate::config::options::{OPTIONS_TABLE, OptionDef};
+use crate::error::{ConfigError, OptionName as ErrorOptionName, Result};
 use crate::platform::bytes::c_string_bytes;
 use bstr::BString;
 
@@ -60,8 +60,10 @@ impl OptionName {
     }
 
     /// Resolves an exact name, accepted old name, or unique prefix to its full name.
-    pub fn resolve(text: &[u8]) -> Result<Self, OptionMatchError> {
-        let mut parsed = Self::parse(text).ok_or(OptionMatchError::Unknown)?;
+    pub(crate) fn resolve(text: &[u8]) -> Result<Self> {
+        let mut parsed = Self::parse(text).ok_or(ConfigError::OptionUnknown {
+            name: ErrorOptionName::Omitted,
+        })?;
         if Self::is_user(&parsed.name) {
             return Ok(parsed);
         }
@@ -82,12 +84,17 @@ impl OptionName {
                 .starts_with(name)
             {
                 if found.is_some() {
-                    return Err(OptionMatchError::Ambiguous);
+                    return Err(ConfigError::OptionAmbiguous {
+                        name: ErrorOptionName::Omitted,
+                    }
+                    .into());
                 }
                 found = Some(definition);
             }
         }
-        let definition = found.ok_or(OptionMatchError::Unknown)?;
+        let definition = found.ok_or(ConfigError::OptionUnknown {
+            name: ErrorOptionName::Omitted,
+        })?;
         parsed.name = BString::from(definition.name);
         Ok(parsed)
     }
@@ -101,6 +108,7 @@ impl OptionName {
 
 #[cfg(test)]
 mod tests {
+    use crate::error::Message;
     use std::ffi::{CStr, CString};
 
     use super::*;
@@ -171,24 +179,26 @@ mod tests {
     #[test]
     fn matching_prefers_exact_then_unique_prefix() {
         let name = |text: &CStr| {
-            OptionName::resolve(text.to_bytes()).map(|resolved| {
-                (
-                    resolved
-                        .name
-                        .as_slice()
-                        .to_vec(),
-                    resolved.key,
-                )
-            })
+            OptionName::resolve(text.to_bytes())
+                .map(|resolved| {
+                    (
+                        resolved
+                            .name
+                            .as_slice()
+                            .to_vec(),
+                        resolved.key,
+                    )
+                })
+                .map_err(|error| error.message())
         };
         assert_eq!(name(c"status"), Ok((b"status".to_vec(), None)));
         assert_eq!(name(c"pane-colors[2]"), Ok((b"pane-colours".to_vec(), Some(BString::from(&b"2"[..])))));
         assert_eq!(name(c"automatic-rename-f"), Ok((b"automatic-rename-format".to_vec(), None)));
-        assert_eq!(name(c"automatic-ren"), Err(OptionMatchError::Ambiguous));
-        assert_eq!(name(c"status-l"), Err(OptionMatchError::Ambiguous));
-        assert_eq!(name(c"[0]"), Err(OptionMatchError::Ambiguous));
-        assert_eq!(name(c"nope"), Err(OptionMatchError::Unknown));
-        assert_eq!(name(c"status[]"), Err(OptionMatchError::Unknown));
+        assert_eq!(name(c"automatic-ren"), Err(b"ambiguous option".to_vec()));
+        assert_eq!(name(c"status-l"), Err(b"ambiguous option".to_vec()));
+        assert_eq!(name(c"[0]"), Err(b"ambiguous option".to_vec()));
+        assert_eq!(name(c"nope"), Err(b"unknown option".to_vec()));
+        assert_eq!(name(c"status[]"), Err(b"unknown option".to_vec()));
         assert_eq!(name(c"@mine[x]"), Ok((b"@mine".to_vec(), Some(BString::from(&b"x"[..])))));
     }
 }

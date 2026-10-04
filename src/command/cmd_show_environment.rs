@@ -1,7 +1,9 @@
 use crate::command::arguments::Args;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
 use crate::environment::{Environment, EnvironmentEntryView};
+use crate::error::{CommandError, Error, KernelError, TargetObject};
+use bstr::BString;
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -88,29 +90,25 @@ fn cmd_show_environment_exec(
         let session = target.session_in(registry);
         session.is_none()
     });
-    if let Some(target_flag) = target_flag
-        && missing_session
-    {
-        ctx.error_fmt(|message| {
-            message.bytes(b"no such session: ");
-            message.bytes(target_flag);
-        });
-        return Err(CmdError);
+    if missing_session && (target_flag.is_some() || arguments.flag_count(b'g') == 0) {
+        let error = if let Some(target_flag) = target_flag {
+            CommandError::TargetUnknown {
+                object: TargetObject::Session,
+                name: BString::from(target_flag),
+            }
+        } else {
+            CommandError::TargetCurrentMissing {
+                object: TargetObject::Session,
+            }
+        };
+        let error = Error::from(error);
+        ctx.report(&error);
+        return Err(error);
     }
     let environment = if arguments.flag_count(b'g') != 0 {
         core.global_environment()
             .borrow()
             .clone()
-    } else if missing_session {
-        if let Some(target_flag) = target_flag {
-            ctx.error_fmt(|message| {
-                message.bytes(b"no such session: ");
-                message.bytes(target_flag);
-            });
-        } else {
-            ctx.error_fmt(|message| message.bytes(b"no current session"));
-        }
-        return Err(CmdError);
     } else {
         core.with_registry(|registry| {
             let session = target
@@ -121,11 +119,11 @@ fn cmd_show_environment_exec(
     };
     if let Some(name) = name {
         let Some(entry) = environment.find(name) else {
-            ctx.error_fmt(|message| {
-                message.bytes(b"unknown variable: ");
-                message.bytes(name);
+            let error = Error::from(KernelError::EnvironmentUnknown {
+                name: BString::from(name),
             });
-            return Err(CmdError);
+            ctx.report(&error);
+            return Err(error);
         };
         print_environment_entry(arguments, ctx, entry);
         return Ok(CmdFlow::Normal);

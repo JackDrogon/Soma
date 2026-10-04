@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::{ClientError, Error, Message};
 use crate::format::{FormatFlags, FormatTag};
 use crate::terminal::tty_keys::mouse_button::{BUTTON_MASK, WHEEL_DOWN, WHEEL_UP};
 
@@ -1570,14 +1571,13 @@ pub(super) fn window_copy_mode_command(context: &mut ModeCtx<'_>, arguments: Mod
                     })
             });
         if readonly && !entry.readonly {
-            status_message_plain(context.core(), arguments.client, |message| {
-                message.bytes(b"client is read-only")
-            });
+            let error = Error::from(ClientError::ConnectionReadOnly);
+            status_message_plain(context.core(), arguments.client, |message| message.bytes(&error.message()));
             return;
         }
         let parsed = match entry
             .args
-            .parse(original_arguments.values())
+            .parse(original_arguments.values(), command, b"")
         {
             Ok(parsed) => parsed,
             Err(_) => break,
@@ -2054,7 +2054,13 @@ mod tests {
                         args: &arguments,
                         wargs: entry
                             .args
-                            .parse(&values)
+                            .parse(
+                                &values,
+                                entry
+                                    .name
+                                    .to_bytes(),
+                                b"",
+                            )
                             .unwrap(),
                         mouse: None,
                         client: None,

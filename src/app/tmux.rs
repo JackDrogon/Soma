@@ -14,6 +14,7 @@ use crate::app::core::CoreOwner;
 use crate::app::log::{LogBytes, log_add_level};
 use crate::app::server_client::ClientFlags;
 use crate::environment::Environment;
+use crate::error::{Message, ServerError};
 use crate::platform::account;
 use crate::platform::bytes::{ByteWriter, build_c_string, c_string_bytes};
 use crate::platform::compat::getprogname::getprogname;
@@ -157,9 +158,6 @@ fn expand_paths(
     paths
 }
 
-#[derive(Debug)]
-struct SocketPathError(BString);
-
 struct SocketPathSelection {
     path: BString,
     is_default: bool,
@@ -169,14 +167,6 @@ fn built_bytes(build: impl FnOnce(&mut ByteWriter)) -> BString {
     build_c_string(build)
         .into_bytes()
         .into()
-}
-
-fn socket_error(parts: &[&[u8]]) -> SocketPathError {
-    SocketPathError(built_bytes(|message| {
-        for part in parts {
-            message.bytes(part);
-        }
-    }))
 }
 
 /// The `strerror` text tmux prints for `error`.
@@ -199,14 +189,10 @@ fn make_label(
     user_id: u32,
     home: Option<&[u8]>,
     environment: &Environment,
-) -> Result<BString, SocketPathError> {
+) -> crate::error::Result<BString> {
     let mut paths = expand_paths(TMUX_SOCK, home, environment, true);
     if paths.is_empty() {
-        return Err(SocketPathError(
-            b"no suitable socket path"
-                .as_slice()
-                .into(),
-        ));
+        return Err(ServerError::SocketPathUnavailable.into());
     };
     let path = paths.swap_remove(0);
     let base = built_bytes(|message| {
@@ -220,21 +206,30 @@ fn make_label(
         .create(base_path)
         && error.kind() != std::io::ErrorKind::AlreadyExists
     {
-        let error = error_text(&error);
-        return Err(socket_error(&[b"couldn't create directory ", &base, b" (", &error, b")"]));
+        return Err(ServerError::SocketDirectoryCreate {
+            path: base,
+            source: error,
+        }
+        .into());
     }
-    let metadata = fs::symlink_metadata(base_path).map_err(|error| {
-        let error = error_text(&error);
-        socket_error(&[b"couldn't read directory ", &base, b" (", &error, b")"])
+    let metadata = fs::symlink_metadata(base_path).map_err(|source| ServerError::SocketDirectoryRead {
+        path: base.clone(),
+        source,
     })?;
     if !metadata
         .file_type()
         .is_dir()
     {
-        return Err(socket_error(&[&base, b" is not a directory"]));
+        return Err(ServerError::SocketPathNotDirectory {
+            path: base,
+        }
+        .into());
     }
     if metadata.uid() != user_id || metadata.mode() & TMUX_SOCK_PERM != 0 {
-        return Err(socket_error(&[b"directory ", &base, b" has unsafe permissions"]));
+        return Err(ServerError::SocketDirectoryPermissions {
+            path: base,
+        }
+        .into());
     }
 
     Ok(built_bytes(|path| {
@@ -451,7 +446,7 @@ fn select_socket_path(
     user_id: u32,
     home: Option<&[u8]>,
     environment: &Environment,
-) -> Result<SocketPathSelection, SocketPathError> {
+) -> crate::error::Result<SocketPathSelection> {
     if let Some(path) = explicit_path {
         return Ok(SocketPathSelection {
             path,
@@ -640,8 +635,8 @@ fn start(arguments: &[&CStr]) -> i32 {
     };
     let socket = match socket {
         Ok(socket) => socket,
-        Err(SocketPathError(message)) => {
-            write_stderr(&[&message, b"\n"]);
+        Err(error) => {
+            write_stderr(&[&error.message(), b"\n"]);
             return 1;
         }
     };
@@ -692,6 +687,34 @@ mod tests {
 
     mod error_messages {
         use super::*;
+
+        /// Given a socket directory with public permissions, when selected, then its raw path is reported.
+        #[test]
+        fn unsafe_permissions_report_path() {
+            let root = crate::app::test_support::new_run_root("socket-permissions")
+                .canonicalize()
+                .unwrap();
+            let user_id = rustix::process::getuid().as_raw();
+            let base = root.join(format!("tmux-{user_id}"));
+            fs::create_dir(&base).unwrap();
+            fs::set_permissions(&base, std::os::unix::fs::PermissionsExt::from_mode(0o707)).unwrap();
+            let mut environment = Environment::default();
+            environment.set(
+                b"TMUX_TMPDIR",
+                root.as_os_str()
+                    .as_bytes(),
+                false,
+            );
+            let error = make_label(None, user_id, None, &environment).unwrap_err();
+            let mut expected = b"directory ".to_vec();
+            expected.extend_from_slice(
+                base.as_os_str()
+                    .as_bytes(),
+            );
+            expected.extend_from_slice(b" has unsafe permissions");
+            assert_eq!(error.message(), expected);
+            fs::remove_dir_all(root).unwrap();
+        }
 
         /// Given OS and non-OS errors, when formatted, then glibc's wording is kept and non-OS errors read as EINVAL.
         #[test]

@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use bstr::BString;
 
+use crate::error::{FormatError, Result};
 use crate::platform::bytes::c_string_bytes;
 
-const ERROR_CONTEXT_LENGTH: usize = 8;
 const PARSE_DEPTH_MAX: usize = 200;
 
 /// One value in the restricted JSON format used by tmux layouts.
@@ -79,53 +79,71 @@ impl Node {
     }
 
     /// Finds a required string field with the legacy diagnostic text.
-    pub fn find_string(&self, key: &[u8]) -> Result<&[u8], BString> {
+    pub(crate) fn find_string(&self, key: &[u8]) -> Result<&[u8]> {
         let node = self.required(key)?;
         let Some(value) = node.string() else {
-            return Err(key_error(key, b"expected a string"));
+            return Err(FormatError::JsonFieldString {
+                key: BString::from(key),
+            }
+            .into());
         };
         Ok(value)
     }
 
     /// Finds a required integer field with the legacy diagnostic text.
-    pub fn find_number(&self, key: &[u8]) -> Result<i64, BString> {
+    pub(crate) fn find_number(&self, key: &[u8]) -> Result<i64> {
         let node = self.required(key)?;
         let Some(value) = node.number() else {
-            return Err(key_error(key, b"expected a number"));
+            return Err(FormatError::JsonFieldNumber {
+                key: BString::from(key),
+            }
+            .into());
         };
         Ok(value)
     }
 
     /// Finds a required boolean field with the legacy diagnostic text.
-    pub fn find_boolean(&self, key: &[u8]) -> Result<bool, BString> {
+    pub(crate) fn find_boolean(&self, key: &[u8]) -> Result<bool> {
         let node = self.required(key)?;
         let Some(value) = node.boolean() else {
-            return Err(key_error(key, b"expected a boolean"));
+            return Err(FormatError::JsonFieldBoolean {
+                key: BString::from(key),
+            }
+            .into());
         };
         Ok(value)
     }
 
     /// Finds a required object field with the legacy diagnostic text.
-    pub fn find_object(&self, key: &[u8]) -> Result<&Node, BString> {
+    pub(crate) fn find_object(&self, key: &[u8]) -> Result<&Node> {
         let node = self.required(key)?;
         let Some(value) = node.object() else {
-            return Err(key_error(key, b"expected an object"));
+            return Err(FormatError::JsonFieldObject {
+                key: BString::from(key),
+            }
+            .into());
         };
         Ok(value)
     }
 
     /// Finds a required array field with the legacy diagnostic text.
-    pub fn find_array(&self, key: &[u8]) -> Result<&[Node], BString> {
+    pub(crate) fn find_array(&self, key: &[u8]) -> Result<&[Node]> {
         let node = self.required(key)?;
         let Some(value) = node.array() else {
-            return Err(key_error(key, b"expected an array"));
+            return Err(FormatError::JsonFieldArray {
+                key: BString::from(key),
+            }
+            .into());
         };
         Ok(value)
     }
 
-    fn required(&self, key: &[u8]) -> Result<&Node, BString> {
+    fn required(&self, key: &[u8]) -> Result<&Node> {
         let Some(node) = self.find(key) else {
-            return Err(key_error(key, b"not found"));
+            return Err(FormatError::JsonFieldMissing {
+                key: BString::from(key),
+            }
+            .into());
         };
         Ok(node)
     }
@@ -214,13 +232,16 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse(mut self) -> Result<Node, BString> {
+    fn parse(mut self) -> Result<Node> {
         if self
             .current()
             .kind
             != TokenKind::OpenObject
         {
-            return Err(self.error_at_current(b"expected object"));
+            return Err(FormatError::JsonObjectExpected {
+                token: self.current_input(),
+            }
+            .into());
         }
         let node = self.parse_object()?;
         if self
@@ -228,15 +249,21 @@ impl<'a> Parser<'a> {
             .kind
             != TokenKind::Eof
         {
-            return Err(self.error_at_current(b"unexpected trailing data"));
+            return Err(FormatError::JsonTrailingData {
+                token: self.current_input(),
+            }
+            .into());
         }
         Ok(node)
     }
 
-    fn parse_object(&mut self) -> Result<Node, BString> {
+    fn parse_object(&mut self) -> Result<Node> {
         self.depth += 1;
         if self.depth > PARSE_DEPTH_MAX {
-            return Err(self.error_at_current(b"parse depth exceeded"));
+            return Err(FormatError::JsonDepthExceeded {
+                token: self.current_input(),
+            }
+            .into());
         }
         self.advance();
 
@@ -248,14 +275,20 @@ impl<'a> Parser<'a> {
         {
             let key = self.parse_key()?;
             if fields.contains_key(&key) {
-                return Err(self.error_at_current(b"duplicate key"));
+                return Err(FormatError::JsonKeyDuplicate {
+                    token: self.current_input(),
+                }
+                .into());
             }
             if self
                 .current()
                 .kind
                 != TokenKind::Colon
             {
-                return Err(self.error_at_current(b"missing colon"));
+                return Err(FormatError::JsonColonMissing {
+                    token: self.current_input(),
+                }
+                .into());
             }
             self.advance();
 
@@ -267,7 +300,12 @@ impl<'a> Parser<'a> {
                 TokenKind::Value => self.parse_scalar()?,
                 TokenKind::OpenObject => self.parse_object()?,
                 TokenKind::OpenArray => self.parse_array()?,
-                _ => return Err(self.error_at_current(b"unexpected value when parsing object")),
+                _ => {
+                    return Err(FormatError::JsonObjectValueInvalid {
+                        token: self.current_input(),
+                    }
+                    .into());
+                }
             };
             fields.insert(key, node);
 
@@ -281,7 +319,10 @@ impl<'a> Parser<'a> {
                     .kind
                     == TokenKind::CloseObject
                 {
-                    return Err(self.error_at_current(b"invalid object"));
+                    return Err(FormatError::JsonObjectInvalid {
+                        token: self.current_input(),
+                    }
+                    .into());
                 }
                 self.advance();
             } else if self
@@ -289,7 +330,10 @@ impl<'a> Parser<'a> {
                 .kind
                 != TokenKind::CloseObject
             {
-                return Err(self.error_at_current(b"invalid object"));
+                return Err(FormatError::JsonObjectInvalid {
+                    token: self.current_input(),
+                }
+                .into());
             }
         }
         self.advance();
@@ -299,7 +343,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_array(&mut self) -> Result<Node, BString> {
+    fn parse_array(&mut self) -> Result<Node> {
         self.advance();
         let mut members = Vec::new();
         while self
@@ -312,7 +356,10 @@ impl<'a> Parser<'a> {
                 .kind
                 != TokenKind::OpenObject
             {
-                return Err(self.error_at_current(b"invalid array member"));
+                return Err(FormatError::JsonArrayMemberInvalid {
+                    token: self.current_input(),
+                }
+                .into());
             }
             members.push(self.parse_object()?);
 
@@ -326,7 +373,10 @@ impl<'a> Parser<'a> {
                     .kind
                     == TokenKind::CloseArray
                 {
-                    return Err(self.error_at_current(b"invalid array"));
+                    return Err(FormatError::JsonArrayInvalid {
+                        token: self.current_input(),
+                    }
+                    .into());
                 }
                 self.advance();
             } else if self
@@ -334,7 +384,10 @@ impl<'a> Parser<'a> {
                 .kind
                 != TokenKind::CloseArray
             {
-                return Err(self.error_at_current(b"invalid array"));
+                return Err(FormatError::JsonArrayInvalid {
+                    token: self.current_input(),
+                }
+                .into());
             }
         }
         self.advance();
@@ -343,7 +396,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_key(&mut self) -> Result<BString, BString> {
+    fn parse_key(&mut self) -> Result<BString> {
         let start = self
             .current()
             .offset;
@@ -352,13 +405,19 @@ impl<'a> Parser<'a> {
             .kind
             != TokenKind::Quote
         {
-            return Err(json_error(self.input, b"invalid key", Some(start)));
+            return Err(FormatError::JsonKeyInvalid {
+                token: BString::from(&self.input[start..]),
+            }
+            .into());
         }
         self.advance();
 
         let token = self.current();
         if token.kind != TokenKind::Value {
-            return Err(json_error(self.input, b"invalid key", Some(start)));
+            return Err(FormatError::JsonKeyInvalid {
+                token: BString::from(&self.input[start..]),
+            }
+            .into());
         }
         self.advance();
         if self
@@ -366,20 +425,26 @@ impl<'a> Parser<'a> {
             .kind
             != TokenKind::Quote
         {
-            return Err(json_error(self.input, b"invalid key", Some(start)));
+            return Err(FormatError::JsonKeyInvalid {
+                token: BString::from(&self.input[start..]),
+            }
+            .into());
         }
         self.advance();
         Ok(BString::from(&self.input[token.offset..token.offset + token.length]))
     }
 
-    fn parse_string(&mut self) -> Result<Node, BString> {
+    fn parse_string(&mut self) -> Result<Node> {
         let start = self
             .current()
             .offset;
         self.advance();
         let token = self.current();
         if token.kind != TokenKind::Value {
-            return Err(json_error(self.input, b"invalid string", Some(start)));
+            return Err(FormatError::JsonStringInvalid {
+                token: BString::from(&self.input[start..]),
+            }
+            .into());
         }
         self.advance();
         if self
@@ -387,7 +452,10 @@ impl<'a> Parser<'a> {
             .kind
             != TokenKind::Quote
         {
-            return Err(json_error(self.input, b"invalid string", Some(start)));
+            return Err(FormatError::JsonStringInvalid {
+                token: BString::from(&self.input[start..]),
+            }
+            .into());
         }
         self.advance();
         Ok(Node {
@@ -395,7 +463,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_scalar(&mut self) -> Result<Node, BString> {
+    fn parse_scalar(&mut self) -> Result<Node> {
         let token = self.current();
         let value = &self.input[token.offset..token.offset + token.length];
         let is_number = value
@@ -411,17 +479,26 @@ impl<'a> Parser<'a> {
         self.parse_boolean(token, value)
     }
 
-    fn parse_number(&mut self, token: Token, value: &[u8]) -> Result<Node, BString> {
+    fn parse_number(&mut self, token: Token, value: &[u8]) -> Result<Node> {
         let leading_zero = value.first() == Some(&b'0') && value.len() != 1;
         let negative_leading_zero = value.starts_with(b"-0") && value.len() != 2;
         if leading_zero || negative_leading_zero {
-            return Err(json_error(self.input, b"invalid number", Some(token.offset)));
+            return Err(FormatError::JsonNumberInvalid {
+                token: BString::from(&self.input[token.offset..]),
+            }
+            .into());
         }
         let Ok(text) = std::str::from_utf8(value) else {
-            return Err(json_error(self.input, b"invalid number", Some(token.offset)));
+            return Err(FormatError::JsonNumberInvalid {
+                token: BString::from(&self.input[token.offset..]),
+            }
+            .into());
         };
         let Ok(number) = text.parse::<i64>() else {
-            return Err(json_error(self.input, b"invalid number", Some(token.offset)));
+            return Err(FormatError::JsonNumberInvalid {
+                token: BString::from(&self.input[token.offset..]),
+            }
+            .into());
         };
         self.advance();
         Ok(Node {
@@ -429,11 +506,16 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_boolean(&mut self, token: Token, value: &[u8]) -> Result<Node, BString> {
+    fn parse_boolean(&mut self, token: Token, value: &[u8]) -> Result<Node> {
         let boolean = match value {
             b"true" => true,
             b"false" => false,
-            _ => return Err(json_error(self.input, b"invalid boolean", Some(token.offset))),
+            _ => {
+                return Err(FormatError::JsonBooleanInvalid {
+                    token: BString::from(&self.input[token.offset..]),
+                }
+                .into());
+            }
         };
         self.advance();
         Ok(Node {
@@ -453,29 +535,26 @@ impl<'a> Parser<'a> {
         self.position += 1;
     }
 
-    fn error_at_current(&self, reason: &[u8]) -> BString {
-        json_error(
-            self.input,
-            reason,
-            Some(
-                self.current()
-                    .offset,
-            ),
+    fn current_input(&self) -> BString {
+        BString::from(
+            &self.input[self
+                .current()
+                .offset..],
         )
     }
 }
 
 /// Parses the restricted JSON accepted by tmux layout strings.
-pub fn parse(input: &[u8]) -> Result<Node, BString> {
+pub(crate) fn parse(input: &[u8]) -> Result<Node> {
     let input = c_string_bytes(input);
     if input.is_empty() {
-        return Err(json_error(input, b"empty input", None));
+        return Err(FormatError::JsonInputEmpty.into());
     }
     let tokens = tokenize(input)?;
     Parser::new(input, tokens).parse()
 }
 
-fn tokenize(input: &[u8]) -> Result<Vec<Token>, BString> {
+fn tokenize(input: &[u8]) -> Result<Vec<Token>> {
     let mut tokens = Vec::new();
     let mut in_string = false;
     let mut index = 0;
@@ -504,7 +583,10 @@ fn tokenize(input: &[u8]) -> Result<Vec<Token>, BString> {
         };
         let length = if kind == TokenKind::Value {
             let Some(length) = tokenize_value(&tokens, input, index) else {
-                return Err(json_error(input, b"tokenization error", Some(index)));
+                return Err(FormatError::JsonTokenInvalid {
+                    token: BString::from(&input[index..]),
+                }
+                .into());
             };
             length
         } else {
@@ -583,40 +665,65 @@ fn tokenize_string(input: &[u8], start: usize) -> Option<usize> {
     }
 }
 
-fn key_error(key: &[u8], reason: &[u8]) -> BString {
-    let mut error = Vec::with_capacity(key.len() + reason.len() + 8);
-    error.extend_from_slice(b"key \"");
-    error.extend_from_slice(key);
-    error.extend_from_slice(b"\" ");
-    error.extend_from_slice(reason);
-    BString::from(error)
-}
-
-fn json_error(input: &[u8], reason: &[u8], location: Option<usize>) -> BString {
-    let Some(location) = location else {
-        return BString::from(reason);
-    };
-    if location >= input.len() {
-        return BString::from(reason);
-    }
-
-    let remaining = &input[location..];
-    let context_length = remaining
-        .len()
-        .min(ERROR_CONTEXT_LENGTH);
-    let mut error = Vec::with_capacity(reason.len() + context_length + 5);
-    error.extend_from_slice(reason);
-    error.extend_from_slice(b": ");
-    error.extend_from_slice(&remaining[..context_length]);
-    if remaining.len() > ERROR_CONTEXT_LENGTH {
-        error.extend_from_slice(b"...");
-    }
-    BString::from(error)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Message;
+
+    mod diagnostics {
+        use super::*;
+
+        /// Given raw field names, when a required field has the wrong type, then its bytes survive.
+        #[test]
+        fn raw_field_names_survive() {
+            // Given
+            let root = parse(b"{\"raw-\xff\":true}").unwrap();
+
+            // When / Then
+            assert_eq!(
+                root.find_string(b"raw-\xff")
+                    .unwrap_err()
+                    .message(),
+                b"key \"raw-\xff\" expected a string"
+            );
+            assert_eq!(
+                root.find_number(b"raw-\xff")
+                    .unwrap_err()
+                    .message(),
+                b"key \"raw-\xff\" expected a number"
+            );
+            assert_eq!(
+                root.find_object(b"raw-\xff")
+                    .unwrap_err()
+                    .message(),
+                b"key \"raw-\xff\" expected an object"
+            );
+            assert_eq!(
+                root.find_array(b"raw-\xff")
+                    .unwrap_err()
+                    .message(),
+                b"key \"raw-\xff\" expected an array"
+            );
+            assert_eq!(
+                root.find_boolean(b"missing-\xfe")
+                    .unwrap_err()
+                    .message(),
+                b"key \"missing-\xfe\" not found"
+            );
+        }
+
+        /// Given excess trailing bytes, when parsing fails, then the context is eight raw bytes plus ellipsis.
+        #[test]
+        fn context_keeps_raw_bytes() {
+            // Given / When / Then
+            assert_eq!(
+                parse(b"{}{\"\xff\":123456789}")
+                    .unwrap_err()
+                    .message(),
+                b"unexpected trailing data: {\"\xff\":123..."
+            );
+        }
+    }
 
     mod serialization {
         use super::*;
@@ -647,7 +754,12 @@ mod tests {
             // When / Then
             for input in cases {
                 let error = parse(input).unwrap_err();
-                assert!(error.starts_with(b"tokenization error: "), "{input:?}: {error:?}");
+                assert!(
+                    error
+                        .message()
+                        .starts_with(b"tokenization error: "),
+                    "{input:?}: {error:?}"
+                );
             }
         }
     }
@@ -669,15 +781,30 @@ mod tests {
             (b"{\"a\":1,}", b"invalid object: ,}"),
             (b"{\"a\":[] ,\"a\":[]}", b"duplicate key: :[]}"),
         ] {
-            assert_eq!(parse(input).unwrap_err(), expected);
+            assert_eq!(
+                parse(input)
+                    .unwrap_err()
+                    .message(),
+                expected
+            );
         }
     }
 
     #[test]
     fn enforces_the_restricted_nesting_and_array_grammar() {
         // A bare value may only follow a colon or quote, so C fails this in the tokenizer.
-        assert_eq!(parse(b"{\"items\":[1]}").unwrap_err(), b"tokenization error: 1]}");
-        assert_eq!(parse(b"{\"items\":[\"a\"]}").unwrap_err(), b"invalid array member: \"a\"]}");
+        assert_eq!(
+            parse(b"{\"items\":[1]}")
+                .unwrap_err()
+                .message(),
+            b"tokenization error: 1]}"
+        );
+        assert_eq!(
+            parse(b"{\"items\":[\"a\"]}")
+                .unwrap_err()
+                .message(),
+            b"invalid array member: \"a\"]}"
+        );
 
         let mut input = Vec::new();
         for _ in 0..200 {
@@ -686,7 +813,11 @@ mod tests {
         input.extend_from_slice(b"{}");
         input.resize(input.len() + 200, b'}');
         let error = parse(&input).unwrap_err();
-        assert!(error.starts_with(b"parse depth exceeded: "));
+        assert!(
+            error
+                .message()
+                .starts_with(b"parse depth exceeded: ")
+        );
     }
 
     #[test]
@@ -703,7 +834,12 @@ mod tests {
             emit(b"{\"min\":-9223372036854775808,\"max\":9223372036854775807}"),
             b"{\"max\":9223372036854775807,\"min\":-9223372036854775808}"
         );
-        assert_eq!(parse(b"{\"value\":9223372036854775808}").unwrap_err(), b"invalid number: 92233720...");
+        assert_eq!(
+            parse(b"{\"value\":9223372036854775808}")
+                .unwrap_err()
+                .message(),
+            b"invalid number: 92233720..."
+        );
     }
 
     #[test]
@@ -735,12 +871,14 @@ mod tests {
         );
         assert_eq!(
             root.find_number(b"name")
-                .unwrap_err(),
+                .unwrap_err()
+                .message(),
             b"key \"name\" expected a number"
         );
         assert_eq!(
             root.find_string(b"missing")
-                .unwrap_err(),
+                .unwrap_err()
+                .message(),
             b"key \"missing\" not found"
         );
     }

@@ -6,12 +6,12 @@ use crate::command::cmd_find::FindFlags;
 pub use crate::command::cmd_find::FindState;
 use crate::command::cmd_queue::{QueueItemId, QueueState, cmdq_get_command};
 use crate::command::command_queues::CommandQueues;
+use crate::error::{CommandError, Error, Message};
 use crate::format::{FormatFlags, FormatTag, FormatTree, format_true};
 use crate::platform::account;
-use crate::platform::bytes::{ByteWriter, build_c_string, c_string_bytes};
+use crate::platform::bytes::c_string_bytes;
 use crate::terminal::utf8::Utf8Char;
 use std::collections::VecDeque;
-use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::mem;
@@ -21,36 +21,13 @@ use crate::mux::model::ClientKey;
 use bstr::BString;
 use smallvec::SmallVec;
 
-/// Why a parse failed: its first diagnostic, `file:line: message` when the
-/// input names a file. The text ends at its first NUL, as the C string the
-/// fixed tmux produced did.
-pub struct ParseError(CString);
-
-impl ParseError {
-    #[inline]
-    #[must_use]
-    pub fn message(&self) -> &CStr {
-        &self.0
+/// Status-line parse diagnostics capitalize only the first ASCII byte, as tmux did.
+pub(crate) fn capitalized_message(error: &Error) -> Vec<u8> {
+    let mut message = error.message();
+    if let Some(first) = message.first_mut() {
+        first.make_ascii_uppercase();
     }
-
-    /// Status-line diagnostics capitalize only the first ASCII byte, as tmux did.
-    pub(crate) fn capitalized_message(&self) -> Vec<u8> {
-        let mut message = self
-            .0
-            .as_bytes()
-            .to_vec();
-        if let Some(first) = message.first_mut() {
-            *first = first.to_ascii_uppercase();
-        }
-        message
-    }
-}
-
-impl From<ParseError> for CString {
-    #[inline]
-    fn from(error: ParseError) -> Self {
-        error.0
-    }
+    message
 }
 
 bitflags::bitflags! {
@@ -222,7 +199,7 @@ struct ParseContext<'a, 'input> {
     /// Backslashes read ahead and not yet handed out.
     escapes: u32,
     /// The first diagnostic, once one is recorded.
-    error: Option<ParseError>,
+    error: Option<Error>,
     /// The commands of `lines: statements`; `None` for empty input.
     commands: Option<Vec<ParseCommand>>,
     /// Whether each open `%if` scope is taken, innermost last.
@@ -290,17 +267,17 @@ pub const ENDIF: i32 = 263;
 pub const FORMAT: i32 = 264;
 pub const TOKEN: i32 = 265;
 pub const EQUALS: i32 = 266;
-/// Builds one parser diagnostic: `file:line: message` with a file, otherwise
-/// just `message`, the bytes the C `xasprintf` path produced (see
-/// [`build_c_string`] for the NUL cut).
-fn cmd_parse_get_error(file: Option<&[u8]>, line: u32, build: impl FnOnce(&mut ByteWriter)) -> ParseError {
-    ParseError(build_c_string(|writer| {
-        if let Some(file) = file {
-            writer.bytes(c_string_bytes(file));
-            write!(writer, ":{line}: ");
-        }
-        build(writer);
-    }))
+/// Both lexer and command failures carry the source location without rendering their cause.
+fn cmd_parse_get_error(file: Option<&[u8]>, line: u32, cause: Error) -> Error {
+    let Some(file) = file else {
+        return cause;
+    };
+    CommandError::SyntaxAt {
+        file: BString::from(c_string_bytes(file)),
+        line,
+        cause: Box::new(cause),
+    }
+    .into()
 }
 
 /// Prints each source line's commands to its queue item when verbose parsing is enabled.
@@ -344,7 +321,7 @@ impl<'a, 'input> ParseContext<'a, 'input> {
     fn parse(
         source: ParseSource<'a>,
         input: &'a mut ParserInput<'input>,
-    ) -> Result<Vec<ParseCommand>, ParseError> {
+    ) -> crate::error::Result<Vec<ParseCommand>> {
         let mut context = Self::new(source, input);
         if !context.parse_tokens() {
             // Every path that rejects the input records a diagnostic first.
@@ -413,7 +390,7 @@ static YYPGOTO: [i8; 22] =
 /// The alias is parsed on its own; the command's other words are added to
 /// its last command, and aliases are not expanded again inside it.
 impl ParseCommand {
-    fn expand_alias(&mut self, input: &mut ParserInput<'_>) -> Option<Result<CmdList, ParseError>> {
+    fn expand_alias(&mut self, input: &mut ParserInput<'_>) -> Option<crate::error::Result<CmdList>> {
         if !(input.flags & CmdParseFlags::NO_ALIAS).is_empty() {
             return None;
         }
@@ -477,7 +454,7 @@ static YYR1: [i8; 48] = [
 /// The list holding `command` (or what its alias expands to), with each
 /// `{ }` argument built into a list of its own.
 impl ParseCommand {
-    fn build(mut self, input: &mut ParserInput<'_>) -> Result<CmdList, ParseError> {
+    fn build(mut self, input: &mut ParserInput<'_>) -> crate::error::Result<CmdList> {
         if let Some(expanded) = self.expand_alias(input) {
             return expanded;
         }
@@ -496,7 +473,7 @@ impl ParseCommand {
         let parsed = match Command::parse(&values, file, input.line, input.flags) {
             Ok(parsed) => parsed,
             Err(cause) => {
-                return Err(cmd_parse_get_error(file, input.line, |message| message.bytes(&cause)));
+                return Err(cmd_parse_get_error(file, input.line, cause));
             }
         };
         let mut list = CmdList::new(input.core());
@@ -510,7 +487,7 @@ static YYR2: [i8; 48] = [
 ];
 /// Builds one list, grouping by source line unless `CmdParseFlags::ONE_GROUP` is set.
 impl ParserInput<'_> {
-    fn build_commands(&mut self, commands: Vec<ParseCommand>) -> Result<CmdList, ParseError> {
+    fn build_commands(&mut self, commands: Vec<ParseCommand>) -> crate::error::Result<CmdList> {
         if commands.is_empty() {
             return Ok(CmdList::new(self.core()));
         }
@@ -549,7 +526,7 @@ pub(crate) fn cmd_parse_from_file(
     core: &CoreState,
     file: File,
     input: &mut CommandParseInput,
-) -> Result<Rc<CmdList>, ParseError> {
+) -> crate::error::Result<Rc<CmdList>> {
     with_input(core, Some(input), |input| {
         let commands = ParseContext::parse(ParseSource::File(&mut FileInput::new(file)), input)?;
         Ok(Rc::new(input.build_commands(commands)?))
@@ -580,7 +557,7 @@ impl CmdList {
         core: &CoreState,
         text: &[u8],
         input: Option<&mut CommandParseInput>,
-    ) -> Result<Rc<Self>, ParseError> {
+    ) -> crate::error::Result<Rc<Self>> {
         let text = c_string_bytes(text);
         with_input(core, input, |input| {
             input.flags |= CmdParseFlags::ONE_GROUP;
@@ -598,7 +575,7 @@ pub(crate) fn cmd_parse_and_append(
     input: Option<&mut CommandParseInput>,
     client: Option<ClientKey>,
     state: Option<Rc<QueueState>>,
-) -> Result<(), ParseError> {
+) -> crate::error::Result<()> {
     let text = c_string_bytes(text);
     with_input(core, input, |input| {
         input.flags |= CmdParseFlags::ONE_GROUP;
@@ -614,12 +591,12 @@ pub(crate) fn cmd_parse_from_buffer(
     core: &CoreState,
     bytes: &[u8],
     input: &mut CommandParseInput,
-) -> Result<Rc<CmdList>, ParseError> {
+) -> crate::error::Result<Rc<CmdList>> {
     with_input(core, Some(input), |input| input.parse_buffer(bytes))
 }
 
 impl ParserInput<'_> {
-    fn parse_buffer(&mut self, bytes: &[u8]) -> Result<Rc<CmdList>, ParseError> {
+    fn parse_buffer(&mut self, bytes: &[u8]) -> crate::error::Result<Rc<CmdList>> {
         if bytes.is_empty() {
             return Ok(Rc::new(CmdList::new(self.core())));
         }
@@ -765,7 +742,7 @@ impl<'a, 'input> ParseContext<'a, 'input> {
 
     /// Records the first diagnostic. Later calls are ignored so the first
     /// error wins, matching the fixed tmux `yyerror`.
-    fn record_error(&mut self, build: impl FnOnce(&mut ByteWriter)) {
+    fn record_error(&mut self, kind: CommandError) {
         if self
             .error
             .is_some()
@@ -776,7 +753,7 @@ impl<'a, 'input> ParseContext<'a, 'input> {
             self.file,
             self.input
                 .line,
-            build,
+            kind.into(),
         ));
     }
 
@@ -811,7 +788,7 @@ impl<'a, 'input> ParseContext<'a, 'input> {
             states.push(state as i8);
             if states.len() >= stack_size {
                 if stack_size >= YYMAXDEPTH as usize {
-                    self.record_error(|message| message.bytes(b"memory exhausted"));
+                    self.record_error(CommandError::SyntaxMemoryExhausted);
                     return false;
                 }
                 stack_size = (stack_size * 2).min(YYMAXDEPTH as usize);
@@ -889,7 +866,7 @@ impl<'a, 'input> ParseContext<'a, 'input> {
                 }
                 ParserAction::SyntaxError => {
                     if error_status == 0 {
-                        self.record_error(|message| message.bytes(b"syntax error"));
+                        self.record_error(CommandError::SyntaxInvalid);
                     }
                     if error_status == 3 {
                         // The lookahead after an error could not be used either.
@@ -1260,7 +1237,7 @@ impl<'a, 'input> ParseContext<'a, 'input> {
     /// inside an `%if` that is not taken at every level.
     fn assign(&mut self, variable: BString, hidden: bool) -> Result<(), GrammarAbort> {
         if variable.len() > MAX_ENVIRONMENT_LEN {
-            self.record_error(|message| message.bytes(b"environment variable is too long"));
+            self.record_error(CommandError::SyntaxEnvironmentTooLong);
             return Err(GrammarAbort);
         }
         let input = &self.input;
@@ -1292,11 +1269,11 @@ fn grammar_symbol(code: i32) -> YySymbolKind {
     }
 }
 /// Builds the commands an argv spells, as the client and `bind-key` pass them.
-pub fn cmd_parse_from_arguments(
+pub(crate) fn cmd_parse_from_arguments(
     core: &CoreState,
     values: &[ArgValue],
     input: Option<&mut CommandParseInput>,
-) -> Result<Rc<CmdList>, ParseError> {
+) -> crate::error::Result<Rc<CmdList>> {
     with_input(core, input, |input| {
         let commands = cmd_parse_split_arguments(values, input.line);
         Ok(Rc::new(input.build_commands(commands)?))
@@ -1604,7 +1581,7 @@ impl ParseContext<'_, '_> {
                 token.push(value);
                 return Ok(());
             }
-            self.record_error(|message| message.bytes(b"invalid octal escape"));
+            self.record_error(CommandError::SyntaxOctalEscapeInvalid);
             return Err(RejectedToken);
         }
         let (kind, size) = match character {
@@ -1629,10 +1606,8 @@ impl ParseContext<'_, '_> {
 
         // \uXXXX or \UXXXXXXXX: the code point, written as UTF-8.
         let invalid_argument = |context: &mut Self| {
-            context.record_error(|message| {
-                message.bytes(b"invalid \\");
-                message.bytes(&[kind]);
-                message.bytes(b" argument");
+            context.record_error(CommandError::SyntaxUnicodeEscapeInvalid {
+                escape: kind,
             });
             Err(RejectedToken)
         };
@@ -1686,11 +1661,11 @@ impl ParseContext<'_, '_> {
                     self.push_back(character);
                     break;
                 }
-                self.record_error(|message| message.bytes(b"invalid environment variable"));
+                self.record_error(CommandError::SyntaxEnvironmentInvalid);
                 return Err(RejectedToken);
             };
             if name.len() == NAME_LIMIT {
-                self.record_error(|message| message.bytes(b"environment variable is too long"));
+                self.record_error(CommandError::SyntaxEnvironmentTooLong);
                 return Err(RejectedToken);
             }
             name.push(byte);
@@ -1724,7 +1699,7 @@ impl ParseContext<'_, '_> {
                 break;
             }
             if name.len() == NAME_LIMIT {
-                self.record_error(|message| message.bytes(b"user name is too long"));
+                self.record_error(CommandError::SyntaxUserTooLong);
                 return Err(RejectedToken);
             }
             name.push(character);
@@ -1922,7 +1897,7 @@ mod tests {
 
         /// Given a multi-command alias, when expanded, then only its last command receives the extra words.
         #[test]
-        fn aliases_preserve_outer_flags_and_do_not_expand_recursively() {
+        fn aliases_preserve_outer_flags() {
             // Given
             let core = crate::app::core::test_support::test_core();
             let definition = crate::config::options::OptionDef::find(b"command-alias").unwrap();
@@ -1947,12 +1922,7 @@ mod tests {
                     let Err(error) = result else {
                         panic!("no-alias input expanded an alias")
                     };
-                    assert_eq!(
-                        error
-                            .message()
-                            .to_bytes(),
-                        b"unknown command: pin"
-                    );
+                    assert_eq!(error.message(), b"unknown command: pin");
                     continue;
                 }
                 let list = result.unwrap_or_else(|error| panic!("{:?}", error.message()));
@@ -1969,12 +1939,7 @@ mod tests {
             let Err(error) = CmdList::parse(&core, b"pin", None) else {
                 panic!("recursive alias unexpectedly resolved");
             };
-            assert_eq!(
-                error
-                    .message()
-                    .to_bytes(),
-                b"unknown command: pin"
-            );
+            assert_eq!(error.message(), b"unknown command: pin");
         }
 
         /// Given several source lines, when one-group is set, then commands share a group and retain flags.
@@ -2011,7 +1976,7 @@ mod tests {
 
         /// Given an environment assignment, when parsing only, then validation runs without changing its value.
         #[test]
-        fn parse_only_preserves_environment_and_checks_the_length_limit() {
+        fn parse_only_checks_length() {
             // Given
             let core = crate::app::core::test_support::test_core();
             core.global_environment()
@@ -2029,12 +1994,7 @@ mod tests {
                 panic!("oversized assignment was accepted");
             };
             // Then
-            assert_eq!(
-                error
-                    .message()
-                    .to_bytes(),
-                b"environment variable is too long"
-            );
+            assert_eq!(error.message(), b"environment variable is too long");
             let environment = core
                 .global_environment()
                 .borrow();
@@ -2046,7 +2006,7 @@ mod tests {
 
         /// Given a named parse input, when parsing fails, then source bytes survive and one-group is written back.
         #[test]
-        fn errors_keep_owned_source_and_write_back_flags() {
+        fn errors_preserve_source_and_flags() {
             // Given
             let core = crate::app::core::test_support::test_core();
             let mut input = CommandParseInput {
@@ -2062,12 +2022,7 @@ mod tests {
             };
 
             // Then
-            assert_eq!(
-                error
-                    .message()
-                    .to_bytes(),
-                b"raw\xff:17: syntax error"
-            );
+            assert_eq!(error.message(), b"raw\xff:17: syntax error");
             assert_eq!(input.flags, CmdParseFlags::NO_ALIAS | CmdParseFlags::ONE_GROUP);
             assert_eq!(input.line, 17);
             assert_eq!(
@@ -2135,14 +2090,50 @@ mod tests {
         let Err(error) = CmdList::parse(&core, source, Some(&mut pi)) else {
             panic!("parser did not fail");
         };
-        error
-            .message()
-            .to_bytes()
-            .to_vec()
+        error.message()
+    }
+
+    mod command_names {
+        use super::*;
+
+        /// Given an invalid flag, when parsed at the maximum line, then both diagnostic prefixes survive.
+        #[test]
+        fn argument_location_preserved() {
+            assert_eq!(
+                parse_error(b"list-keys -Z", Some(b"raw-\xff.conf"), u32::MAX),
+                b"raw-\xff.conf:4294967295: command list-keys: unknown flag -Z"
+            );
+        }
+
+        /// Given a lexer refusal, when a later syntax error follows, then the located first error wins.
+        #[test]
+        fn located_lexer_error_wins() {
+            assert_eq!(
+                parse_error(br"\400 }", Some(b"raw-\xfe.conf\0ignored"), 7),
+                b"raw-\xfe.conf:7: invalid octal escape"
+            );
+        }
+
+        /// Given invalid command names, when parsed, then diagnostics keep raw bytes and table order.
+        #[test]
+        fn diagnostics_keep_name_bytes() {
+            // Given
+            let cases: [(&[u8], &[u8]); 2] = [
+                (b"missing-\xfe", b"unknown command: missing-\xfe"),
+                (b"list-c", b"ambiguous command: list-c, could be: list-clients, list-commands"),
+            ];
+            for (source, expected) in cases {
+                // When / Then
+                assert_eq!(parse_error(source, None, 1), expected, "source {source:?}");
+                let mut located = b"raw-\xff.conf:7: ".to_vec();
+                located.extend_from_slice(expected);
+                assert_eq!(parse_error(source, Some(b"raw-\xff.conf\0ignored"), 7), located);
+            }
+        }
     }
 
     #[test]
-    fn first_error_is_kept_and_later_errors_are_ignored() {
+    fn first_error_kept() {
         let core = crate::app::core::test_support::test_core();
         let input = CommandParseInput {
             line: 4,
@@ -2155,22 +2146,13 @@ mod tests {
         let mut parser_input = ParserInput::new(&core, &input);
         let mut context = ParseContext::new(source, &mut parser_input);
 
-        context.record_error(|message| {
-            message.bytes(b"invalid octal escape");
-        });
-        context.record_error(|message| {
-            message.bytes(b"syntax error");
-        });
+        context.record_error(CommandError::SyntaxOctalEscapeInvalid);
+        context.record_error(CommandError::SyntaxInvalid);
 
         let error = context
             .error
             .expect("the first error is recorded");
-        assert_eq!(
-            error
-                .message()
-                .to_bytes(),
-            b"invalid octal escape"
-        );
+        assert_eq!(error.message(), b"invalid octal escape");
     }
 
     #[test]
@@ -2196,30 +2178,15 @@ mod tests {
     }
 
     #[test]
-    fn located_error_ends_the_file_name_at_embedded_nul() {
+    fn location_ends_at_nul() {
         let file = b"head\0tail.conf\0";
-        let error = cmd_parse_get_error(Some(file), u32::MAX, |message| {
-            message.bytes(b"syntax error");
-        });
-        assert_eq!(
-            error
-                .message()
-                .to_bytes(),
-            b"head:4294967295: syntax error"
-        );
+        let error = cmd_parse_get_error(Some(file), u32::MAX, CommandError::SyntaxInvalid.into());
+        assert_eq!(error.message(), b"head:4294967295: syntax error");
     }
 
     #[test]
-    fn diagnostic_ends_at_an_embedded_nul() {
-        let error = cmd_parse_get_error(None, 0, |message| {
-            message.bytes(b"bad\0hidden");
-        });
-        assert_eq!(
-            error
-                .message()
-                .to_bytes(),
-            b"bad"
-        );
+    fn nul_input_cuts_diagnostic() {
+        assert_eq!(parse_error(b"bad\0hidden", None, 0), b"unknown command: bad");
     }
 
     /// [`FileInput`] keeps the `getc`/`ungetc` behaviour the lexer relied on.
@@ -2375,12 +2342,7 @@ mod tests {
                 Ok(()) => Ok(token),
                 Err(RejectedToken) => Err(context
                     .error
-                    .map(|error| {
-                        error
-                            .message()
-                            .to_bytes()
-                            .to_vec()
-                    })
+                    .map(|error| error.message())
                     .unwrap_or_default()),
             }
         }
@@ -2652,20 +2614,11 @@ mod tests {
             writeln!(out, "{line}").unwrap();
         }
 
-        fn record_result(out: &mut String, result: Result<Rc<CmdList>, ParseError>) {
+        fn record_result(out: &mut String, result: crate::error::Result<Rc<CmdList>>) {
             let list = match result {
                 Ok(list) => list,
                 Err(error) => {
-                    writeln!(
-                        out,
-                        " error: {}",
-                        shown(
-                            error
-                                .message()
-                                .to_bytes()
-                        )
-                    )
-                    .unwrap();
+                    writeln!(out, " error: {}", shown(&error.message())).unwrap();
                     return;
                 }
             };
@@ -2692,7 +2645,7 @@ mod tests {
             core: &CoreState,
             out: &mut String,
             label: &str,
-            parse: impl FnOnce() -> Result<Rc<CmdList>, ParseError>,
+            parse: impl FnOnce() -> crate::error::Result<Rc<CmdList>>,
         ) {
             prepare_environment(core);
             writeln!(out, "{label}").unwrap();
@@ -2765,17 +2718,10 @@ mod tests {
 
         /// A queueing result as the transcript first recorded it: the C
         /// status number (0 error, 1 success) and the error text.
-        fn queueing_outcome(result: Result<(), ParseError>) -> String {
+        fn queueing_outcome(result: crate::error::Result<()>) -> String {
             match result {
                 Ok(()) => "1 (null)".to_owned(),
-                Err(error) => format!(
-                    "0 {}",
-                    shown(
-                        error
-                            .message()
-                            .to_bytes()
-                    )
-                ),
+                Err(error) => format!("0 {}", shown(&error.message())),
             }
         }
 

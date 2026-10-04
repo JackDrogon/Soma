@@ -252,17 +252,20 @@ struct TimeWriter<'a> {
     length: usize,
 }
 
+/// The caller keeps strftime's already-written prefix when the terminating NUL would not fit.
+struct BufferFull;
+
 impl TimeWriter<'_> {
-    fn reserve(&self, length: usize) -> Result<(), ()> {
+    fn reserve(&self, length: usize) -> Result<(), BufferFull> {
         if let Some(output) = &self.output
             && length >= output.len() - self.length
         {
-            return Err(());
+            return Err(BufferFull);
         }
         Ok(())
     }
 
-    fn padding(&mut self, count: usize, byte: u8) -> Result<(), ()> {
+    fn padding(&mut self, count: usize, byte: u8) -> Result<(), BufferFull> {
         self.reserve(count)?;
         if let Some(output) = &mut self.output {
             output[self.length..self.length + count].fill(byte);
@@ -271,7 +274,7 @@ impl TimeWriter<'_> {
         Ok(())
     }
 
-    fn bytes(&mut self, bytes: &[u8], spec: Spec, lowercase: bool) -> Result<(), ()> {
+    fn bytes(&mut self, bytes: &[u8], spec: Spec, lowercase: bool) -> Result<(), BufferFull> {
         let padding = spec
             .width
             .saturating_sub(bytes.len());
@@ -292,7 +295,7 @@ impl TimeWriter<'_> {
 
     // Numeric padding has different commit boundaries from text padding in
     // glibc, and a zero-padded sign must precede the zeroes.
-    fn number(&mut self, value: i64, digits: usize, mut spec: Spec) -> Result<(), ()> {
+    fn number(&mut self, value: i64, digits: usize, mut spec: Spec) -> Result<(), BufferFull> {
         let mut buffer = [0; 32];
         let mut start = buffer.len();
         let mut magnitude = value.unsigned_abs();
@@ -403,7 +406,7 @@ struct Formatter<'a> {
 }
 
 impl Formatter<'_> {
-    fn render(&self, format: &[u8], writer: &mut TimeWriter<'_>) -> Result<(), ()> {
+    fn render(&self, format: &[u8], writer: &mut TimeWriter<'_>) -> Result<(), BufferFull> {
         let mut position = 0;
         while let Some(&byte) = format.get(position) {
             position += 1;
@@ -427,7 +430,12 @@ impl Formatter<'_> {
 
     // Conversion rules mirror glibc, including modifiers that are accepted but
     // ignored. Unknown conversions retain their complete spelling and field width.
-    fn conversion(&self, conversion: u8, mut spec: Spec, writer: &mut TimeWriter<'_>) -> Result<bool, ()> {
+    fn conversion(
+        &self,
+        conversion: u8,
+        mut spec: Spec,
+        writer: &mut TimeWriter<'_>,
+    ) -> Result<bool, BufferFull> {
         let invalid = match spec.modifier {
             b'E' => b"aAbBhDdFeFgGHIjklmMSUVWw".contains(&conversion),
             b'O' => b"aAcDFxXY".contains(&conversion),

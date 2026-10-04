@@ -1,11 +1,12 @@
 use crate::app::server_client::server_client_handle_key;
 use crate::app::server_client::{ClientFlags, ClientView, KeyEvent};
 use crate::config::key_bindings::{KeyTableRef, key_bindings_dispatch};
+use crate::error::{ClientError, CommandError, Error, NumberArgument, UiError};
 use crate::platform::bytes::c_string_bytes;
 use std::ptr;
 
 use crate::command::arguments::Args;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::{CmdCtx, QueueItemId};
 use crate::config::options::number as option_number;
 use crate::mux::window::PaneFlags;
@@ -243,18 +244,20 @@ fn cmd_send_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         })
     });
     if read_only && arguments.flag_count(b'X') == 0 {
-        ctx.error_fmt(|message| message.bytes(b"client is read-only"));
-        return Err(CmdError);
+        let error = Error::from(ClientError::ConnectionReadOnly);
+        ctx.report(&error);
+        return Err(error);
     }
     if arguments.flag_count(b'N') != 0 {
         repeats = match arguments.number_and_expand(core, ctx.item_id(), b'N', 1, i64::from(u32::MAX)) {
             Ok(count) => count as u32,
-            Err(error) => {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"repeat count ");
-                    message.bytes(error);
+            Err(refusal) => {
+                let error = Error::from(CommandError::ArgumentsNumber {
+                    argument: NumberArgument::RepeatCount,
+                    refusal,
                 });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         };
         if let Some(mode_id) = mode_id
@@ -271,23 +274,22 @@ fn cmd_send_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
                 })
                 .expect("active mode disappeared while setting its prefix");
             if !supports_command {
-                ctx.error_fmt(|message| message.bytes(b"not in a mode"));
-                return Err(CmdError);
+                let error = Error::from(UiError::ModeInactive);
+                ctx.report(&error);
+                return Err(error);
             }
         }
     }
     if arguments.flag_count(b'X') != 0 {
-        let Some(mode_id) = mode_id else {
-            ctx.error_fmt(|message| message.bytes(b"not in a mode"));
-            return Err(CmdError);
-        };
-        let supports_command = core
-            .modes()
-            .with_mode(mode_id, |mode| mode.supports_command())
-            .expect("active mode disappeared before command dispatch");
+        let supports_command = mode_id.is_some_and(|mode_id| {
+            core.modes()
+                .with_mode(mode_id, |mode| mode.supports_command())
+                .expect("active mode disappeared before command dispatch")
+        });
         if !supports_command {
-            ctx.error_fmt(|message| message.bytes(b"not in a mode"));
-            return Err(CmdError);
+            let error = Error::from(UiError::ModeInactive);
+            ctx.report(&error);
+            return Err(error);
         }
         let mouse = if event
             .m
@@ -298,7 +300,7 @@ fn cmd_send_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
             None
         };
         core.modes()
-            .with_mode(mode_id, |mode| {
+            .with_mode(mode_id.expect("command mode was checked"), |mode| {
                 mode.command(ModeCommandArgs {
                     client,
                     session: target.session_key(),
@@ -313,8 +315,9 @@ fn cmd_send_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
     if arguments.flag_count(b'M') != 0 {
         let target = core.with_registry(|registry| TargetFinder::new(registry).mouse_pane_target(&event.m));
         let Some((pane, _, _)) = target else {
-            ctx.error_fmt(|message| message.bytes(b"no mouse target"));
-            return Err(CmdError);
+            let error = Error::from(CommandError::TargetMouseMissing);
+            ctx.report(&error);
+            return Err(error);
         };
         let _ = core
             .panes()

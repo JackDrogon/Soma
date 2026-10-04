@@ -11,6 +11,8 @@ import sys
 
 TEST_MOD_OPEN = re.compile(r"^(pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{")
 KEYWORD = re.compile(r"\bunsafe\b")
+# A (byte) string literal: message text such as "has unsafe permissions" is not the keyword.
+STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
 
 
 def kind(stripped, code):
@@ -19,7 +21,7 @@ def kind(stripped, code):
         return "comment"
     if "unsafe_code" in stripped and stripped.startswith("#"):
         return "lint-attr"
-    return code if KEYWORD.search(stripped) else "other"
+    return code if KEYWORD.search(STRING.sub('""', stripped)) else "other"
 
 
 def classify(path):

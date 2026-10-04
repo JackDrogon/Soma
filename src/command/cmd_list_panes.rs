@@ -1,6 +1,7 @@
 use crate::command::arguments::Args;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
+use crate::error::{CommandError, Error};
 use crate::format::{FormatContext, FormatFlags, FormatTag, FormatTree, format_true};
 use crate::mux::model::{SessionKey, WinLinkKey};
 use crate::mux::window::WinLink;
@@ -47,8 +48,9 @@ fn cmd_list_panes_exec(command: &Command, ctx: &mut CmdCtx<'_, '_>) -> CmdResult
         None => sort_order_from_string(b""),
     };
     if order == SortOrder::SORT_END && arguments.flag_count(b'O') != 0 {
-        ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsSortOrderInvalid);
+        ctx.report(&error);
+        return Err(error);
     }
     if arguments.flag_count(b'a') != 0 {
         cmd_list_panes_server(ctx, arguments);

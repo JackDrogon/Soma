@@ -1,6 +1,7 @@
 use crate::app::server_actions::ServerActions;
 use crate::command::arguments::Args;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{CommandError, Error};
 use std::ptr;
 
 pub use crate::command::arguments::{ArgumentParseKind, ArgumentParseSpec};
@@ -144,10 +145,7 @@ pub static CMD_DISPLAY_PANES_ENTRY: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_choose_tree_exec,
 };
-fn cmd_choose_tree_args_parse(
-    _args: &Args,
-    _index: usize,
-) -> Result<ArgumentParseKind, crate::command::arguments::ArgsError> {
+fn cmd_choose_tree_args_parse(_args: &Args, _index: usize) -> crate::error::Result<ArgumentParseKind> {
     Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)
 }
 fn cmd_choose_tree_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
@@ -162,8 +160,9 @@ fn cmd_choose_tree_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
         None => sort_order_from_string(b""),
     };
     if order == SortOrder::SORT_END && arguments.flag_count(b'O') != 0 {
-        ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsSortOrderInvalid);
+        ctx.report(&error);
+        return Err(error);
     }
     let mode = if ptr::eq(command.entry(), &CMD_CHOOSE_BUFFER_ENTRY) {
         if paste_is_empty(ctx.core()) {

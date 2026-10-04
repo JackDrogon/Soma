@@ -89,8 +89,9 @@ mod imp {
 mod imp {
     use std::cell::RefCell;
     use std::env;
+    use std::fmt;
     use std::fs::{File, OpenOptions};
-    use std::io::{BufWriter, Write};
+    use std::io::{self, BufWriter, Write};
     use std::path::PathBuf;
 
     use super::ControlDecisionReason;
@@ -101,6 +102,49 @@ mod imp {
     const SNAPSHOT_PREFIX: &[u8] = b"__soma-resource-probe-v1 snapshot ";
     const TRACE_PATH_ENV: &str = "SOMA_INTERNAL_RESOURCE_PROBE_FILE";
     const MAX_TRACE_EVENTS: usize = 16_384;
+
+    #[derive(Debug)]
+    enum ProbeError {
+        TracePathMissing,
+        TraceOpen {
+            path: PathBuf,
+            source: io::Error,
+        },
+        TraceWrite(io::Error),
+        TraceFlush(io::Error),
+        NotArmed,
+        NoScenario,
+        ScenarioInvalid,
+        ControlTargetMissing,
+        SnapshotLabelInvalid,
+        RequestInvalid,
+        PanePrefixMissing,
+        PaneInvalid,
+        PositiveNumberInvalid(&'static str),
+    }
+
+    impl fmt::Display for ProbeError {
+        fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::TracePathMissing => write!(out, "missing {TRACE_PATH_ENV}"),
+                Self::TraceOpen {
+                    path,
+                    source,
+                } => write!(out, "open {}: {source}", path.display()),
+                Self::TraceWrite(source) => write!(out, "write resource trace: {source}"),
+                Self::TraceFlush(source) => write!(out, "flush resource trace: {source}"),
+                Self::NotArmed => out.write_str("probe is not armed"),
+                Self::NoScenario => out.write_str("probe has no active scenario"),
+                Self::ScenarioInvalid => out.write_str("invalid scenario"),
+                Self::ControlTargetMissing => out.write_str("control reset requires pane and client pid"),
+                Self::SnapshotLabelInvalid => out.write_str("invalid snapshot label"),
+                Self::RequestInvalid => out.write_str("invalid request"),
+                Self::PanePrefixMissing => out.write_str("control pane must use %ID form"),
+                Self::PaneInvalid => out.write_str("invalid control pane"),
+                Self::PositiveNumberInvalid(label) => write!(out, "invalid {label}"),
+            }
+        }
+    }
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     enum Scenario {
@@ -292,7 +336,7 @@ mod imp {
     }
 
     impl ProbeState {
-        fn arm(&mut self) -> Result<(), String> {
+        fn arm(&mut self) -> Result<(), ProbeError> {
             if self
                 .writer
                 .is_some()
@@ -301,18 +345,25 @@ mod imp {
             }
             let path = env::var_os(TRACE_PATH_ENV)
                 .map(PathBuf::from)
-                .ok_or_else(|| format!("missing {TRACE_PATH_ENV}"))?;
+                .ok_or(ProbeError::TracePathMissing)?;
             let file = OpenOptions::new()
                 .create(true)
                 .truncate(true)
                 .write(true)
                 .open(&path)
-                .map_err(|error| format!("open {}: {error}", path.display()))?;
+                .map_err(|source| ProbeError::TraceOpen {
+                    path,
+                    source,
+                })?;
             self.writer = Some(BufWriter::new(file));
             Ok(())
         }
 
-        fn reset(&mut self, scenario: Scenario, control_target: Option<ControlTarget>) -> Result<(), String> {
+        fn reset(
+            &mut self,
+            scenario: Scenario,
+            control_target: Option<ControlTarget>,
+        ) -> Result<(), ProbeError> {
             self.arm()?;
             self.clear_scenario(scenario, control_target);
             self.write_line(&format!("SOMA_RESOURCE_REPORT schema=1 kind=reset scenario={}", scenario.name()))
@@ -381,21 +432,21 @@ mod imp {
                 .max(queue);
         }
 
-        fn write_line(&mut self, line: &str) -> Result<(), String> {
+        fn write_line(&mut self, line: &str) -> Result<(), ProbeError> {
             let writer = self
                 .writer
                 .as_mut()
-                .ok_or_else(|| "probe is not armed".to_string())?;
-            writeln!(writer, "{line}").map_err(|error| format!("write resource trace: {error}"))?;
+                .ok_or(ProbeError::NotArmed)?;
+            writeln!(writer, "{line}").map_err(ProbeError::TraceWrite)?;
             writer
                 .flush()
-                .map_err(|error| format!("flush resource trace: {error}"))
+                .map_err(ProbeError::TraceFlush)
         }
 
-        fn write_report(&mut self) -> Result<String, String> {
+        fn write_report(&mut self) -> Result<String, ProbeError> {
             let scenario = self
                 .scenario
-                .ok_or_else(|| "probe has no active scenario".to_string())?;
+                .ok_or(ProbeError::NoScenario)?;
             self.capture = false;
             let events = std::mem::take(&mut self.events);
             for event in events {
@@ -513,11 +564,13 @@ mod imp {
     fn handle_request(io: &mut IoContext<'_>, line: &[u8]) -> String {
         match handle_request_inner(io, line) {
             Ok(response) => response,
-            Err(error) => format!("%soma-resource-probe-v1 kind=error schema=1 message={}", sanitize(&error)),
+            Err(error) => {
+                format!("%soma-resource-probe-v1 kind=error schema=1 message={}", sanitize(&error.to_string()))
+            }
         }
     }
 
-    fn handle_request_inner(io: &mut IoContext<'_>, line: &[u8]) -> Result<String, String> {
+    fn handle_request_inner(io: &mut IoContext<'_>, line: &[u8]) -> Result<String, ProbeError> {
         let fields: Vec<&[u8]> = line
             .split(|byte| *byte == b' ')
             .collect();
@@ -539,9 +592,9 @@ mod imp {
                 ))
             }
             [prefix, b"reset", scenario] if *prefix == REQUEST_PREFIX => {
-                let scenario = Scenario::parse(scenario).ok_or_else(|| "invalid scenario".to_string())?;
+                let scenario = Scenario::parse(scenario).ok_or(ProbeError::ScenarioInvalid)?;
                 if scenario == Scenario::Control {
-                    return Err("control reset requires pane and client pid".to_string());
+                    return Err(ProbeError::ControlTargetMissing);
                 }
                 STATE.with(|state| {
                     state
@@ -557,9 +610,9 @@ mod imp {
                         .iter()
                         .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
                 {
-                    return Err("invalid snapshot label".to_string());
+                    return Err(ProbeError::SnapshotLabelInvalid);
                 }
-                let label = std::str::from_utf8(label).map_err(|_| "invalid snapshot label".to_string())?;
+                let label = std::str::from_utf8(label).map_err(|_| ProbeError::SnapshotLabelInvalid)?;
                 let response = format!(
                     "%soma-resource-probe-v1 kind=resource schema=4 label={label} {}",
                     collect(io).fields()
@@ -576,27 +629,27 @@ mod imp {
                     .borrow_mut()
                     .write_report()
             }),
-            _ => Err("invalid request".to_string()),
+            _ => Err(ProbeError::RequestInvalid),
         }
     }
 
-    fn parse_pane_id(value: &[u8]) -> Result<u32, String> {
+    fn parse_pane_id(value: &[u8]) -> Result<u32, ProbeError> {
         let digits = value
             .strip_prefix(b"%")
-            .ok_or_else(|| "control pane must use %ID form".to_string())?;
-        let value = std::str::from_utf8(digits).map_err(|_| "invalid control pane".to_string())?;
+            .ok_or(ProbeError::PanePrefixMissing)?;
+        let value = std::str::from_utf8(digits).map_err(|_| ProbeError::PaneInvalid)?;
         value
             .parse()
-            .map_err(|_| "invalid control pane".to_string())
+            .map_err(|_| ProbeError::PaneInvalid)
     }
 
-    fn parse_positive_i32(value: &[u8], label: &str) -> Result<i32, String> {
-        let value = std::str::from_utf8(value).map_err(|_| format!("invalid {label}"))?;
+    fn parse_positive_i32(value: &[u8], label: &'static str) -> Result<i32, ProbeError> {
+        let value = std::str::from_utf8(value).map_err(|_| ProbeError::PositiveNumberInvalid(label))?;
         let value = value
             .parse()
-            .map_err(|_| format!("invalid {label}"))?;
+            .map_err(|_| ProbeError::PositiveNumberInvalid(label))?;
         if value <= 0 {
-            return Err(format!("invalid {label}"));
+            return Err(ProbeError::PositiveNumberInvalid(label));
         }
         Ok(value)
     }
@@ -939,6 +992,64 @@ mod imp {
     mod tests {
         use super::*;
 
+        mod failures {
+            use super::*;
+
+            /// Given malformed pane IDs, when parsed, then prefix and numeric failures remain distinct.
+            #[test]
+            fn pane_rules_stay_distinct() {
+                assert_eq!(
+                    parse_pane_id(b"7")
+                        .unwrap_err()
+                        .to_string(),
+                    "control pane must use %ID form"
+                );
+                for pane in [b"%".as_slice(), b"%x", b"%4294967296", b"%\xff"] {
+                    assert_eq!(
+                        parse_pane_id(pane)
+                            .unwrap_err()
+                            .to_string(),
+                        "invalid control pane"
+                    );
+                }
+                assert_eq!(parse_pane_id(b"%7").unwrap(), 7);
+            }
+
+            /// Given invalid client IDs, when parsed, then every numeric failure retains its label.
+            #[test]
+            fn positive_pid_required() {
+                for value in [b"0".as_slice(), b"-1", b"x", b"2147483648", b"\xff"] {
+                    assert_eq!(
+                        parse_positive_i32(value, "control client pid")
+                            .unwrap_err()
+                            .to_string(),
+                        "invalid control client pid"
+                    );
+                }
+                assert_eq!(parse_positive_i32(b"42", "control client pid").unwrap(), 42);
+            }
+
+            /// Given an inactive probe, when output is requested, then the existing state rules are reported.
+            #[test]
+            fn inactive_output_refused() {
+                let mut state = ProbeState::default();
+                assert_eq!(
+                    state
+                        .write_line("record")
+                        .unwrap_err()
+                        .to_string(),
+                    "probe is not armed"
+                );
+                assert_eq!(
+                    state
+                        .write_report()
+                        .unwrap_err()
+                        .to_string(),
+                    "probe has no active scenario"
+                );
+            }
+        }
+
         #[test]
         fn request_matching_does_not_claim_ordinary_commands() {
             assert!(is_request(b"__soma-resource-probe-v1 report"));
@@ -1101,10 +1212,10 @@ mod imp {
         }
 
         #[test]
-        fn control_target_parser_requires_explicit_pane_and_positive_client_pid() {
-            assert_eq!(parse_pane_id(b"%7"), Ok(7));
+        fn target_ids_required() {
+            assert_eq!(parse_pane_id(b"%7").unwrap(), 7);
             assert!(parse_pane_id(b"7").is_err());
-            assert_eq!(parse_positive_i32(b"4200", "control client pid"), Ok(4200));
+            assert_eq!(parse_positive_i32(b"4200", "control client pid").unwrap(), 4200);
             assert!(parse_positive_i32(b"0", "control client pid").is_err());
         }
 

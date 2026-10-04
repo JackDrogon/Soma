@@ -3,8 +3,11 @@ use crate::config::options::{OptionEntry, OptionStore};
 use bstr::BString;
 use std::rc::Rc;
 
-/// A shared parsed command or raw bytes that must be parsed after the option borrow ends.
-pub(super) type HookAction = Result<Rc<CmdList>, BString>;
+/// Raw bytes are a deferred action, not a failure; parse them after the option borrow ends.
+pub(super) enum HookAction {
+    Command(Rc<CmdList>),
+    Unparsed(BString),
+}
 
 /// A hook entry borrowed only while its commands are snapshotted, never during execution.
 pub(super) struct HookActions<'a> {
@@ -34,9 +37,10 @@ impl<'a> HookActions<'a> {
         self.option
             .hook_fired(core);
         if name.first() == Some(&b'@') {
-            return vec![Err(self
-                .option
-                .to_bytes(core.utf8(), None, false))];
+            return vec![HookAction::Unparsed(
+                self.option
+                    .to_bytes(core.utf8(), None, false),
+            )];
         }
 
         let mut actions = Vec::with_capacity(
@@ -49,9 +53,9 @@ impl<'a> HookActions<'a> {
             .array_items()
         {
             if expand {
-                actions.push(Err(item.string()));
+                actions.push(HookAction::Unparsed(item.string()));
             } else if let Some(command) = item.command() {
-                actions.push(Ok(command));
+                actions.push(HookAction::Command(command));
             }
         }
         actions
@@ -102,32 +106,16 @@ mod tests {
 
             // Then
             assert_eq!(actions.len(), 2);
-            assert!(
-                Rc::ptr_eq(
-                    actions[0]
-                        .as_ref()
-                        .unwrap(),
-                    &first
-                ),
-                "first command was copied"
-            );
-            assert!(
-                Rc::ptr_eq(
-                    actions[1]
-                        .as_ref()
-                        .unwrap(),
-                    &second
-                ),
-                "second command was copied"
-            );
+            let HookAction::Command(first_action) = &actions[0] else {
+                panic!("first hook was not parsed")
+            };
+            let HookAction::Command(second_action) = &actions[1] else {
+                panic!("second hook was not parsed")
+            };
+            assert!(Rc::ptr_eq(first_action, &first), "first command was copied");
+            assert!(Rc::ptr_eq(second_action, &second), "second command was copied");
             assert_eq!(option.fire_count(), 1);
-            assert_eq!(
-                actions[0]
-                    .as_ref()
-                    .unwrap()
-                    .print(crate::command::cmd::CmdListPrint::empty()),
-                b"display-message first"
-            );
+            assert_eq!(first_action.print(crate::command::cmd::CmdListPrint::empty()), b"display-message first");
         }
     }
 
@@ -148,7 +136,7 @@ mod tests {
 
             // Then
             assert_eq!(actions.len(), 1);
-            let Err(value) = &actions[0] else {
+            let HookAction::Unparsed(value) = &actions[0] else {
                 panic!("user hooks are collected as raw command bytes")
             };
             assert_eq!(value.as_slice(), b"display-message \xff");

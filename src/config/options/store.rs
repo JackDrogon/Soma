@@ -1,5 +1,4 @@
 use super::entry::OptionEntry;
-use super::error::OptionError;
 use super::name::OptionName;
 use super::value::ArrayKey;
 use crate::app::core::CoreState;
@@ -7,8 +6,9 @@ use crate::app::log::LogBytes;
 use crate::command::cmd::CmdList;
 use crate::config::key_string::Key;
 use crate::config::options::{OptionDef, OptionKind, OptionScope};
+use crate::error::{ConfigError, KernelError, Result};
 use crate::platform::bytes::c_string_bytes;
-use crate::platform::compat::strtonum::strtonum;
+use crate::platform::compat::strtonum::{StrtonumError, strtonum};
 use crate::terminal::colour::Colour;
 use crate::terminal::style::StyleHyperlinkStore;
 use bstr::BString;
@@ -244,13 +244,13 @@ impl OptionStore {
     }
 
     /// Unsets an option or one array item, restoring a global schema default when required.
-    pub fn unset(
+    pub(crate) fn unset(
         &mut self,
         core: &CoreState,
         name: &[u8],
         key: Option<&[u8]>,
         prepared_default: Option<Option<Rc<CmdList>>>,
-    ) -> Result<(), OptionError> {
+    ) -> Result<()> {
         let name = c_string_bytes(name);
         if let Some(key) = key {
             let Some(option) = self.get_only_mut(name) else {
@@ -280,7 +280,7 @@ impl OptionStore {
         definition: Option<&'static OptionDef>,
         name: &[u8],
         update: OptionTextUpdate<'_>,
-    ) -> Result<(), OptionError> {
+    ) -> Result<()> {
         let name = c_string_bytes(name);
         let value = update
             .value
@@ -288,7 +288,7 @@ impl OptionStore {
         let kind = match definition {
             Some(definition) => definition.kind,
             None if OptionName::is_user(name) => OptionKind::String,
-            None => return Err("bad option name".into()),
+            None => return Err(ConfigError::OptionDefinitionMissing.into()),
         };
         match (kind, definition) {
             (OptionKind::Flag, _) => return self.set_flag_from_text(name, value, update.inherited_number),
@@ -298,10 +298,10 @@ impl OptionStore {
             _ => {}
         }
         let Some(value) = value else {
-            return Err("empty value".into());
+            return Err(ConfigError::OptionValueEmpty.into());
         };
         if matches!(kind, OptionKind::Command) {
-            let command = CmdList::parse(core, value, None).map_err(OptionError::from)?;
+            let command = CmdList::parse(core, value, None)?;
             self.set_command(name, command);
             return Ok(());
         }
@@ -329,26 +329,38 @@ impl OptionStore {
                 let definition = definition.expect("only schema options are numbers");
                 let number = strtonum(value, i64::from(definition.minimum), i64::from(definition.maximum))
                     .map_err(|error| {
-                        OptionError::new(|message| {
-                            message.bytes(b"value is ");
-                            message.bytes(error.as_bytes());
-                            message.bytes(b": ");
-                            message.bytes(value);
-                        })
+                        let value = BString::from(value);
+                        match error {
+                            StrtonumError::Invalid => ConfigError::OptionValueInvalid {
+                                value,
+                            },
+                            StrtonumError::TooSmall => ConfigError::OptionValueTooSmall {
+                                value,
+                            },
+                            StrtonumError::TooLarge => ConfigError::OptionValueTooLarge {
+                                value,
+                            },
+                        }
                     })?;
                 self.set_number(name, number);
             }
             OptionKind::Key => {
                 let key = match Key::from_name(core.utf8(), value) {
                     Some(key) if key != Key::UNKNOWN => key,
-                    _ => return Err(OptionError::quoting("bad key", value)),
+                    _ => {
+                        return Err(KernelError::KeyOptionInvalid {
+                            value: value.into(),
+                        }
+                        .into());
+                    }
                 };
                 // The parsed key's bits fit in i64; C stored them as a long long.
                 self.set_number(name, key.bits() as i64);
             }
             OptionKind::Colour => {
-                let colour =
-                    Colour::parse_option(value).map_err(|_| OptionError::quoting("bad colour", value))?;
+                let colour = Colour::parse_option(value).map_err(|_| KernelError::ColourOptionInvalid {
+                    value: value.into(),
+                })?;
                 self.set_number(name, colour);
             }
             OptionKind::Flag | OptionKind::Choice | OptionKind::Command => unreachable!("handled above"),
@@ -361,7 +373,7 @@ impl OptionStore {
         name: &[u8],
         value: Option<&[u8]>,
         inherited_number: Option<i64>,
-    ) -> Result<(), OptionError> {
+    ) -> Result<()> {
         let flag = match value {
             None | Some(b"") => self.current_number(name, inherited_number) == 0,
             Some(text)
@@ -374,7 +386,12 @@ impl OptionStore {
             {
                 false
             }
-            Some(text) => return Err(OptionError::quoting("bad value", text)),
+            Some(text) => {
+                return Err(ConfigError::OptionFlagInvalid {
+                    value: text.into(),
+                }
+                .into());
+            }
         };
         self.set_number(name, i64::from(flag));
         Ok(())
@@ -386,7 +403,7 @@ impl OptionStore {
         name: &[u8],
         value: Option<&[u8]>,
         inherited_number: Option<i64>,
-    ) -> Result<(), OptionError> {
+    ) -> Result<()> {
         let choice = match value {
             None => {
                 // C narrows the stored long long to int before toggling a choice.
@@ -431,6 +448,7 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::empty_option;
     use super::*;
+    use crate::error::Message;
 
     mod entry_updates {
         use super::*;
@@ -1106,6 +1124,7 @@ mod tests {
         use crate::app::server::tests::message::global_options_guard;
         use crate::config::options::store::test_support::empty_option;
         use crate::config::options::*;
+        use crate::error::{Code, Message};
         use crate::mux::session::fixtures::register_session;
         use crate::mux::window::{Pane, test_support::window_empty};
         use crate::platform::bytes::build_c_string;
@@ -1407,11 +1426,12 @@ mod tests {
         }
 
         /// A `Result` recorded in the same shape as a C return code and cause.
-        fn record_result(out: &mut Vec<u8>, operation: &str, subject: &CStr, result: Result<(), OptionError>) {
+        fn record_result(out: &mut Vec<u8>, operation: &str, subject: &CStr, result: Result<()>) {
             match result {
                 Ok(()) => writeln!(out, "{operation} {subject:?} -> 0").unwrap(),
                 Err(error) => {
-                    writeln!(out, "{operation} {subject:?} -> -1 cause={:?}", error.message()).unwrap()
+                    let message = BString::from(error.message());
+                    writeln!(out, "{operation} {subject:?} -> -1 cause={message:?}").unwrap()
                 }
             }
         }
@@ -1601,7 +1621,11 @@ mod tests {
                         .with_entry(&name, |option| option.map(|option| BString::from(option.name())));
                     option_name.map(|option_name| (option_name, name, key))
                 });
-                let ambiguous = matches!(found, Err(OptionMatchError::Ambiguous));
+                let ambiguous = found
+                    .as_ref()
+                    .is_err_and(|error| {
+                        matches!(error.code(), Code::Config(ConfigError::OptionAmbiguous { .. }))
+                    });
                 write!(out, "match {} {text:?} -> ambiguous={}", LABELS[from], u8::from(ambiguous)).unwrap();
                 if let Ok(Some((option_name, resolved_name, key))) = found {
                     let owner =

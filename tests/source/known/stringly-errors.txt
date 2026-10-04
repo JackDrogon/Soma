@@ -1,0 +1,2 @@
+# Production `Result<_, BString|String|Vec<u8>|()|&str|&BStr|&[u8]>`: a reported failure is a `crate::error::Error`
+# kind, an internal one a named local type. No exceptions.

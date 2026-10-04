@@ -1,17 +1,7 @@
 use super::*;
+use crate::error::FormatError;
 
 // Keep syntax errors distinct from valid empty expansions; callers retain their output prefix.
-
-#[derive(Debug)]
-pub(super) struct ExpandError;
-
-impl std::fmt::Display for ExpandError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("invalid format expression")
-    }
-}
-
-impl std::error::Error for ExpandError {}
 
 struct Replacement<'modifiers> {
     flags: ModifierFlags,
@@ -380,7 +370,7 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
         }
     }
 
-    pub(super) fn replace(&mut self, key: &[u8], buffer: &mut Vec<u8>) -> Result<(), ExpandError> {
+    pub(super) fn replace(&mut self, key: &[u8], buffer: &mut Vec<u8>) -> crate::error::Result<()> {
         let (list, offset) = modifiers::ModifierParser::new(self.expander).parse(key);
         let replacement = Replacement::parse(self.expander, &list);
         let flags = replacement.flags;
@@ -518,7 +508,7 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
         &mut self,
         input: &[u8],
         replacement: &Replacement<'_>,
-    ) -> Result<BString, ExpandError> {
+    ) -> crate::error::Result<BString> {
         let flags = replacement.flags;
         if flags.intersects(
             ModifierFlags::CLIENT_TERMCAP | ModifierFlags::CLIENT_TERMFEAT | ModifierFlags::CLIENT_ENVIRON,
@@ -625,37 +615,37 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
         if flags.contains(ModifierFlags::SESSIONS) {
             return loops::LoopExpander::new(self.expander)
                 .loop_sessions(input, &replacement.criteria)
-                .ok_or(ExpandError);
+                .ok_or_else(|| FormatError::ExpressionInvalid.into());
         }
         if flags.contains(ModifierFlags::WINDOWS) {
             return loops::LoopExpander::new(self.expander)
                 .loop_windows(input, &replacement.criteria)
-                .ok_or(ExpandError);
+                .ok_or_else(|| FormatError::ExpressionInvalid.into());
         }
         if flags.contains(ModifierFlags::PANES) {
             return loops::LoopExpander::new(self.expander)
                 .loop_panes(input, &replacement.criteria)
-                .ok_or(ExpandError);
+                .ok_or_else(|| FormatError::ExpressionInvalid.into());
         }
         if flags.contains(ModifierFlags::CLIENTS) {
             return loops::LoopExpander::new(self.expander)
                 .loop_clients(input, &replacement.criteria)
-                .ok_or(ExpandError);
+                .ok_or_else(|| FormatError::ExpressionInvalid.into());
         }
         if flags.contains(ModifierFlags::OPTIONS) {
             return loops::LoopExpander::new(self.expander)
                 .loop_options(input, replacement.loop_flags)
-                .ok_or(ExpandError);
+                .ok_or_else(|| FormatError::ExpressionInvalid.into());
         }
         if flags.contains(ModifierFlags::ENVIRON) {
             return loops::LoopExpander::new(self.expander)
                 .loop_environ(input, replacement.loop_flags)
-                .ok_or(ExpandError);
+                .ok_or_else(|| FormatError::ExpressionInvalid.into());
         }
         if flags.contains(ModifierFlags::WINDOW_NAME) {
             return loops::LoopExpander::new(self.expander)
                 .window_name(input)
-                .ok_or(ExpandError);
+                .ok_or_else(|| FormatError::ExpressionInvalid.into());
         }
         if flags.contains(ModifierFlags::SESSION_NAME) {
             return Ok(loops::LoopExpander::new(self.expander).session_name(input));
@@ -674,7 +664,7 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
             let (value, count) = self
                 .expander
                 .expand_choice(input)
-                .ok_or(ExpandError)?;
+                .ok_or(FormatError::ExpressionInvalid)?;
             let Ok(count) = strtonum(&count, 1, i64::from(FORMAT_MAX_REPEAT)) else {
                 return Ok(BString::default());
             };
@@ -685,7 +675,7 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
                     .expander
                     .check_time(Some(&mut check))
                 {
-                    return Err(ExpandError);
+                    return Err(FormatError::ExpressionInvalid.into());
                 }
                 repeated.extend_from_slice(&value);
             }
@@ -714,7 +704,7 @@ impl<'e, 'tree, 'core> ReplacementExpander<'e, 'tree, 'core> {
             let (left, right) = self
                 .expander
                 .expand_choice(input)
-                .ok_or(ExpandError)?;
+                .ok_or(FormatError::ExpressionInvalid)?;
             self.expander
                 .log(b"format_replace", |message| {
                     message.bytes(b"compare ");

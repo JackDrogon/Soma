@@ -10,8 +10,9 @@ use crate::platform::PATH_BSHELL;
 use crate::process::exec::{ChildExec, PreparedExec};
 use crate::process::{PipePaneSpawnData, PreparedArgv, ProcessEnvironment, pipe_pane_child_exec};
 
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::QueueItemId;
+use crate::error::{Error, MuxError, ProcessError};
 use crate::format::{FormatFlags, FormatTag, FormatTree};
 use crate::platform::bytes::build_c_string;
 
@@ -66,8 +67,9 @@ fn cmd_pipe_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         )
     });
     if has_exited {
-        ctx.error_fmt(|message| message.bytes(b"target pane has exited"));
-        return Err(CmdError);
+        let error = Error::from(MuxError::PaneExited);
+        ctx.report(&error);
+        return Err(error);
     }
 
     let command_format = arguments.string(0);
@@ -108,8 +110,9 @@ fn cmd_pipe_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
 
     if old_pipe {
         if !ctx.defer_completion() {
-            ctx.error_fmt(|message| message.bytes(b"pipe-pane failed: command completion unavailable"));
-            return Err(CmdError);
+            let error = Error::from(ProcessError::PipePaneCompletionUnavailable);
+            ctx.report(&error);
+            return Err(error);
         }
         let _ = core
             .panes()
@@ -137,10 +140,11 @@ impl OwnedPipePaneRequest {
                 .is_some()
         });
         if !exists {
+            let error = Error::from(ProcessError::PipePaneTargetGone);
             CommandQueues::new(core)
                 .item(self.item)
-                .error_fmt(|message| message.bytes(b"pipe-pane failed: target no longer exists"));
-            return Err(CmdError);
+                .report(&error);
+            return Err(error);
         }
         let Some(command) = self
             .command
@@ -170,13 +174,13 @@ impl OwnedPipePaneRequest {
                             .raw_os_error()
                             .expect("socketpair OS error"),
                     ));
+                    let error = Error::from(ProcessError::PipePaneSocketPair {
+                        source: error,
+                    });
                     CommandQueues::new(core)
                         .item(self.item)
-                        .error_fmt(|message| {
-                            message.bytes(b"socketpair error: ");
-                            message.os_error(&error);
-                        });
-                    return Err(CmdError);
+                        .report(&error);
+                    return Err(error);
                 }
             };
             let prepared_argv = PreparedArgv::from_words(&[c"sh", c"-c", command.as_c_str()]);
@@ -224,13 +228,13 @@ impl OwnedPipePaneRequest {
                             .expect("pipe fork OS error"),
                     ));
                     let _ = oldset.thread_set_mask();
+                    let error = Error::from(ProcessError::PipePaneFork {
+                        source: error,
+                    });
                     CommandQueues::new(core)
                         .item(self.item)
-                        .error_fmt(|message| {
-                            message.bytes(b"fork error: ");
-                            message.os_error(&error);
-                        });
-                    return Err(CmdError);
+                        .report(&error);
+                    return Err(error);
                 }
                 Ok(pipe_pid) => {
                     core.with_registry_mut(|registry| {
@@ -280,12 +284,11 @@ pub(crate) fn commit_pipe_pane_request(
     let retval = if pane == request.pane {
         request.run(io)
     } else {
+        let error = Error::from(ProcessError::PipePaneTargetGone);
         CommandQueues::new(io.core())
             .item(item)
-            .error_fmt(|message| {
-                message.bytes(b"pipe-pane failed: target no longer exists");
-            });
-        Err(CmdError)
+            .report(&error);
+        Err(error)
     };
     drop(request);
     CommandQueues::new(io.core()).complete_pending(item, retval, io)
@@ -304,17 +307,19 @@ pub(crate) fn complete_pipe_pane_request(
 }
 
 pub(crate) fn cancel_pipe_pane_request(request: OwnedPipePaneRequest, io: &mut IoContext<'_>) -> bool {
+    let error = Error::from(ProcessError::PipePaneTargetGone);
     CommandQueues::new(io.core())
         .item(request.item)
-        .error_fmt(|message| message.bytes(b"pipe-pane failed: target no longer exists"));
-    complete_pipe_pane_request(request, Err(CmdError), io)
+        .report(&error);
+    complete_pipe_pane_request(request, Err(error), io)
 }
 
 pub(crate) fn fail_pipe_pane_close(request: OwnedPipePaneRequest, io: &mut IoContext<'_>) -> bool {
+    let error = Error::from(ProcessError::PipePaneEndpointClose);
     CommandQueues::new(io.core())
         .item(request.item)
-        .error_fmt(|message| message.bytes(b"pipe-pane failed: endpoint close failed"));
-    complete_pipe_pane_request(request, Err(CmdError), io)
+        .report(&error);
+    complete_pipe_pane_request(request, Err(error), io)
 }
 /// Route an endpoint event to the pane whose pipe-pane owns `source`.
 /// Mirrors the upstream read/write/error bufferevent callbacks.
@@ -495,7 +500,7 @@ mod tests {
                 crate::format::format_job_dispatch(&mut driver, &mut 16);
                 setrlimit(Resource::Nofile, limit).expect("restore descriptors");
                 // Then
-                assert_eq!(result, Err(CmdError));
+                assert!(result.is_err());
                 let messages = crate::app::server_actions::ServerActions::new(&core).messages_newest_first();
                 assert_eq!(
                     messages[0]

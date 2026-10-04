@@ -39,7 +39,7 @@
 | `perf/` | 性能压测工具包：两个 binary 的交替 A/B 采集（latency/throughput/slow-control 配置集）、短命 CLI 往返的 perf/bpftrace 剖析与 summarizer，以及它们的确定性测试。场景参数与运行规则见 [`perf/README.md`](perf/README.md)，现状与复盘见 [`docs/perf-optimization-review.md`](../docs/perf-optimization-review.md)。不属于 `just verify`，产出不代表功能验收。 |
 | `lib/sandbox.sh` | 运行时入口与 `perf/` 工具共用的最小 Linux bwrap sandbox 构造。 |
 | `verify.sh` | 统一验收入口（quick/full，可分段累积到同一 run root 再 `--report`）；汇总阶段状态、耗时、日志路径与机器可读结果。阶段清单见下文“统一验证入口”。 |
-| `source/check.py`、`source/known/*.txt` | 源码规则棘轮（Python stdlib）：`mod tests` 末置、`cfg(test)` 只门控模块、禁止 `_for_test` 标识符、测试后门、跨文件带前缀自由函数、dead-fn 候选、unsafe 分文件计数、`#[path]` 属性与 typos。名单外的新发现令规则失败，名单内已消失的只报 stale；每个扫描器上限 60 秒，日志与归一化结果写入 `_ref/tmp/soma-source-*`。扫描器本身（`test-mod-placement.py` 等六个）也可单独运行。 |
+| `source/check.py`、`source/known/*.txt` | 源码规则棘轮（Python stdlib）：`mod tests` 末置、`cfg(test)` 只门控模块、禁止 `_for_test` 标识符、测试后门、跨文件带前缀自由函数、dead-fn 候选、unsafe 分文件计数、`#[path]` 属性、typos，`src/error.rs` 的依赖白名单（`error-deps`：只允许 std、`bstr`、`xerror` 与 `crate::platform::bytes`），以及生产代码中以文本或 `()` 为错误的 `Result`（`stringly-errors`，跳过测试模块）。名单外的新发现令规则失败，名单内已消失的只报 stale；每个扫描器上限 60 秒，日志与归一化结果写入 `_ref/tmp/soma-source-*`。扫描器本身（`test-mod-placement.py` 等六个）也可单独运行。 |
 | `source/test_check.py` | 确定性 Python 单元测试，不扫描真实仓库：位置归一化、new/stale、注释忽略、unsafe 计数升降、错误/超时传播、退出码与运行目录约束。 |
 | `diff/terminal-diff.py` | 与惯用化前冻结构建（`_ref/baseline/pre-idiom/tmux`）的终端差分；默认 400 个确定性 seed，比较终端输入、pane 状态、布局及真实 attach client 的增量/完整重绘；保留 render-flaky 判据与失败最小化。 |
 | `diff/format-diff.py`、`diff/format_corpus.py` | 格式展开差分；79 个固定例加默认 2400 个生成组合，逐字节比较退出码、stdout、stderr，覆盖嵌套、循环、运算、宽度、畸形表达式及非法 UTF-8。 |
@@ -201,7 +201,7 @@ C 基准与 Rust debug 二进制耗时一致，因此完整回归的下限是最
 `modal-pane`（约 47 秒），并不能通过增加 worker 进一步缩短。
 每个阶段都有 wall 上限；单个 upstream case 仍保留原 180 秒上限，因此
 `copy-mode-redraw` 的约 31 秒固定等待不会被错误截断。每次运行只创建一个
-`_ref/tmp/verify-*` 根目录，内含普通文本日志、失败时的 overlay 差异和
+`_ref/tmp/verify-*` 根目录，内含普通文本日志、失败 case 的工作副本和
 `summary.json`/`summary.tsv`；不创建 tar/gzip 或源码仓库副本。stdout 会逐阶段打印
 `PASS`、`FAIL`、`TIMEOUT` 或有明确原因的 `SKIP`，任一必需检查未完成或失败均返回非零。
 
@@ -341,9 +341,11 @@ bash tests/upstream/run-regress.sh --source "$TMUX_SOURCE" --all
 ```
 
 driver 在准备输入前校验排序后的 `sha256sum regress/...` 清单整体摘要、文件/case 数及
-`tmux.c`。校验后的 disposable 输入每次 invocation 只复制和适配一次；每个 case 通过
-bwrap private overlay 获得独立可写视图以及独立的 `HOME`、`TMPDIR`、`TMUX_TMPDIR` 和
-namespace，不共享可变 case work。成功 case 的 overlay 被清理，失败差异与 argv、shell
+`tmux.c`。校验后的 disposable 输入每次 invocation 只复制和适配一次；每个 case 获得
+`regress/` 与 `tmux.c` 的私有可写副本（`cp --reflink=auto`）、只读 bind 的被测 binary，以及独立的
+`HOME`、`TMPDIR`、`TMUX_TMPDIR` 和 namespace，不共享可变 case work。不用 overlay：bwrap 在非特权
+user namespace 中挂载 overlay 时内核无法解码 file handle，每个 case 都会向 dmesg 写一条
+`falling back to xino=off`。成功 case 的副本被清理，失败 case 的工作副本与 argv、shell
 trace、结果及耗时日志保留在本次 run root。独立调用默认仍写入
 `_ref/tmp/soma-upstream-regress-*`。case 只运行一次；没有 skip、retry-to-pass、fixture
 源文件修改或 golden 更新。

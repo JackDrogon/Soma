@@ -35,6 +35,7 @@ use crate::app::server::ServerState;
 use crate::app::server_socket::ServerSocket;
 use crate::app::tmux::{error_text, find_cwd, set_blocking, shell_argv0};
 use crate::control::control_wait_exit;
+use crate::error::{ClientError, Error, Message};
 use crate::ipc::codec::{MAX_IMSGSIZE, WIRE_HEADER_LEN};
 use crate::platform::bytes::{build_c_string, c_string_bytes};
 use crate::platform::{flush_stdout, write_stderr, write_stdout};
@@ -114,9 +115,9 @@ impl ClientRole {
                 message.push(b')');
                 message
             }
-            ClientExitReason::LostTty => b"lost tty".to_vec(),
+            ClientExitReason::LostTty => Error::from(ClientError::ConnectionTerminalLost).message(),
             ClientExitReason::Terminated => b"terminated".to_vec(),
-            ClientExitReason::LostServer => b"server exited unexpectedly".to_vec(),
+            ClientExitReason::LostServer => Error::from(ClientError::ConnectionServerLost).message(),
             ClientExitReason::Exited => b"exited".to_vec(),
             ClientExitReason::ServerExited => b"server exited".to_vec(),
             ClientExitReason::Message(message) => message.to_vec(),
@@ -124,10 +125,10 @@ impl ClientRole {
         Some(message.into())
     }
 
-    fn send(&self, message_type: MessageType, payload: &[u8]) -> Result<(), ()> {
+    fn send(&self, message_type: MessageType, payload: &[u8]) -> crate::error::Result<()> {
         self.peer
             .send(message_type, payload, None)
-            .map_err(|_| ())
+            .map_err(|_| ClientError::ConnectionCommandSend.into())
     }
 
     fn flags(&self) -> ClientFlags {
@@ -477,16 +478,25 @@ pub fn client_main(
             if let Err(error) = signals.restore() {
                 crate::fatal!(client_fatal_error(error), "restoring signals after Tokio connect failed");
             }
-            if failure
+            let error = if failure
                 .error
                 .kind()
                 == io::ErrorKind::ConnectionRefused
             {
-                write_stderr(&[b"no server running on ", socket_path.as_bytes(), b"\n"]);
+                Error::from(ClientError::ConnectionServerMissing {
+                    path: socket_path
+                        .as_bytes()
+                        .into(),
+                })
             } else {
-                let error = error_text(&failure.error);
-                write_stderr(&[b"error connecting to ", socket_path.as_bytes(), b" (", &error, b")\n"]);
-            }
+                Error::from(ClientError::ConnectionConnect {
+                    path: socket_path
+                        .as_bytes()
+                        .into(),
+                    source: failure.error,
+                })
+            };
+            write_stderr(&[&error.message(), b"\n"]);
             drop(failure.core);
             return 1;
         }
@@ -618,7 +628,7 @@ async fn client_role_main(
             match TermCaps::identify_capabilities(term_name.as_c_str()) {
                 Ok(caps) => caps,
                 Err(cause) => {
-                    write_stderr(&[&cause, b"\n"]);
+                    write_stderr(&[&cause.message(), b"\n"]);
                     return Err(1);
                 }
             }
@@ -631,7 +641,10 @@ async fn client_role_main(
             .with_client_role(ClientRole::flags);
         let saved_tio = if flags.intersects(ClientFlags::CONTROL_CONTROL) {
             let saved_tio = tcgetattr(&stdin).map_err(|error| {
-                write_stderr(&[b"tcgetattr failed: ", &error_text(&error.into()), b"\n"]);
+                let error = Error::from(ClientError::ConnectionTerminalAttributes {
+                    source: error.into(),
+                });
+                write_stderr(&[&error.message(), b"\n"]);
                 1
             })?;
             // rustix has no zero constructor: set every mode and named code, so saved flags never leak in.
@@ -706,17 +719,17 @@ async fn client_role_main(
             let payload = match CommandMessage::new(arguments).encode() {
                 Ok(payload) => payload,
                 Err(_) => {
-                    write_stderr(&[b"command too long\n"]);
+                    let error = Error::from(ClientError::ConnectionCommandTooLong);
+                    write_stderr(&[&error.message(), b"\n"]);
                     return Err(1);
                 }
             };
-            if driver
+            if let Err(error) = driver
                 .io_context()
                 .core()
                 .with_client_role(|role| role.send(message_type, &payload))
-                .is_err()
             {
-                write_stderr(&[b"failed to send command\n"]);
+                write_stderr(&[&error.message(), b"\n"]);
                 return Err(1);
             }
         } else if message_type == MessageType::MSG_SHELL {
@@ -1053,15 +1066,11 @@ impl ClientRole {
                 if payload_length != 0 {
                     crate::fatalx!("bad MSG_VERSION size");
                 }
-                let client_version = PROTOCOL_VERSION.to_string();
-                let server_version = (header.peer_id & 0xff).to_string();
-                write_stderr(&[
-                    b"protocol version mismatch (client ",
-                    client_version.as_bytes(),
-                    b", server ",
-                    server_version.as_bytes(),
-                    b")\n",
-                ]);
+                let error = Error::from(ClientError::ConnectionProtocolMismatch {
+                    client: PROTOCOL_VERSION,
+                    server: header.peer_id & 0xff,
+                });
+                write_stderr(&[&error.message(), b"\n"]);
                 self.set_exit_value(1);
                 io.process()
                     .request_exit();
@@ -1124,7 +1133,8 @@ impl ClientRole {
                 file_write_close(io, message);
             }
             Some(MessageType::MSG_OLDSTDERR | MessageType::MSG_OLDSTDIN | MessageType::MSG_OLDSTDOUT) => {
-                write_stderr(&[b"server version is too old for client\n"]);
+                let error = Error::from(ClientError::ConnectionServerTooOld);
+                write_stderr(&[&error.message(), b"\n"]);
                 io.process()
                     .request_exit();
             }

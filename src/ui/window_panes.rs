@@ -1,4 +1,5 @@
 use crate::app::core::CoreState;
+use crate::error::{CommandError, Error, NumberArgument};
 use crate::runtime::deadline::{DeadlineKind, DueDeadline};
 use crate::terminal::colour::Colour;
 pub use crate::terminal::screen_write::ScreenWriter;
@@ -1500,15 +1501,16 @@ fn window_panes_init(context: &mut ModeCtx<'_>, arguments: ModeInitArgs<'_>) -> 
     } else {
         match arguments.number(b'd', 0, i64::from(u32::MAX)) {
             Ok(value) => value as u32,
-            Err(cause) => {
+            Err(refusal) => {
+                let error = Error::from(CommandError::ArgumentsNumber {
+                    argument: NumberArgument::Delay,
+                    refusal,
+                });
                 context
                     .core()
                     .command_queues()
                     .item(item)
-                    .error_fmt(|message| {
-                        message.bytes(b"delay ");
-                        message.bytes(cause);
-                    });
+                    .report(&error);
                 return false;
             }
         }
@@ -1645,14 +1647,7 @@ fn window_panes_run_command(context: &mut ModeCtx<'_>, client: Option<ClientKey>
     match result {
         Err(error) => {
             core.command_queues()
-                .append(
-                    client,
-                    cmdq_get_error(
-                        error
-                            .message()
-                            .to_bytes(),
-                    ),
-                );
+                .append(client, cmdq_get_error(error));
         }
         Ok(cmdlist) => {
             core.command_queues()

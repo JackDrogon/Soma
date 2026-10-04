@@ -1,16 +1,17 @@
 use crate::app::core::CoreState;
-use crate::app::file::{ClientFileEvent, ClientFiles, write_file_error};
+use crate::app::file::{ClientFileEvent, ClientFiles};
 use crate::app::log::LogBytes;
 use crate::app::server_client::{ClientFlags, ClientView, server_client_get_cwd};
-use crate::command::cmd::{CmdError, Command};
+use crate::command::cmd::Command;
 use crate::command::cmd_parse::CmdParseFlags;
 use crate::command::cmd_queue::{QueueItemBatch, QueueItemId, RetainedClient};
 use crate::command::command_queues::CommandQueues;
-use crate::config::cfg::{ConfigLoadFailed, ConfigState, cfg_print_causes_by_id, load_cfg_from_buffer};
+use crate::config::cfg::{ConfigState, cfg_print_causes_by_id, load_cfg_from_buffer};
+use crate::error::{ClientError, ConfigError, Error};
 use crate::format::format_single_from_target;
 use crate::mux::model::ClientKey;
 use crate::platform::bytes::{build_c_string, c_string_bytes};
-use crate::platform::osdep_linux::{GlobError, glob_matches};
+use crate::platform::osdep_linux::glob_matches;
 
 use bstr::{BStr, BString};
 use std::io;
@@ -112,14 +113,18 @@ fn cmd_source_file_done(
         .item(item)
         .target();
     if let Err(error) = result {
+        let error = Error::from(ClientError::FileIo {
+            path: BString::from(path),
+            source: error,
+        });
         CommandQueues::new(core)
             .item(item)
-            .error_fmt(|message| write_file_error(message, &error, path));
+            .report(&error);
     } else if let Ok(buffer) = result
         && !buffer.is_empty()
     {
         match load_cfg_from_buffer(core, buffer, path, data.client, data.after, &target, data.flags) {
-            Err(ConfigLoadFailed) => data.failed = true,
+            Err(_) => data.failed = true,
             Ok(Some(last_queued)) => data.after = last_queued,
             Ok(None) => {}
         }
@@ -203,8 +208,9 @@ fn cmd_source_file_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 ))
             });
         let Some((depth, control)) = depth else {
-            ctx.error_fmt(|message| message.bytes(b"too many nested files"));
-            return Err(CmdError);
+            let error = Error::from(ConfigError::ConfigFileNestingLimit);
+            ctx.report(&error);
+            return Err(error);
         };
         crate::log_debug!("cmd_source_file_exec: depth now {depth}");
         ClientView::new(ctx.core(), key).retain();
@@ -215,8 +221,9 @@ fn cmd_source_file_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             .core()
             .with_command_state(|state| state.begin_source_file(CMD_SOURCE_FILE_DEPTH_LIMIT));
         let Some(depth) = depth else {
-            ctx.error_fmt(|message| message.bytes(b"too many nested files"));
-            return Err(CmdError);
+            let error = Error::from(ConfigError::ConfigFileNestingLimit);
+            ctx.report(&error);
+            return Err(error);
         };
         crate::log_debug!("cmd_source_file_exec: depth now {depth}");
         false
@@ -260,11 +267,13 @@ fn cmd_source_file_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
                 })
             };
             crate::log_debug!("cmd_source_file_exec: {}", LogBytes::new(pattern.as_bytes()));
-            if let Err(error) = data.append_glob_matches(pattern.as_bytes())
-                && (error.kind() != io::ErrorKind::NotFound || (data.flags & CmdParseFlags::QUIET).is_empty())
+            if let Err(error) = data.append_glob_matches(pattern.as_bytes(), path)
+                && !data
+                    .flags
+                    .contains(CmdParseFlags::QUIET)
             {
-                ctx.error_fmt(|message| write_file_error(message, &error, path));
-                retval = Err(CmdError);
+                ctx.report(&error);
+                retval = Err(error);
             }
         }
     }
@@ -311,11 +320,8 @@ impl SourceFileState {
     }
 
     /// Keeps source-file's existing printed errors without changing pending files on a failed expansion.
-    fn append_glob_matches(&mut self, pattern: &[u8]) -> io::Result<()> {
-        let paths = match glob_matches(pattern) {
-            Ok(paths) => paths,
-            Err(GlobError::NoMatch) => return Err(io::Error::from(rustix::io::Errno::NOENT)),
-        };
+    fn append_glob_matches(&mut self, pattern: &[u8], path: &[u8]) -> crate::error::Result<()> {
+        let paths = glob_matches(pattern, path)?;
         for path in paths {
             self.add_path(path);
         }
@@ -326,6 +332,7 @@ impl SourceFileState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Message;
 
     mod parse_options {
         use super::*;
@@ -551,6 +558,94 @@ mod tests {
 
     mod completion {
         use super::*;
+        use std::os::unix::ffi::OsStrExt;
+
+        /// Given the nesting limit, when sourcing another file, then one refusal is reported before any read.
+        #[test]
+        fn nesting_limit_reported() {
+            crate::app::driver::run_role(|| async {
+                let owner = crate::app::core::test_support::test_core();
+                crate::command::test_support::initialize_options(&owner);
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let mut io = driver.io_context();
+                crate::config::cfg::test_support::finish_loading(&mut io);
+                let core = io.core();
+                for _ in 0..CMD_SOURCE_FILE_DEPTH_LIMIT {
+                    assert!(
+                        core.with_command_state(|state| state.begin_source_file(CMD_SOURCE_FILE_DEPTH_LIMIT))
+                            .is_some()
+                    );
+                }
+                let list = crate::command::cmd::CmdList::parse(core, b"source-file /unused.conf", None)
+                    .unwrap_or_else(|error| panic!("{:?}", error.message()));
+                core.command_queues()
+                    .append(None, crate::command::cmd_queue::cmdq_get_command(list, None));
+
+                crate::command::cmd_queue::cmdq_next(None, &mut io);
+
+                let messages = crate::app::server_actions::ServerActions::new(io.core()).messages_newest_first();
+                assert_eq!(messages.len(), 2);
+                assert_eq!(messages[0].text, b"message: too many nested files");
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Given a directory source, when its read fails, then the raw path follows its OS reason once.
+        #[test]
+        fn read_failure_reports_raw_path() {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                crate::command::test_support::initialize_options(&owner);
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("_ref/tmp")
+                    .join(format!("source-read-failure-{}", std::process::id()));
+                // The command parser splits a quoted word at an invalid UTF-8 byte, so the name stays ASCII.
+                let path = directory.join(std::ffi::OsStr::from_bytes(b"raw.conf"));
+                std::fs::create_dir_all(&path).unwrap();
+                let mut source = b"source-file -n '".to_vec();
+                source.extend_from_slice(
+                    path.as_os_str()
+                        .as_bytes(),
+                );
+                source.push(b'\'');
+                // When
+                {
+                    let mut io = driver.io_context();
+                    crate::config::cfg::test_support::finish_loading(&mut io);
+                    let core = io.core();
+                    let list = crate::command::cmd::CmdList::parse(core, &source, None)
+                        .unwrap_or_else(|error| panic!("{:?}", error.message()));
+                    core.command_queues()
+                        .append(None, crate::command::cmd_queue::cmdq_get_command(list, None));
+                    crate::command::cmd_queue::cmdq_next(None, &mut io);
+                }
+                crate::app::file::file_dispatch(&mut driver, &mut 16);
+                // Then
+                let mut io = driver.io_context();
+                crate::command::cmd_queue::cmdq_next(None, &mut io);
+                let messages = crate::app::server_actions::ServerActions::new(io.core()).messages_newest_first();
+                // The command's own `command:` entry, then the one report.
+                assert_eq!(messages.len(), 2);
+                let mut expected = b"message: Is a directory: ".to_vec();
+                expected.extend_from_slice(
+                    path.as_os_str()
+                        .as_bytes(),
+                );
+                assert_eq!(messages[0].text, expected);
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+                std::fs::remove_dir_all(directory).unwrap();
+            })
+            .unwrap();
+        }
 
         /// Given an unfinished config load, when source completion is discarded, then its extra client pin drops.
         #[test]
@@ -584,7 +679,7 @@ mod tests {
 
         /// Given files, hidden paths and raw names, when expanded, then glob sorts, unescapes and keeps bytes.
         #[test]
-        fn matches_keep_c_order_escaping_and_no_match_errors() {
+        fn ordered_matches_and_refusals() {
             // Given
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("_ref/tmp")
@@ -624,7 +719,7 @@ mod tests {
             // When
             assert!(
                 state
-                    .append_glob_matches(pattern(b"*.conf").as_bytes())
+                    .append_glob_matches(pattern(b"*.conf").as_bytes(), b"*.conf")
                     .is_ok()
             );
             // Then
@@ -641,7 +736,7 @@ mod tests {
             assert_eq!(state.files, expected);
             assert!(
                 state
-                    .append_glob_matches(pattern(b"literal\\*.txt").as_bytes())
+                    .append_glob_matches(pattern(b"literal\\*.txt").as_bytes(), b"literal\\*.txt")
                     .is_ok()
             );
             assert_eq!(
@@ -658,11 +753,13 @@ mod tests {
                 .files
                 .len();
             assert_eq!(
-                state
-                    .append_glob_matches(pattern(b"missing*").as_bytes())
-                    .unwrap_err()
-                    .kind(),
-                io::ErrorKind::NotFound
+                {
+                    state
+                        .append_glob_matches(pattern(b"missing*").as_bytes(), b"missing*")
+                        .unwrap_err()
+                        .message()
+                },
+                b"No such file or directory: missing*"
             );
             assert_eq!(
                 state

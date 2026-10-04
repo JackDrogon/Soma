@@ -3,8 +3,9 @@ use crate::command::arguments::Args;
 use crate::command::cmd::CmdList;
 use crate::command::cmd_find::FindState;
 use crate::config::options::{
-    ArrayKey, OptionDef, OptionError, OptionKind, OptionName, OptionOwner, OptionScope, OptionStore, OptionValue,
+    ArrayKey, OptionDef, OptionKind, OptionName, OptionOwner, OptionScope, OptionStore, OptionValue,
 };
+use crate::error::{CommandError, ConfigError, Error, OptionName as ErrorOptionName, Result, TargetObject};
 use bstr::BStr;
 use std::cell::RefCell;
 use std::ffi::CStr;
@@ -113,14 +114,14 @@ impl SelectedOptionStore<'_> {
     }
 
     /// Parses an array command between creating its entry and storing the value.
-    pub fn set_array(
+    pub(crate) fn set_array(
         &mut self,
         core: &CoreState,
         definition: &'static OptionDef,
         key: Option<&CStr>,
         value: &CStr,
         append: bool,
-    ) -> Result<(), OptionError> {
+    ) -> Result<()> {
         if definition.kind != OptionKind::Command {
             return self.with_mut(|options| {
                 let option = options.entry_or_insert(definition);
@@ -141,7 +142,7 @@ impl SelectedOptionStore<'_> {
                 option.array_clear();
             }
         });
-        let command = CmdList::parse(core, value.to_bytes(), None).map_err(OptionError::from)?;
+        let command = CmdList::parse(core, value.to_bytes(), None)?;
         self.with_mut(|options| {
             let option = options.entry_or_insert(definition);
             let key = match key {
@@ -155,19 +156,18 @@ impl SelectedOptionStore<'_> {
 }
 
 /// `no such <kind>: <target>` for a named target, `no current <kind>` otherwise.
-fn missing_target(kind: &str, target: Option<&BStr>) -> OptionError {
-    let Some(target) = target else {
-        return OptionError::new(|message| {
-            message.bytes(b"no current ");
-            message.bytes(kind.as_bytes());
-        });
-    };
-    OptionError::new(|message| {
-        message.bytes(b"no such ");
-        message.bytes(kind.as_bytes());
-        message.bytes(b": ");
-        message.bytes(target);
-    })
+fn missing_target(object: TargetObject, target: Option<&BStr>) -> Error {
+    match target {
+        Some(target) => CommandError::TargetUnknown {
+            object,
+            name: target.into(),
+        }
+        .into(),
+        None => CommandError::TargetCurrentMissing {
+            object,
+        }
+        .into(),
+    }
 }
 
 /// The session tree: the global one with `-g`, else the target session's.
@@ -176,7 +176,7 @@ fn session_tree<'a>(
     arguments: &Args,
     state: &'a FindState,
     target: Option<&BStr>,
-) -> Result<(OptionScope, SelectedOptionStore<'a>), OptionError> {
+) -> Result<(OptionScope, SelectedOptionStore<'a>)> {
     if arguments.flag_count(b'g') != 0 {
         return Ok((OptionScope::SESSION, SelectedOptionStore::Global(core.global_session_options())));
     }
@@ -190,7 +190,7 @@ fn session_tree<'a>(
             })
         });
     let Some(session) = session else {
-        return Err(missing_target("session", target));
+        return Err(missing_target(TargetObject::Session, target));
     };
     Ok((
         OptionScope::SESSION,
@@ -207,7 +207,7 @@ fn window_tree<'a>(
     arguments: &Args,
     state: &'a FindState,
     target: Option<&BStr>,
-) -> Result<(OptionScope, SelectedOptionStore<'a>), OptionError> {
+) -> Result<(OptionScope, SelectedOptionStore<'a>)> {
     if arguments.flag_count(b'g') != 0 {
         return Ok((OptionScope::WINDOW, SelectedOptionStore::Global(core.global_window_options())));
     }
@@ -217,7 +217,7 @@ fn window_tree<'a>(
             .window_key()
     });
     let Some(window) = window else {
-        return Err(missing_target("window", target));
+        return Err(missing_target(TargetObject::Window, target));
     };
     Ok((
         OptionScope::WINDOW,
@@ -233,7 +233,7 @@ fn pane_tree<'a>(
     core: &'a CoreState,
     state: &'a FindState,
     target: Option<&BStr>,
-) -> Result<(OptionScope, SelectedOptionStore<'a>), OptionError> {
+) -> Result<(OptionScope, SelectedOptionStore<'a>)> {
     let pane = state
         .pane_key()
         .filter(|&key| {
@@ -244,7 +244,7 @@ fn pane_tree<'a>(
             })
         });
     let Some(pane) = pane else {
-        return Err(missing_target("pane", target));
+        return Err(missing_target(TargetObject::Pane, target));
     };
     Ok((
         OptionScope::PANE,
@@ -258,19 +258,22 @@ fn pane_tree<'a>(
 /// The option tree a command acts on for `name`, and which scope it is: the
 /// schema scope decides for a known option (`-p` picks the pane tree of a
 /// window option that allows one), the flags decide for a user option.
-pub fn scope_from_name<'a>(
+pub(crate) fn scope_from_name<'a>(
     core: &'a CoreState,
     arguments: &Args,
     window: bool,
     name: &[u8],
     state: &'a FindState,
-) -> Result<(OptionScope, SelectedOptionStore<'a>), OptionError> {
+) -> Result<(OptionScope, SelectedOptionStore<'a>)> {
     let name = crate::platform::bytes::c_string_bytes(name);
     if OptionName::is_user(name) {
         return scope_from_flags(core, arguments, window, state);
     }
     let Some(definition) = OptionDef::find(name) else {
-        return Err(OptionError::quoting("unknown option", name));
+        return Err(ConfigError::OptionUnknown {
+            name: ErrorOptionName::Supplied(name.into()),
+        }
+        .into());
     };
     let target = arguments.get(b't');
     let window_or_pane = OptionScope::WINDOW.union(OptionScope::PANE);
@@ -289,12 +292,12 @@ pub fn scope_from_name<'a>(
 
 /// The option tree `-s`, `-p`, `-w` (or a window command) or else the session
 /// flags select, with `-g` for the global tree, and which scope it is.
-pub fn scope_from_flags<'a>(
+pub(crate) fn scope_from_flags<'a>(
     core: &'a CoreState,
     arguments: &Args,
     window: bool,
     state: &'a FindState,
-) -> Result<(OptionScope, SelectedOptionStore<'a>), OptionError> {
+) -> Result<(OptionScope, SelectedOptionStore<'a>)> {
     let target = arguments.get(b't');
     if arguments.flag_count(b's') != 0 {
         return Ok((OptionScope::SERVER, SelectedOptionStore::Global(core.global_options())));

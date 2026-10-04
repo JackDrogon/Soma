@@ -3,7 +3,10 @@ src/app/server_acl.rs	partial_cmp
 src/config/key_string.rs	bitor
 src/config/key_string.rs	bitor_assign
 src/runtime/probe.rs	control_pressure_evidence_requires_selected_pane_client_and_threshold_reason
-src/runtime/probe.rs	control_target_parser_requires_explicit_pane_and_positive_client_pid
 src/runtime/probe.rs	drained_queue_is_not_evidence_of_a_free_boundary
+src/runtime/probe.rs	inactive_output_refused
+src/runtime/probe.rs	pane_rules_stay_distinct
+src/runtime/probe.rs	positive_pid_required
 src/runtime/probe.rs	request_matching_does_not_claim_ordinary_commands
 src/runtime/probe.rs	scenario_reset_clears_selected_control_observers
+src/runtime/probe.rs	target_ids_required

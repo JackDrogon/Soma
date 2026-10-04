@@ -1,9 +1,8 @@
 use crate::app::core::CoreState;
-use crate::app::server::server_socket_error;
 use crate::app::server_client::ClientFlags;
 use crate::app::server_sessions::ServerSessions;
+use crate::error::ServerError;
 use crate::platform::bytes::{build_c_string, c_string_bytes};
-use bstr::BString;
 use rustix::fs::Mode;
 use rustix::process::umask;
 use std::ffi::OsStr;
@@ -30,21 +29,32 @@ impl<'a> ServerSocket<'a> {
     }
 
     /// Creates the listener with tmux's mode mask, backlog and descriptor inheritance flags.
-    pub(crate) fn create_listener(&self, flags: ClientFlags) -> Result<UnixListener, BString> {
+    pub(crate) fn create_listener(&self, flags: ClientFlags) -> crate::error::Result<UnixListener> {
         use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
 
         let path = self
             .core
             .socket_path();
         if path.len() >= Self::PATH_CAPACITY {
-            return Err(server_socket_error(&path, &rustix::io::Errno::NAMETOOLONG.into()));
+            return Err(ServerError::SocketCreate {
+                path,
+                source: rustix::io::Errno::NAMETOOLONG.into(),
+            }
+            .into());
         }
         let path_c = build_c_string(|value| value.bytes(&path));
-        let address =
-            SocketAddrUnix::new(path_c.as_c_str()).map_err(|error| server_socket_error(&path, &error.into()))?;
+        let address = SocketAddrUnix::new(path_c.as_c_str()).map_err(|error| ServerError::SocketCreate {
+            path: path.clone(),
+            source: error.into(),
+        })?;
         let _ = rustix::fs::unlink(path_c.as_c_str());
-        let descriptor = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None)
-            .map_err(|error| server_socket_error(&path, &error.into()))?;
+        let descriptor =
+            rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None).map_err(|error| {
+                ServerError::SocketCreate {
+                    path: path.clone(),
+                    source: error.into(),
+                }
+            })?;
 
         let mask = if flags.contains(ClientFlags::DEFAULT_SOCKET) {
             0o117
@@ -54,8 +64,14 @@ impl<'a> ServerSocket<'a> {
         let original_mask = umask(Mode::from_bits_retain(mask));
         let bound = rustix::net::bind(&descriptor, &address);
         umask(original_mask);
-        bound.map_err(|error| server_socket_error(&path, &error.into()))?;
-        rustix::net::listen(&descriptor, 128).map_err(|error| server_socket_error(&path, &error.into()))?;
+        bound.map_err(|error| ServerError::SocketCreate {
+            path: path.clone(),
+            source: error.into(),
+        })?;
+        rustix::net::listen(&descriptor, 128).map_err(|error| ServerError::SocketCreate {
+            path,
+            source: error.into(),
+        })?;
         crate::app::tmux::set_blocking(descriptor.as_fd(), false);
         Ok(UnixListener::from(descriptor))
     }

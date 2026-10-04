@@ -1,4 +1,5 @@
 use super::*;
+use crate::command::cmd_parse::capitalized_message;
 
 #[path = "draw.rs"]
 mod draw;
@@ -916,10 +917,7 @@ impl ModeTree {
             if let Err(error) = cmd_parse_and_append(core, &command, None, client, Some(state))
                 && client.is_some()
             {
-                let mut error = std::ffi::CString::from(error).into_bytes();
-                if let Some(first) = error.first_mut() {
-                    first.make_ascii_uppercase();
-                }
+                let error = capitalized_message(&error);
                 status_message_plain(core, client, |message| message.bytes(&error));
             }
         }

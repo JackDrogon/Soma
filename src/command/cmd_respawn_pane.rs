@@ -2,7 +2,8 @@ use crate::mux::spawn::{
     RespawnTarget, SpawnContext, SpawnFlags, commit_respawn_request_now, prepare_respawn_request,
 };
 
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{Error, MuxError};
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -66,12 +67,12 @@ fn cmd_respawn_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
     );
     let request = match prepare_respawn_request(core, ctx.item_id(), spawn, RespawnTarget::Pane) {
         Ok(request) => request,
-        Err(error) => {
-            ctx.error_fmt(|message| {
-                message.bytes(b"respawn pane failed: ");
-                message.bytes(&error);
+        Err(cause) => {
+            let error = Error::from(MuxError::PaneRespawn {
+                cause: Box::new(cause),
             });
-            return Err(CmdError);
+            ctx.report(&error);
+            return Err(error);
         }
     };
     if !core
@@ -81,9 +82,12 @@ fn cmd_respawn_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         return commit_respawn_request_now(core, request);
     }
     if !ctx.defer_completion() {
-        ctx.error_fmt(|message| message.bytes(b"respawn pane failed: command completion unavailable"));
+        let error = Error::from(MuxError::PaneRespawn {
+            cause: Box::new(MuxError::SpawnCompletionUnavailable.into()),
+        });
+        ctx.report(&error);
         drop(request);
-        return Err(CmdError);
+        return Err(error);
     }
     let _ = core
         .panes()

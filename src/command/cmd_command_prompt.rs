@@ -1,9 +1,10 @@
 use crate::app::core::CoreState;
 use crate::command::arguments::Args;
 use crate::command::arguments::args_make_commands_prepare;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::{QueueItemId, cmdq_get_command};
 use crate::command::command_queues::CommandQueues;
+use crate::error::{Error, UiError};
 use crate::mux::window::{PanePromptSpec, PanePrompts};
 use crate::ui::prompt::{PromptFlags, PromptInputCallback};
 pub use crate::ui::prompt::{PromptKeyResult, PromptKind, PromptResult};
@@ -121,10 +122,7 @@ pub static CMD_COMMAND_PROMPT_ENTRY: CommandEntry = CommandEntry {
     exec: cmd_command_prompt_exec,
 };
 
-fn cmd_command_prompt_args_parse(
-    _args: &Args,
-    _index: usize,
-) -> Result<ArgumentParseKind, crate::command::arguments::ArgsError> {
+fn cmd_command_prompt_args_parse(_args: &Args, _index: usize) -> crate::error::Result<ArgumentParseKind> {
     Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)
 }
 fn cmd_command_prompt_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
@@ -204,12 +202,12 @@ fn cmd_command_prompt_exec(command: &Command, ctx: &mut crate::command::cmd_queu
     if let Some(name) = arguments.get(b'T') {
         data.prompt_type = PromptKind::from_name(c_string_bytes(name));
         if data.prompt_type == PromptKind::PROMPT_TYPE_INVALID {
-            ctx.error_fmt(|message| {
-                message.bytes(b"unknown type: ");
-                message.bytes(name);
+            let error = Error::from(UiError::PromptTypeUnknown {
+                name: BString::from(name),
             });
+            ctx.report(&error);
             drop(release);
-            return Err(CmdError);
+            return Err(error);
         }
     }
     data.flags = if arguments.flag_count(b'1') != 0 {
@@ -337,14 +335,7 @@ impl CommandPromptState {
             .commands(core, &words)
         {
             Err(error) => {
-                CommandQueues::new(core).append(
-                    client,
-                    cmdq_get_error(
-                        error
-                            .message()
-                            .to_bytes(),
-                    ),
-                );
+                CommandQueues::new(core).append(client, cmdq_get_error(error));
             }
             Ok(list) if item.is_none() => {
                 CommandQueues::new(core).append(client, cmdq_get_command(list, None));

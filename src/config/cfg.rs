@@ -13,12 +13,13 @@ use crate::app::log::LogBytes;
 use crate::command::cmd::{CmdFlow, CmdList, CmdResult};
 pub use crate::command::cmd_find::FindState;
 use crate::command::cmd_parse::CmdParseFlags;
-use crate::command::cmd_parse::{CommandParseInput, ParseError, cmd_parse_from_buffer, cmd_parse_from_file};
+use crate::command::cmd_parse::{CommandParseInput, cmd_parse_from_buffer, cmd_parse_from_file};
 use crate::command::cmd_queue::QueueItemBatch;
 use crate::command::cmd_queue::{QueueItemId, QueueState, QueueStateFlags, cmdq_get_command};
+use crate::error::{ConfigError, Error, Message};
 use crate::mux::model::{ClientKey, SessionKey};
 
-use crate::platform::bytes::{ByteWriter, build_bytes, c_string_bytes};
+use crate::platform::bytes::c_string_bytes;
 use crate::ui::window_copy::{WINDOW_VIEW_MODE, window_copy_add};
 
 /// Config loading state owned by one client or server role root.
@@ -84,10 +85,11 @@ impl ConfigState {
             .take()
     }
 
-    fn push_cause(&self, cause: BString) {
+    pub(crate) fn push_cause(&self, mut cause: Vec<u8>) {
+        cause.truncate(c_string_bytes(&cause).len());
         self.causes
             .borrow_mut()
-            .push(cause);
+            .push(BString::from(cause));
     }
 
     fn has_causes(&self) -> bool {
@@ -105,11 +107,6 @@ impl ConfigState {
         )
     }
 }
-
-/// Why loading config commands failed. The reason itself was already queued with
-/// [`cfg_add_cause`], where every config error waits to be shown.
-#[derive(Debug)]
-pub(crate) struct ConfigLoadFailed;
 
 fn cfg_client_done(_item: QueueItemId, io: &mut crate::app::driver::IoContext<'_>) -> CmdResult {
     if !io
@@ -174,7 +171,7 @@ fn load_cfg(
     path: &[u8],
     client: Option<ClientKey>,
     flags: CmdParseFlags,
-) -> Result<(), ConfigLoadFailed> {
+) -> crate::error::Result<()> {
     let path = c_string_bytes(path);
     crate::log_debug!("loading {}", LogBytes(path));
     let file = match File::open(OsStr::from_bytes(path)) {
@@ -183,12 +180,12 @@ fn load_cfg(
             if error.kind() == io::ErrorKind::NotFound && flags.contains(CmdParseFlags::QUIET) {
                 return Ok(());
             }
-            cfg_add_cause(core, |cause| {
-                cause.bytes(path);
-                cause.bytes(b": ");
-                cause.os_error(&error);
+            let error = Error::from(ConfigError::ConfigFileOpen {
+                path: BString::from(path),
+                source: error,
             });
-            return Err(ConfigLoadFailed);
+            cfg_add_cause(core, &error);
+            return Err(error);
         }
     };
 
@@ -210,7 +207,7 @@ pub(crate) fn load_cfg_from_buffer(
     item: QueueItemId,
     current: &FindState,
     flags: CmdParseFlags,
-) -> Result<Option<QueueItemId>, ConfigLoadFailed> {
+) -> crate::error::Result<Option<QueueItemId>> {
     crate::log_debug!("loading {}", LogBytes(c_string_bytes(path)));
     let mut input = config_parse_input(core, path, client, Some(item), flags);
     let result = cmd_parse_from_buffer(core, contents, &mut input);
@@ -244,22 +241,16 @@ fn config_parse_input(
 /// Only parsing, as `CmdParseFlags::PARSE_ONLY` asks, queues nothing.
 fn queue_config_commands(
     core: &CoreState,
-    result: Result<Rc<CmdList>, ParseError>,
+    result: crate::error::Result<Rc<CmdList>>,
     input: &CommandParseInput,
     item: Option<QueueItemId>,
     current: Option<&FindState>,
-) -> Result<Option<QueueItemId>, ConfigLoadFailed> {
+) -> crate::error::Result<Option<QueueItemId>> {
     let list = match result {
         Ok(list) => list,
         Err(error) => {
-            cfg_add_cause(core, |cause| {
-                cause.bytes(
-                    error
-                        .message()
-                        .to_bytes(),
-                )
-            });
-            return Err(ConfigLoadFailed);
+            cfg_add_cause(core, &error);
+            return Err(error);
         }
     };
     if !(input.flags & CmdParseFlags::PARSE_ONLY).is_empty() {
@@ -303,12 +294,8 @@ fn queue_config_commands(
 /// produced it, and it ends at its first NUL because every sink below reads it
 /// as a C string. Causes stay in the order they happened and are released only
 /// by the code that shows them.
-pub(crate) fn cfg_add_cause(core: &CoreState, build: impl FnOnce(&mut ByteWriter)) {
-    let mut cause = build_bytes(build);
-    let visible_length = c_string_bytes(&cause).len();
-    cause.truncate(visible_length);
-
-    core.with_config_state(|state| state.push_cause(BString::from(cause)));
+pub(crate) fn cfg_add_cause(core: &CoreState, error: &Error) {
+    core.with_config_state(|state| state.push_cause(error.message()));
 }
 
 /// Sends one cause on a control client's own channel, where config errors have
@@ -447,6 +434,11 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
+    use crate::platform::bytes::{ByteWriter, build_bytes};
+
+    fn record_cause(core: &CoreState, build: impl FnOnce(&mut ByteWriter)) {
+        core.with_config_state(|state| state.push_cause(build_bytes(build)));
+    }
 
     struct CauseListFixture {
         _core: crate::app::core::CoreOwner,
@@ -477,13 +469,13 @@ mod tests {
 
         /// Given many raw causes, when recorded, then growth preserves their order and NUL boundary.
         #[test]
-        fn growing_cause_lists_keep_complete_messages() {
+        fn growth_keeps_complete_messages() {
             // Given
             let list = empty_cause_list();
             let mut expected = Vec::new();
             // When
             for number in 0..257 {
-                cfg_add_cause(&list._core, |cause| {
+                record_cause(&list._core, |cause| {
                     write!(cause, "{number}:");
                     cause.bytes(b"\xff\0hidden");
                 });
@@ -498,6 +490,38 @@ mod tests {
 
     mod parse_flags {
         use super::*;
+
+        /// Given invalid config commands, when loaded, then causes retain each location in input order.
+        #[test]
+        fn failures_keep_source_order() {
+            // Given
+            let core = crate::app::core::test_support::test_core();
+            let item = crate::command::cmd_queue::test_support::completed_item();
+            let cases: [(&[u8], &[u8]); 2] = [
+                (b"missing-\xfe", b"first-\xff.conf:1: unknown command: missing-\xfe"),
+                (b"list-c", b"second.conf:1: ambiguous command: list-c, could be: list-clients, list-commands"),
+            ];
+            // When
+            for ((source, _), path) in cases
+                .iter()
+                .zip([b"first-\xff.conf\0ignored".as_slice(), b"second.conf"])
+            {
+                assert!(
+                    load_cfg_from_buffer(
+                        &core,
+                        source,
+                        path,
+                        None,
+                        item,
+                        &FindState::default(),
+                        CmdParseFlags::PARSE_ONLY,
+                    )
+                    .is_err()
+                );
+            }
+            // Then
+            assert_eq!(stored_causes(&core), cases.map(|(_, message)| message.to_vec()));
+        }
 
         /// Given quiet parse-only input, when syntax fails, then quiet does not suppress the diagnostic.
         #[test]
@@ -671,7 +695,7 @@ mod tests {
     }
 
     /// Loads `path` only to parse it, so nothing reaches the command queue.
-    fn parse_only(core: &CoreState, path: &CStr, flags: CmdParseFlags) -> Result<(), ConfigLoadFailed> {
+    fn parse_only(core: &CoreState, path: &CStr, flags: CmdParseFlags) -> crate::error::Result<()> {
         load_cfg(core, path.to_bytes(), None, flags | CmdParseFlags::PARSE_ONLY)
     }
 
@@ -686,12 +710,12 @@ mod tests {
     }
 
     #[test]
-    fn causes_keep_their_order_and_raw_bytes() {
+    fn order_and_raw_bytes_preserved() {
         let _list = empty_cause_list();
 
-        cfg_add_cause(&_list._core, |cause| cause.bytes(b"/etc/tmux.conf:1: unknown command"));
-        cfg_add_cause(&_list._core, |cause| cause.bytes(b"second \xff\xfe"));
-        cfg_add_cause(&_list._core, |cause| cause.bytes(b"third"));
+        record_cause(&_list._core, |cause| cause.bytes(b"/etc/tmux.conf:1: unknown command"));
+        record_cause(&_list._core, |cause| cause.bytes(b"second \xff\xfe"));
+        record_cause(&_list._core, |cause| cause.bytes(b"third"));
 
         assert_eq!(
             stored_causes(&_list._core),
@@ -706,7 +730,7 @@ mod tests {
     fn a_cause_ends_at_its_first_nul() {
         let _list = empty_cause_list();
 
-        cfg_add_cause(&_list._core, |cause| cause.bytes(b"visible\0hidden"));
+        record_cause(&_list._core, |cause| cause.bytes(b"visible\0hidden"));
 
         assert_eq!(stored_causes(&_list._core), vec![b"visible".to_vec()]);
     }
@@ -808,8 +832,8 @@ mod tests {
     #[test]
     fn printing_causes_releases_all_of_them() {
         let _list = empty_cause_list();
-        cfg_add_cause(&_list._core, |cause| cause.bytes(b"first"));
-        cfg_add_cause(&_list._core, |cause| cause.bytes(b"second"));
+        record_cause(&_list._core, |cause| cause.bytes(b"first"));
+        record_cause(&_list._core, |cause| cause.bytes(b"second"));
 
         drop(
             _list
@@ -823,7 +847,7 @@ mod tests {
     /// With no client and no attached session there is nowhere to show a cause, so
     /// the list is kept for whoever attaches later.
     #[test]
-    fn causes_survive_when_no_session_can_show_them() {
+    fn no_session_keeps_causes() {
         let _list = empty_cause_list();
         assert!(
             !_list
@@ -831,7 +855,7 @@ mod tests {
                 .with_registry(|registry| registry.has_active_clients()),
             "this case needs a server with no clients"
         );
-        cfg_add_cause(&_list._core, |cause| cause.bytes(b"kept"));
+        record_cause(&_list._core, |cause| cause.bytes(b"kept"));
 
         cfg_show_causes(&_list._core, None);
 
@@ -845,18 +869,18 @@ mod tests {
         let _core = crate::app::core::test_support::test_core();
         let message = vec![b'x'; 6151];
         // When
-        cfg_add_cause(&_core, |cause| cause.bytes(&message));
+        record_cause(&_core, |cause| cause.bytes(&message));
         // Then
         assert_eq!(stored_causes(&_core), vec![message], "the cause did not reach the list",);
     }
 
     /// Given a full cause list, when another cause is recorded, then it grows without dropping a cause.
     #[test]
-    fn full_cause_lists_grow_for_the_next_message() {
+    fn full_list_grows() {
         // Given
         let _core = crate::app::core::test_support::test_core();
 
-        cfg_add_cause(&_core, |cause| cause.bytes(b"0"));
+        record_cause(&_core, |cause| cause.bytes(b"0"));
         let fill_to = _core.with_config_state(|state| {
             state
                 .causes
@@ -867,11 +891,11 @@ mod tests {
             let label = stored_causes(&_core)
                 .len()
                 .to_string();
-            cfg_add_cause(&_core, |cause| cause.bytes(label.as_bytes()));
+            record_cause(&_core, |cause| cause.bytes(label.as_bytes()));
         }
 
         // When
-        cfg_add_cause(&_core, |cause| cause.bytes(b"next"));
+        record_cause(&_core, |cause| cause.bytes(b"next"));
         // Then
         assert_eq!(stored_causes(&_core).len(), fill_to + 1, "the new cause did not reach the list",);
     }

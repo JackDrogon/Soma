@@ -1,5 +1,6 @@
 use crate::app::server_actions::ServerActions;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{CommandError, Error};
 use crate::mux::resize::WindowResizes;
 use crate::mux::session::WindowSelection;
 
@@ -101,15 +102,16 @@ fn cmd_select_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue
     let mut update_current = true;
     let redraw = if next || previous || last {
         let (result, error) = if next {
-            (sessions.next(session, activity), b"no next window".as_slice())
+            (sessions.next(session, activity), CommandError::TargetNextWindowMissing)
         } else if previous {
-            (sessions.previous(session, activity), b"no previous window".as_slice())
+            (sessions.previous(session, activity), CommandError::TargetPreviousWindowMissing)
         } else {
-            (sessions.last(session), b"no last window".as_slice())
+            (sessions.last(session), CommandError::TargetLastWindowMissing)
         };
         if result != WindowSelection::Changed {
-            ctx.error_fmt(|message| message.bytes(error));
-            return Err(CmdError);
+            let error = Error::from(error);
+            ctx.report(&error);
+            return Err(error);
         }
         true
     } else {
@@ -127,8 +129,9 @@ fn cmd_select_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue
         });
         if arguments.flag_count(b'T') != 0 && is_current {
             if sessions.last(session) != WindowSelection::Changed {
-                ctx.error_fmt(|message| message.bytes(b"no last window"));
-                return Err(CmdError);
+                let error = Error::from(CommandError::TargetLastWindowMissing);
+                ctx.report(&error);
+                return Err(error);
             }
             update_current = ctx
                 .current_target()

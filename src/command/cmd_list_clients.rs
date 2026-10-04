@@ -1,4 +1,5 @@
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{CommandError, Error};
 pub use crate::format::FormatTree;
 use crate::format::{FormatContext, FormatFlags, FormatTag, format_true};
 use crate::ui::sort::{SortCriteria, SortOrder, sort_get_clients, sort_order_from_string};
@@ -50,8 +51,9 @@ fn cmd_list_clients_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
     };
     let filter = arguments.get(b'f');
     if criteria.order == SortOrder::SORT_END && arguments.flag_count(b'O') != 0 {
-        ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsSortOrderInvalid);
+        ctx.report(&error);
+        return Err(error);
     }
     let clients = sort_get_clients(ctx.core(), &criteria);
     for (line_number, key) in clients

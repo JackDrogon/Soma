@@ -1,7 +1,9 @@
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
+use crate::error::{Error, UiError};
 use crate::platform::bytes::c_string_bytes;
 pub use crate::ui::prompt::PromptKind;
+use bstr::BString;
 use std::ptr;
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -57,11 +59,11 @@ fn cmd_show_prompt_history_exec(
             Some(type_name) => {
                 let history_type = PromptKind::from_name(c_string_bytes(type_name));
                 if history_type == PromptKind::PROMPT_TYPE_INVALID {
-                    ctx.error_fmt(|message| {
-                        message.bytes(b"invalid type: ");
-                        message.bytes(type_name);
+                    let error = Error::from(UiError::PromptHistoryTypeInvalid {
+                        name: BString::from(type_name),
                     });
-                    return Err(CmdError);
+                    ctx.report(&error);
+                    return Err(error);
                 }
                 ctx.core()
                     .prompt_history()
@@ -95,11 +97,11 @@ fn cmd_show_prompt_history_exec(
         Some(type_name) => {
             let history_type = PromptKind::from_name(c_string_bytes(type_name));
             if history_type == PromptKind::PROMPT_TYPE_INVALID {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"invalid type: ");
-                    message.bytes(type_name);
+                let error = Error::from(UiError::PromptHistoryTypeInvalid {
+                    name: BString::from(type_name),
                 });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
             print_history_heading(
                 ctx,

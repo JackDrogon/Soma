@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::server_client::{ClientFlags, ClientView};
+use crate::error::{MuxError, Result};
 use std::{cell::Cell as FileKeyCell, sync::Weak};
 
 /// A stdin stream's callback-owned pane, queue item and retained client.
@@ -13,7 +14,7 @@ pub(crate) struct PaneInputRequest {
 
 impl PaneInputRequest {
     /// Starts stdin for an empty pane; `false` means the command must not wait for input.
-    pub(crate) fn start(core: &CoreState, pane: PaneKey, item: QueueItemId) -> Result<bool, &'static str> {
+    pub(crate) fn start(core: &CoreState, pane: PaneKey, item: QueueItemId) -> Result<bool> {
         let client = core
             .command_queues()
             .item(item)
@@ -25,7 +26,7 @@ impl PaneInputRequest {
                 .expect("stdin pane disappeared");
             let flags = pane.flags();
             if !flags.contains(PaneFlags::EMPTY) {
-                return Err("pane is not empty");
+                return Err(MuxError::PaneNotEmpty);
             }
             let client = registry
                 .client(client)
@@ -116,6 +117,7 @@ impl Drop for PaneInputRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Message;
     use bstr::BStr;
 
     /// An unrun global or client command item, without a command parser or peer.
@@ -141,7 +143,7 @@ mod tests {
 
         /// Given a nonempty pane, when stdin streaming starts, then the original error is returned.
         #[test]
-        fn a_nonempty_pane_rejects_stdin_before_client_exit_checks() {
+        fn nonempty_pane_refused() {
             crate::app::driver::run_role(|| async {
                 // Given
                 let mut driver =
@@ -165,7 +167,13 @@ mod tests {
                 let result = PaneInputRequest::start(core, pane, item);
 
                 // Then
-                assert_eq!(result, Err("pane is not empty"), "nonempty pane takes precedence over dead client");
+                assert_eq!(
+                    result
+                        .unwrap_err()
+                        .message(),
+                    b"pane is not empty",
+                    "nonempty pane takes precedence over dead client"
+                );
                 crate::command::cmd_queue::cmdq_next(Some(client), &mut io);
             })
             .unwrap();
@@ -194,7 +202,7 @@ mod tests {
                 let result = PaneInputRequest::start(core, pane, item);
 
                 // Then
-                assert_eq!(result, Ok(false), "exited client must not wait for stdin or produce an error");
+                assert!(!result.unwrap(), "exited client must not wait for stdin or produce an error");
                 assert_eq!(
                     core.with_registry(|registry| registry
                         .client_file_keys_all()
@@ -226,7 +234,7 @@ mod tests {
                 let result = PaneInputRequest::start(core, pane, item);
 
                 // Then
-                assert_eq!(result, Ok(true), "admitted stdin still returns wait on immediate completion");
+                assert!(result.unwrap(), "admitted stdin still returns wait on immediate completion");
                 assert_eq!(
                     core.with_registry(|registry| registry.client_pins(client)),
                     pins,
@@ -266,7 +274,7 @@ mod tests {
                     let result = PaneInputRequest::start(core, pane, item);
 
                     // Then
-                    assert_eq!(result, Ok(true), "a read error must not change command admission");
+                    assert!(result.unwrap(), "a read error must not change command admission");
                     assert_eq!(core.with_registry(|registry| registry.client_pins(client)), Some(pins + 2));
                     (client, pins)
                 };

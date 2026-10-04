@@ -1,6 +1,4 @@
-use super::error::OptionError;
 use crate::command::cmd::{CmdList, CmdListPrint};
-use crate::command::cmd_parse::ParseError;
 use crate::config::options::{OptionDef, OptionFlags, OptionKind};
 use crate::platform::bytes::{build_bytes, c_string_bytes};
 use crate::terminal::utf8::Utf8State;
@@ -130,18 +128,6 @@ impl fmt::Debug for OptionValue {
     }
 }
 
-impl From<ParseError> for OptionError {
-    fn from(error: ParseError) -> Self {
-        Self::new(|message| {
-            message.bytes(
-                error
-                    .message()
-                    .to_bytes(),
-            )
-        })
-    }
-}
-
 /// An array item's key, ordered as C's `options_array_cmp` ordered them: indexes
 /// by value, then names byte-wise.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -241,6 +227,7 @@ mod tests {
         use crate::config::key_string::Key;
         use crate::config::options::store::test_support::empty_option;
         use crate::config::options::{OptionEntry, OptionStore};
+        use crate::error::Message;
 
         use super::super::*;
 

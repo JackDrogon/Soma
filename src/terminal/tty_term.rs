@@ -1,6 +1,7 @@
 use crate::app::core::CoreState;
 use crate::app::core::TermId;
 use crate::app::server_client::ClientFlags;
+use crate::error::TtyError;
 use crate::mux::model::ClientKey;
 use crate::platform::compat::{strtonum::strtonum, unvis::strunvis, vis::strnvis};
 use crate::platform::fnmatch;
@@ -828,12 +829,12 @@ impl TermCapDefinition {
 ///
 /// Fails with the message for the client when the terminal cannot clear the
 /// screen or move the cursor.
-pub fn tty_term_create(
+pub(crate) fn tty_term_create(
     core: &CoreState,
     client: ClientKey,
     name: &[u8],
     capabilities: &[BString],
-) -> Result<Box<TermCaps>, &'static CStr> {
+) -> crate::error::Result<Box<TermCaps>> {
     crate::log_debug!("adding term {}", LogBytes(name));
     let registration = (core.cleanup_token(), core.register_term());
     let mut term = Box::new(TermCaps::new(Some(client), name, Some(registration)));
@@ -891,10 +892,10 @@ pub fn tty_term_create(
     // Step 3: overrides, then the capabilities tmux cannot work without.
     term_ref.apply_configured_overrides(core);
     if !term_ref.has(TtyCode::TTYC_CLEAR) {
-        return Err(c"terminal does not support clear");
+        return Err(TtyError::CapabilitiesClearMissing.into());
     }
     if !term_ref.has(TtyCode::TTYC_CUP) {
-        return Err(c"terminal does not support cup");
+        return Err(TtyError::CapabilitiesCupMissing.into());
     }
 
     // Step 4: features implied by the capabilities, applied with the
@@ -940,22 +941,8 @@ pub fn tty_term_create(
 }
 impl TermCaps {
     /// Reads the client's terminfo entry into ordered `name=value` identify payloads.
-    pub(crate) fn identify_capabilities(name: &CStr) -> Result<Vec<CString>, BString> {
-        let database = match crate::terminal::terminfo::load(name) {
-            Ok(database) => database,
-            Err(error) => {
-                let prefix: &[u8] = match error {
-                    crate::terminal::terminfo::LoadError::Hardcopy => b"can't use hardcopy terminal: ",
-                    crate::terminal::terminfo::LoadError::Missing => b"missing or unsuitable terminal: ",
-                    crate::terminal::terminfo::LoadError::NoDatabase => b"can't find terminfo database",
-                };
-                let mut message = BString::from(prefix);
-                if !matches!(error, crate::terminal::terminfo::LoadError::NoDatabase) {
-                    message.extend_from_slice(name.to_bytes());
-                }
-                return Err(message);
-            }
-        };
+    pub(crate) fn identify_capabilities(name: &CStr) -> crate::error::Result<Vec<CString>> {
+        let database = crate::terminal::terminfo::load(name)?;
         let mut capabilities = Vec::with_capacity(TERM_CAPABILITY_COUNT);
         for definition in &TERM_CAPABILITIES {
             let key = definition.name;
@@ -1317,6 +1304,23 @@ mod tests {
 
     mod identify_capabilities {
         use super::super::*;
+        use crate::error::Message;
+
+        /// Given an invalid raw terminal name, when identified, then the diagnostic keeps every name byte.
+        #[test]
+        fn missing_name_keeps_bytes() {
+            let name = CString::new(b"missing:\xff".as_slice()).unwrap();
+            let error = TermCaps::identify_capabilities(&name).unwrap_err();
+            assert_eq!(error.message(), b"missing or unsuitable terminal: missing:\xff");
+        }
+
+        /// Given an overlong terminal name, when identified, then no name is appended to the database error.
+        #[test]
+        fn database_error_omits_name() {
+            let name = CString::new(vec![b'x'; 513]).unwrap();
+            let error = TermCaps::identify_capabilities(&name).unwrap_err();
+            assert_eq!(error.message(), b"can't find terminfo database");
+        }
 
         /// Given a usable database entry, when identifying it, then every capability keeps database order and bytes.
         #[test]
@@ -1380,6 +1384,7 @@ mod tests {
         //! one transcript whose hash is pinned. The hash was recorded from the
         //! C-shaped `tty_term` before its representation changed.
 
+        use crate::error::Message;
         use bstr::BString;
         use std::ffi::{CStr, CString};
         use std::fmt::Write as _;
@@ -1814,7 +1819,7 @@ mod tests {
             ) {
                 Ok(term) => term,
                 Err(cause) => {
-                    let _ = writeln!(out, "cause: {}", escaped(cause.to_bytes()));
+                    let _ = writeln!(out, "cause: {}", escaped(&cause.message()));
                     return None;
                 }
             };

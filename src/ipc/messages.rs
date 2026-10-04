@@ -2,65 +2,14 @@ use std::os::fd::{AsRawFd, OwnedFd};
 
 use bstr::BString;
 
-use crate::command::cmd::{CommandArgvError, cmd_pack_argv, cmd_unpack_argv};
+use crate::command::cmd::{cmd_pack_argv, cmd_unpack_argv};
+use crate::error::{Error, IpcError, Result};
 use crate::ipc::codec::MAX_IMSGSIZE;
 use crate::ipc::owned::PeerMessage;
 use crate::platform::bytes::c_string_bytes;
 use crate::runtime::witness::Descriptor;
 
 const COMMAND_HEADER_LEN: usize = size_of::<i32>();
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct InvalidClientMessage;
-
-impl std::fmt::Display for InvalidClientMessage {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("invalid client message")
-    }
-}
-
-impl std::error::Error for InvalidClientMessage {}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CommandMessageDecodeError {
-    InvalidPayload,
-    InvalidArguments(CommandArgvError),
-}
-
-impl std::fmt::Display for CommandMessageDecodeError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InvalidPayload => formatter.write_str("invalid command message payload"),
-            Self::InvalidArguments(_) => formatter.write_str("invalid command message arguments"),
-        }
-    }
-}
-
-impl std::error::Error for CommandMessageDecodeError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::InvalidPayload => None,
-            Self::InvalidArguments(error) => Some(error),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CommandMessageEncodeError {
-    TooLong,
-    EmbeddedNul,
-}
-
-impl std::fmt::Display for CommandMessageEncodeError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::TooLong => formatter.write_str("command message is too long"),
-            Self::EmbeddedNul => formatter.write_str("command argument contains NUL"),
-        }
-    }
-}
-
-impl std::error::Error for CommandMessageEncodeError {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CommandMessage {
@@ -74,10 +23,10 @@ impl CommandMessage {
         }
     }
 
-    pub(crate) fn decode(message: &PeerMessage) -> Result<Self, CommandMessageDecodeError> {
+    pub(crate) fn decode(message: &PeerMessage) -> Result<Self> {
         let payload = message.payload();
         if payload.len() < COMMAND_HEADER_LEN {
-            return Err(CommandMessageDecodeError::InvalidPayload);
+            return Err(IpcError::CommandPayloadInvalid.into());
         }
         let argc = i32::from_ne_bytes(
             payload[..COMMAND_HEADER_LEN]
@@ -86,32 +35,32 @@ impl CommandMessage {
         );
         let packed_arguments = &payload[COMMAND_HEADER_LEN..];
         if !packed_arguments.is_empty() && packed_arguments.last() != Some(&0) {
-            return Err(CommandMessageDecodeError::InvalidPayload);
+            return Err(IpcError::CommandPayloadInvalid.into());
         }
-        let arguments =
-            cmd_unpack_argv(packed_arguments, argc).map_err(CommandMessageDecodeError::InvalidArguments)?;
+        let arguments = cmd_unpack_argv(packed_arguments, argc)
+            .map_err(|_| Error::from(IpcError::CommandArgumentsInvalid))?;
         Ok(Self {
             arguments,
         })
     }
 
-    pub(crate) fn encode(&self) -> Result<Vec<u8>, CommandMessageEncodeError> {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>> {
         if self
             .arguments
             .iter()
             .any(|argument| argument.contains(&0))
         {
-            return Err(CommandMessageEncodeError::EmbeddedNul);
+            return Err(IpcError::CommandArgumentNul.into());
         }
         let packed_arguments = cmd_pack_argv(&self.arguments);
         if packed_arguments.len() > MAX_IMSGSIZE as usize - COMMAND_HEADER_LEN {
-            return Err(CommandMessageEncodeError::TooLong);
+            return Err(IpcError::CommandTooLong.into());
         }
         let argc = i32::try_from(
             self.arguments
                 .len(),
         )
-        .map_err(|_| CommandMessageEncodeError::TooLong)?;
+        .map_err(|_| Error::from(IpcError::CommandTooLong))?;
         let mut payload = Vec::with_capacity(COMMAND_HEADER_LEN + packed_arguments.len());
         payload.extend_from_slice(&argc.to_ne_bytes());
         payload.extend_from_slice(&packed_arguments);
@@ -124,27 +73,27 @@ impl CommandMessage {
 }
 
 impl PeerMessage {
-    pub(crate) fn identify_string(&self) -> Result<BString, InvalidClientMessage> {
+    pub(crate) fn identify_string(&self) -> Result<BString> {
         let payload = self.payload();
         if payload.is_empty() || payload.last() != Some(&0) {
-            return Err(InvalidClientMessage);
+            return Err(IpcError::ClientMessageInvalid.into());
         }
         Ok(BString::from(c_string_bytes(payload)))
     }
 
-    pub(crate) fn identify_i32(&self) -> Result<i32, InvalidClientMessage> {
+    pub(crate) fn identify_i32(&self) -> Result<i32> {
         let bytes = self
             .payload()
             .try_into()
-            .map_err(|_| InvalidClientMessage)?;
+            .map_err(|_| Error::from(IpcError::ClientMessageInvalid))?;
         Ok(i32::from_ne_bytes(bytes))
     }
 
-    pub(crate) fn identify_u64(&self) -> Result<u64, InvalidClientMessage> {
+    pub(crate) fn identify_u64(&self) -> Result<u64> {
         let bytes = self
             .payload()
             .try_into()
-            .map_err(|_| InvalidClientMessage)?;
+            .map_err(|_| Error::from(IpcError::ClientMessageInvalid))?;
         Ok(u64::from_ne_bytes(bytes))
     }
 
@@ -163,6 +112,7 @@ impl PeerMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{Code, Message};
     use crate::ipc::codec::WIRE_HEADER_LEN;
     use crate::ipc::owned::PeerMessageHeader;
     use crate::process::proc::MessageType;
@@ -180,8 +130,56 @@ mod tests {
         )
     }
 
+    /// Given malformed protocol inputs, when decoded or encoded, then failure text stays fixed.
     #[test]
-    fn identify_strings_keep_raw_bytes_and_end_at_the_first_nul() {
+    fn messages() {
+        assert_eq!(
+            peer_message(Vec::new())
+                .identify_string()
+                .unwrap_err()
+                .message(),
+            b"invalid client message"
+        );
+        assert_eq!(
+            CommandMessage::decode(&peer_message(Vec::new()))
+                .unwrap_err()
+                .message(),
+            b"invalid command message payload"
+        );
+        let mut payload = 2_i32
+            .to_ne_bytes()
+            .to_vec();
+        payload.extend_from_slice(b"one\0");
+        assert_eq!(
+            CommandMessage::decode(&peer_message(payload))
+                .unwrap_err()
+                .message(),
+            b"invalid command message arguments"
+        );
+        assert_eq!(
+            cmd_unpack_argv(b"", -1)
+                .unwrap_err()
+                .message(),
+            b"invalid command argument vector"
+        );
+        assert_eq!(
+            CommandMessage::new(vec![BString::from(b"nul\0byte")])
+                .encode()
+                .unwrap_err()
+                .message(),
+            b"command argument contains NUL"
+        );
+        assert_eq!(
+            CommandMessage::new(vec![BString::from(vec![b'x'; MAX_IMSGSIZE as usize])])
+                .encode()
+                .unwrap_err()
+                .message(),
+            b"command message is too long"
+        );
+    }
+
+    #[test]
+    fn raw_identify_strings() {
         let message = peer_message(b"term-\xff\0tail\0".to_vec());
 
         assert_eq!(
@@ -193,12 +191,21 @@ mod tests {
     }
 
     #[test]
-    fn identify_payloads_reject_wrong_lengths() {
+    fn identify_lengths_rejected() {
         for payload in [Vec::new(), b"screen-256color".to_vec()] {
-            assert_eq!(peer_message(payload).identify_string(), Err(InvalidClientMessage));
+            let error = peer_message(payload)
+                .identify_string()
+                .unwrap_err();
+            assert!(matches!(error.code(), Code::Ipc(IpcError::ClientMessageInvalid)));
         }
-        assert_eq!(peer_message(vec![0; 3]).identify_i32(), Err(InvalidClientMessage));
-        assert_eq!(peer_message(vec![0; 7]).identify_u64(), Err(InvalidClientMessage));
+        let error = peer_message(vec![0; 3])
+            .identify_i32()
+            .unwrap_err();
+        assert!(matches!(error.code(), Code::Ipc(IpcError::ClientMessageInvalid)));
+        let error = peer_message(vec![0; 7])
+            .identify_u64()
+            .unwrap_err();
+        assert!(matches!(error.code(), Code::Ipc(IpcError::ClientMessageInvalid)));
     }
 
     #[test]
@@ -218,29 +225,23 @@ mod tests {
     }
 
     #[test]
-    fn command_decode_keeps_original_validation_boundaries() {
-        assert_eq!(
-            CommandMessage::decode(&peer_message(vec![0; COMMAND_HEADER_LEN - 1])),
-            Err(CommandMessageDecodeError::InvalidPayload)
-        );
+    fn decode_boundaries_preserved() {
+        let error = CommandMessage::decode(&peer_message(vec![0; COMMAND_HEADER_LEN - 1])).unwrap_err();
+        assert!(matches!(error.code(), Code::Ipc(IpcError::CommandPayloadInvalid)));
 
         let mut unterminated = 1_i32
             .to_ne_bytes()
             .to_vec();
         unterminated.extend_from_slice(b"argument");
-        assert_eq!(
-            CommandMessage::decode(&peer_message(unterminated)),
-            Err(CommandMessageDecodeError::InvalidPayload)
-        );
+        let error = CommandMessage::decode(&peer_message(unterminated)).unwrap_err();
+        assert!(matches!(error.code(), Code::Ipc(IpcError::CommandPayloadInvalid)));
 
         let mut too_few = 2_i32
             .to_ne_bytes()
             .to_vec();
         too_few.extend_from_slice(b"only-one\0");
-        assert_eq!(
-            CommandMessage::decode(&peer_message(too_few)),
-            Err(CommandMessageDecodeError::InvalidArguments(CommandArgvError))
-        );
+        let error = CommandMessage::decode(&peer_message(too_few)).unwrap_err();
+        assert!(matches!(error.code(), Code::Ipc(IpcError::CommandArgumentsInvalid)));
 
         let mut zero_ignores_arguments = 0_i32
             .to_ne_bytes()
@@ -255,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn command_encode_keeps_original_payload_limit() {
+    fn payload_limit_preserved() {
         let accepted = CommandMessage::new(vec![BString::from(vec![b'x'; MAX_IMSGSIZE as usize - 5])]);
         assert_eq!(
             accepted
@@ -266,6 +267,9 @@ mod tests {
         );
 
         let rejected = CommandMessage::new(vec![BString::from(vec![b'x'; MAX_IMSGSIZE as usize - 4])]);
-        assert_eq!(rejected.encode(), Err(CommandMessageEncodeError::TooLong));
+        let error = rejected
+            .encode()
+            .unwrap_err();
+        assert!(matches!(error.code(), Code::Ipc(IpcError::CommandTooLong)));
     }
 }

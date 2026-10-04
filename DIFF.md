@@ -128,6 +128,17 @@ C2Rust 首次翻译以 wrapping 运算复现了这一死循环。
 信号名（`server_signal: SIGUSR1`），不再调用 libc 的文本函数。只影响 `-v` 写出的 `tmux-server-*.log` 与
 `tmux-client-*.log`；信号处理本身、命令输出与错误消息不变（错误原因仍是 C 库在 C locale 下的描述）。
 
+## `-v` 调试日志追加命令失败报告行
+
+**授权日期：2026-10-04（用户选择"`-v` 日志：命令失败时追加一行 xerror 报告"，随统一错误类型一并实现）。状态：已实现
+（2026-10-05）。**
+
+固定基线的命令失败在 `-v` 日志中只有 `cmdq_error: <消息>` 一行（失败时报告的，才有这一行）。Soma 在命令以失败结束时
+另写一行 `cmdq_report: <命令名>: <报告>`：报告是传播途中附加的上下文（最新在前）、tmux 原文消息，以及捕获到的
+backtrace（仅在 `RUST_BACKTRACE`/`RUST_LIB_BACKTRACE` 打开时），经日志转义为一行。tmux 静默失败的路径（如
+`break-pane -a` 找不到可上移的索引）在 tmux 中没有任何输出，Soma 也只在这一行写出内部原因。只影响
+`tmux-server-*.log`；`cmdq_error` 行、命令输出、错误消息、退出状态和 hook 不变。
+
 ## 正则改用 `regex::bytes`
 
 **授权日期：2026-09-30（决定 D5：`regex::bytes` 取代 `regcomp`/`regexec`，差异经固定 glibc 差分后逐条登记）。

@@ -1,6 +1,7 @@
 use std::ptr;
 
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{Error, MuxError};
 
 pub use crate::command::arguments::ArgumentParseSpec;
 pub use crate::command::cmd::CommandEntry;
@@ -157,18 +158,18 @@ fn cmd_select_layout_exec(command: &Command, ctx: &mut crate::command::cmd_queue
                 return Ok(CmdFlow::Normal);
             };
             if let Err(cause) = layout_parse(core, window, layout_name) {
-                ctx.error_fmt(|message| {
-                    message.bytes(&cause);
-                    message.bytes(b": ");
-                    message.bytes(layout_name);
+                let error = Error::from(MuxError::LayoutApply {
+                    layout: layout_name.into(),
+                    cause: Box::new(cause),
                 });
+                ctx.report(&error);
                 core.with_registry_mut(|registry| {
                     registry
                         .window_mut(window)
                         .expect("layout window must be live")
                         .replace_old_layout(old_layout);
                 });
-                return Err(CmdError);
+                return Err(error);
             }
         }
     }

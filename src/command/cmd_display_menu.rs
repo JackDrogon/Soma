@@ -3,11 +3,12 @@ use crate::app::server_client::{ClientView, server_client_get_cwd};
 use crate::app::tmux::checkshell;
 use crate::config::key_string::Key;
 use crate::environment::Environment;
+use crate::error::{CommandError, Error, NumberArgument, UiError};
 
 use bstr::BString;
 
 use crate::command::arguments::Args;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
 use crate::config::options::{OptionOwner, number as option_number, string as option_string};
 use crate::format::{FormatTree, format_single_from_target};
@@ -65,10 +66,7 @@ pub static CMD_DISPLAY_POPUP_ENTRY: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK.union(CmdEntryFlags::CLIENT_C_FLAG),
     exec: cmd_display_popup_exec,
 };
-fn cmd_display_menu_args_parse(
-    arguments: &Args,
-    index: usize,
-) -> Result<ArgumentParseKind, crate::command::arguments::ArgsError> {
+fn cmd_display_menu_args_parse(arguments: &Args, index: usize) -> crate::error::Result<ArgumentParseKind> {
     let mut argument_index = 0;
     let mut r#type;
     loop {
@@ -603,12 +601,13 @@ fn cmd_display_menu_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         Some(choice) if choice == b"-" => -1,
         Some(_) => arguments
             .number(b'C', 0, i64::from(u32::MAX))
-            .map_err(|cause| {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"starting choice ");
-                    message.bytes(cause);
+            .map_err(|refusal| {
+                let error = Error::from(CommandError::ArgumentsNumber {
+                    argument: NumberArgument::StartingChoice,
+                    refusal,
                 });
-                CmdError
+                ctx.report(&error);
+                error
             })? as i32,
     };
     let title = match arguments.get(b'T') {
@@ -632,8 +631,9 @@ fn cmd_display_menu_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
             }
         } else {
             if count - index < 2 {
-                ctx.error_fmt(|message| message.bytes(b"not enough arguments"));
-                return Err(CmdError);
+                let error = Error::from(CommandError::ArgumentsNotEnough);
+                ctx.report(&error);
+                return Err(error);
             }
             let key_name = arguments
                 .string(index)
@@ -673,19 +673,16 @@ fn cmd_display_menu_exec(command: &Command, ctx: &mut crate::command::cmd_queue:
         // The choice schema is fixed; no live window option borrow is needed to validate it.
         let definition =
             crate::config::options::OptionDef::find(b"menu-border-lines").expect("menu-border-lines schema");
-        let choice = definition
-            .choice_index(value)
-            .map_err(|error| {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"menu-border-lines ");
-                    message.bytes(
-                        error
-                            .message()
-                            .as_ref(),
-                    );
+        let choice = match definition.choice_index(value) {
+            Ok(choice) => choice,
+            Err(_) => {
+                let error = Error::from(UiError::MenuBorderLinesUnknown {
+                    value: BString::from(value),
                 });
-                CmdError
-            })?;
+                ctx.report(&error);
+                return Err(error);
+            }
+        };
         BoxLines::from_option(choice as i64)
     } else {
         BoxLines::BOX_LINES_DEFAULT
@@ -768,27 +765,27 @@ fn cmd_display_popup_exec(command: &Command, ctx: &mut crate::command::cmd_queue
     if control {
         return Ok(CmdFlow::Normal);
     }
-    '_fail: {
+    {
         '_out: {
             if !modify {
-                let dimension = |flag, limit: u32, name: &[u8]| {
+                let dimension = |flag, limit: u32, argument| -> crate::error::Result<u32> {
                     if arguments.flag_count(flag) == 0 {
                         return Ok(limit / 2);
                     }
                     let value = arguments
                         .percentage(flag, 1, i64::from(limit), i64::from(limit))
-                        .map_err(|cause| {
-                            ctx.error_fmt(|message| {
-                                message.bytes(name);
-                                message.bytes(b" ");
-                                message.bytes(cause);
+                        .map_err(|refusal| {
+                            let error = Error::from(CommandError::ArgumentsNumber {
+                                argument,
+                                refusal,
                             });
-                            CmdError
+                            ctx.report(&error);
+                            error
                         })?;
                     Ok(value as u32)
                 };
-                h = dimension(b'h', client_size.height, b"height")?.min(client_size.height);
-                w = dimension(b'w', client_size.width, b"width")?.min(client_size.width);
+                h = dimension(b'h', client_size.height, NumberArgument::Height)?.min(client_size.height);
+                w = dimension(b'w', client_size.width, NumberArgument::Width)?.min(client_size.width);
                 let position = DisplayPosition::from_client(ctx, client).popup(
                     ctx,
                     arguments,
@@ -861,16 +858,12 @@ fn cmd_display_popup_exec(command: &Command, ctx: &mut crate::command::cmd_queue
                     Ok(choice) => {
                         lines = BoxLines::from_option(choice as i64);
                     }
-                    Err(error) => {
-                        ctx.error_fmt(|message| {
-                            message.bytes(b"popup-border-lines ");
-                            message.bytes(
-                                error
-                                    .message()
-                                    .as_ref(),
-                            );
+                    Err(_) => {
+                        let error = Error::from(UiError::PopupBorderLinesUnknown {
+                            value: BString::from(value),
                         });
-                        break '_fail;
+                        ctx.report(&error);
+                        return Err(error);
                     }
                 }
             }
@@ -951,14 +944,14 @@ fn cmd_display_popup_exec(command: &Command, ctx: &mut crate::command::cmd_queue
                 }
             }
         }
-        return Ok(CmdFlow::Normal);
+        Ok(CmdFlow::Normal)
     }
-    Err(CmdError)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Message;
 
     mod status_position {
         use super::*;
@@ -1083,14 +1076,7 @@ mod tests {
                         b"display-menu -M -x '#{popup_status_line_y}' -y 0 item a ''",
                         None,
                     )
-                    .unwrap_or_else(|error| {
-                        panic!(
-                            "{}",
-                            error
-                                .message()
-                                .to_string_lossy()
-                        )
-                    });
+                    .unwrap_or_else(|error| panic!("{}", String::from_utf8_lossy(&error.message())));
                     let state = Rc::new(QueueState::new(&core, Some(&target), None, QueueStateFlags::NO_HOOKS));
                     core.command_queues()
                         .append(Some(client), cmdq_get_command(list, Some(state)));

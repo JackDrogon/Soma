@@ -1,6 +1,7 @@
 use crate::app::server_client::ClientFlags;
 use crate::command::arguments::Args;
-use crate::command::cmd::{CmdError, CmdFlow, CmdListPrint, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdListPrint, CmdResult, Command};
+use crate::error::{CommandError, ConfigError, Error, KernelError};
 pub use crate::format::FormatTree;
 use crate::format::{FormatContext, FormatFlags, FormatTag};
 use crate::ui::sort::{SortCriteria, SortOrder, sort_get_key_bindings, sort_order_from_string};
@@ -130,11 +131,11 @@ fn cmd_list_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         )
         .unwrap_or(Key::UNKNOWN);
         if only == Key::UNKNOWN {
-            ctx.error_fmt(|message| {
-                message.bytes(b"invalid key: ");
-                message.bytes(key_name);
+            let error = Error::from(KernelError::KeyInvalid {
+                name: BString::from(key_name),
             });
-            return Err(CmdError);
+            ctx.report(&error);
+            return Err(error);
         }
         only = only.base_with_modifiers();
     }
@@ -143,20 +144,20 @@ fn cmd_list_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         None => sort_order_from_string(b""),
     };
     if sort_crit.order == SortOrder::SORT_END && arguments.flag_count(b'O') != 0 {
-        ctx.error_fmt(|message| message.bytes(b"invalid sort order"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsSortOrderInvalid);
+        ctx.report(&error);
+        return Err(error);
     }
     sort_crit.reversed = arguments.flag_count(b'r') as i32;
     let table_name = arguments.get(b'T');
     if let Some(table_name) = table_name {
         table = KeyTableRef::lookup(ctx.core(), table_name, false);
         if table.is_none() {
-            ctx.error_fmt(|message| {
-                message.bytes(b"table ");
-                message.bytes(table_name);
-                message.bytes(b" doesn't exist");
+            let error = Error::from(ConfigError::KeyTableUnknown {
+                name: BString::from(table_name),
             });
-            return Err(CmdError);
+            ctx.report(&error);
+            return Err(error);
         }
     }
     let prefix = cmd_list_keys_get_prefix(ctx.core(), arguments);
@@ -176,11 +177,11 @@ fn cmd_list_keys_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
     let filter_key = (only != Key::UNKNOWN).then_some(only);
     cmd_list_keys_filter_key_list(&mut sorted_bindings, filter_notes, filter_key);
     if filter_key.is_some() && sorted_bindings.is_empty() {
-        ctx.error_fmt(|message| {
-            message.bytes(b"unknown key: ");
-            message.bytes(key_name.expect("a key filter was requested"));
+        let error = Error::from(KernelError::KeyUnknown {
+            name: BString::from(key_name.expect("a key filter was requested")),
         });
-        return Err(CmdError);
+        ctx.report(&error);
+        return Err(error);
     }
     if single {
         sorted_bindings.truncate(1);

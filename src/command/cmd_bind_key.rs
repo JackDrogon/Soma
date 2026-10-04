@@ -1,5 +1,7 @@
 use crate::command::arguments::Args;
-use crate::command::cmd::{CmdError, CmdFlow, CmdList, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdList, CmdResult, Command};
+use crate::error::{Error, KernelError};
+use bstr::BString;
 
 pub use crate::command::arguments::{ArgumentParseKind, ArgumentParseSpec};
 pub use crate::command::cmd::CommandEntry;
@@ -24,10 +26,7 @@ pub static CMD_BIND_KEY_ENTRY: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::AFTER_HOOK,
     exec: cmd_bind_key_exec,
 };
-fn cmd_bind_key_args_parse(
-    _args: &Args,
-    _index: usize,
-) -> Result<ArgumentParseKind, crate::command::arguments::ArgsError> {
+fn cmd_bind_key_args_parse(_args: &Args, _index: usize) -> crate::error::Result<ArgumentParseKind> {
     Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING)
 }
 fn cmd_bind_key_exec(command: &Command, ctx: &mut crate::command::cmd_queue::CmdCtx<'_, '_>) -> CmdResult {
@@ -44,11 +43,11 @@ fn cmd_bind_key_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cmd
     )
     .unwrap_or(Key::UNKNOWN);
     if key == Key::NONE || key == Key::UNKNOWN {
-        ctx.error_fmt(|message| {
-            message.bytes(b"unknown key: ");
-            message.bytes(key_name);
+        let error = Error::from(KernelError::KeyUnknown {
+            name: BString::from(key_name),
         });
-        return Err(CmdError);
+        ctx.report(&error);
+        return Err(error);
     }
     let table_name: &[u8] = if let Some(table_name) = arguments.get(b'T') {
         table_name.as_ref()
@@ -80,9 +79,8 @@ fn cmd_bind_key_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cmd
         match parsed {
             Ok(list) => Some(list),
             Err(error) => {
-                let error_message = error.message();
-                ctx.error_fmt(|message| message.bytes(error_message.to_bytes()));
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         }
     };

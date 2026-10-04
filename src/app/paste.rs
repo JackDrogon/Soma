@@ -5,6 +5,7 @@ use std::ffi::CString;
 use bstr::{BStr, BString};
 
 use crate::app::core::CoreState;
+use crate::error::{PasteBufferLookup, ServerError};
 use crate::events::{Events, Notification, NotificationData};
 
 use crate::app::tmux::clean_name;
@@ -247,35 +248,6 @@ impl PasteStore {
     }
 }
 
-#[derive(Debug)]
-pub(crate) enum PasteError {
-    NoBuffer,
-    NoNamedBuffer(BString),
-    EmptyName,
-    NewNameEmpty,
-    InvalidName(BString),
-}
-
-impl PasteError {
-    pub(crate) fn message(&self) -> BString {
-        match self {
-            Self::NoBuffer => BString::from("no buffer"),
-            Self::NoNamedBuffer(name) => {
-                let mut message = BString::from("no buffer ");
-                message.extend_from_slice(name);
-                message
-            }
-            Self::EmptyName => BString::from("empty buffer name"),
-            Self::NewNameEmpty => BString::from("new name is empty"),
-            Self::InvalidName(name) => {
-                let mut message = BString::from("invalid buffer name: ");
-                message.extend_from_slice(name);
-                message
-            }
-        }
-    }
-}
-
 fn paste_created_now() -> i64 {
     Timestamp::now().as_second()
 }
@@ -370,20 +342,33 @@ pub(crate) fn paste_add_bytes(core: &CoreState, prefix: Option<&[u8]>, data: Vec
     paste_fire_event(core, PasteNotification::Changed, &buffer_name);
 }
 
-pub(crate) fn paste_rename_bytes(core: &CoreState, old_name: &[u8], new_name: &[u8]) -> Result<(), PasteError> {
+pub(crate) fn paste_rename_bytes(
+    core: &CoreState,
+    old_name: &[u8],
+    new_name: &[u8],
+) -> crate::error::Result<()> {
     let old_name = c_string_bytes(old_name);
     let new_name = c_string_bytes(new_name);
     if old_name.is_empty() {
-        return Err(PasteError::NoBuffer);
+        return Err(ServerError::PasteBufferMissing {
+            lookup: PasteBufferLookup::Top,
+        }
+        .into());
     }
     if new_name.is_empty() {
-        return Err(PasteError::NewNameEmpty);
+        return Err(ServerError::PasteBufferNewNameEmpty.into());
     }
     let Some(cleaned_name) = clean_name(core.utf8(), new_name, false) else {
-        return Err(PasteError::InvalidName(new_name.into()));
+        return Err(ServerError::PasteBufferNameInvalid {
+            name: BString::from(new_name),
+        }
+        .into());
     };
     let Some(old) = core.with_paste_store(|store| store.snapshot(old_name)) else {
-        return Err(PasteError::NoNamedBuffer(old_name.into()));
+        return Err(ServerError::PasteBufferMissing {
+            lookup: PasteBufferLookup::Named(BString::from(old_name)),
+        }
+        .into());
     };
     if old.name == cleaned_name {
         return Ok(());
@@ -393,14 +378,17 @@ pub(crate) fn paste_rename_bytes(core: &CoreState, old_name: &[u8], new_name: &[
     }
     let renamed = core.with_paste_store(|store| store.rename(old_name, cleaned_name.clone(), old.order()));
     if !renamed {
-        return Err(PasteError::NoNamedBuffer(old_name.into()));
+        return Err(ServerError::PasteBufferMissing {
+            lookup: PasteBufferLookup::Named(BString::from(old_name)),
+        }
+        .into());
     }
     paste_fire_event(core, PasteNotification::Deleted, old_name);
     paste_fire_event(core, PasteNotification::Changed, &cleaned_name);
     Ok(())
 }
 
-pub(crate) fn paste_set_bytes(core: &CoreState, data: Vec<u8>, name: Option<&[u8]>) -> Result<(), PasteError> {
+pub(crate) fn paste_set_bytes(core: &CoreState, data: Vec<u8>, name: Option<&[u8]>) -> crate::error::Result<()> {
     if data.is_empty() {
         return Ok(());
     }
@@ -409,10 +397,13 @@ pub(crate) fn paste_set_bytes(core: &CoreState, data: Vec<u8>, name: Option<&[u8
         return Ok(());
     };
     if name.is_empty() {
-        return Err(PasteError::EmptyName);
+        return Err(ServerError::PasteBufferNameEmpty.into());
     }
     let Some(cleaned_name) = clean_name(core.utf8(), name, false) else {
-        return Err(PasteError::InvalidName(name.into()));
+        return Err(ServerError::PasteBufferNameInvalid {
+            name: BString::from(name),
+        }
+        .into());
     };
     let buffer = core.with_paste_store(|store| PasteBuffer {
         data,
@@ -445,6 +436,87 @@ const SAMPLE_ELLIPSIS: &[u8] = b"...";
 
 #[cfg(test)]
 mod tests {
+    mod errors {
+        use super::super::*;
+        use crate::app::driver::{RoleDriver, run_role};
+        use crate::app::server_client::ClientFlags;
+        use crate::command::cmd::CmdList;
+        use crate::command::cmd_queue::{QueueState, QueueStateFlags, cmdq_get_command, cmdq_next};
+        use crate::error::Message;
+        use std::rc::Rc;
+
+        /// Given rejected names, when buffer commands run, then control replies retain the original error bytes.
+        #[test]
+        fn command_messages_keep_bytes() {
+            run_role(|| async {
+                let core = crate::app::core::test_support::test_core();
+                core.global_options()
+                    .borrow_mut()
+                    .set_default(&core, crate::config::options::OptionDef::find(b"message-limit").unwrap());
+                paste_set_bytes(&core, b"original".to_vec(), Some(b"named")).unwrap();
+                let client = crate::control::test_support::queued_client(&core);
+                core.with_registry_mut(|registry| {
+                    registry
+                        .client_mut(client)
+                        .unwrap()
+                        .apply_flags(ClientFlags::CONTROL | ClientFlags::UTF8, ClientFlags::empty());
+                });
+                let root = core.shared_state();
+                let mut driver = RoleDriver::start(core).unwrap();
+                for (command, expected) in [
+                    (b"set-buffer -b '' data".as_slice(), b"empty buffer name".as_slice()),
+                    (b"set-buffer -b raw-\\377 data", b"invalid buffer name: raw-\xff"),
+                    (b"set-buffer -b named -n ''", b"new name is empty"),
+                    (b"set-buffer -b named -n raw-\\376", b"invalid buffer name: raw-\xfe"),
+                ] {
+                    let commands = CmdList::parse(&root, command, None)
+                        .unwrap_or_else(|error| panic!("buffer command: {:?}", error.message()));
+                    let state = Rc::new(QueueState::new(&root, None, None, QueueStateFlags::NO_HOOKS));
+                    root.command_queues()
+                        .append(Some(client), cmdq_get_command(commands, Some(state)));
+
+                    cmdq_next(Some(client), &mut driver.io_context());
+
+                    let replies = crate::control::test_support::replies(&root, client);
+                    assert!(
+                        replies
+                            .iter()
+                            .any(|line| line == expected),
+                        "{command:?}: {replies:?}"
+                    );
+                    let buffer = paste_get(&root, b"named").unwrap();
+                    assert_eq!(buffer.data(), b"original");
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Given missing buffers and C-string input, when renaming, then lookup wording and NUL truncation stay intact.
+        #[test]
+        fn lookup_messages_keep_bytes() {
+            let core = crate::app::core::test_support::test_core();
+            for (old_name, expected) in [
+                (b"".as_slice(), b"no buffer".as_slice()),
+                (b"missing-\xff", b"no buffer missing-\xff"),
+                (b"missing\0suffix", b"no buffer missing"),
+            ] {
+                let error = paste_rename_bytes(&core, old_name, b"new").unwrap_err();
+                assert_eq!(
+                    error
+                        .message()
+                        .as_slice(),
+                    expected
+                );
+            }
+            assert!(paste_set_bytes(&core, Vec::new(), Some(b"")).is_ok());
+            assert!(paste_is_empty(&core));
+        }
+    }
+
     mod clock {
         use super::super::*;
 

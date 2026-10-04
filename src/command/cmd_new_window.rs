@@ -1,7 +1,8 @@
 pub use crate::command::cmd_find::FindState;
 use std::ffi::CStr;
 
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{CommandError, Error, MuxError};
 use crate::format::FormatTree;
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -51,8 +52,9 @@ fn cmd_new_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
     let mut window_name = None;
     let has_empty_command = matches!(arguments.string(0), Some(value) if value.is_empty());
     if arguments.flag_count(b'E') != 0 && count != 0 && (count != 1 || !has_empty_command) {
-        ctx.error_fmt(|message| message.bytes(b"command cannot be given for empty pane"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsEmptyPaneCommand);
+        ctx.report(&error);
+        return Err(error);
     }
     if let Some(name_format) = arguments.get(b'n') {
         let expanded = FormatTree::expand_single(
@@ -65,11 +67,11 @@ fn cmd_new_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
             None,
         );
         if !check_name(&expanded) {
-            ctx.error_fmt(|message| {
-                message.bytes(b"invalid window name: ");
-                message.bytes(&expanded);
+            let error = Error::from(MuxError::WindowNameInvalid {
+                name: expanded,
             });
-            return Err(CmdError);
+            ctx.report(&error);
+            return Err(error);
         }
         window_name = clean_name(core.utf8(), &expanded, false);
     }
@@ -112,7 +114,9 @@ fn cmd_new_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
                         continue;
                     }
                     if matching_link.is_some() {
-                        return Err(CmdError);
+                        return Err(Error::from(MuxError::WindowNameAmbiguous {
+                            name: BString::from(window_name.as_slice()),
+                        }));
                     }
                     matching_link = Some(key);
                 }
@@ -121,10 +125,7 @@ fn cmd_new_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
             existing_winlink = match matching_link {
                 Ok(key) => key,
                 Err(error) => {
-                    ctx.error_fmt(|message| {
-                        message.bytes(b"multiple windows named ");
-                        message.bytes(window_name);
-                    });
+                    ctx.report(&error);
                     return Err(error);
                 }
             };
@@ -208,11 +209,11 @@ fn cmd_new_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
     let new_winlink = match spawn_window(core, &mut spawn, Some(ctx.item_id()), ctx.target_client_key()) {
         Ok(key) => key,
         Err(cause) => {
-            ctx.error_fmt(|message| {
-                message.bytes(b"create window failed: ");
-                message.bytes(&cause);
+            let error = Error::from(MuxError::WindowCreate {
+                cause: Box::new(cause),
             });
-            return Err(CmdError);
+            ctx.report(&error);
+            return Err(error);
         }
     };
     let current_link = core.with_registry(|registry| {
@@ -259,4 +260,182 @@ fn cmd_new_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::C
     new_target.fill_from_winlink(core, new_winlink, FindFlags::empty());
     ctx.insert_hook(Some(&new_target), |name| name.bytes(b"after-new-window"));
     Ok(CmdFlow::Normal)
+}
+
+#[cfg(test)]
+mod tests {
+    mod error_exits {
+        use crate::app::driver::{RoleDriver, run_role};
+        use crate::app::server_actions::ServerActions;
+        use crate::app::server_client::test_support;
+        use crate::command::arguments::ArgValue;
+        use crate::command::cmd::{CmdList, Command, FindFlags};
+        use crate::command::cmd_find::FindState;
+        use crate::command::cmd_queue::{QueueState, QueueStateFlags, cmdq_get_command, cmdq_next};
+        use crate::command::command_queues::CommandQueues;
+        use crate::geometry::Size;
+        use bstr::BString;
+        use std::rc::Rc;
+
+        /// An attached client and three equally named windows, reached through production operations.
+        fn assert_reports(cases: &[(&[&[u8]], &[u8])]) {
+            run_role(|| async {
+                let owner = crate::app::core::test_support::test_core();
+                let root = owner.shared_state();
+                let core = root.as_ref();
+                crate::command::test_support::initialize_options(core);
+                let mut driver = RoleDriver::start(owner).unwrap();
+                crate::config::cfg::test_support::finish_loading(&mut driver.io_context());
+                let session = test_support::session(core, b"errors");
+                let mut target = FindState::default();
+                for index in 0..3 {
+                    let window = core
+                        .windows()
+                        .create_window(80, 24, 0, 0);
+                    let pane = core
+                        .panes()
+                        .add(window, None, 0, Default::default());
+                    crate::mux::layout::layout_init(core, window, pane);
+                    let link = core
+                        .sessions()
+                        .attach(session, window, index)
+                        .unwrap();
+                    core.windows()
+                        .set_name(window, b"duplicate", false);
+                    core.with_registry_mut(|registry| {
+                        registry
+                            .window_mut(window)
+                            .unwrap()
+                            .set_active(Some(pane));
+                    });
+                    if index == 0 {
+                        core.with_registry_mut(|registry| {
+                            registry
+                                .session_mut(session)
+                                .unwrap()
+                                .set_current_key(Some(link));
+                        });
+                        target.fill_from_winlink(core, link, FindFlags::empty());
+                    }
+                }
+                let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+                let client = crate::app::server_client::create_client_from_fd(core, socket.into(), &mut driver);
+                crate::app::server_client::ClientView::new(core, client).set_session(Some(session));
+                core.with_registry_mut(|registry| {
+                    registry
+                        .client_mut(client)
+                        .unwrap()
+                        .tty_mut()
+                        .set_size(
+                            Size {
+                                width: 80,
+                                height: 24,
+                            },
+                            Size::default(),
+                        );
+                });
+                for &(argv, expected) in cases {
+                    // Given
+                    let values: Vec<_> = argv
+                        .iter()
+                        .map(|word| ArgValue::String(BString::from(*word)))
+                        .collect();
+                    let command = Command::parse(&values, None, 0, Default::default()).unwrap();
+                    let mut list = CmdList::new(core);
+                    list.append(command);
+                    let state = Rc::new(QueueState::new(core, Some(&target), None, QueueStateFlags::NO_HOOKS));
+                    let before = ServerActions::new(core)
+                        .messages_newest_first()
+                        .len();
+                    CommandQueues::new(core).append(Some(client), cmdq_get_command(Rc::new(list), Some(state)));
+
+                    // When
+                    assert_eq!(cmdq_next(Some(client), &mut driver.io_context()), 1, "argv {argv:?}");
+
+                    // Then
+                    let messages = ServerActions::new(core).messages_newest_first();
+                    assert_eq!(messages.len(), before + 2, "argv {argv:?}: one command and one report");
+                    let mut capitalized = expected.to_vec();
+                    capitalized[0].make_ascii_uppercase();
+                    assert_eq!(
+                        messages[0]
+                            .text
+                            .as_slice(),
+                        [b" message: ".as_slice(), &capitalized].concat(),
+                        "argv {argv:?}"
+                    );
+                    core.with_registry(|registry| {
+                        let client = registry
+                            .client(client)
+                            .unwrap();
+                        assert_eq!(
+                            client.message_string(),
+                            Some(bstr::BStr::new(&capitalized)),
+                            "argv {argv:?}"
+                        );
+                    });
+                    assert_eq!(
+                        cmdq_next(Some(client), &mut driver.io_context()),
+                        0,
+                        "argv {argv:?}: queue drained"
+                    );
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Given invalid window operations, when queued, then each reports the exact refusal once.
+        #[test]
+        fn window_refusals_report_once() {
+            assert_reports(&[
+                (&[b"new-window", b"-E", b"echo"], b"command cannot be given for empty pane"),
+                (&[b"new-window", b"-n", b"bad\xff"], b"invalid window name: bad\xff"),
+                (&[b"new-window", b"-S", b"-n", b"duplicate"], b"multiple windows named duplicate"),
+                (&[b"rename-window", b"bad\xff"], b"invalid window name: bad\xff"),
+                (&[b"kill-window", b"-f", b"1"], b"-f only valid with -a"),
+                (&[b"unlink-window"], b"window only linked to one session"),
+                (&[b"next-window", b"-a"], b"no next window"),
+                (&[b"previous-window", b"-a"], b"no previous window"),
+                (&[b"last-window"], b"no last window"),
+                (&[b"select-window", b"-T"], b"no last window"),
+                (&[b"list-windows", b"-O", b"invalid"], b"invalid sort order"),
+            ]);
+        }
+
+        /// Given invalid UI arguments, when queued, then raw argument bytes and report counts are preserved.
+        #[test]
+        fn ui_refusals_preserve_bytes() {
+            assert_reports(&[
+                (&[b"choose-tree", b"-O", b"invalid"], b"invalid sort order"),
+                (&[b"display-message", b"-F", b"format", b"extra"], b"only one of -F or argument must be given"),
+                (&[b"show-prompt-history", b"-T", b"bad\xff"], b"invalid type: bad\xff"),
+                (&[b"clear-prompt-history", b"-T", b"bad\xff"], b"invalid type: bad\xff"),
+                (&[b"command-prompt", b"-T", b"bad\xff"], b"unknown type: bad\xff"),
+                (&[b"confirm-before", b"-c", b"\xff", b"list-windows"], b"invalid confirm key"),
+                (&[b"display-menu", b"item"], b"not enough arguments"),
+                (
+                    &[b"display-menu", b"-b", b"bad\xff", b"item", b"a", b"list-windows"],
+                    b"menu-border-lines unknown value: bad\xff",
+                ),
+                (&[b"display-popup", b"-b", b"bad\xff"], b"popup-border-lines unknown value: bad\xff"),
+            ]);
+        }
+
+        /// Given malformed shell delay or command names, when queued, then the refusal remains byte-identical.
+        #[test]
+        fn shell_and_command_refusals() {
+            assert_reports(&[
+                (&[b"run-shell", b"-d", b"bad\xff"], b"invalid delay time: bad\xff"),
+                (&[b"list-commands", b"bad\xff"], b"unknown command: bad\xff"),
+                (
+                    &[b"list-commands", b"rename-"],
+                    b"ambiguous command: rename-, could be: rename-session, rename-window",
+                ),
+            ]);
+        }
+    }
 }

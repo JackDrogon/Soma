@@ -17,6 +17,9 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+use crate::error::TtyError;
+use bstr::BString;
+
 use terminfokit::{
     BooleanState, CapabilityKind, CapabilityState, CapabilityValueRef, Entry, ExtendedKind, ExtendedValue,
     NameNamespace, binary, caps,
@@ -27,13 +30,6 @@ const DEFAULT_DIRECTORY: &str = "/home/linuxbrew/.linuxbrew/Cellar/ncurses/6.6/s
 const DEFAULT_DIRECTORIES: [&str; 4] =
     [DEFAULT_DIRECTORY, "/etc/terminfo", "/lib/terminfo", "/usr/share/terminfo"];
 const MAX_ENTRY_SIZE: usize = 32768;
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum LoadError {
-    Hardcopy,
-    Missing,
-    NoDatabase,
-}
 
 pub(crate) struct Database(Entry);
 
@@ -104,8 +100,8 @@ impl Database {
         }
     }
 
-    fn usable(self) -> Result<Self, LoadError> {
-        if self.flag(c"gn") == Some(true) {
+    fn usable(self, name: &[u8]) -> crate::error::Result<Self> {
+        let hardcopy = if self.flag(c"gn") == Some(true) {
             // setupterm uses its hardcopy error code for this historical "not really generic" case.
             let has_cursor = self
                 .string(c"cup")
@@ -116,26 +112,30 @@ impl Database {
                     && self
                         .string(c"home")
                         .is_some());
-            return Err(
-                if has_cursor
-                    && self
-                        .string(c"clear")
-                        .is_some()
-                {
-                    LoadError::Hardcopy
-                } else {
-                    LoadError::Missing
-                },
-            );
+            has_cursor
+                && self
+                    .string(c"clear")
+                    .is_some()
+        } else if self.flag(c"hc") == Some(true) {
+            true
+        } else {
+            return Ok(self);
+        };
+        let name = BString::from(name);
+        Err(if hardcopy {
+            TtyError::TerminfoHardcopy {
+                name,
+            }
+        } else {
+            TtyError::TerminfoMissing {
+                name,
+            }
         }
-        if self.flag(c"hc") == Some(true) {
-            return Err(LoadError::Hardcopy);
-        }
-        Ok(self)
+        .into())
     }
 }
 
-pub(crate) fn load(name: &CStr) -> Result<Database, LoadError> {
+pub(crate) fn load(name: &CStr) -> crate::error::Result<Database> {
     // The fixed ncurses build enables ROOT_ENVIRON and SETUID_ENVIRON:
     // use_terminfo_vars() is unconditional, not an AT_SECURE policy decision.
     load_paths(
@@ -339,13 +339,16 @@ fn normalize_extended_names(bytes: &mut [u8]) -> Option<()> {
     Some(())
 }
 
-fn load_paths(name: &CStr, paths: &[OsString]) -> Result<Database, LoadError> {
+fn load_paths(name: &CStr, paths: &[OsString]) -> crate::error::Result<Database> {
     let name = name.to_bytes();
     if name.len() > 512 {
-        return Err(LoadError::NoDatabase);
+        return Err(TtyError::TerminfoNoDatabase.into());
     }
     if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') || name.contains(&b':') {
-        return Err(LoadError::Missing);
+        return Err(TtyError::TerminfoMissing {
+            name: BString::from(name),
+        }
+        .into());
     }
     let mut database_exists = false;
     for root in paths {
@@ -420,18 +423,22 @@ fn load_paths(name: &CStr, paths: &[OsString]) -> Result<Database, LoadError> {
             continue;
         };
         let entry = document.into_entry();
-        return Database(entry).usable();
+        return Database(entry).usable(name);
     }
     Err(if database_exists {
-        LoadError::Missing
+        TtyError::TerminfoMissing {
+            name: BString::from(name),
+        }
     } else {
-        LoadError::NoDatabase
-    })
+        TtyError::TerminfoNoDatabase
+    }
+    .into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Code;
     use std::ffi::CString;
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
@@ -606,7 +613,10 @@ mod tests {
             );
         }
         assert!(load_paths(c"soma-alias", &[inline(&entry())]).is_ok());
-        assert!(matches!(load_paths(c"soma-copy", &[inline(&entry())]), Err(LoadError::Missing)));
+        assert!(
+            load_paths(c"soma-copy", &[inline(&entry())])
+                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+        );
     }
 
     #[test]
@@ -634,38 +644,53 @@ mod tests {
     #[test]
     fn failure_classes_and_generic_hardcopy_order_match_setupterm() {
         let directory = Directory::new();
-        assert!(matches!(
+        assert!(
             load_paths(
                 c"missing",
                 &[directory
                     .0
                     .join("absent")
                     .into_os_string()]
-            ),
-            Err(LoadError::NoDatabase)
-        ));
-        assert!(matches!(
+            )
+            .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoNoDatabase)))
+        );
+        assert!(
             load_paths(
                 c"missing",
                 &[directory
                     .0
                     .clone()
                     .into_os_string()]
-            ),
-            Err(LoadError::Missing)
-        ));
+            )
+            .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+        );
         let mut hardcopy = entry();
         hardcopy.set_boolean(cap!(Boolean, "hc"));
-        assert!(matches!(load_paths(c"soma-test", &[inline(&hardcopy)]), Err(LoadError::Hardcopy)));
+        assert!(
+            load_paths(c"soma-test", &[inline(&hardcopy)])
+                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoHardcopy { .. })))
+        );
         let mut generic = entry();
         generic.set_boolean(cap!(Boolean, "gn"));
-        assert!(matches!(load_paths(c"soma-test", &[inline(&generic)]), Err(LoadError::Hardcopy)));
+        assert!(
+            load_paths(c"soma-test", &[inline(&generic)])
+                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoHardcopy { .. })))
+        );
         generic.remove_string(cap!(String, "cup"));
-        assert!(matches!(load_paths(c"soma-test", &[inline(&generic)]), Err(LoadError::Missing)));
+        assert!(
+            load_paths(c"soma-test", &[inline(&generic)])
+                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+        );
         for name in [c"", c".", c"..", c"path/name", c"bad:name"] {
-            assert!(matches!(load_paths(name, &[]), Err(LoadError::Missing)));
+            assert!(
+                load_paths(name, &[])
+                    .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+            );
         }
-        assert!(matches!(load_paths(&CString::new(vec![b'x'; 513]).unwrap(), &[]), Err(LoadError::NoDatabase)));
+        assert!(
+            load_paths(&CString::new(vec![b'x'; 513]).unwrap(), &[])
+                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoNoDatabase)))
+        );
     }
 
     #[test]
@@ -673,7 +698,10 @@ mod tests {
         let directory = Directory::new();
         let invalid_offset = [26, 1, 2, 0, 0, 0, 0, 0, 1, 0, 1, 0, b'x', 0, 100, 0, 0];
         let path = directory.write("db", "soma-test", &invalid_offset);
-        assert!(matches!(load_paths(c"soma-test", std::slice::from_ref(&path)), Err(LoadError::Missing)));
+        assert!(
+            load_paths(c"soma-test", std::slice::from_ref(&path))
+                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+        );
         fs::remove_dir_all(Path::new(&path).join("s")).unwrap();
         fs::create_dir(Path::new(&path).join("73")).unwrap();
         fs::write(
@@ -683,9 +711,15 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert!(matches!(load_paths(c"soma-test", &[path]), Err(LoadError::Missing)));
+        assert!(
+            load_paths(c"soma-test", &[path])
+                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+        );
         for value in ["hex:", "hex:01", "hex:xyz", "b64:", "b64:!!!", "b64:AAAA"] {
-            assert!(matches!(load_paths(c"soma-test", &[value.into()]), Err(LoadError::Missing)));
+            assert!(
+                load_paths(c"soma-test", &[value.into()])
+                    .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+            );
         }
     }
 
@@ -764,8 +798,14 @@ mod tests {
         // Inline matching must happen against original bytes, not decoder placeholders.
         let raw_description = CString::new(b"legacy descriptio\xff".as_slice()).unwrap();
         assert!(load_paths(&raw_description, &[hex_transport(&bytes)]).is_ok());
-        assert!(matches!(load_paths(c"legacy descriptio?", &[hex_transport(&bytes)]), Err(LoadError::Missing)));
-        assert!(matches!(load_paths(c"x", &[hex_transport(&bytes)]), Err(LoadError::Missing)));
+        assert!(
+            load_paths(c"legacy descriptio?", &[hex_transport(&bytes)])
+                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+        );
+        assert!(
+            load_paths(c"x", &[hex_transport(&bytes)])
+                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+        );
     }
 
     #[test]
@@ -825,10 +865,14 @@ mod tests {
         let mut normalized = bytes.clone();
         normalize_extended_names(&mut normalized).unwrap();
         assert_eq!(normalized, bytes);
-        assert!(matches!(load_paths(c"x", &[hex_transport(&bytes)]), Err(LoadError::Missing)));
+        assert!(
+            load_paths(c"x", &[hex_transport(&bytes)])
+                .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
+        );
         for end in 0..bytes.len() {
             assert!(
-                matches!(load_paths(c"x", &[hex_transport(&bytes[..end])]), Err(LoadError::Missing))
+                load_paths(c"x", &[hex_transport(&bytes[..end])])
+                    .is_err_and(|error| matches!(error.code(), Code::Tty(TtyError::TerminfoMissing { .. })))
                     || end == 14
             );
         }

@@ -1,5 +1,6 @@
 use crate::app::server_actions::ServerActions;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{Error, MuxError};
 use crate::mux::resize::WindowResizes;
 
 pub use crate::command::arguments::ArgumentParseSpec;
@@ -53,8 +54,9 @@ fn cmd_swap_window_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             (records.group_for(source_key), records.group_for(target_key))
         });
     if source_key != target_key && source_group.is_some() && source_group == target_group {
-        ctx.error_fmt(|message| message.bytes(b"can't move window, sessions are grouped"));
-        return Err(CmdError);
+        let error = Error::from(MuxError::SessionGroupedWindowMove);
+        ctx.report(&error);
+        return Err(error);
     }
     if target.window_key() == source.window_key() {
         return Ok(CmdFlow::Normal);

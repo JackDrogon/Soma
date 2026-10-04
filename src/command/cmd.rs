@@ -9,12 +9,13 @@ pub use crate::command::arguments::{ArgValue, ArgumentParseSpec};
 pub use crate::command::cmd_find::{FindFlags, TargetKind};
 use crate::command::cmd_parse::CmdParseFlags;
 use crate::command::cmd_queue::CmdCtx;
+use crate::error::IpcError;
 pub use crate::mux::window::Pane;
 use crate::terminal::tty_keys::MouseEvent;
 use crate::terminal::utf8::Utf8State;
 
 use crate::app::log::LogBytes;
-use crate::command::arguments::{ArgsError, args_escape};
+use crate::command::arguments::args_escape;
 use crate::command::cmd_attach_session::CMD_ATTACH_SESSION_ENTRY;
 use crate::command::cmd_bind_key::CMD_BIND_KEY_ENTRY;
 use crate::command::cmd_break_pane::CMD_BREAK_PANE_ENTRY;
@@ -85,6 +86,7 @@ use crate::command::cmd_swap_window::CMD_SWAP_WINDOW_ENTRY;
 use crate::command::cmd_switch_client::CMD_SWITCH_CLIENT_ENTRY;
 use crate::command::cmd_unbind_key::CMD_UNBIND_KEY_ENTRY;
 use crate::command::cmd_wait_for::CMD_WAIT_FOR_ENTRY;
+use crate::error::{Code, CommandError, Error};
 use crate::platform::bytes::c_string_bytes;
 
 /// One parsed command: its table entry, its arguments and where it was read.
@@ -368,13 +370,9 @@ pub enum CmdFlow {
     Stop,
 }
 
-/// A command failed. The reason has already been reported through the
-/// item's error sink, so there is nothing more to carry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CmdError;
-
-/// What a command handler gives back to the queue.
-pub type CmdResult = Result<CmdFlow, CmdError>;
+/// What a command handler gives back to the queue. Reporting a failure (tmux `cmdq_error`) is the handler's own
+/// step; `Err` only fails the command (tmux `CMD_RETURN_ERROR`).
+pub(crate) type CmdResult = Result<CmdFlow, crate::error::Error>;
 
 /// How a command finds its source or target state.
 #[derive(Copy, Clone)]
@@ -525,17 +523,6 @@ pub(crate) fn cmd_log_argv(words: &[&CStr], prefix: &CStr) {
         prefix,
     );
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CommandArgvError;
-
-impl std::fmt::Display for CommandArgvError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("invalid command argument vector")
-    }
-}
-
-impl std::error::Error for CommandArgvError {}
-
 /// Packs command words as adjacent NUL-terminated byte strings.
 pub(crate) fn cmd_pack_argv(words: &[BString]) -> Vec<u8> {
     log_argv_bytes(
@@ -559,19 +546,19 @@ pub(crate) fn cmd_pack_argv(words: &[BString]) -> Vec<u8> {
 /// Unpacks `argc` NUL-separated command words without manufacturing a C argv.
 /// A zero count ignores the buffer; other counts must be in 1..=1000 and have
 /// at least that many words. Bytes after the requested words are ignored.
-pub(crate) fn cmd_unpack_argv(buffer: &[u8], argc: i32) -> Result<Vec<BString>, CommandArgvError> {
+pub(crate) fn cmd_unpack_argv(buffer: &[u8], argc: i32) -> crate::error::Result<Vec<BString>> {
     if argc == 0 {
         return Ok(Vec::new());
     }
     if !(0..=1000).contains(&argc) {
-        return Err(CommandArgvError);
+        return Err(IpcError::CommandArgvInvalid.into());
     }
 
     let mut rest: &[u8] = buffer;
     let mut words = Vec::with_capacity(argc as usize);
     for _ in 0..argc {
         if rest.is_empty() {
-            return Err(CommandArgvError);
+            return Err(IpcError::CommandArgvInvalid.into());
         }
         let terminator = rest
             .iter()
@@ -624,8 +611,8 @@ pub fn cmd_get_alias(core: &crate::app::core::CoreState, name: &[u8]) -> Option<
     None
 }
 /// The registry entry `name` names: an alias, an exact name, or a prefix of
-/// only one name. The error is the message tmux prints.
-pub fn cmd_find(name: &[u8]) -> Result<&'static CommandEntry, Vec<u8>> {
+/// only one name. Refusals retain the raw name and ordered candidates.
+pub(crate) fn cmd_find(name: &[u8]) -> crate::error::Result<&'static CommandEntry> {
     let is_prefix = |entry: &CommandEntry| {
         entry
             .name
@@ -659,7 +646,7 @@ pub fn cmd_find(name: &[u8]) -> Result<&'static CommandEntry, Vec<u8>> {
         }
     }
 
-    // Step 2: the message. C listed the candidates in an 8192-byte buffer,
+    // Step 2: the refusal. C listed the candidates in an 8192-byte buffer,
     // which every name in the table together does not come near filling.
     if ambiguous {
         let candidates: Vec<&[u8]> = CMD_TABLE
@@ -671,22 +658,31 @@ pub fn cmd_find(name: &[u8]) -> Result<&'static CommandEntry, Vec<u8>> {
                     .to_bytes()
             })
             .collect();
-        let candidates = candidates.join(&b", "[..]);
-        return Err([b"ambiguous command: ", name, b", could be: ", &candidates].concat());
+        let candidates = BString::from(candidates.join(&[0][..]));
+        return Err(CommandError::SyntaxCommandAmbiguous {
+            name: BString::from(name),
+            candidates,
+        }
+        .into());
     }
-    found.ok_or_else(|| [b"unknown command: ", name].concat())
+    found.ok_or_else(|| {
+        CommandError::SyntaxCommandUnknown {
+            name: BString::from(name),
+        }
+        .into()
+    })
 }
 impl Command {
-    /// The command `values` spell; the error is the message tmux prints.
+    /// The command `values` spell; refusals keep the command and argument error kinds.
     /// Source filenames stop at the first NUL, as the legacy C input did.
     pub(crate) fn parse(
         values: &[ArgValue],
         file: Option<&[u8]>,
         line: u32,
         parse_flags: CmdParseFlags,
-    ) -> Result<Command, Vec<u8>> {
+    ) -> crate::error::Result<Command> {
         let Some(ArgValue::String(name)) = values.first() else {
-            return Err(b"no command".to_vec());
+            return Err(CommandError::SyntaxCommandMissing.into());
         };
         let entry = cmd_find(name.as_slice())?;
         let name = entry
@@ -694,18 +690,22 @@ impl Command {
             .to_bytes();
         let args = entry
             .args
-            .parse(values)
-            .map_err(|error| match error {
-                ArgsError::Usage => [
-                    b"usage: ",
-                    name,
-                    b" ",
-                    entry
-                        .usage
-                        .to_bytes(),
-                ]
-                .concat(),
-                ArgsError::Cause(cause) => [b"command ", name, b": ", &cause].concat(),
+            .parse(
+                values,
+                name,
+                entry
+                    .usage
+                    .to_bytes(),
+            )
+            .map_err(|cause| {
+                if matches!(cause.code(), Code::Command(CommandError::ArgumentsUsage { .. })) {
+                    cause
+                } else {
+                    Error::from(CommandError::ArgumentsCommand {
+                        name: BString::from(name),
+                        cause: Box::new(cause),
+                    })
+                }
             })?;
         let file = file.map(|file| BString::from(c_string_bytes(file)));
         Ok(Command::new(entry, args, file, line, parse_flags))
@@ -828,6 +828,7 @@ mod tests {
 
     use crate::app::log::{log_add_level, log_open};
     use crate::command::cmd_parse::CmdParseFlags;
+    use crate::error::Message;
     use crate::platform::compat::vis::{VisFlags, strvisx_into};
 
     use bstr::{BStr, BString};
@@ -1017,10 +1018,17 @@ mod tests {
     }
 
     #[test]
-    fn parsing_keeps_raw_source_bytes_and_the_legacy_nul_cut() {
+    fn raw_source_and_nul_cut() {
         let values = [crate::command::arguments::ArgValue::String(BString::from(b"list-keys"))];
         let command = Command::parse(&values, Some(b"file-\xff\0ignored"), 17, CmdParseFlags::empty())
-            .unwrap_or_else(|cause| panic!("command was rejected: {}", cause.escape_ascii()));
+            .unwrap_or_else(|cause| {
+                panic!(
+                    "command was rejected: {}",
+                    cause
+                        .message()
+                        .escape_ascii()
+                )
+            });
         assert_eq!(command.file(), Some(BStr::new(b"file-\xff")));
         assert_eq!(command.line(), 17);
     }
@@ -1156,6 +1164,7 @@ mod tests {
         use std::ffi::CStr;
 
         use super::super::*;
+        use crate::error::Message;
 
         #[test]
         fn template_forms() {
@@ -1187,11 +1196,13 @@ mod tests {
         #[test]
         fn command_lookup() {
             let name = |name: &[u8]| {
-                cmd_find(name).map(|entry| {
-                    entry
-                        .name
-                        .to_bytes()
-                })
+                cmd_find(name)
+                    .map(|entry| {
+                        entry
+                            .name
+                            .to_bytes()
+                    })
+                    .map_err(|error| error.message())
             };
             assert_eq!(name(b"list-k"), Ok(&b"list-keys"[..]));
             assert_eq!(name(b"splitw"), Ok(&b"split-window"[..]));
@@ -1205,7 +1216,7 @@ mod tests {
             assert!(everything.starts_with(b"ambiguous command: , could be: attach-session, "));
             assert!(everything.ends_with(b", wait-for"));
         }
-        fn round_trip(words: &[&CStr], asked: i32) -> Result<Vec<BString>, CommandArgvError> {
+        fn round_trip(words: &[&CStr], asked: i32) -> crate::error::Result<Vec<BString>> {
             let words: Vec<BString> = words
                 .iter()
                 .map(|word| BString::from(word.to_bytes()))
@@ -1221,12 +1232,17 @@ mod tests {
                 .iter()
                 .map(|word| BString::from(word.to_bytes()))
                 .collect();
-            assert_eq!(round_trip(&words, 4), Ok(expected));
+            assert_eq!(round_trip(&words, 4).unwrap(), expected);
             // More words asked for than the buffer holds, or a count out of range.
-            assert_eq!(round_trip(&words, 5), Err(CommandArgvError));
-            assert_eq!(round_trip(&words, -1), Err(CommandArgvError));
-            assert_eq!(round_trip(&words, 1001), Err(CommandArgvError));
-            assert_eq!(round_trip(&words, 0), Ok(Vec::new()));
+            for count in [5, -1, 1001] {
+                let error = round_trip(&words, count).unwrap_err();
+                assert!(matches!(error.code(), crate::error::Code::Ipc(IpcError::CommandArgvInvalid)));
+            }
+            assert!(
+                round_trip(&words, 0)
+                    .unwrap()
+                    .is_empty()
+            );
 
             // Unpacking ends the buffer with NUL itself, so the last word stops
             // there.
@@ -1270,8 +1286,9 @@ mod tests {
 
         use super::super::*;
         use crate::app::server::tests::message::global_options_guard;
-        use crate::command::cmd_parse::{CommandParseInput, ParseError, cmd_parse_from_arguments};
+        use crate::command::cmd_parse::{CommandParseInput, cmd_parse_from_arguments};
         use crate::config::options::{OPTIONS_TABLE, OptionStore};
+        use crate::error::Message;
 
         /// Recorded from the TAILQ-based `Command`/`CmdList` implementation.
         const SNAPSHOT_HASH: u64 = 7_502_695_116_266_572_114;
@@ -1391,6 +1408,7 @@ mod tests {
                 .collect();
             Command::parse(&values, Some(b"one.conf"), 11, CmdParseFlags::empty()).map_err(|cause| {
                 cause
+                    .message()
                     .escape_ascii()
                     .to_string()
             })
@@ -1455,7 +1473,7 @@ mod tests {
             describe(out, list, &mut groups);
         }
 
-        fn record_result(core: &CoreState, out: &mut String, result: Result<Rc<CmdList>, ParseError>) {
+        fn record_result(core: &CoreState, out: &mut String, result: crate::error::Result<Rc<CmdList>>) {
             match result {
                 Ok(list) => describe_with_copy(core, out, &list),
                 Err(error) => writeln!(
@@ -1463,7 +1481,6 @@ mod tests {
                     " error: {}",
                     error
                         .message()
-                        .to_bytes()
                         .escape_ascii()
                 )
                 .unwrap(),

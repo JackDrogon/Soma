@@ -19,12 +19,14 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 
 SOURCE = Path(__file__).resolve().parent
 RULES = (
     "mod-tests-last", "cfg-test-on-mod-only", "no-for-test-names",
     "test-backdoors", "prefixed-free-fns", "dead-fns", "unsafe-allowlist",
     "path-attributes", "typos", "c-scalars", "dup-consts", "c-enum-newtypes",
+    "error-deps", "stringly-errors",
 )
 SCANNERS = {
     "c-scalars": ("c-scalars.py", "src"),
@@ -39,6 +41,18 @@ SCANNERS = {
 }
 FOR_TEST_NAME = re.compile(r"\b(?:[A-Za-z_][A-Za-z_0-9]*)?_for_test[A-Za-z_0-9]*\b")
 PATH_ATTRIBUTE = re.compile(r'#\s*\[\s*path\s*=\s*"[^"\n]*"\s*\]')
+# `src/error.rs` is the shared kernel every context depends on (and the future bottom crate): it may name only std,
+# bstr, xerror and `crate::platform::bytes`; domain values are converted to field data by the caller.
+ERROR_DEPS_FILE = "src/error.rs"
+ERROR_DEPS_USE_ROOTS = {"std", "core", "alloc", "bstr", "xerror", "crate", "super", "self"}
+ERROR_DEPS_CRATE_PATHS = ("platform::bytes", "error")
+CRATE_PATH = re.compile(r"\bcrate::(\{|(?:\w+::)*\w+)")
+USE_ROOT = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+(?:::)?(\w+)")
+# A failure is a `crate::error::Error` kind (or a named local type), never text or `()`. Test modules may use text.
+STRINGLY_ERROR = re.compile(
+    r"Result<[^;{]*,\s*(BString|String|Vec<u8>|\(\)|&(?:'static\s+)?(?:str|BStr|\[u8\]))\s*>"
+)
+TEST_MOD_OPEN = re.compile(r"^(pub(\([^)]*\))?\s+)?mod\s+\w+\s*\{")
 
 
 def known_entries(text):
@@ -135,6 +149,49 @@ def scan_source(root, rule, deadline):
     return "\n".join(rows) + ("\n" if rows else "")
 
 
+def scan_error_deps(root):
+    """Every path in `src/error.rs` (comments aside) that leaves the shared-kernel whitelist."""
+    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    crates = {name.replace("-", "_") for table in ("dependencies", "dev-dependencies")
+              for name in manifest.get(table, {})} - ERROR_DEPS_USE_ROOTS
+    external = re.compile(r"(?<![\w:])(" + "|".join(sorted(crates)) + r")::") if crates else None
+    rows = []
+    lines = (root / ERROR_DEPS_FILE).read_text(encoding="utf-8").splitlines()
+    for number, line in enumerate(lines, 1):
+        code = line.split("//", 1)[0]
+        found = [f"crate::{match[1]}" for match in CRATE_PATH.finditer(code)
+                 if not match[1].startswith(ERROR_DEPS_CRATE_PATHS)]
+        root_match = USE_ROOT.match(code)
+        if root_match and root_match[1] not in ERROR_DEPS_USE_ROOTS:
+            found.append(f"use {root_match[1]}")
+        if external:
+            found += [f"{match[1]}::" for match in external.finditer(code)]
+        rows += [f"{ERROR_DEPS_FILE}:{number}: {detail}" for detail in dict.fromkeys(found)]
+    return "\n".join(rows) + ("\n" if rows else "")
+
+
+def scan_stringly_errors(root, deadline):
+    """Production `Result`s whose error is text or `()`; top-level `#[cfg(test)]` modules are skipped."""
+    rows = []
+    for path in sorted((root / "src").rglob("*.rs")):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("whole-run deadline exceeded")
+        in_test = pending = False
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.strip()
+            if in_test:
+                in_test = not line.startswith("}")
+                continue
+            if pending and TEST_MOD_OPEN.match(line):
+                in_test, pending = True, False
+                continue
+            pending = stripped == "#[cfg(test)]" or (pending and stripped.startswith("#["))
+            match = STRINGLY_ERROR.search(line.split("//", 1)[0])
+            if match:
+                rows.append(f"{path.relative_to(root)}:{number}: Result<_, {match[1]}>")
+    return "\n".join(rows) + ("\n" if rows else "")
+
+
 def scanner_command(rule):
     if rule == "typos":
         binary = shutil.which("typos")
@@ -172,8 +229,13 @@ def check_rule(root, run_root, rule, deadline):
         if not (root / "src").is_dir():
             raise FileNotFoundError(f"missing source directory: {root / 'src'}")
         known = known_entries((SOURCE / "known" / f"{rule}.txt").read_text(encoding="utf-8"))
-        if rule in ("no-for-test-names", "path-attributes"):
-            output = scan_source(root, rule, deadline)
+        if rule in ("no-for-test-names", "path-attributes", "error-deps", "stringly-errors"):
+            if rule == "error-deps":
+                output = scan_error_deps(root)
+            elif rule == "stringly-errors":
+                output = scan_stringly_errors(root, deadline)
+            else:
+                output = scan_source(root, rule, deadline)
             log.write_text(output, encoding="utf-8")
         else:
             command, codes = scanner_command(rule)

@@ -21,9 +21,10 @@ use crate::app::log::{LogBytes, log_get_level};
 use crate::platform::bytes::{ByteWriter, build_bytes, build_c_string, c_string_bytes};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::command::cmd::{CmdEntryFlags, CmdError, CmdFlow, CmdList, CmdResult, Command};
+use crate::command::cmd::{CmdEntryFlags, CmdFlow, CmdList, CmdResult, Command};
 use crate::command::cmd_find::find_target_bytes;
 use crate::command::command_queues::CommandQueues;
+use crate::error::Message;
 pub use crate::format::FormatTree;
 use crate::mux::model::ClientKey;
 
@@ -117,9 +118,11 @@ impl<'ctx, 'root> CmdCtx<'ctx, 'root> {
         self.item
     }
 
-    /// Reports an error for this command (tmux `cmdq_error`).
-    pub(crate) fn error_fmt(&self, build: impl FnOnce(&mut ByteWriter)) {
-        CommandQueues::new(self.core()).report_error(self.client_key(), Some(self.command()), build)
+    /// Reports `error` for this command (tmux `cmdq_error`): the `cmdq_error` log line, then the client, the
+    /// status line or the configuration causes. Failing the command is a separate `return Err(..)`.
+    pub(crate) fn report(&self, error: &crate::error::Error) {
+        CommandQueues::new(self.core())
+            .report_error(self.client_key(), Some(self.command()), |message| error.write_message(message))
     }
 
     /// Prints raw bytes to this command's client.
@@ -828,13 +831,14 @@ impl QueueItemHandle<'_> {
         self.print_data(c_string_bytes(&build_bytes(build)));
     }
 
-    pub(crate) fn error_fmt(self, build: impl FnOnce(&mut ByteWriter)) {
+    /// Reports `error` for this item (tmux `cmdq_error`); whether the command also fails is the caller's choice.
+    pub(crate) fn report(self, error: &crate::error::Error) {
         let client = self.client_key();
         let command = self.command();
         let command = command
             .as_ref()
             .map(|(list, index)| &list.commands()[*index]);
-        CommandQueues::new(self.core).report_error(client, command, build)
+        CommandQueues::new(self.core).report_error(client, command, |message| error.write_message(message))
     }
 
     /// Writes command framing only for a control client, preserving the command's origin flag.
@@ -1147,7 +1151,7 @@ fn cmdq_find_flag(
     target_client: Option<ClientKey>,
     current: FindState,
     flag: &CommandTargetSpec,
-) -> Result<FindState, CmdError> {
+) -> crate::error::Result<FindState> {
     let Some(letter) = flag.flag else {
         let mut state = FindState::default();
         state.fill_from_client(core, target_client, FindFlags::empty());
@@ -1183,7 +1187,7 @@ impl QueueItemHandle<'_> {
 
     pub(super) fn finish_command(
         self,
-        retval: CmdResult,
+        retval: &CmdResult,
         completion_client: Option<ClientKey>,
         use_stored_find_state: bool,
     ) {
@@ -1206,7 +1210,16 @@ impl QueueItemHandle<'_> {
             .contains(QueueStateFlags::CONTROL);
         let mut from_client = FindState::default();
 
-        if retval.is_err() {
+        if let Err(error) = retval {
+            crate::log_debug!(
+                "cmdq_report: {}: {}",
+                LogBytes::new(
+                    entry
+                        .name
+                        .to_bytes()
+                ),
+                LogBytes::new(crate::error::diagnostic(error).as_bytes()),
+            );
             let client_has_session = self.has_session_or_no_client(snapshot.client);
             let hook_target = if use_stored_find_state && target.is_valid(core) {
                 Some(&target)
@@ -1311,7 +1324,7 @@ impl QueueItemHandle<'_> {
             .client
             .is_none()
         {
-            find_client(core, item, None, true)
+            find_client(core, item, None, true).ok()
         } else {
             client
         };
@@ -1337,30 +1350,34 @@ impl QueueItemHandle<'_> {
         } else {
             find_client(core, item, None, true)
         };
-        let target_client_key = target_client;
-        let retval = if has_client_flag && target_client_key.is_none() && !quiet {
-            Err(CmdError)
-        } else {
-            let current = snapshot
-                .state
-                .current
-                .get();
-            let source = cmdq_find_flag(core, item, command, target_client_key, current, &entry.source);
-            let target = match source {
-                Ok(_) => cmdq_find_flag(core, item, command, target_client_key, current, &entry.target),
-                Err(error) => Err(error),
-            };
-            if let (Ok(source), Ok(target)) = (source, target) {
-                let snapshot = commands.with_item_mut(item, |queue_item| {
-                    queue_item.target_client = target_client;
-                    queue_item.source = source;
-                    queue_item.target = target;
-                    queue_item.command_snapshot()
-                });
-                let mut context = CmdCtx::new(item, snapshot, io);
-                (entry.exec)(command, &mut context)
-            } else {
-                Err(CmdError)
+        let retval = match target_client {
+            Err(error) if has_client_flag && !quiet => Err(error),
+            result => {
+                let target_client = result.ok();
+                let current = snapshot
+                    .state
+                    .current
+                    .get();
+                // The target is only looked up once the source is found.
+                let found = cmdq_find_flag(core, item, command, target_client, current, &entry.source).and_then(
+                    |source| {
+                        let target = cmdq_find_flag(core, item, command, target_client, current, &entry.target)?;
+                        Ok((source, target))
+                    },
+                );
+                match found {
+                    Ok((source, target)) => {
+                        let snapshot = commands.with_item_mut(item, |queue_item| {
+                            queue_item.target_client = target_client;
+                            queue_item.source = source;
+                            queue_item.target = target;
+                            queue_item.command_snapshot()
+                        });
+                        let mut context = CmdCtx::new(item, snapshot, io);
+                        (entry.exec)(command, &mut context)
+                    }
+                    Err(error) => Err(error),
+                }
             }
         };
         let (completion_client, deferred) = commands.with_item_mut(item, |queue_item| {
@@ -1373,11 +1390,11 @@ impl QueueItemHandle<'_> {
                     .is_some(),
             )
         });
-        if retval == Ok(CmdFlow::Wait) && deferred {
+        if matches!(retval, Ok(CmdFlow::Wait)) && deferred {
             return retval;
         }
 
-        self.finish_command(retval, completion_client, true);
+        self.finish_command(&retval, completion_client, true);
         // A handler that deferred but finished anyway gives the completion up.
         // Releasing the counted client may re-enter the registry or queue machinery.
         let abandoned = commands.with_item_mut(item, |item| {
@@ -1388,21 +1405,14 @@ impl QueueItemHandle<'_> {
         retval
     }
 }
-/// Reports the error captured by [`cmdq_get_error`].
-fn cmdq_error_callback(
-    item: QueueItemId,
-    error: &[u8],
-    io: &mut crate::app::driver::IoContext<'_>,
-) -> CmdResult {
-    CommandQueues::new(io.core())
-        .item(item)
-        .error_fmt(|message| message.bytes(error));
-    Ok(CmdFlow::Normal)
-}
-/// An unqueued callback that reports a copy of `error` for its client.
-pub(crate) fn cmdq_get_error(error: &[u8]) -> QueueItemBatch {
-    let error = c_string_bytes(error).to_vec();
-    QueueItemBatch::callback(b"cmdq_error_callback", move |item, io| cmdq_error_callback(item, &error, io))
+/// An unqueued callback that reports `error` for its client when the queue reaches it.
+pub(crate) fn cmdq_get_error(error: crate::error::Error) -> QueueItemBatch {
+    QueueItemBatch::callback(b"cmdq_error_callback", move |item, io| {
+        CommandQueues::new(io.core())
+            .item(item)
+            .report(&error);
+        Ok(CmdFlow::Normal)
+    })
 }
 /// Runs the client's queue (the global one for `None`) until it is empty or an item
 /// waits, and returns how many items ran to the end.
@@ -1494,7 +1504,7 @@ pub(crate) fn cmdq_next(client: Option<ClientKey>, io: &mut crate::app::driver::
                             });
                         callback.expect("pending callback runs once")(id, io)
                     };
-                    if retval == Ok(CmdFlow::Wait) {
+                    if matches!(retval, Ok(CmdFlow::Wait)) {
                         core.command_state()
                             .with_item_mut(id, |item| item.lifecycle = ItemLifecycle::Waiting);
                         break 'waiting;
@@ -1563,6 +1573,255 @@ mod tests {
             .front()
             .expect("queue item batch is empty")
             .id
+    }
+
+    mod buffer_failures {
+        use super::super::*;
+        use crate::app::paste::paste_get;
+        use crate::command::arguments::ArgValue;
+
+        /// Queues real argv bytes, with a same-group command that must be pruned after failure.
+        fn assert_failure(
+            words: &[&[u8]],
+            current: Option<&FindState>,
+            expected: &[u8],
+            io: &mut IoContext<'_>,
+        ) {
+            let core = io.core();
+            let values: Vec<_> = words
+                .iter()
+                .map(|word| ArgValue::String(BString::from(*word)))
+                .collect();
+            let command = Command::parse(&values, None, 0, Default::default()).unwrap();
+            let mut list = CmdList::new(core);
+            list.append(command);
+            let mut pruned = CmdList::parse(core, b"set-buffer -b pruned unreachable", None)
+                .unwrap_or_else(|error| panic!("pruned command fixture: {:?}", error.message()));
+            list.append_all(Rc::get_mut(&mut pruned).unwrap());
+            let state = Rc::new(QueueState::new(core, current, None, QueueStateFlags::NO_HOOKS));
+            CommandQueues::new(core).append(None, cmdq_get_command(Rc::new(list), Some(state)));
+            let before = ServerActions::new(core)
+                .messages_newest_first()
+                .len();
+
+            // When
+            assert_eq!(cmdq_next(None, io), 1, "command {words:?}");
+
+            // Then
+            assert!(paste_get(core, b"pruned").is_none(), "failed group continued: {words:?}");
+            let messages = ServerActions::new(core).messages_newest_first();
+            assert_eq!(messages.len(), before + 2, "report count for {words:?}");
+            assert_eq!(
+                messages[0]
+                    .text
+                    .as_slice(),
+                [b"message: ".as_slice(), expected].concat()
+            );
+            assert!(
+                messages[1]
+                    .text
+                    .starts_with(b"command: "),
+                "command log missing for {words:?}"
+            );
+        }
+
+        /// Given empty buffers and raw-byte names, when commands fail, then each reports once and prunes its group.
+        #[test]
+        fn lookup_wording_and_group_pruning() {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                crate::command::test_support::initialize_options(&owner);
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                crate::config::cfg::test_support::finish_loading(&mut driver.io_context());
+                let cases: &[(&[&[u8]], &[u8])] = &[
+                    (&[b"delete-buffer"], b"no buffer"),
+                    (&[b"delete-buffer", b"-b", b"missing-\xff"], b"unknown buffer: missing-\xff"),
+                    (&[b"set-buffer", b"-n", b"renamed"], b"no buffer"),
+                    (
+                        &[b"set-buffer", b"-b", b"missing-\xfe", b"-n", b"renamed"],
+                        b"unknown buffer: missing-\xfe",
+                    ),
+                    (&[b"show-buffer"], b"no buffers"),
+                    (&[b"show-buffer", b"-b", b"missing-\xff"], b"no buffer missing-\xff"),
+                    (&[b"save-buffer", b"unused"], b"no buffers"),
+                    (&[b"save-buffer", b"-b", b"missing-\xfe", b"unused"], b"no buffer missing-\xfe"),
+                    (&[b"list-buffers", b"-O", b"invalid"], b"invalid sort order"),
+                ];
+                for &(words, expected) in cases {
+                    assert_failure(words, None, expected, &mut driver.io_context());
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+
+        /// Given a live pane and no buffers, when pasting, then unnamed absence is silent and named absence fails.
+        /// An exited pane fails before buffer lookup, even when the requested buffer is also missing.
+        #[test]
+        fn pane_exit_precedes_buffer_lookup() {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                crate::command::test_support::initialize_options(&owner);
+                let root = owner.shared_state();
+                let core = root.as_ref();
+                let (window, pane, _) = crate::mux::layout::test_support::split_window(core, 80, 24);
+                let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+                core.with_registry_mut(|registry| {
+                    let pane = registry
+                        .pane_mut(pane)
+                        .unwrap();
+                    pane.install_endpoint(crate::app::endpoint::NativeEndpoint::create(
+                        socket.into(),
+                        crate::runtime::io::ModelLink::Pane(pane.id()),
+                        true,
+                        true,
+                    ));
+                });
+                let session = crate::app::server_client::test_support::session(core, b"buffers");
+                let link = core
+                    .sessions()
+                    .attach(session, window, 0)
+                    .unwrap();
+                core.sessions()
+                    .set_current(session, Some(link));
+                let mut current = FindState::default();
+                current.fill_from_winlink_pane(core, link, pane, FindFlags::empty());
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                crate::config::cfg::test_support::finish_loading(&mut driver.io_context());
+                let list = CmdList::parse(core, b"paste-buffer", None)
+                    .unwrap_or_else(|error| panic!("paste command fixture: {:?}", error.message()));
+                let state = Rc::new(QueueState::new(core, Some(&current), None, QueueStateFlags::NO_HOOKS));
+                CommandQueues::new(core).append(None, cmdq_get_command(list, Some(state)));
+                let before = ServerActions::new(core)
+                    .messages_newest_first()
+                    .len();
+
+                // When / Then
+                assert_eq!(cmdq_next(None, &mut driver.io_context()), 1);
+                let messages = ServerActions::new(core).messages_newest_first();
+                assert_eq!(
+                    messages.len(),
+                    before + 1,
+                    "messages: {:?}",
+                    messages
+                        .iter()
+                        .map(|entry| &entry.text)
+                        .collect::<Vec<_>>()
+                );
+                assert_failure(
+                    &[b"paste-buffer", b"-b", b"missing-\xff"],
+                    Some(&current),
+                    b"no buffer missing-\xff",
+                    &mut driver.io_context(),
+                );
+                core.with_registry_mut(|registry| {
+                    registry
+                        .pane_mut(pane)
+                        .unwrap()
+                        .record_exit_status(0);
+                });
+                assert_failure(
+                    &[b"paste-buffer", b"-b", b"missing-\xff"],
+                    Some(&current),
+                    b"target pane has exited",
+                    &mut driver.io_context(),
+                );
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
+    }
+
+    mod finder_failures {
+        use super::super::*;
+        use crate::error::{Code, CommandError, TargetObject};
+
+        /// Given unresolved command targets, when dispatched, then the reported error reaches the queue unchanged.
+        #[test]
+        fn original_error_reaches_queue() {
+            crate::app::driver::run_role(|| async {
+                // Given
+                let owner = crate::app::core::test_support::test_core();
+                let root = owner.shared_state();
+                let core = root.as_ref();
+                let mut driver = crate::app::driver::RoleDriver::start(owner).unwrap();
+                crate::config::cfg::test_support::finish_loading(&mut driver.io_context());
+                core.global_options()
+                    .borrow_mut()
+                    .set_default(core, crate::config::options::OptionDef::find(b"message-limit").unwrap());
+                for (command, expected) in [
+                    (
+                        b"switch-client -c missing-client:".as_slice(),
+                        b"can't find client: missing-client".as_slice(),
+                    ),
+                    (b"switch-client".as_slice(), b"no current client".as_slice()),
+                    (b"select-window".as_slice(), b"no current target".as_slice()),
+                    (b"move-window -s missing -t ignored".as_slice(), b"no current target".as_slice()),
+                ] {
+                    let list = CmdList::parse(core, command, None)
+                        .unwrap_or_else(|error| panic!("finder command fixture: {:?}", error.message()));
+                    let queues = CommandQueues::new(core);
+                    let item = queues.append(None, cmdq_get_command(list, None));
+                    let before = ServerActions::new(core)
+                        .messages_newest_first()
+                        .len();
+                    // When
+                    let result = queues
+                        .item(item)
+                        .fire_command(&mut driver.io_context());
+                    // Then
+                    let error = result.unwrap_err();
+                    assert_eq!(error.message(), expected, "command {command:?}");
+                    assert!(matches!(
+                        error.code(),
+                        Code::Command(
+                            CommandError::TargetNotFound {
+                                object: TargetObject::Client,
+                                ..
+                            } | CommandError::TargetCurrentMissing {
+                                object: TargetObject::Client
+                            } | CommandError::TargetCurrentUnavailable
+                        )
+                    ));
+                    let messages = ServerActions::new(core).messages_newest_first();
+                    // The command's own `command:` entry, then exactly one report.
+                    assert_eq!(messages.len(), before + 2, "command {command:?} report count");
+                    assert_eq!(
+                        messages[0]
+                            .text
+                            .as_slice(),
+                        [b"message: ".as_slice(), expected].concat()
+                    );
+                    assert_eq!(
+                        messages[1]
+                            .text
+                            .as_slice(),
+                        [b"command: ".as_slice(), command].concat()
+                    );
+                    let commands = core.command_state();
+                    let removed = commands.with_queue(QueueOwner::Global, |queue| {
+                        queue
+                            .items
+                            .pop_front()
+                    });
+                    assert_eq!(removed, Some(item));
+                    drop(commands.remove_item(item));
+                }
+                driver
+                    .shutdown()
+                    .await
+                    .unwrap();
+            })
+            .unwrap();
+        }
     }
 
     mod handler_contracts {
@@ -1780,7 +2039,7 @@ mod tests {
                     let result = execute_targets(command, source, target, &mut driver.io_context());
 
                     // Then
-                    assert_eq!(result, Ok(CmdFlow::Normal), "command {command:?}");
+                    assert_eq!(result.ok(), Some(CmdFlow::Normal), "command {command:?}");
                     let expected = if before {
                         [source_pane, target_pane]
                     } else {
@@ -1844,7 +2103,7 @@ mod tests {
                         execute_targets(command, FindState::default(), target, &mut driver.io_context());
 
                     // Then
-                    assert_eq!(result, Ok(CmdFlow::Normal), "command {command:?}");
+                    assert_eq!(result.ok(), Some(CmdFlow::Normal), "command {command:?}");
                     core.with_registry(|registry| {
                         let window = registry
                             .window(window)
@@ -1911,7 +2170,7 @@ mod tests {
                     let messages = crate::app::server_actions::ServerActions::new(core).messages_newest_first();
                     let expected = [b"message: ".as_slice(), diagnostic].concat();
                     // Then
-                    assert_eq!(result, Err(CmdError), "source {:?}", source);
+                    assert!(result.is_err(), "source {:?}", source);
                     assert_eq!(
                         messages[0]
                             .text
@@ -1943,8 +2202,8 @@ mod tests {
                     // When / Then
                     for command in [b"list-commands -F '' capturep".as_slice(), b"list-commands -F ''"] {
                         assert_eq!(
-                            execute(command, &mut driver.io_context()),
-                            Ok(CmdFlow::Normal),
+                            execute(command, &mut driver.io_context()).ok(),
+                            Some(CmdFlow::Normal),
                             "{command:?}"
                         );
                     }
@@ -1967,15 +2226,15 @@ mod tests {
                     for command in
                         [b"set-environment -g RAW value-\xff".as_slice(), b"set-environment -gh SECRET value"]
                     {
-                        assert_eq!(execute(command, &mut driver.io_context()), Ok(CmdFlow::Normal));
+                        assert_eq!(execute(command, &mut driver.io_context()).ok(), Some(CmdFlow::Normal));
                     }
                     // When / Then
                     for command in
                         [b"show-environment -g".as_slice(), b"show-environment -gh", b"show-environment -gs RAW"]
                     {
                         assert_eq!(
-                            execute(command, &mut driver.io_context()),
-                            Ok(CmdFlow::Normal),
+                            execute(command, &mut driver.io_context()).ok(),
+                            Some(CmdFlow::Normal),
                             "{command:?}"
                         );
                     }
@@ -2000,7 +2259,11 @@ mod tests {
                 // When / Then
                 for source in [b"set-environment -g RAW value-\xfe".as_slice(), b"set-buffer -b raw value-\xfe"]
                 {
-                    assert_eq!(execute(source, &mut driver.io_context()), Ok(CmdFlow::Normal), "{source:?}");
+                    assert_eq!(
+                        execute(source, &mut driver.io_context()).ok(),
+                        Some(CmdFlow::Normal),
+                        "{source:?}"
+                    );
                 }
                 assert_eq!(
                     core.global_environment()
@@ -2016,7 +2279,10 @@ mod tests {
                         .data(),
                     b"value-\xfe"
                 );
-                assert_eq!(execute(b"delete-buffer -b raw", &mut driver.io_context()), Ok(CmdFlow::Normal));
+                assert_eq!(
+                    execute(b"delete-buffer -b raw", &mut driver.io_context()).ok(),
+                    Some(CmdFlow::Normal)
+                );
                 assert!(crate::app::paste::paste_get(core, b"raw").is_none(), "buffer was not deleted");
                 driver
                     .shutdown()
@@ -2034,18 +2300,18 @@ mod tests {
                 let mut driver =
                     crate::app::driver::RoleDriver::start(crate::app::core::test_support::test_core()).unwrap();
                 assert_eq!(
-                    execute(b"set-buffer -b raw first-\xfe", &mut driver.io_context()),
-                    Ok(CmdFlow::Normal)
+                    execute(b"set-buffer -b raw first-\xfe", &mut driver.io_context()).ok(),
+                    Some(CmdFlow::Normal)
                 );
 
                 // When
                 assert_eq!(
-                    execute(b"set-buffer -a -b raw second-\xfd", &mut driver.io_context()),
-                    Ok(CmdFlow::Normal)
+                    execute(b"set-buffer -a -b raw second-\xfd", &mut driver.io_context()).ok(),
+                    Some(CmdFlow::Normal)
                 );
                 assert_eq!(
-                    execute(b"set-buffer -b raw -n renamed", &mut driver.io_context()),
-                    Ok(CmdFlow::Normal)
+                    execute(b"set-buffer -b raw -n renamed", &mut driver.io_context()).ok(),
+                    Some(CmdFlow::Normal)
                 );
 
                 // Then
@@ -2085,7 +2351,7 @@ mod tests {
                     super::handler_contracts::execute(b"display-message -l raw-\xfe", &mut driver.io_context());
 
                 // Then
-                assert_eq!(result, Ok(CmdFlow::Normal), "clientless display failed");
+                assert_eq!(result.ok(), Some(CmdFlow::Normal), "clientless display failed");
                 let messages = crate::app::server_actions::ServerActions::new(core).messages_newest_first();
                 assert_eq!(
                     messages[0]
@@ -2313,6 +2579,7 @@ mod tests {
         use crate::app::driver::{RoleDriver, run_role};
         use crate::command::arguments::ArgumentParseSpec;
         use crate::command::cmd::{CmdExec, CommandEntry};
+        use crate::error::{Error, MuxError};
         use crate::format::{FormatFlags, FormatTag};
 
         static FOLLOWUP_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -2650,9 +2917,10 @@ mod tests {
                 queues.append(Some(client), error_item);
                 queues.append(Some(client), QueueItemBatch::callback(b"survivor\0", count_survivor));
                 assert_eq!(cmdq_next(Some(client), &mut driver.io_context()), 0);
+                let error = Error::from(MuxError::PaneExited);
                 assert!(
                     core.command_queues()
-                        .complete_pending(error_id, Err(CmdError), &mut driver.io_context())
+                        .complete_pending(error_id, Err(error), &mut driver.io_context())
                 );
                 assert_eq!(PRUNED_COUNT.load(Ordering::SeqCst), 0);
                 assert_eq!(SURVIVOR_COUNT.load(Ordering::SeqCst), 1);
@@ -2856,7 +3124,10 @@ mod tests {
 
         static NORMAL_ENTRY: CommandEntry = test_entry(c"test-normal", |_, _| Ok(CmdFlow::Normal));
         static STOP_ENTRY: CommandEntry = test_entry(c"test-stop", |_, _| Ok(CmdFlow::Stop));
-        static ERROR_ENTRY: CommandEntry = test_entry(c"test-error", |_, _| Err(CmdError));
+        static ERROR_ENTRY: CommandEntry = test_entry(c"test-error", |_, _| {
+            let error = Error::from(MuxError::PaneExited);
+            Err(error)
+        });
         static FOLLOWUP_ENTRY: CommandEntry =
             test_entry(c"test-followup", |_, ctx| count_followup(ctx.item_id(), ctx.io()));
         static PRUNED_ENTRY: CommandEntry = test_entry(c"test-pruned", count_pruned);
@@ -2915,6 +3186,85 @@ mod tests {
                     "the handler reported nothing itself"
                 );
                 free_test_client(core, client);
+                driver
+                    .shutdown()
+                    .await
+                    .expect("cmdq test driver shutdown failed");
+            })
+            .expect("failed to create cmdq test runtime");
+        }
+
+        const TYPED_ERROR_CHILD_ENV: &str = "SOMA_B19_CMDQ_TYPED_ERROR_CHILD";
+        const TYPED_ERROR_CHILD_TEST: &str =
+            "command::cmd_queue::tests::completion_behavior_tests::typed_failure_logged_child";
+
+        static TYPED_ERROR_ENTRY: CommandEntry = test_entry(c"test-typed-error", |_, ctx| {
+            let source = std::io::Error::from_raw_os_error(2);
+            let error = crate::error::Error::from(crate::error::ProcessError::JobFork {
+                source,
+            });
+            ctx.report(&error);
+            Err(error)
+        });
+
+        /// Given a handler that reports and returns a typed failure, when the queue runs it, then the report is
+        /// written once and the `-v` log gets both the `cmdq_error` and xerror's `cmdq_report` line.
+        #[test]
+        fn typed_failure_logged() {
+            use crate::app::test_support::{child_log, new_run_root, run_child};
+            // Given
+            let root = new_run_root("cmdq-typed-error");
+            // When
+            let output = run_child(&root, TYPED_ERROR_CHILD_ENV, TYPED_ERROR_CHILD_TEST);
+            // Then
+            assert!(
+                output
+                    .status
+                    .success(),
+                "typed error child failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let log = child_log(&root, "tmux-typed-error-");
+            assert!(
+                log.contains("cmdq_error: fork error: No such file or directory\n"),
+                "cmdq_error line: {log}"
+            );
+            assert!(
+                log.contains("cmdq_report: test-typed-error: fork error: No such file or directory\n"),
+                "cmdq_report line: {log}"
+            );
+            std::fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn typed_failure_logged_child() {
+            if std::env::var_os(TYPED_ERROR_CHILD_ENV).is_none() {
+                return;
+            }
+            crate::app::log::log_add_level();
+            crate::app::log::log_open(b"typed-error");
+            run_role(|| async {
+                let owner = crate::app::core::test_support::test_core();
+                let root = owner.shared_state();
+                let core = root.as_ref();
+                core.global_options()
+                    .borrow_mut()
+                    .set_default(core, crate::config::options::OptionDef::find(b"message-limit").unwrap());
+                let mut driver = RoleDriver::start(owner).unwrap();
+                crate::config::cfg::test_support::finish_loading(&mut driver.io_context());
+                let batch = command_batch(core, &[&[&TYPED_ERROR_ENTRY, &PRUNED_ENTRY]]);
+                CommandQueues::new(core).append(None, batch);
+
+                assert_eq!(cmdq_next(None, &mut driver.io_context()), 1);
+                assert_eq!(PRUNED_COUNT.load(Ordering::SeqCst), 0, "the failure dropped the rest of its group");
+                let messages = crate::app::server_actions::ServerActions::new(core).messages_newest_first();
+                assert!(
+                    messages[0]
+                        .text
+                        .ends_with(b"No such file or directory"),
+                    "the report reached the server messages: {:?}",
+                    BStr::new(&messages[0].text)
+                );
                 driver
                     .shutdown()
                     .await
@@ -3083,7 +3433,10 @@ mod tests {
                 .into_owned();
             record(name.as_str());
             match name.as_str() {
-                "q-fail" => Err(CmdError),
+                "q-fail" => {
+                    let error = Error::from(MuxError::PaneExited);
+                    Err(error)
+                }
                 "q-stop" => Ok(CmdFlow::Stop),
                 _ => Ok(CmdFlow::Normal),
             }

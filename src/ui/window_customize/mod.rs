@@ -26,8 +26,8 @@ use crate::config::key_bindings::KeyTableRef;
 pub use crate::config::key_bindings::{KeyBinding, KeyTable};
 
 use crate::config::options::{
-    OPTIONS_TABLE, OptionArrayItem, OptionDef, OptionEntry, OptionError, OptionFlags, OptionKind, OptionName,
-    OptionScope, OptionStore,
+    OPTIONS_TABLE, OptionArrayItem, OptionDef, OptionEntry, OptionFlags, OptionKind, OptionName, OptionScope,
+    OptionStore,
 };
 use std::cell::RefCell;
 use std::ffi::CStr;

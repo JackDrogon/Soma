@@ -28,7 +28,7 @@ impl<'a> ClientIdentify<'a> {
                 .flags
                 .contains(ClientFlags::IDENTIFIED)
         }) {
-            return Err(InvalidClientMessage);
+            return Err(IpcError::ClientMessageInvalid.into());
         }
         match message_type {
             MessageType::MSG_IDENTIFY_FEATURES => {
@@ -104,7 +104,7 @@ impl<'a> ClientIdentify<'a> {
                     .payload()
                     .is_empty()
                 {
-                    return Err(InvalidClientMessage);
+                    return Err(IpcError::ClientMessageInvalid.into());
                 }
                 client.update(|client| {
                     let mut descriptor = None;
@@ -184,7 +184,7 @@ impl<'a> ClientIdentify<'a> {
                 Ok(resource) => resource,
                 Err(error) => {
                     drop(error.into_resource());
-                    return Err(InvalidClientMessage);
+                    return Err(IpcError::ClientMessageInvalid.into());
                 }
             };
             let source = io

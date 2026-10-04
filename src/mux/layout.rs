@@ -3,6 +3,7 @@ use crate::app::log::LogBytes;
 use crate::command::arguments::Args;
 use crate::command::cmd_find::{FindFlags, FindState};
 use crate::command::cmd_queue::QueueItemId;
+use crate::error::{CommandError, Error, MuxError, NumberArgument, NumberRefusal, Result};
 use crate::events::{Notification, NotificationData};
 use crate::geometry::{Point, Size};
 use crate::mux::layout_nodes::LayoutNodes;
@@ -817,29 +818,12 @@ impl LayoutTree {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FloatingResizeError {
-    NotFloating,
-    SizeOutOfRange,
-    ChangeOutOfRange,
-}
-
-impl FloatingResizeError {
-    pub fn message(self) -> &'static [u8] {
-        match self {
-            Self::NotFloating => b"pane is not floating",
-            Self::SizeOutOfRange => b"size is too big or too small",
-            Self::ChangeOutOfRange => b"change is too big or too small",
-        }
-    }
-}
-
-pub fn layout_resize_floating_pane_to(
+pub(crate) fn layout_resize_floating_pane_to(
     core: &CoreState,
     pane_key: PaneKey,
     kind: LayoutCellKind,
     mut size: u32,
-) -> Result<(), FloatingResizeError> {
+) -> Result<()> {
     let (window_key, cell) = core.with_registry(|registry| {
         let pane = registry
             .pane(pane_key)
@@ -857,7 +841,7 @@ pub fn layout_resize_floating_pane_to(
             .layout()
             .is_floating(cell)
         {
-            return Err(FloatingResizeError::NotFloating);
+            return Err(Error::from(MuxError::PaneNotFloating));
         }
         Ok((window_key, cell))
     })?;
@@ -870,7 +854,7 @@ pub fn layout_resize_floating_pane_to(
         size -= 2;
     }
     if !(MIN_PANE_SIZE..=MAX_PANE_SIZE).contains(&size) {
-        return Err(FloatingResizeError::SizeOutOfRange);
+        return Err(MuxError::LayoutFloatingSizeOutOfRange.into());
     }
     core.with_registry_mut(|registry| {
         let window = registry
@@ -898,13 +882,13 @@ pub fn layout_resize_floating_pane_to(
     });
     Ok(())
 }
-pub fn layout_resize_floating_pane(
+pub(crate) fn layout_resize_floating_pane(
     core: &CoreState,
     pane_key: PaneKey,
     kind: LayoutCellKind,
     change: i32,
     opposite: bool,
-) -> Result<(), FloatingResizeError> {
+) -> Result<()> {
     core.with_registry_mut(|registry| {
         let pane = registry
             .pane(pane_key)
@@ -922,7 +906,7 @@ pub fn layout_resize_floating_pane(
             .layout()
             .is_floating(cell)
         {
-            return Err(FloatingResizeError::NotFloating);
+            return Err(MuxError::PaneNotFloating.into());
         }
         if change == 0 {
             return Ok(());
@@ -933,7 +917,7 @@ pub fn layout_resize_floating_pane(
         if kind == LayoutCellKind::LAYOUT_TOPBOTTOM {
             let size = apply_size_change(geometry.sy, change);
             if !(MIN_PANE_SIZE..=MAX_PANE_SIZE).contains(&size) {
-                return Err(FloatingResizeError::ChangeOutOfRange);
+                return Err(MuxError::LayoutFloatingChangeOutOfRange.into());
             }
             window
                 .layout_mut()
@@ -946,7 +930,7 @@ pub fn layout_resize_floating_pane(
         } else {
             let size = apply_size_change(geometry.sx, change);
             if !(MIN_PANE_SIZE..=MAX_PANE_SIZE).contains(&size) {
-                return Err(FloatingResizeError::ChangeOutOfRange);
+                return Err(MuxError::LayoutFloatingChangeOutOfRange.into());
             }
             window
                 .layout_mut()
@@ -1577,7 +1561,7 @@ pub(crate) fn layout_get_tiled_cell(
     window_key: WindowKey,
     pane_key: PaneKey,
     flags: SpawnFlags,
-) -> Result<LayoutNodeKey, bstr::BString> {
+) -> Result<LayoutNodeKey> {
     let kind = if flags.contains(SpawnFlags::HORIZONTAL) {
         LayoutCellKind::LAYOUT_LEFTRIGHT
     } else {
@@ -1591,7 +1575,7 @@ pub(crate) fn layout_get_tiled_cell(
             .window(window_key)
             .expect("split window must be registered");
         if pane.is_floating(window.layout()) {
-            return Err(bstr::BString::from("can't split a floating pane"));
+            return Err(Error::from(MuxError::PaneFloatingSplit));
         }
         let mut current_value = 0;
         if arguments.flag_count(b'l') != 0 || arguments.flag_count(b'p') != 0 {
@@ -1628,8 +1612,10 @@ pub(crate) fn layout_get_tiled_cell(
     } else {
         Ok(-1)
     };
-    let size = size.map_err(|error| {
-        bstr::BString::from([b"invalid tiled geometry ".as_slice(), error.as_ref()].concat())
+    let size = size.map_err(|refusal| {
+        Error::from(MuxError::LayoutTiledGeometryInvalid {
+            refusal,
+        })
     })?;
     if core
         .windows()
@@ -1704,7 +1690,7 @@ pub(crate) fn layout_get_tiled_cell(
         }
         cell
     });
-    cell.ok_or_else(|| bstr::BString::from("no space for a new pane"))
+    cell.ok_or_else(|| MuxError::LayoutNoSpace.into())
 }
 pub(crate) fn layout_get_floating_cell(
     core: &CoreState,
@@ -1714,7 +1700,7 @@ pub(crate) fn layout_get_floating_cell(
     window_key: WindowKey,
     pane_key: PaneKey,
     flags: SpawnFlags,
-) -> Result<LayoutNodeKey, bstr::BString> {
+) -> Result<LayoutNodeKey> {
     let mut floating_geometry = LayoutGeometry {
         sx: u32::MAX,
         sy: u32::MAX,
@@ -1732,7 +1718,7 @@ pub(crate) fn layout_get_floating_cell(
             let window = registry
                 .window_mut(window_key)
                 .expect("split window must be registered");
-            layout_split_floating_cell(window, cell, lines, flags).map_err(bstr::BString::from)
+            layout_split_floating_cell(window, cell, lines, flags)
         })?;
     } else {
         floating_geometry =
@@ -1769,14 +1755,14 @@ pub(crate) fn layout_get_floating_cell(
     });
     Ok(cell)
 }
-pub fn layout_floating_args_parse(
+pub(crate) fn layout_floating_args_parse(
     core: &CoreState,
     item: QueueItemId,
     arguments: &Args,
     lines: PaneBorderLines,
     window_key: WindowKey,
     mut geometry: LayoutGeometry,
-) -> Result<LayoutGeometry, bstr::BString> {
+) -> Result<LayoutGeometry> {
     let Size {
         width: window_width,
         height: window_height,
@@ -1798,8 +1784,12 @@ pub fn layout_floating_args_parse(
     } as i32;
     let mut x_offset = geometry.xoff;
     let mut y_offset = geometry.yoff;
-    let position_error =
-        |error: &bstr::BStr| bstr::BString::from([b"position ".as_slice(), error.as_ref()].concat());
+    let position_error = |refusal: NumberRefusal| {
+        Error::from(CommandError::ArgumentsNumber {
+            argument: NumberArgument::Position,
+            refusal,
+        })
+    };
     if arguments.flag_count(b'x') != 0 {
         width = arguments
             .percentage_and_expand(core, item, b'x', 0, MAX_PANE_SIZE.into(), window_width as i64)
@@ -1860,10 +1850,10 @@ pub fn layout_floating_args_parse(
         }
     });
     if !(MIN_PANE_SIZE as i32..=MAX_PANE_SIZE as i32).contains(&width) {
-        return Err(bstr::BString::from("invalid width"));
+        return Err(MuxError::LayoutFloatingWidthOutOfRange.into());
     }
     if !(MIN_PANE_SIZE as i32..=MAX_PANE_SIZE as i32).contains(&height) {
-        return Err(bstr::BString::from("invalid height"));
+        return Err(MuxError::LayoutFloatingHeightOutOfRange.into());
     }
     geometry.sx = width as u32;
     geometry.sy = height as u32;
@@ -1876,7 +1866,7 @@ fn layout_split_floating_cell(
     cell: LayoutNodeKey,
     lines: PaneBorderLines,
     flags: SpawnFlags,
-) -> Result<LayoutGeometry, &'static [u8]> {
+) -> Result<LayoutGeometry> {
     let mut old = window
         .layout()
         .geometry(cell);
@@ -1980,7 +1970,7 @@ fn layout_split_floating_cell(
         }
     }
     if new.sx < MIN_PANE_SIZE || new.sy < MIN_PANE_SIZE || old.sx < MIN_PANE_SIZE || old.sy < MIN_PANE_SIZE {
-        return Err(b"no space for a new pane");
+        return Err(MuxError::LayoutNoSpace.into());
     }
     window
         .layout_mut()
@@ -2199,6 +2189,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Message;
     use crate::mux::window::test_support::window_empty;
 
     mod floating_split {
@@ -2567,15 +2558,12 @@ mod tests {
         /// Given a floating pane, when resized from the opposite edge, then only that edge moves and errors
         /// leave its geometry intact.
         #[test]
-        fn opposite_edge_and_rejected_delta_keep_geometry() {
+        fn rejected_delta_keeps_geometry() {
             // Given
             let core = crate::app::core::test_support::test_core();
             let key = pane_leaf(&core, true);
             // When
-            assert_eq!(
-                layout_resize_floating_pane(&core, key, LayoutCellKind::LAYOUT_LEFTRIGHT, 3, true),
-                Ok(())
-            );
+            layout_resize_floating_pane(&core, key, LayoutCellKind::LAYOUT_LEFTRIGHT, 3, true).unwrap();
             let error = layout_resize_floating_pane(&core, key, LayoutCellKind::LAYOUT_TOPBOTTOM, -5, false)
                 .unwrap_err();
             assert_eq!(error.message(), b"change is too big or too small");
@@ -2602,7 +2590,7 @@ mod tests {
 
         /// Given a tiled pane, when either floating resize entry is called, then the exact rejection is preserved.
         #[test]
-        fn tiled_panes_keep_both_rejection_messages() {
+        fn tiled_panes_refused() {
             // Given
             let core = crate::app::core::test_support::test_core();
             let key = pane_leaf(&core, false);

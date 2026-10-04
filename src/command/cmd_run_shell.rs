@@ -15,8 +15,10 @@ use tokio::time::Instant;
 
 use crate::command::arguments::Args;
 use crate::command::arguments::args_make_commands_prepare;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::command::cmd_parse::capitalized_message;
 use crate::command::cmd_queue::{QueueItemId, cmdq_get_command};
+use crate::error::{CommandError, Error, Message, ProcessError};
 pub use crate::format::FormatTree;
 use crate::mux::PaneId;
 use crate::mux::model::{ClientKey, RunShellKey};
@@ -63,10 +65,7 @@ pub static CMD_RUN_SHELL_ENTRY: CommandEntry = CommandEntry {
     flags: CmdEntryFlags::empty(),
     exec: cmd_run_shell_exec,
 };
-fn cmd_run_shell_args_parse(
-    args: &Args,
-    _index: usize,
-) -> Result<ArgumentParseKind, crate::command::arguments::ArgsError> {
+fn cmd_run_shell_args_parse(args: &Args, _index: usize) -> crate::error::Result<ArgumentParseKind> {
     if args.flag_count(b'C') != 0 {
         return Ok(ArgumentParseKind::ARGS_PARSE_COMMANDS_OR_STRING);
     }
@@ -122,11 +121,11 @@ fn cmd_run_shell_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
     let mut seconds_fraction = 0.;
     if let Some(delay) = delay {
         let Some(number) = parse_c_float(c_string_bytes(delay)) else {
-            ctx.error_fmt(|message| {
-                message.bytes(b"invalid delay time: ");
-                message.bytes(delay);
+            let error = Error::from(CommandError::ArgumentsDelayInvalid {
+                value: BString::from(delay),
             });
-            return Err(CmdError);
+            ctx.report(&error);
+            return Err(error);
         };
         seconds_fraction = number;
     } else if arguments.count() == 0 {
@@ -280,19 +279,16 @@ fn cmd_run_shell_start(key: RunShellKey, io: &mut crate::app::driver::IoContext<
         )
         .is_none()
         {
+            let error = Error::from(ProcessError::JobNotStarted {
+                command,
+            });
             if let Some(item) = item {
                 CommandQueues::new(core)
                     .item(item)
-                    .error_fmt(|message| {
-                        message.bytes(b"failed to run command: ");
-                        message.bytes(&command);
-                    });
+                    .report(&error);
                 CommandQueues::new(core).continue_item(item);
             } else {
-                status_message_plain(core, client, |message| {
-                    message.bytes(b"failed to run command: ");
-                    message.bytes(&command);
-                });
+                status_message_plain(core, client, |message| message.bytes(&error.message()));
             }
             RunShellState::remove(core, key);
         }
@@ -306,15 +302,9 @@ fn cmd_run_shell_start(key: RunShellKey, io: &mut crate::app::driver::IoContext<
             if let Some(item) = item {
                 CommandQueues::new(core)
                     .item(item)
-                    .error_fmt(|message| {
-                        message.bytes(
-                            error
-                                .message()
-                                .to_bytes(),
-                        )
-                    });
+                    .report(&error);
             } else {
-                let error = error.capitalized_message();
+                let error = capitalized_message(&error);
                 status_message_plain(core, client, |message| message.bytes(&error));
             }
         }

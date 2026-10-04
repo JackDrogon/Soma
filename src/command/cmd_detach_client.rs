@@ -1,6 +1,7 @@
 use crate::app::server_actions::ServerActions;
 use crate::app::server_client::{ClientFlags, ClientView};
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::error::{ClientError, Error};
 pub use crate::process::proc::MessageType;
 use std::ptr;
 
@@ -69,8 +70,9 @@ fn cmd_detach_client_exec(command: &Command, ctx: &mut crate::command::cmd_queue
             || arguments.flag_count(b'a') != 0
             || ctx.client_key() != Some(target))
     {
-        ctx.error_fmt(|message| message.bytes(b"client is read-only"));
-        return Err(CmdError);
+        let error = Error::from(ClientError::ConnectionReadOnly);
+        ctx.report(&error);
+        return Err(error);
     }
     let message_type = if arguments.flag_count(b'P') != 0 {
         MessageType::MSG_DETACHKILL

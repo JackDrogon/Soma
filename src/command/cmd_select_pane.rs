@@ -3,9 +3,10 @@ use crate::app::server_actions::ServerActions;
 pub use crate::command::cmd_find::FindState;
 use std::ptr;
 
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
 use crate::config::options::{OptionOwner, string as option_string};
+use crate::error::{CommandError, Error};
 use crate::format::format_single_from_target;
 
 use crate::mux::model::{PaneKey, WindowKey};
@@ -312,8 +313,9 @@ fn cmd_select_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::
             })
         });
         let Some(last) = last else {
-            ctx.error_fmt(|message| message.bytes(b"no last pane"));
-            return Err(CmdError);
+            let error = Error::from(CommandError::TargetLastPaneMissing);
+            ctx.report(&error);
+            return Err(error);
         };
         if arguments.flag_count(b'e') != 0 || arguments.flag_count(b'd') != 0 {
             selection.set_input(last, arguments.flag_count(b'e') != 0);

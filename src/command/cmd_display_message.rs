@@ -3,8 +3,10 @@ use std::ffi::CStr;
 use bstr::BString;
 
 use crate::app::server_actions::ServerActions;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
+use crate::command::command_queues::CommandQueues;
 use crate::command::target_finder::TargetFinder;
+use crate::error::{CommandError, Error, NumberArgument};
 use crate::format::FormatTree;
 use crate::format::json;
 use crate::format::{FormatContext, FormatFlags, FormatTag};
@@ -64,16 +66,17 @@ fn cmd_display_message_exec(
         };
         return match PaneInputRequest::start(ctx.core(), pane, ctx.item_id()) {
             Err(cause) => {
-                ctx.error_fmt(|message| message.bytes(cause.as_bytes()));
-                Err(CmdError)
+                ctx.report(&cause);
+                Err(cause)
             }
             Ok(false) => Ok(CmdFlow::Normal),
             Ok(true) => Ok(CmdFlow::Wait),
         };
     }
     if arguments.flag_count(b'F') != 0 && count != 0 {
-        ctx.error_fmt(|message| message.bytes(b"only one of -F or argument must be given"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsFormatConflict);
+        ctx.report(&error);
+        return Err(error);
     }
     if arguments.flag_count(b'd') != 0 {
         match arguments.number(b'd', 0, i64::from(u32::MAX)) {
@@ -82,12 +85,13 @@ fn cmd_display_message_exec(
                 // C converts -d through int: UINT_MAX selects display-time; other wrapped values stay negative.
                 delay = (value != u32::MAX).then(|| i32::from_ne_bytes(value.to_ne_bytes()));
             }
-            Err(cause) => {
-                ctx.error_fmt(|message| {
-                    message.bytes(b"delay ");
-                    message.bytes(cause);
+            Err(refusal) => {
+                let error = Error::from(CommandError::ArgumentsNumber {
+                    argument: NumberArgument::Delay,
+                    refusal,
                 });
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         }
     }
@@ -154,8 +158,8 @@ fn cmd_display_message_exec(
         let node = match json::parse(&msg) {
             Ok(node) => node,
             Err(error) => {
-                ctx.error_fmt(|message| message.bytes(&error));
-                return Err(CmdError);
+                ctx.report(&error);
+                return Err(error);
             }
         };
         msg = node.to_bytes();
@@ -164,7 +168,8 @@ fn cmd_display_message_exec(
         .client_key()
         .is_none()
     {
-        ctx.error_fmt(|message| message.bytes(&msg));
+        // Not a failure: without a client tmux sends the message down the error path (cmdq_error).
+        CommandQueues::new(ctx.core()).report_error(None, Some(ctx.command()), |message| message.bytes(&msg));
     } else if arguments.flag_count(b'p') != 0 {
         ctx.print_data(&msg);
     } else if ctx

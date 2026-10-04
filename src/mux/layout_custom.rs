@@ -5,6 +5,7 @@ use crate::app::core::CoreState;
 use bstr::BString;
 
 use crate::config::options::{OptionOwner, number as option_number};
+use crate::error::{Error, MuxError, Result as LayoutParseResult};
 use crate::mux::PaneId;
 use crate::mux::model::{LayoutNodeKey, ModelRegistry, PaneKey, WindowKey};
 use crate::platform::bytes::{ByteWriter, build_bytes, c_string_bytes};
@@ -76,9 +77,11 @@ impl CustomLayout {
                 .expect("constructed layout root");
             let cell_count = tree.count_cells(root, with_floating);
             if pane_count > cell_count {
-                return Err(build_parse_error(|error| {
-                    write!(error, "have {pane_count} panes but need {cell_count}");
-                }));
+                return Err(MuxError::LayoutPaneCount {
+                    have: pane_count,
+                    need: cell_count,
+                }
+                .into());
             }
             if pane_count == cell_count {
                 break;
@@ -124,7 +127,7 @@ impl CustomLayout {
             tree.set_dimensions(root, width - 1, height - 1);
         }
         if !Self::check_sizes(tree, root) {
-            return Err(BString::from("size mismatch after applying layout"));
+            return Err(MuxError::LayoutSizeMismatch.into());
         }
         Ok(root)
     }
@@ -149,7 +152,7 @@ impl CustomLayout {
                 .iter()
                 .position(|context| context.cell == cell)
             else {
-                return Err(BString::from("empty/missing layout parse context"));
+                return Err(MuxError::LayoutParseContextMissing.into());
             };
             self.cells
                 .swap_remove(index);
@@ -206,8 +209,6 @@ struct LayoutParseCellContext {
 use crate::mux::resize::WINDOW_MAXIMUM;
 pub const LAYOUT_V1_MAX_DEPTH: i32 = 1000;
 
-type LayoutParseResult<T> = Result<T, BString>;
-
 impl CustomLayout {
     fn parse(tree: &mut LayoutTree, input: &[u8]) -> LayoutParseResult<Self> {
         let mut context = LayoutParseContext::new(tree);
@@ -217,10 +218,6 @@ impl CustomLayout {
         }
         Ok(context.finish())
     }
-}
-
-fn build_parse_error(build: impl FnOnce(&mut ByteWriter)) -> BString {
-    BString::from(build_bytes(build))
 }
 
 // `select-layout` parses cell sizes with `%u`, so both additions can wrap.
@@ -640,7 +637,7 @@ impl CustomLayout {
     }
 }
 /// Applies a custom layout's raw bytes and returns the unchanged select-layout error text on failure.
-pub fn layout_parse(core: &CoreState, window_key: WindowKey, input: &[u8]) -> LayoutParseResult<()> {
+pub(crate) fn layout_parse(core: &CoreState, window_key: WindowKey, input: &[u8]) -> LayoutParseResult<()> {
     let mut candidate = core.with_registry_mut(|registry| {
         let window = registry
             .window_mut(window_key)
@@ -672,9 +669,10 @@ fn layout_apply_candidate(
         (window.count_panes(registry, with_floating) as u32, window.id())
     });
     if pane_count == 0 {
-        return Err(build_parse_error(|error| {
-            write!(error, "window @{} has no panes", window_id.get());
-        }));
+        return Err(MuxError::WindowNoPanes {
+            id: window_id.get(),
+        }
+        .into());
     }
 
     let (root, geometry) = core.with_registry_mut(|registry| {
@@ -688,7 +686,7 @@ fn layout_apply_candidate(
         } else {
             None
         };
-        Ok::<_, BString>((root, geometry))
+        Ok::<_, Error>((root, geometry))
     })?;
     if let Some(geometry) = geometry {
         core.windows()
@@ -994,7 +992,7 @@ fn parse_checksum_header(input: &[u8]) -> Option<u16> {
 impl LayoutParseContext<'_> {
     fn construct_json(&mut self, root: &Node) -> LayoutParseResult<()> {
         let Some(object) = root.object() else {
-            return Err(BString::from("invalid layout json"));
+            return Err(MuxError::LayoutJsonInvalid.into());
         };
         self.version = object.find_number(b"V")?;
         let layout = object.find_object(b"L")?;
@@ -1017,11 +1015,10 @@ impl LayoutParseContext<'_> {
                 b"v" => LayoutCellKind::LAYOUT_TOPBOTTOM,
                 b"h" => LayoutCellKind::LAYOUT_LEFTRIGHT,
                 _ => {
-                    return Err(build_parse_error(|error| {
-                        error.bytes(b"unknown cell type \"");
-                        error.bytes(cell_type);
-                        error.bytes(b"\"");
-                    }));
+                    return Err(MuxError::LayoutCellTypeUnknown {
+                        cell_type: BString::from(cell_type),
+                    }
+                    .into());
                 }
             };
             self.tree
@@ -1029,28 +1026,40 @@ impl LayoutParseContext<'_> {
 
             let width = node.find_number(b"w")?;
             if width < i64::from(MIN_PANE_SIZE) || width > i64::from(MAX_PANE_SIZE) {
-                return Err(build_parse_error(|error| write!(error, "invalid width {width}")));
+                return Err(MuxError::LayoutCellWidthOutOfRange {
+                    width,
+                }
+                .into());
             }
             self.tree
                 .set_width(cell, width as u32);
 
             let height = node.find_number(b"h")?;
             if height < i64::from(MIN_PANE_SIZE) || height > i64::from(MAX_PANE_SIZE) {
-                return Err(build_parse_error(|error| write!(error, "invalid height {height}")));
+                return Err(MuxError::LayoutCellHeightOutOfRange {
+                    height,
+                }
+                .into());
             }
             self.tree
                 .set_height(cell, height as u32);
 
             let x_offset = node.find_number(b"x")?;
             if x_offset < -(WINDOW_MAXIMUM as i64) || x_offset > WINDOW_MAXIMUM as i64 {
-                return Err(build_parse_error(|error| write!(error, "invalid x-offset {x_offset}")));
+                return Err(MuxError::LayoutCellXOffsetOutOfRange {
+                    offset: x_offset,
+                }
+                .into());
             }
             self.tree
                 .set_xoff(cell, x_offset as i32);
 
             let y_offset = node.find_number(b"y")?;
             if y_offset < -(WINDOW_MAXIMUM as i64) || y_offset > WINDOW_MAXIMUM as i64 {
-                return Err(build_parse_error(|error| write!(error, "invalid y-offset {y_offset}")));
+                return Err(MuxError::LayoutCellYOffsetOutOfRange {
+                    offset: y_offset,
+                }
+                .into());
             }
             self.tree
                 .set_yoff(cell, y_offset as i32);
@@ -1060,11 +1069,14 @@ impl LayoutParseContext<'_> {
                     .find(b"c")
                     .is_some()
                 {
-                    return Err(BString::from("panes cannot have children"));
+                    return Err(MuxError::LayoutPaneChildren.into());
                 }
                 let index = node.find_number(b"i")?;
                 if index < 0 || index > i64::from(i32::MAX) {
-                    return Err(build_parse_error(|error| write!(error, "invalid index {index}")));
+                    return Err(MuxError::LayoutPaneIndexOutOfRange {
+                        index,
+                    }
+                    .into());
                 }
 
                 let mut active = None;
@@ -1083,7 +1095,10 @@ impl LayoutParseContext<'_> {
                 {
                     let last_index = node.find_number(b"l")?;
                     if last_index < 0 || last_index > i64::from(i32::MAX) {
-                        return Err(build_parse_error(|error| write!(error, "invalid last {last_index}")));
+                        return Err(MuxError::LayoutLastPaneIndexOutOfRange {
+                            index: last_index,
+                        }
+                        .into());
                     }
                     last = Some(last_index as usize);
                 }
@@ -1094,9 +1109,10 @@ impl LayoutParseContext<'_> {
                 {
                     let zindex = node.find_number(b"z")?;
                     if zindex < 0 || zindex > i64::from(i32::MAX - 1) {
-                        return Err(build_parse_error(|error| {
-                            write!(error, "invalid floating zindex {zindex}");
-                        }));
+                        return Err(MuxError::LayoutFloatingZIndexOutOfRange {
+                            index: zindex,
+                        }
+                        .into());
                     }
                     self.tree
                         .set_floating(cell, true);
@@ -1117,7 +1133,7 @@ impl LayoutParseContext<'_> {
 
             let members = node.find_array(b"c")?;
             if members.len() < 2 {
-                return Err(BString::from("nodes must have more than one child"));
+                return Err(MuxError::LayoutNodeChildren.into());
             }
             for member in members {
                 let child = self.construct_json_cell(member, Some(cell))?;
@@ -1143,11 +1159,10 @@ impl LayoutParseContext<'_> {
             .unwrap_or(input.len());
         let input = &input[start..];
         if input.first() != Some(&b'{') {
-            let checksum =
-                parse_checksum_header(input).ok_or_else(|| BString::from("malformed layout header"))?;
+            let checksum = parse_checksum_header(input).ok_or(MuxError::LayoutHeaderMalformed)?;
             let input = &input[5..];
             if checksum != layout_checksum(input) {
-                return Err(BString::from("invalid layout checksum"));
+                return Err(MuxError::LayoutChecksumInvalid.into());
             }
             let mut parser = LegacyLayoutParser {
                 input,
@@ -1158,26 +1173,26 @@ impl LayoutParseContext<'_> {
                 .root
                 .is_none()
             {
-                return Err(BString::from("invalid layout"));
+                return Err(MuxError::LayoutInvalid.into());
             }
             if parser.offset != input.len() {
-                return Err(BString::from("trailing data"));
+                return Err(MuxError::LayoutTrailingData.into());
             }
             self.version = 1;
         } else {
             let json = json::parse(input)?;
             self.construct_json(&json)?;
             if self.version != 2 {
-                return Err(BString::from("version mismatch"));
+                return Err(MuxError::LayoutVersionMismatch.into());
             }
             if self.num_active > 1 {
-                return Err(BString::from("more than one active pane"));
+                return Err(MuxError::LayoutMultipleActivePanes.into());
             }
             if self
                 .cells
                 .is_empty()
             {
-                return Err(BString::from("no panes"));
+                return Err(MuxError::LayoutNoPanes.into());
             }
             self.check_indexes()?;
         }
@@ -1297,7 +1312,7 @@ impl LayoutParseContext<'_> {
             .windows(2)
             .any(|pair| pair[0].index == pair[1].index)
         {
-            return Err(BString::from("duplicate pane index"));
+            return Err(MuxError::LayoutPaneIndexDuplicate.into());
         }
         self.cells
             .sort_by(by_frontmost_z_index);
@@ -1308,7 +1323,7 @@ impl LayoutParseContext<'_> {
             .windows(2)
             .any(|pair| pair[0].zindex == pair[1].zindex)
         {
-            return Err(BString::from("duplicate pane z-index"));
+            return Err(MuxError::LayoutPaneZIndexDuplicate.into());
         }
         self.cells
             .sort_by(by_recent_pane);
@@ -1323,7 +1338,7 @@ impl LayoutParseContext<'_> {
             .windows(2)
             .any(|pair| pair[0].last == pair[1].last)
         {
-            return Err(BString::from("duplicate last pane index"));
+            return Err(MuxError::LayoutLastPaneIndexDuplicate.into());
         }
         Ok(())
     }
@@ -1345,6 +1360,7 @@ mod tests {
     use crate::runtime::slots::GenerationalKey;
 
     use super::*;
+    use crate::error::Message;
 
     mod candidate_pruning {
         use super::*;
@@ -1380,17 +1396,19 @@ mod tests {
     mod error_bytes {
         use super::*;
 
-        /// Given raw error bytes and numeric fields, when assembled, then even NUL and non-UTF-8 bytes survive.
+        /// Given a raw unknown cell type, when parsed, then its diagnostic preserves the input bytes.
         #[test]
-        fn parse_errors_preserve_all_message_bytes() {
+        fn raw_cell_type_survives() {
+            // Given
+            let mut tree = LayoutTree::default();
+
             // When
-            let error = build_parse_error(|writer| {
-                writer.bytes(b"bad-\xff\0:");
-                write!(writer, "{}", 42);
-            });
+            let error = CustomLayout::parse(&mut tree, b"{\"V\":2,\"L\":{\"t\":\"bad-\xff\"}}")
+                .err()
+                .unwrap();
 
             // Then
-            assert_eq!(error, BString::from(b"bad-\xff\0:42"));
+            assert_eq!(error.message(), b"unknown cell type \"bad-\xff\"");
         }
     }
 

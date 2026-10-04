@@ -1,4 +1,6 @@
 use super::*;
+use crate::command::cmd_parse::capitalized_message;
+use crate::error::{Error, KernelError, Message, UiError};
 use crate::format::{FormatFlags, FormatTag};
 
 /// Key-table rows are built from binding snapshots rather than live binding addresses.
@@ -410,10 +412,7 @@ pub(super) fn window_customize_set_command_callback(
         .callback_snapshot();
     match CmdList::parse(core, input, None) {
         Err(error) => {
-            let mut error = std::ffi::CString::from(error).into_bytes();
-            if let Some(first) = error.first_mut() {
-                first.make_ascii_uppercase();
-            }
+            let error = capitalized_message(&error);
             status_message_plain(core, client, |message| message.bytes(&error));
             PromptResult::PROMPT_CLOSE
         }
@@ -581,7 +580,8 @@ pub(super) fn window_customize_add_key_callback(
         None => input.len(),
     };
     if keylen == 0 || keylen == input.len() {
-        status_message_plain(core, client, |message| message.bytes(b"Key binding must be key command"));
+        let error = Error::from(UiError::ModeKeyBindingIncomplete);
+        status_message_plain(core, client, |message| message.bytes(&error.message()));
         return PromptResult::PROMPT_CLOSE;
     }
     let mut command = &input[keylen..];
@@ -589,7 +589,8 @@ pub(super) fn window_customize_add_key_callback(
         command = &command[1..];
     }
     if command.is_empty() {
-        status_message_plain(core, client, |message| message.bytes(b"Key binding must be key command"));
+        let error = Error::from(UiError::ModeKeyBindingIncomplete);
+        status_message_plain(core, client, |message| message.bytes(&error.message()));
         return PromptResult::PROMPT_CLOSE;
     }
     let key_name = &input[..keylen];
@@ -598,18 +599,16 @@ pub(super) fn window_customize_add_key_callback(
         None => Key::UNKNOWN,
     };
     if key == Key::NONE || key == Key::UNKNOWN {
-        status_message_plain(core, client, |message| {
-            message.bytes(b"Unknown key: ");
-            message.bytes(key_name);
+        let error = Error::from(KernelError::KeyUnknown {
+            name: BString::from(key_name),
         });
+        let message = capitalized_message(&error);
+        status_message_plain(core, client, |output| output.bytes(&message));
         return PromptResult::PROMPT_CLOSE;
     }
     match CmdList::parse(core, command, None) {
         Err(error) => {
-            let mut error = std::ffi::CString::from(error).into_bytes();
-            if let Some(first) = error.first_mut() {
-                first.make_ascii_uppercase();
-            }
+            let error = capitalized_message(&error);
             status_message_plain(core, client, |message| message.bytes(&error));
             PromptResult::PROMPT_CLOSE
         }

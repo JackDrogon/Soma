@@ -1,6 +1,7 @@
 use crate::app::server_actions::ServerActions;
-use crate::command::cmd::{CmdError, CmdFlow, CmdResult, Command};
+use crate::command::cmd::{CmdFlow, CmdResult, Command};
 use crate::command::cmd_queue::CmdCtx;
+use crate::error::{CommandError, Error, MuxError};
 pub use crate::format::FormatTree;
 use crate::format::{FormatContext, FormatFlags, FormatTag, format_true};
 use crate::mux::layout::layout_close_pane;
@@ -37,8 +38,12 @@ fn cmd_kill_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
     let core = ctx.core();
     let filter = arguments.get(b'f');
     if filter.is_some() && arguments.flag_count(b'a') == 0 {
-        ctx.error_fmt(|message| message.bytes(b"-f only valid with -a"));
-        return Err(CmdError);
+        let error = Error::from(CommandError::ArgumentsFlagRequires {
+            flag: b'f',
+            required: b'a',
+        });
+        ctx.report(&error);
+        return Err(error);
     }
     if arguments.flag_count(b'a') != 0 {
         return cmd_kill_pane_all(ctx, filter);
@@ -48,8 +53,9 @@ fn cmd_kill_pane_exec(command: &Command, ctx: &mut crate::command::cmd_queue::Cm
         (pane.is_none(), target.pane_key())
     });
     if missing_pane {
-        ctx.error_fmt(|message| message.bytes(b"no active pane to kill"));
-        return Err(CmdError);
+        let error = Error::from(MuxError::PaneNoActive);
+        ctx.report(&error);
+        return Err(error);
     }
     ServerActions::new(core).kill_pane(pane.expect("kill-pane target has no key"));
     Ok(CmdFlow::Normal)

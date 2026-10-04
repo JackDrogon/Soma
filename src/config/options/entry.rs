@@ -1,9 +1,9 @@
-use super::error::OptionError;
 use super::value::{ArrayKey, OptionArrayItem, OptionValue, owned_text};
 use crate::app::core::CoreState;
 use crate::app::log::LogBytes;
 use crate::command::cmd::CmdList;
 use crate::config::options::{OptionDef, OptionKind};
+use crate::error::{ConfigError, KernelError, OptionName as ErrorOptionName, Result};
 use crate::events::hooks::HookMonitor;
 use crate::platform::bytes::{build_bytes, c_string_bytes};
 use crate::terminal::colour::Colour;
@@ -269,11 +269,19 @@ impl OptionEntry {
     }
 
     /// Parses an array key after checking that this entry is an array.
-    pub(crate) fn array_key(&self, key: &[u8]) -> Result<ArrayKey, OptionError> {
+    pub(crate) fn array_key(&self, key: &[u8]) -> Result<ArrayKey> {
         if !self.is_array() {
-            return Err("not an array".into());
+            return Err(ConfigError::OptionNotArray {
+                name: ErrorOptionName::Omitted,
+            }
+            .into());
         }
-        ArrayKey::try_from(key).map_err(|_| OptionError::quoting("bad array key", key))
+        ArrayKey::try_from(key).map_err(|_| {
+            ConfigError::OptionArrayKeyInvalid {
+                key: key.into(),
+            }
+            .into()
+        })
     }
 
     /// Finds an array item mutably by its canonical key.
@@ -291,14 +299,12 @@ impl OptionEntry {
         key: ArrayKey,
         value: &[u8],
         append: bool,
-    ) -> Result<(), OptionError> {
+    ) -> Result<()> {
         let value = match self
             .definition
             .map(|definition| definition.kind)
         {
-            Some(OptionKind::Command) => {
-                OptionValue::Command(Some(CmdList::parse(core, value, None).map_err(OptionError::from)?))
-            }
+            Some(OptionKind::Command) => OptionValue::Command(Some(CmdList::parse(core, value, None)?)),
             None | Some(OptionKind::String) => {
                 let text = if let Some(existing) = self
                     .item_mut(&key)
@@ -317,17 +323,19 @@ impl OptionEntry {
                 };
                 OptionValue::String(text)
             }
-            Some(OptionKind::Colour) => OptionValue::Number(
-                Colour::parse_option(value).map_err(|_| OptionError::quoting("bad colour", value))?,
-            ),
-            Some(_) => return Err("wrong array type".into()),
+            Some(OptionKind::Colour) => OptionValue::Number(Colour::parse_option(value).map_err(|_| {
+                KernelError::ColourOptionInvalid {
+                    value: value.into(),
+                }
+            })?),
+            Some(_) => return Err(ConfigError::OptionArrayTypeInvalid.into()),
         };
         self.store_item(key, value);
         Ok(())
     }
 
     /// Removes an array item; a missing item is no error.
-    pub fn array_unset(&mut self, key: &[u8]) -> Result<(), OptionError> {
+    pub(crate) fn array_unset(&mut self, key: &[u8]) -> Result<()> {
         let key = self.array_key(key)?;
         drop(
             self.value
@@ -348,19 +356,13 @@ impl OptionEntry {
     }
 
     /// Stores `value`, parsed as this entry's kind, under `key`.
-    pub fn array_set(
-        &mut self,
-        core: &CoreState,
-        key: &[u8],
-        value: &[u8],
-        append: bool,
-    ) -> Result<(), OptionError> {
+    pub(crate) fn array_set(&mut self, core: &CoreState, key: &[u8], value: &[u8], append: bool) -> Result<()> {
         let key = self.array_key(key)?;
         self.set_item_text(core, key, value, append)
     }
 
     /// Splits `text` on this entry's separator and stores the nonempty pieces.
-    pub fn array_assign(&mut self, core: &CoreState, text: &[u8]) -> Result<(), OptionError> {
+    pub(crate) fn array_assign(&mut self, core: &CoreState, text: &[u8]) -> Result<()> {
         if text.is_empty() {
             return Ok(());
         }
@@ -368,7 +370,10 @@ impl OptionEntry {
             .definition
             .filter(|_| self.is_array())
         else {
-            return Err("not an array".into());
+            return Err(ConfigError::OptionNotArray {
+                name: ErrorOptionName::Omitted,
+            }
+            .into());
         };
         let separator = definition
             .separator
@@ -489,6 +494,7 @@ mod tests {
         use crate::app::server::tests::message::{global_options_guard, try_global_options_guard};
         use crate::config::options::store::test_support::empty_option;
         use crate::config::options::{OptionDef, OptionFlags, OptionScope, OptionStore};
+        use crate::error::Message;
 
         use super::super::*;
 
